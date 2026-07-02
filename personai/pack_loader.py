@@ -228,9 +228,12 @@ def set_pack_enabled(
     if target is None:
         raise ValueError(f"Pack not found: {normalized}")
     next_manifest = {**target.manifest, "enabled": enabled}
-    target.manifest_path.write_text(
+    # 原子性写回：pack.json 是用户手工维护的文件，写坏了整个 pack 报废
+    tmp = target.manifest_path.with_suffix(".json.tmp")
+    tmp.write_text(
         json.dumps(next_manifest, ensure_ascii=False, indent=2) + "\n", "utf-8"
     )
+    tmp.replace(target.manifest_path)
     updated_id = (next_manifest.get("id") or "").strip() or target.directory
     for summary in list_pack_summaries(base_dir):
         if summary.id == updated_id:

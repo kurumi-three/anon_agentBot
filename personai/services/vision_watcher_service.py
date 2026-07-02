@@ -177,4 +177,7 @@ class VisionWatcherService:
             "summary": summary,
             "confidence": confidence,
         }
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
+        # 原子性写入：该文件每个采集周期都重写，被 context_provider 随时读取
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
+        tmp.replace(path)
