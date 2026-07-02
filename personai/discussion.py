@@ -37,6 +37,10 @@ from .provider_client import (
     stream_chat,
 )
 
+from .log import get_logger
+
+_log = get_logger("discussion")
+
 # 主持人每轮决策的封顶；超过就强制收敛出总结，防止无限讨论。
 # 圆桌每轮至少一次主持人调用 + 一次成员流式调用，默认不能太长。
 DEFAULT_MAX_TURNS = 5
@@ -318,7 +322,7 @@ def _moderate(disc: Discussion, default_cfg: ModelConfig, turn_no: int) -> Optio
         )
     except Exception as e:  # noqa: BLE001
         _emit_timing(ev, "主持人判断失败", started)
-        print(f"[discussion] 主持人决策失败，将走兜底: {e}", flush=True)
+        _log.warning(f"主持人决策失败，将走兜底: {e}")
         return None
     _emit_timing(ev, "主持人判断", started)
 

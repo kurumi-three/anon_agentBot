@@ -18,6 +18,10 @@ from typing import Optional
 from PySide6.QtCore import QSize
 from PySide6.QtGui import QImage, QOffscreenSurface, QOpenGLContext, QSurfaceFormat
 
+from .log import get_logger
+
+_log = get_logger("live2d_render")
+
 
 class Live2DModelHandle:
     """一个已加载模型的句柄。对上层不透明，只用于 render/drag/motion 的入参。"""
@@ -92,7 +96,7 @@ class Live2DRenderer:
             ctx.doneCurrent()
             self._ok = True
         except Exception as e:  # noqa: BLE001
-            print(f"[live2d] 离屏渲染器不可用，回退立绘：{e}", flush=True)
+            _log.warning(f"离屏渲染器不可用，回退立绘：{e}")
             self._ok = False
             self._teardown_ctx()
         return self._ok
@@ -124,7 +128,7 @@ class Live2DRenderer:
             self._handles.append(handle)
             return handle
         except Exception as e:  # noqa: BLE001
-            print(f"[live2d] 模型加载失败 {model_path}：{e}", flush=True)
+            _log.warning(f"模型加载失败 {model_path}：{e}")
             return None
         finally:
             self._ctx.doneCurrent()
@@ -161,7 +165,7 @@ class Live2DRenderer:
             self._fbo.release()
             return self._fbo.toImage()  # premultiplied alpha QImage
         except Exception as e:  # noqa: BLE001
-            print(f"[live2d] 渲染失败：{e}", flush=True)
+            _log.warning(f"渲染失败：{e}")
             return None
         finally:
             self._ctx.doneCurrent()

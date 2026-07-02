@@ -27,6 +27,10 @@ from .prompt_builder import build_system_prompt
 from .provider_client import load_providers, stream_chat
 from .settings_store import load_provider_settings
 
+from .log import get_logger
+
+_log = get_logger("chat_panel")
+
 USER_GRAD = "qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #667eea, stop:1 #764ba2)"
 ASSISTANT_BG = "#34343f"
 INPUT_BG = "#14141c"
@@ -374,7 +378,7 @@ class ChatPanel(QWidget):
             try:
                 memory.extract_from_conversation(last_user, assistant_response, self._mode)
             except Exception as e:  # noqa: BLE001
-                print(f"[chat] 记忆抽取线程异常: {e}", flush=True)
+                _log.warning(f"记忆抽取线程异常: {e}")
 
         threading.Thread(target=work, daemon=True).start()
 

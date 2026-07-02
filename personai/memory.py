@@ -31,6 +31,10 @@ from typing import Any, Optional
 from .config import get_personai_dir
 from .provider_client import complete_chat
 
+from .log import get_logger
+
+_log = get_logger("memory")
+
 # 一轮对话最多抽取的记忆条数（防止 LLM 一次塞太多）
 MAX_EXTRACT_PER_TURN = 3
 # 短于此长度的用户消息不触发 LLM 抽取，省成本
@@ -312,7 +316,7 @@ def extract_from_conversation(user_message: str, assistant_response: str, mode: 
             timeout=20.0,
         )
     except Exception as e:  # noqa: BLE001
-        print(f"[memory] LLM 抽取失败，跳过: {e}", flush=True)
+        _log.warning(f"LLM 抽取失败，跳过: {e}")
         return 0
 
     candidates = _parse_extraction(raw)
@@ -344,7 +348,7 @@ def build_memory_section(mode: str = "default") -> str:
     try:
         mem = load_memory()
     except Exception as e:  # noqa: BLE001
-        print(f"[memory] 读取失败，跳过注入: {e}", flush=True)
+        _log.warning(f"读取失败，跳过注入: {e}")
         return ""
 
     include_work = mode != "companion"

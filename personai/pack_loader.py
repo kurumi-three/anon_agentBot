@@ -23,6 +23,10 @@ from typing import Optional
 
 from .config import get_personai_dir
 
+from .log import get_logger
+
+_log = get_logger("pack_loader")
+
 MAX_PACKS = 3
 MAX_DOCS_PER_SECTION = 4
 MAX_DOC_CHARS = 2200
@@ -105,7 +109,7 @@ def _read_markdown_docs(section_dir: Path, pack_root: Path) -> list[PackDocument
         try:
             content = entry.read_text("utf-8")
         except OSError as e:
-            print(f"[pack-loader] 读取失败 {entry}: {e}", flush=True)
+            _log.warning(f"读取失败 {entry}: {e}")
             continue
         rel = entry.relative_to(pack_root).as_posix()
         docs.append(PackDocument(_read_title(entry.name, content), rel, content))
@@ -129,7 +133,7 @@ def _read_manifest_entries(base_dir: Optional[Path] = None) -> list[_ManifestEnt
             if not isinstance(manifest, dict):
                 continue
         except (OSError, json.JSONDecodeError) as e:
-            print(f"[pack-loader] 清单解析失败 {manifest_path}: {e}", flush=True)
+            _log.warning(f"清单解析失败 {manifest_path}: {e}")
             continue
         entries.append(_ManifestEntry(entry.name, entry, manifest_path, manifest))
     entries.sort(key=lambda e: e.directory)

@@ -20,6 +20,10 @@ import httpx
 
 from .config import get_personai_dir
 
+from .log import get_logger
+
+_log = get_logger("provider_client")
+
 Mode = Literal["work", "companion", "default"]
 
 _MODE_ENV = {
@@ -168,7 +172,7 @@ def resolve_model_config(mode: Mode = "default") -> ModelConfig:
                     active.base_url, active.api_key, active.model, active.temperature
                 )
     except Exception as e:  # 读取失败静默回退 env，不阻塞
-        print(f"[provider] 读配置失败，回退 env: {e}", flush=True)
+        _log.warning(f"读配置失败，回退 env: {e}")
     return _from_env(mode)
 
 
@@ -185,7 +189,7 @@ def resolve_model_config_by_id(provider_id: Optional[str]) -> Optional[ModelConf
             if p.id == provider_id and p.base_url and p.api_key and p.model:
                 return ModelConfig(p.base_url, p.api_key, p.model, p.temperature)
     except Exception as e:  # noqa: BLE001
-        print(f"[provider] 按 id 解析配置失败: {e}", flush=True)
+        _log.warning(f"按 id 解析配置失败: {e}")
     return None
 
 

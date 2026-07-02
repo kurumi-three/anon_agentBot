@@ -23,6 +23,10 @@ from typing import Optional
 
 from .config import get_personai_dir
 
+from .log import get_logger
+
+_log = get_logger("context_provider")
+
 FRESH_WINDOW_SECONDS = 600  # 10 分钟内的代码改动才算「当前工作」
 MAX_FILES_IN_PROMPT = 8
 # 视觉摘要刷新更频繁（默认 30s 一帧），放宽到 5 分钟仍算「当前在看的画面」。
@@ -169,13 +173,13 @@ def build_context_section() -> str:
         if ctx is not None:
             sections.append(format_code_context_for_prompt(ctx))
     except Exception as e:  # noqa: BLE001
-        print(f"[context] 读取代码上下文失败，跳过: {e}", flush=True)
+        _log.warning(f"读取代码上下文失败，跳过: {e}")
 
     try:
         vis = read_vision_context()
         if vis is not None:
             sections.append(format_vision_context_for_prompt(vis))
     except Exception as e:  # noqa: BLE001
-        print(f"[context] 读取视觉上下文失败，跳过: {e}", flush=True)
+        _log.warning(f"读取视觉上下文失败，跳过: {e}")
 
     return "\n\n".join(s for s in sections if s)

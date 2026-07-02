@@ -21,6 +21,10 @@ from typing import Optional
 from ..config import get_personai_dir
 from ..runtime_status import now_iso, update_runtime_status
 
+from ..log import get_logger
+
+_log = get_logger("vision_watcher_service")
+
 
 class VisionWatcherService:
     def __init__(self) -> None:
@@ -33,7 +37,7 @@ class VisionWatcherService:
         try:
             update_runtime_status("vision_watcher", values)
         except Exception as e:  # noqa: BLE001
-            print(f"[vision] 写运行状态失败: {e}", flush=True)
+            _log.warning(f"写运行状态失败: {e}")
 
     # ---- 生命周期 ----
 
@@ -43,14 +47,14 @@ class VisionWatcherService:
         try:
             from sidecar.vision_watcher.config import load_config
         except Exception as e:  # noqa: BLE001
-            print(f"[vision] 配置模块加载失败，跳过屏幕感知: {e}", flush=True)
+            _log.warning(f"配置模块加载失败，跳过屏幕感知: {e}")
             self._write_status(enabled=False, running=False, lastError=f"配置模块加载失败: {e}")
             return
 
         try:
             cfg = load_config()["vision_watcher"]
         except Exception as e:  # noqa: BLE001
-            print(f"[vision] 读取配置失败，跳过屏幕感知: {e}", flush=True)
+            _log.warning(f"读取配置失败，跳过屏幕感知: {e}")
             self._write_status(enabled=False, running=False, lastError=f"读取配置失败: {e}")
             return
 
@@ -76,7 +80,7 @@ class VisionWatcherService:
             intervalSeconds=cfg.get("interval_seconds"),
             visionProviderId=cfg.get("vision_provider_id"),
         )
-        print("[vision] 屏幕感知已启动", flush=True)
+        _log.info("屏幕感知已启动")
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -121,7 +125,7 @@ class VisionWatcherService:
             capturer = ScreenCapture()
         except Exception as e:  # noqa: BLE001
             msg = f"截图器初始化失败: {e}"
-            print(f"[vision] {msg}，停止屏幕感知", flush=True)
+            _log.info(f"{msg}，停止屏幕感知")
             self._write_status(running=False, lastError=msg)
             return
 
@@ -138,7 +142,7 @@ class VisionWatcherService:
                     provider = find_vision_provider(providers, provider_id)
                 except Exception as e:  # noqa: BLE001
                     msg = f"模型未就绪: {e}"
-                    print(f"[vision] {msg}，跳过本轮", flush=True)
+                    _log.info(f"{msg}，跳过本轮")
                     self._write_status(lastError=msg)
                     self._stop_event.wait(interval)
                     continue
@@ -155,7 +159,7 @@ class VisionWatcherService:
                 self._write_status(lastError=None, lastSummaryAt=now_iso())
             except Exception as e:  # noqa: BLE001
                 # 单轮失败（API 超时、网络抖动等）不该杀死整个循环。
-                print(f"[vision] 本轮分析失败: {e}", flush=True)
+                _log.warning(f"本轮分析失败: {e}")
                 self._write_status(lastError=str(e))
 
             self._stop_event.wait(interval)
