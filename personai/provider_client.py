@@ -1,0 +1,361 @@
+"""模型 provider 解析与聊天补全。
+
+配置解析优先级（与 Electron 版同构，复用同一份 .personai/ 配置文件）：
+  1) .personai/model-providers.json 里按以下顺序选 providerId：
+     a) 模式特定（mode-state.json 的 workProviderId / companionProviderId）；
+     b) 全局默认（app-config.json 的 selectedProviderId）；
+     c) 第一个 enabled 的 provider。
+  2) 全部失败回退到环境变量（AI_BASE_URL / AI_API_KEY / AI_MODEL 等）。
+
+用 httpx 同步发请求（PyQt 主循环之外用线程调用），非流式 + SSE 流式都支持。
+"""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass
+from typing import Iterable, Literal, Optional
+
+import httpx
+
+from .config import get_personai_dir
+
+Mode = Literal["work", "companion", "default"]
+
+_MODE_ENV = {
+    "work": {
+        "baseUrl": ("WORK_MODE_BASE_URL", "AI_BASE_URL"),
+        "apiKey": ("WORK_MODE_API_KEY", "AI_API_KEY"),
+        "model": ("WORK_MODE_MODEL", "AI_MODEL"),
+        "temperature": ("WORK_MODE_TEMPERATURE", "AI_TEMPERATURE"),
+    },
+    "companion": {
+        "baseUrl": ("COMPANION_MODE_BASE_URL", "AI_BASE_URL"),
+        "apiKey": ("COMPANION_MODE_API_KEY", "AI_API_KEY"),
+        "model": ("COMPANION_MODE_MODEL", "AI_MODEL"),
+        "temperature": ("COMPANION_MODE_TEMPERATURE", "AI_TEMPERATURE"),
+    },
+}
+
+
+@dataclass
+class ModelConfig:
+    base_url: str
+    api_key: str
+    model: str
+    temperature: float
+
+
+@dataclass
+class Provider:
+    id: str
+    name: str
+    base_url: str
+    api_key: str
+    model: str
+    temperature: float
+    enabled: bool
+
+
+# ---------- 配置文件读取 ----------
+
+def _read_json(name: str, default):
+    path = get_personai_dir() / name
+    try:
+        return json.loads(path.read_text("utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return default
+
+
+def load_providers() -> list[Provider]:
+    """读 .personai/model-providers.json；文件缺失返回空（调用方回退 env）。"""
+    data = _read_json("model-providers.json", [])
+    if not isinstance(data, list):
+        return []
+    out: list[Provider] = []
+    for p in data:
+        if not isinstance(p, dict):
+            continue
+        out.append(
+            Provider(
+                id=p.get("id", ""),
+                name=p.get("name", p.get("id", "")),
+                base_url=p.get("baseUrl", ""),
+                api_key=p.get("apiKey", ""),
+                model=p.get("model", ""),
+                temperature=float(p.get("temperature", 0.7)),
+                enabled=bool(p.get("enabled", True)),
+            )
+        )
+    return out
+
+
+def _get_active_provider(
+    providers: Iterable[Provider], selected_id: Optional[str]
+) -> Optional[Provider]:
+    """selectedId 命中且 enabled → 它；否则第一个 enabled；否则 None。"""
+    pros = list(providers)
+    if not pros:
+        return None
+    if selected_id:
+        for p in pros:
+            if p.id == selected_id and p.enabled:
+                return p
+    for p in pros:
+        if p.enabled:
+            return p
+    return None
+
+
+def _resolve_id_from_files(mode: Mode) -> Optional[str]:
+    """按模式从 mode-state.json 取 providerId，回退到 app-config 的 selectedProviderId。"""
+    if mode in ("work", "companion"):
+        ms = _read_json("mode-state.json", {})
+        key = "workProviderId" if mode == "work" else "companionProviderId"
+        if isinstance(ms, dict) and ms.get(key):
+            return ms[key]
+    app = _read_json("app-config.json", {})
+    if isinstance(app, dict):
+        return app.get("selectedProviderId")
+    return None
+
+
+# ---------- 解析入口 ----------
+
+def _from_env(mode: Mode) -> ModelConfig:
+    """从环境变量解析；字段缺失抛错（与旧版一致）。"""
+    if mode in _MODE_ENV:
+        keys = _MODE_ENV[mode]
+    else:
+        keys = {
+            "baseUrl": ("AI_BASE_URL",),
+            "apiKey": ("AI_API_KEY",),
+            "model": ("AI_MODEL",),
+            "temperature": ("AI_TEMPERATURE",),
+        }
+
+    def first(env_keys, default=None):
+        for k in env_keys:
+            v = os.environ.get(k)
+            if v:
+                return v
+        return default
+
+    base_url = first(keys["baseUrl"])
+    api_key = first(keys["apiKey"])
+    model = first(keys["model"])
+    temp_raw = first(keys["temperature"])
+    temperature = float(temp_raw or "0.7")
+
+    if not base_url:
+        raise ValueError("Missing AI_BASE_URL.")
+    if not api_key:
+        raise ValueError("Missing AI_API_KEY.")
+    if not model:
+        raise ValueError("Missing AI_MODEL.")
+    return ModelConfig(base_url, api_key, model, temperature)
+
+
+def resolve_model_config(mode: Mode = "default") -> ModelConfig:
+    """解析当前生效配置：先 saved providers，失败回退 env。"""
+    try:
+        providers = load_providers()
+        if providers:
+            selected_id = _resolve_id_from_files(mode)
+            active = _get_active_provider(providers, selected_id)
+            if active and active.base_url and active.api_key and active.model:
+                return ModelConfig(
+                    active.base_url, active.api_key, active.model, active.temperature
+                )
+    except Exception as e:  # 读取失败静默回退 env，不阻塞
+        print(f"[provider] 读配置失败，回退 env: {e}", flush=True)
+    return _from_env(mode)
+
+
+def resolve_model_config_by_id(provider_id: Optional[str]) -> Optional[ModelConfig]:
+    """按指定 providerId 解析配置；找不到/缺字段返回 None（调用方决定回退）。
+
+    多 AI 讨论里每个成员可挂不同模型，靠这个按 id 取各自的 provider。
+    provider_id 为空表示「用默认配置」，由调用方处理。
+    """
+    if not provider_id:
+        return None
+    try:
+        for p in load_providers():
+            if p.id == provider_id and p.base_url and p.api_key and p.model:
+                return ModelConfig(p.base_url, p.api_key, p.model, p.temperature)
+    except Exception as e:  # noqa: BLE001
+        print(f"[provider] 按 id 解析配置失败: {e}", flush=True)
+    return None
+
+
+# ---------- 聊天补全 ----------
+
+def complete_chat(
+    messages: list[dict],
+    mode: Mode = "default",
+    *,
+    config: Optional[ModelConfig] = None,
+    max_tokens: Optional[int] = None,
+    timeout: float = 30.0,
+) -> str:
+    """非流式聊天补全。返回助手回复文本。
+
+    config 显式给定时用它（多 AI 讨论里每个成员挂各自模型）；否则按 mode 解析。
+    """
+    cfg = config or resolve_model_config(mode)
+    url = cfg.base_url.rstrip("/") + "/chat/completions"
+    payload = {
+        "model": cfg.model,
+        "messages": messages,
+        "temperature": cfg.temperature,
+        "stream": False,
+    }
+    if max_tokens is not None and max_tokens > 0:
+        payload["max_tokens"] = int(max_tokens)
+    resp = httpx.post(
+        url,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {cfg.api_key}",
+        },
+        json=payload,
+        timeout=timeout,
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Provider request failed: {resp.status_code} {resp.text}")
+    body = resp.text
+    # 个别兼容端点会无视 stream:false 返回 SSE，做一次兜底
+    if body.lstrip().startswith("data:"):
+        return _parse_sse(body)
+    data = resp.json()
+    content = data["choices"][0]["message"]["content"]
+    if not isinstance(content, str) or not content:
+        raise RuntimeError("Provider response did not include assistant content.")
+    return content
+
+
+def test_connection(config: ModelConfig, *, timeout: float = 15.0) -> tuple[bool, str]:
+    """用给定配置发一个最小请求，验证能否连上。返回 (是否成功, 提示信息)。
+
+    给「模型设置」的测试连接按钮用：填完表单不必先保存、也不必去聊天，
+    就能知道 base_url / api_key / model 这套配置是否真能打通。
+    缺字段、网络错误、鉴权失败、模型不存在都会被归类成可读提示。
+    """
+    if not config.base_url:
+        return False, "缺少 Base URL"
+    if not config.model:
+        return False, "缺少模型名"
+    try:
+        reply = complete_chat(
+            [{"role": "user", "content": "ping"}],
+            config=config,
+            timeout=timeout,
+        )
+    except httpx.TimeoutException:
+        return False, f"连接超时（>{timeout:.0f}s），检查 Base URL 或网络"
+    except httpx.ConnectError:
+        return False, "无法连接到 Base URL，检查地址/端口是否正确、服务是否启动"
+    except RuntimeError as e:
+        msg = str(e)
+        if "401" in msg or "403" in msg:
+            return False, "鉴权失败（401/403），检查 API Key"
+        if "404" in msg:
+            return False, "端点或模型不存在（404），检查 Base URL 与模型名"
+        return False, msg
+    except Exception as e:  # noqa: BLE001
+        return False, f"出错：{e}"
+    snippet = (reply or "").strip().replace("\n", " ")[:40]
+    return True, f"连接成功，模型已回复：{snippet}"
+
+
+def _parse_sse(body: str) -> str:
+    full = []
+    for line in body.splitlines():
+        if not line.startswith("data:"):
+            continue
+        payload = line[len("data:"):].strip()
+        if payload == "[DONE]":
+            break
+        try:
+            chunk = json.loads(payload)
+            delta = chunk.get("choices", [{}])[0].get("delta", {}).get("content", "")
+            if delta:
+                full.append(delta)
+        except json.JSONDecodeError:
+            continue
+    text = "".join(full)
+    if not text:
+        raise RuntimeError("Provider SSE response did not include content.")
+    return text
+
+
+def stream_chat(
+    messages: list[dict],
+    mode: Mode = "default",
+    *,
+    config: Optional[ModelConfig] = None,
+    on_delta=None,
+    should_stop=None,
+    max_tokens: Optional[int] = None,
+    timeout: float = 30.0,
+) -> str:
+    """流式聊天补全：每个文本片段回调 on_delta(text)，返回完整文本。
+
+    config 显式给定时用它（多 AI 讨论里每个成员挂各自模型）；否则按 mode 解析。
+    """
+    cfg = config or resolve_model_config(mode)
+    url = cfg.base_url.rstrip("/") + "/chat/completions"
+    collected: list[str] = []
+    payload = {
+        "model": cfg.model,
+        "messages": messages,
+        "temperature": cfg.temperature,
+        "stream": True,
+    }
+    if max_tokens is not None and max_tokens > 0:
+        payload["max_tokens"] = int(max_tokens)
+    with httpx.stream(
+        "POST",
+        url,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {cfg.api_key}",
+        },
+        json=payload,
+        timeout=timeout,
+    ) as resp:
+        if resp.status_code >= 400:
+            raise RuntimeError(
+                f"Provider request failed: {resp.status_code} {resp.read().decode('utf-8', 'ignore')}"
+            )
+        buffer = ""
+        for chunk in resp.iter_text():
+            if should_stop and should_stop():
+                break
+            buffer += chunk
+            lines = buffer.split("\n")
+            buffer = lines.pop()
+            done = False
+            for line in lines:
+                if should_stop and should_stop():
+                    done = True
+                    break
+                if not line.startswith("data:"):
+                    continue
+                payload = line[len("data:"):].strip()
+                if payload == "[DONE]":
+                    done = True
+                    break
+                try:
+                    obj = json.loads(payload)
+                except json.JSONDecodeError:
+                    continue
+                delta = obj.get("choices", [{}])[0].get("delta", {}).get("content", "")
+                if delta:
+                    collected.append(delta)
+                    if on_delta:
+                        on_delta(delta)
+            if done:
+                break
+    return "".join(collected)

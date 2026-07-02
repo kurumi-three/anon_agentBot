@@ -1,0 +1,176 @@
+"""同进程版 vision_watcher。
+
+不再要用户手动 `python -m sidecar.vision_watcher` 跑一个独立进程，主进程直接
+用一个后台 daemon 线程跑「截图 → 变化检测 → 调 vision API → 写 vision-context.json」
+循环。消费端（context_provider）按新鲜度门读这个文件注入提示词。
+
+为什么用线程而非 code_watcher 那样的 QTimer：vision 一帧要截图 + 一次会阻塞
+最长 30s 的 HTTP 调用，绝不能压在 Qt 主线程上。所以这里自己起线程，用
+threading.Event 做可被立即打断的 sleep（停止/重启时不必干等一个间隔）。
+
+隐私 / 防封号：set_paused(True) 时跳过截图与分析（命中内核级反作弊游戏时由
+app 调用），文件不再更新，消费端自然过期不注入。
+"""
+from __future__ import annotations
+
+import json
+import threading
+from datetime import datetime, timezone
+from typing import Optional
+
+from ..config import get_personai_dir
+from ..runtime_status import now_iso, update_runtime_status
+
+
+class VisionWatcherService:
+    def __init__(self) -> None:
+        self._thread: Optional[threading.Thread] = None
+        self._stop_event = threading.Event()
+        self._paused = threading.Event()  # set = 暂停（反作弊时）
+
+    def _write_status(self, **values) -> None:
+        values.setdefault("paused", self._paused.is_set())
+        try:
+            update_runtime_status("vision_watcher", values)
+        except Exception as e:  # noqa: BLE001
+            print(f"[vision] 写运行状态失败: {e}", flush=True)
+
+    # ---- 生命周期 ----
+
+    def start(self) -> None:
+        """按 sidecar-config.json 的 vision_watcher.enabled 决定是否真的启动。"""
+        # 延迟导入：未装 mss/pillow 时不影响主程序启动，只是这个功能不可用。
+        try:
+            from sidecar.vision_watcher.config import load_config
+        except Exception as e:  # noqa: BLE001
+            print(f"[vision] 配置模块加载失败，跳过屏幕感知: {e}", flush=True)
+            self._write_status(enabled=False, running=False, lastError=f"配置模块加载失败: {e}")
+            return
+
+        try:
+            cfg = load_config()["vision_watcher"]
+        except Exception as e:  # noqa: BLE001
+            print(f"[vision] 读取配置失败，跳过屏幕感知: {e}", flush=True)
+            self._write_status(enabled=False, running=False, lastError=f"读取配置失败: {e}")
+            return
+
+        if not cfg.get("enabled", False):
+            self._write_status(
+                enabled=False,
+                running=False,
+                lastError=None,
+                intervalSeconds=cfg.get("interval_seconds"),
+                visionProviderId=cfg.get("vision_provider_id"),
+            )
+            return
+
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._run, args=(cfg,), name="vision-watcher", daemon=True
+        )
+        self._thread.start()
+        self._write_status(
+            enabled=True,
+            running=True,
+            lastError=None,
+            intervalSeconds=cfg.get("interval_seconds"),
+            visionProviderId=cfg.get("vision_provider_id"),
+        )
+        print("[vision] 屏幕感知已启动", flush=True)
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            # 后台线程是 daemon，且 sleep 用 Event.wait 可被立即打断；
+            # 给一个间隔上限的余量等它收尾（HTTP 调用最长 ~30s）。
+            thread.join(timeout=2.0)
+        self._thread = None
+        self._write_status(running=False)
+
+    def restart(self) -> None:
+        """设置变更后调用：停掉旧线程、按新配置重新开始。"""
+        self.stop()
+        self.start()
+
+    def set_paused(self, paused: bool) -> None:
+        """暂停/恢复截图分析（反作弊命中时暂停）。线程仍在，只是空转等待。"""
+        if paused:
+            self._paused.set()
+        else:
+            self._paused.clear()
+        self._write_status(paused=paused)
+
+    # ---- 工作线程 ----
+
+    def _run(self, cfg: dict) -> None:
+        from sidecar.vision_watcher.capture import ScreenCapture
+        from sidecar.vision_watcher.summarize import (
+            find_vision_provider,
+            generate_summary,
+            load_model_providers,
+        )
+
+        interval = float(cfg.get("interval_seconds", 30))
+        threshold = float(cfg.get("min_change_threshold", 0.05))
+        provider_id = cfg.get("vision_provider_id")
+        max_size = int(cfg.get("max_image_size", 1024))
+
+        # mss 句柄不是线程安全的：必须在本工作线程里创建。
+        try:
+            capturer = ScreenCapture()
+        except Exception as e:  # noqa: BLE001
+            msg = f"截图器初始化失败: {e}"
+            print(f"[vision] {msg}，停止屏幕感知", flush=True)
+            self._write_status(running=False, lastError=msg)
+            return
+
+        while not self._stop_event.is_set():
+            try:
+                if self._paused.is_set():
+                    # 暂停期间不截图、不分析，轻量轮询直到恢复或停止。
+                    self._stop_event.wait(1.0)
+                    continue
+
+                # provider 每轮重新解析：用户改了模型设置后无需重启就能生效。
+                try:
+                    providers = load_model_providers()
+                    provider = find_vision_provider(providers, provider_id)
+                except Exception as e:  # noqa: BLE001
+                    msg = f"模型未就绪: {e}"
+                    print(f"[vision] {msg}，跳过本轮", flush=True)
+                    self._write_status(lastError=msg)
+                    self._stop_event.wait(interval)
+                    continue
+
+                base64_image, has_change = capturer.capture_and_encode(
+                    max_size=max_size, threshold=threshold
+                )
+                if not has_change:
+                    self._stop_event.wait(interval)
+                    continue
+
+                summary = generate_summary(base64_image, provider)
+                self._write_context(summary)
+                self._write_status(lastError=None, lastSummaryAt=now_iso())
+            except Exception as e:  # noqa: BLE001
+                # 单轮失败（API 超时、网络抖动等）不该杀死整个循环。
+                print(f"[vision] 本轮分析失败: {e}", flush=True)
+                self._write_status(lastError=str(e))
+
+            self._stop_event.wait(interval)
+        self._write_status(running=False)
+
+    @staticmethod
+    def _write_context(summary: str, confidence: float = 0.8) -> None:
+        """写 .personai/vision-context.json，格式与 sidecar 独立模式一致。"""
+        path = get_personai_dir() / "vision-context.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = {
+            "capturedAt": datetime.now(timezone.utc)
+            .isoformat()
+            .replace("+00:00", "Z"),
+            "summary": summary,
+            "confidence": confidence,
+        }
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")

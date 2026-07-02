@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+venv/
+.venv/
+
+# IDE
+.idea/
+.vscode/
+
+# 运行时状态与敏感配置(.personai 整体排除,仅保留示例 packs)
+.personai/*
+!.personai/packs/
+
+# 日志与临时文件
+*.log
+logs/
+*.tmp
