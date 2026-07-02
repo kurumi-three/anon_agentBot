@@ -1,0 +1,20 @@
+# 项目元数据。依赖以 requirements.txt 为唯一来源(dynamic 引入,避免两处漂移)。
+# 桌面应用,暂不发布到 PyPI;此文件服务于工具链与将来的打包(PyInstaller)。
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "personai-assistant"
+version = "0.3.0"
+description = "本地优先的桌面 AI 助手/桌宠(PySide6),通用底座 + Packs 扩展"
+readme = "README.md"
+requires-python = ">=3.10"
+dynamic = ["dependencies"]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+[tool.setuptools.packages.find]
+include = ["personai*", "sidecar*"]
