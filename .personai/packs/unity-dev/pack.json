@@ -1,0 +1,22 @@
+{
+  "id": "unity-dev",
+  "name": "Unity 开发",
+  "description": "Unity 游戏开发的常见错误、调试套路和工程约定。",
+  "version": "0.1.0",
+  "enabled": true,
+  "keywords": [
+    "unity",
+    "c#",
+    "csharp",
+    "gameobject",
+    "prefab",
+    "monobehaviour",
+    "协程",
+    "coroutine",
+    "空引用",
+    "nullreference",
+    "游戏",
+    "场景",
+    "脚本"
+  ]
+}

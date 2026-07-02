@@ -1,0 +1,24 @@
+# 桌宠 UI（Qt 跨平台，PySide6 为官方绑定、LGPL）
+PySide6>=6.6
+
+# 设置中心 Fluent 外观（侧栏导航 + 卡片，跟随系统深浅色）
+PySide6-Fluent-Widgets>=1.11
+
+# 主桌宠 Live2D 渲染（可选；缺失/无 GPU 时自动回退 Doro 立绘）
+live2d-py>=0.7
+PyOpenGL>=3.1
+numpy>=2.0
+
+# 聊天补全（provider_client，硬依赖）
+httpx>=0.27
+
+# 屏幕视觉感知（vision_watcher，可按配置启用）
+mss>=9.0
+pillow>=10.0
+
+# 代码变更监听（code_watcher_service，硬依赖）
+watchdog>=4.0
+
+# 反作弊感知（active_window，可选；缺失时自动降级关闭该功能）
+pywin32>=306; sys_platform == "win32"
+psutil>=5.9

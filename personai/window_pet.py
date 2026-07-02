@@ -1,0 +1,556 @@
+"""桌宠主窗口：透明、无边框、置顶、不在任务栏。
+
+布局（VPet 风格，常驻一体）：
+  - 顶部：桌宠立绘（拖动整窗用）。
+  - 下方：常驻对话框（深色面板，含滚动历史 + 输入栏）。
+  - 对话框底边有拖拽手柄，上下拖动可拉大/拉小对话区高度（连带窗口变高/变矮）。
+
+不弹独立窗口、不需双击展开——对话框一直挂在桌宠下面。
+"""
+from __future__ import annotations
+
+import random
+
+from PySide6.QtCore import Qt, QPoint, QTimer, QEvent, Signal
+from PySide6.QtGui import QGuiApplication, QPainter, QColor, QPen, QCursor
+from PySide6.QtWidgets import (
+    QApplication,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .chat_panel import ChatPanel
+from .config import get_companion_live2d_path
+from .pet_sprite import PetSprite
+
+WIN_WIDTH_COMPACT = 156
+WIN_WIDTH_EXPANDED = 360
+SPRITE_SIZE_COMPACT = 118
+SPRITE_SIZE_COMPANION = 138
+SPRITE_SIZE_WORK = 112
+BADGE_ROW_H = 30
+SPRITE_HOST_H_COMPACT = 164
+SPRITE_HOST_H_EXPANDED = 188
+CHAT_MIN_H = 160
+CHAT_DEFAULT_H = 260
+CHAT_MAX_H = 600
+HANDLE_H = 10
+
+PANEL_BG = "#14141c"
+
+
+class _ResizeHandle(QWidget):
+    """对话框底部拖拽手柄：上下拖动改变对话区高度。"""
+
+    def __init__(self, on_drag) -> None:
+        super().__init__()
+        self._on_drag = on_drag  # callback(delta_y: int)
+        self._last_y: int | None = None
+        self.setFixedHeight(HANDLE_H)
+        self.setCursor(QCursor(Qt.CursorShape.SizeVerCursor))
+        self.setStyleSheet("background:transparent;")
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor(255, 255, 255, 70)))
+        # 中间画一道短横线提示可拖
+        cx = self.width() // 2
+        y = self.height() // 2
+        p.drawLine(cx - 14, y, cx + 14, y)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._last_y = event.globalPosition().toPoint().y()
+            event.accept()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._last_y is None:
+            return
+        y = event.globalPosition().toPoint().y()
+        delta = y - self._last_y
+        self._last_y = y
+        self._on_drag(delta)
+        event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._last_y = None
+        event.accept()
+
+
+class _MeetingNotice(QWidget):
+    """桌宠旁边的会议状态卡。运行中显示进度，完成后显示结果摘要。"""
+
+    open_requested = Signal()
+
+    def __init__(self) -> None:
+        super().__init__(None)
+        self._summary = ""
+        self.setWindowFlags(
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setFixedWidth(312)
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(8, 8, 8, 8)
+        outer.setSpacing(0)
+
+        card = QWidget()
+        card.setObjectName("meetingNotice")
+        card.setStyleSheet(
+            "QWidget#meetingNotice{background:#ffffff; border:1px solid #d9e2ef;"
+            "border-radius:14px;}"
+            "QWidget{font-family:'Microsoft YaHei UI','Microsoft YaHei','Segoe UI';}"
+            "QPushButton{background:#f8fafc; color:#344054; border:1px solid #d0d7e2;"
+            "border-radius:8px; padding:5px 9px; font-size:11.5px;}"
+            "QPushButton:hover{background:#eef4ff; border-color:#9dbbf8; color:#1d4ed8;}"
+        )
+        outer.addWidget(card)
+
+        root = QVBoxLayout(card)
+        root.setContentsMargins(12, 10, 12, 12)
+        root.setSpacing(8)
+
+        header = QHBoxLayout()
+        header.setSpacing(8)
+        self.title_label = QLabel("小会")
+        self.title_label.setStyleSheet("color:#111827; font-size:13px; font-weight:800;")
+        header.addWidget(self.title_label, 1)
+        self.stage_label = QLabel("")
+        self.stage_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        header.addWidget(self.stage_label)
+        close_btn = QPushButton("×")
+        close_btn.setFixedSize(26, 24)
+        close_btn.clicked.connect(self.hide)
+        header.addWidget(close_btn)
+        root.addLayout(header)
+
+        self.body_label = QLabel("")
+        self.body_label.setWordWrap(True)
+        self.body_label.setStyleSheet("color:#344054; font-size:12px; line-height:150%;")
+        root.addWidget(self.body_label)
+
+        self.actions = QWidget()
+        actions_l = QHBoxLayout(self.actions)
+        actions_l.setContentsMargins(0, 0, 0, 0)
+        actions_l.setSpacing(7)
+        self.open_btn = QPushButton("查看")
+        self.open_btn.clicked.connect(self.open_requested.emit)
+        self.copy_btn = QPushButton("复制结论")
+        self.copy_btn.clicked.connect(self._copy_summary)
+        actions_l.addWidget(self.open_btn)
+        actions_l.addWidget(self.copy_btn)
+        actions_l.addStretch(1)
+        root.addWidget(self.actions)
+
+    def show_status(self, stage: str, message: str, *, summary: str = "") -> None:
+        self._summary = summary
+        is_result = bool(summary)
+        titles = {
+            "running": "正在开小会",
+            "summary": "结论整理好了",
+            "done": "小会完成",
+            "error": "小会出错",
+        }
+        self.title_label.setText(titles.get(stage, "小会"))
+        self.body_label.setText(self._clip(summary, 180) if is_result else message)
+        self.actions.setVisible(is_result)
+
+        tones = {
+            "running": ("#eaf2ff", "#1d4ed8", "#9dbbf8"),
+            "summary": ("#fff7e6", "#9a6700", "#efd399"),
+            "done": ("#edf9f1", "#167947", "#b9e7ca"),
+            "error": ("#fff0f0", "#c23b3b", "#f0b8b8"),
+        }
+        bg, fg, border = tones.get(stage, ("#ffffff", "#667085", "#d0d7e2"))
+        self.stage_label.setText({"running": "进行中", "summary": "报告", "done": "完成", "error": "错误"}.get(stage, "状态"))
+        self.stage_label.setStyleSheet(
+            f"background:{bg}; color:{fg}; border:1px solid {border};"
+            "border-radius:9px; padding:2px 8px; font-size:11px; font-weight:800;"
+        )
+        self.adjustSize()
+
+    def anchor_to(self, anchor: QWidget) -> None:
+        geo = QGuiApplication.primaryScreen().availableGeometry()
+        ag = anchor.frameGeometry()
+        x = ag.left() - self.width() - 12
+        if x < geo.left() + 8:
+            x = min(ag.right() + 12, geo.right() - self.width() - 8)
+        y = min(max(ag.top() + 10, geo.top() + 8), geo.bottom() - self.height() - 8)
+        self.move(x, y)
+
+    def _copy_summary(self) -> None:
+        if self._summary:
+            QApplication.clipboard().setText(self._summary)
+
+    def _clip(self, text: str, limit: int) -> str:
+        value = " ".join((text or "").split())
+        if len(value) <= limit:
+            return value
+        return value[: max(0, limit - 3)] + "..."
+
+
+class PetWindow(QWidget):
+    meeting_requested = Signal()
+
+    def __init__(self, mode: str = "companion") -> None:
+        super().__init__()
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self._mode = mode
+        self._chat_h = CHAT_DEFAULT_H
+        self._chat_visible = False
+        self._drag_offset: QPoint | None = None
+        self._drag_last_x: int | None = None
+        self._drag_was_moved = False
+        self._restore_animation_timer = QTimer(self)
+        self._restore_animation_timer.setSingleShot(True)
+        self._restore_animation_timer.timeout.connect(self._restore_default_animation)
+        self._idle_animation_timer = QTimer(self)
+        self._idle_animation_timer.setSingleShot(True)
+        self._idle_animation_timer.timeout.connect(self._on_idle_animation_timeout)
+        self._meeting_notice = _MeetingNotice()
+        self._meeting_notice.open_requested.connect(self.meeting_requested.emit)
+        self._build_ui()
+        self._apply_heights()
+        self._place_bottom_right()
+        self._schedule_idle_animation()
+
+    def _build_ui(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(6)
+
+        # —— 立绘区（拖动整窗）——
+        self._sprite_host = QWidget()
+        self._sprite_host.setFixedHeight(SPRITE_HOST_H_COMPACT)
+        self._sprite_host.setStyleSheet("background:transparent;")
+        sprite_grid = QGridLayout(self._sprite_host)
+        sprite_grid.setContentsMargins(8, 0, 8, 0)
+        sprite_grid.setVerticalSpacing(0)
+        sprite_grid.setRowMinimumHeight(0, BADGE_ROW_H)
+
+        self.badge = QLabel()
+        self._update_badge()
+        self.badge.setVisible(False)
+        self.badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        sprite_grid.addWidget(
+            self.badge,
+            0,
+            0,
+            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
+        )
+
+        self.sprite = self._make_sprite(SPRITE_SIZE_COMPACT)
+        sprite_grid.addWidget(
+            self.sprite,
+            1,
+            0,
+            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom,
+        )
+        self._sprite_host.installEventFilter(self)
+        self.sprite.installEventFilter(self)
+        outer.addWidget(self._sprite_host)
+
+        # —— 对话框面板（常驻）——
+        self._panel = QWidget()
+        self._panel.setObjectName("chatpanel")
+        self._panel.setVisible(False)
+        self._panel.setStyleSheet(
+            f"QWidget#chatpanel{{background:{PANEL_BG}; border-radius:12px;"
+            "border:1px solid #30303a;}"
+        )
+        panel_layout = QVBoxLayout(self._panel)
+        panel_layout.setContentsMargins(10, 10, 10, 4)
+        panel_layout.setSpacing(6)
+
+        # 聊天面板（历史 + 输入）
+        self.chat = ChatPanel(self._mode)
+        self.chat.animation_requested.connect(self._play_chat_animation)
+        panel_layout.addWidget(self.chat, 1)
+
+        # 底部拖拽手柄
+        self.handle = _ResizeHandle(self._on_handle_drag)
+        panel_layout.addWidget(self.handle)
+
+        outer.addWidget(self._panel, 1)
+
+    def _make_sprite(self, size: int):
+        """按配置选立绘：配了有效 Live2D 模型→Live2DPet，否则/失败→Doro 立绘。
+
+        Live2DPet 与 PetSprite 接口一致（set_animation / setFixedDisplaySize / 拖动回调），
+        故 window_pet 其余代码无需区分两者。任何异常或模型没真正加载上 → 回退 PetSprite。
+        """
+        args = (size, self._drag_window, self.toggle_chat, self._show_pet_menu)
+        model_path = get_companion_live2d_path()
+        if model_path:
+            try:
+                from .live2d_pet import Live2DPet
+
+                pet = Live2DPet(model_path, *args)
+                if pet.loaded:
+                    return pet
+            except Exception as e:  # noqa: BLE001
+                print(f"[live2d] 立绘构建失败，回退 Doro：{e}", flush=True)
+        return PetSprite(*args)
+
+    def _update_badge(self) -> None:
+        is_work = self._mode == "work"
+        dot = "#fbbf24" if is_work else "#7dd3fc"
+        label = "工作模式" if is_work else "伴侣模式"
+        self.badge.setText(
+            f'<span style="color:{dot}">●</span>'
+            f'<span style="color:#f7f8fb"> &nbsp;{label}</span>'
+        )
+        self.badge.setStyleSheet(
+            "background:#12141c;"
+            "border:1px solid #3a3a46; border-radius:13px;"
+            "padding:3px 10px; font-size:11.5px;"
+        )
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched in {self._sprite_host, self.sprite}:
+            if event.type() == QEvent.Type.Enter:
+                self.badge.setVisible(True)
+                self._on_pet_hover_enter()
+            elif event.type() == QEvent.Type.Leave:
+                QTimer.singleShot(80, self._hide_badge_if_not_hovered)
+        return super().eventFilter(watched, event)
+
+    def _hide_badge_if_not_hovered(self) -> None:
+        if not self._sprite_host.underMouse() and not self.sprite.underMouse():
+            self.badge.setVisible(False)
+            self._on_pet_hover_leave()
+
+    def _on_pet_hover_enter(self) -> None:
+        if self._drag_offset is None and not self._chat_visible:
+            self._play_temporary_animation("waving", 900)
+
+    def _on_pet_hover_leave(self) -> None:
+        if self._drag_offset is None and not self._chat_visible:
+            self._play_temporary_animation("shy", 800)
+
+    def _apply_heights(self) -> None:
+        host_h = SPRITE_HOST_H_EXPANDED if self._chat_visible else SPRITE_HOST_H_COMPACT
+        self._sprite_host.setFixedHeight(host_h)
+        self._update_sprite_size()
+        self._panel.setFixedHeight(self._chat_h)
+        total = host_h
+        if self._chat_visible:
+            total += 6 + self._chat_h + 4
+        width = WIN_WIDTH_EXPANDED if self._chat_visible else WIN_WIDTH_COMPACT
+        self.setFixedSize(width, total)
+        self._panel.setVisible(self._chat_visible)
+
+    def _on_handle_drag(self, delta: int) -> None:
+        # 锚定底边：向下拖手柄 → 对话框变高；窗口顶部上移保持底边不动
+        geo = self.geometry()
+        bottom = geo.bottom()
+        new_h = max(CHAT_MIN_H, min(CHAT_MAX_H, self._chat_h + delta))
+        if new_h == self._chat_h:
+            return
+        self._chat_h = new_h
+        self._apply_heights()
+        self.move(self.x(), bottom - self.height() + 1)
+        self._clamp_to_screen()
+
+    def _place_bottom_right(self) -> None:
+        geo = QGuiApplication.primaryScreen().availableGeometry()
+        self.move(
+            geo.right() - self.width() - 40,
+            geo.bottom() - self.height() - 40,
+        )
+        self._anchor_meeting_notice()
+
+    def _clamp_to_screen(self) -> None:
+        geo = QGuiApplication.primaryScreen().availableGeometry()
+        x = min(max(self.x(), geo.left()), geo.right() - self.width())
+        y = min(max(self.y(), geo.top()), geo.bottom() - self.height())
+        self.move(x, y)
+        self._anchor_meeting_notice()
+
+    def set_mode(self, mode: str) -> None:
+        self._mode = mode
+        self._update_badge()
+        self._update_sprite_size()
+        self.chat.set_mode(mode)
+        if mode == "work":
+            self.sprite.set_animation("serious")
+        else:
+            self._play_temporary_animation("cheerful", 1000)
+
+    def _update_sprite_size(self) -> None:
+        if not self._chat_visible:
+            self.sprite.setFixedDisplaySize(SPRITE_SIZE_COMPACT)
+            return
+        if self._mode == "work":
+            self.sprite.setFixedDisplaySize(SPRITE_SIZE_WORK)
+        else:
+            self.sprite.setFixedDisplaySize(SPRITE_SIZE_COMPANION)
+
+    def _default_animation(self) -> str:
+        return "serious" if self._mode == "work" else "idle"
+
+    def _restore_default_animation(self) -> None:
+        if self._drag_offset is None:
+            self.sprite.set_animation(self._default_animation())
+
+    def _play_temporary_animation(self, animation: str, duration_ms: int = 1400) -> None:
+        self._restore_animation_timer.stop()
+        self.sprite.set_animation(animation)
+        self._restore_animation_timer.start(duration_ms)
+
+    def _schedule_idle_animation(self) -> None:
+        self._idle_animation_timer.start(random.randint(9000, 16000))
+
+    def _on_idle_animation_timeout(self) -> None:
+        if self.isVisible() and self._drag_offset is None:
+            animation = random.choice(("waving", "cheerful"))
+            self._play_temporary_animation(animation, random.randint(900, 1500))
+        self._schedule_idle_animation()
+
+    def _play_chat_animation(self, animation: str) -> None:
+        self._restore_animation_timer.stop()
+        self.sprite.set_animation(animation)
+        if animation in {"cheerful", "serious"}:
+            self._restore_animation_timer.start(1400)
+
+    def show_meeting_status(self, stage: str, message: str) -> None:
+        self._meeting_notice.show_status(stage, message)
+        self._meeting_notice.anchor_to(self)
+        self._meeting_notice.show()
+        self._meeting_notice.raise_()
+        if stage == "running":
+            self.sprite.set_animation("serious")
+        elif stage == "done":
+            self._play_temporary_animation("cheerful", 1600)
+        elif stage == "error":
+            self._play_temporary_animation("shy", 1400)
+
+    def show_meeting_result(self, topic: str, summary: str) -> None:
+        self._meeting_notice.show_status("done", "小会完成", summary=summary)
+        self._meeting_notice.anchor_to(self)
+        self._meeting_notice.show()
+        self._meeting_notice.raise_()
+        self._play_temporary_animation("cheerful", 1800)
+
+    def _anchor_meeting_notice(self) -> None:
+        if hasattr(self, "_meeting_notice") and self._meeting_notice.isVisible():
+            self._meeting_notice.anchor_to(self)
+
+    def _show_pet_menu(self, global_pos) -> None:
+        menu = QMenu(self)
+        menu.setStyleSheet(
+            "QMenu{background:#151720; color:#f7f8fb; border:1px solid #343846;"
+            "border-radius:8px; padding:5px;}"
+            "QMenu::item{padding:6px 18px 6px 12px; border-radius:5px;}"
+            "QMenu::item:selected{background:#2a3040;}"
+            "QMenu::separator{height:1px; background:#323642; margin:5px 4px;}"
+        )
+        act_chat = menu.addAction("收起聊天" if self._chat_visible else "打开聊天")
+        act_chat.triggered.connect(self.toggle_chat)
+
+        menu.addSeparator()
+        act_meeting = menu.addAction("开个小会")
+        act_meeting.triggered.connect(self.meeting_requested.emit)
+        act_wave = menu.addAction("打招呼")
+        act_wave.triggered.connect(lambda: self._play_temporary_animation("waving", 1500))
+
+        menu.addSeparator()
+        next_mode = "work" if self._mode != "work" else "companion"
+        act_mode = menu.addAction("切换工作模式" if next_mode == "work" else "切换陪伴模式")
+        act_mode.triggered.connect(lambda: self.set_mode(next_mode))
+        act_reset = menu.addAction("回到右下角")
+        act_reset.triggered.connect(self._place_bottom_right)
+        act_hide = menu.addAction("隐藏桌宠")
+        act_hide.triggered.connect(self.hide)
+
+        menu.addSeparator()
+        act_quit = menu.addAction("退出")
+        act_quit.triggered.connect(lambda: QApplication.instance().quit())
+        menu.exec(global_pos)
+
+    def focus_chat(self) -> None:
+        self.set_chat_visible(True)
+        self.chat.focus_input()
+
+    def toggle_chat(self) -> None:
+        self.set_chat_visible(not self._chat_visible)
+
+    def set_chat_visible(self, visible: bool) -> None:
+        if self._chat_visible == visible:
+            return
+        geo = self.geometry()
+        bottom = geo.bottom()
+        right = geo.right()
+        self._chat_visible = visible
+        self._apply_heights()
+        self.move(right - self.width() + 1, bottom - self.height() + 1)
+        self._clamp_to_screen()
+        self._refresh_visible_layout()
+        if visible:
+            self._play_temporary_animation("waving", 900)
+        else:
+            self._play_temporary_animation("shy", 900)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._refresh_visible_layout()
+        QTimer.singleShot(0, self._refresh_visible_layout)
+
+    def hideEvent(self, event) -> None:
+        if hasattr(self, "_meeting_notice"):
+            self._meeting_notice.hide()
+        super().hideEvent(event)
+
+    def _refresh_visible_layout(self) -> None:
+        self._apply_heights()
+        if self.layout() is not None:
+            self.layout().activate()
+        self._panel.setVisible(self._chat_visible)
+        self._panel.update()
+        self.chat.update()
+        self.update()
+        self.repaint()
+
+    # —— 拖动整窗：由立绘区回调驱动（落在子控件上的事件传不到父窗口）——
+
+    def _drag_window(self, global_pos, pressed: bool | None) -> None:
+        if pressed is True:
+            self._drag_offset = global_pos - self.frameGeometry().topLeft()
+            self._drag_last_x = global_pos.x()
+            self._drag_was_moved = False
+            self._restore_animation_timer.stop()
+            self.sprite.set_animation(self._default_animation())
+            return
+
+        if pressed is None:
+            self._drag_offset = None
+            self._drag_last_x = None
+            self._drag_was_moved = False
+            self._clamp_to_screen()
+            self.sprite.set_animation(self._default_animation())
+            return
+
+        if self._drag_offset is not None:
+            if self._drag_last_x is not None:
+                dx = global_pos.x() - self._drag_last_x
+                if abs(dx) > 1 or global_pos.y() != self.y():
+                    self._drag_was_moved = True
+            self._drag_last_x = global_pos.x()
+            self.move(global_pos - self._drag_offset)
+            self._anchor_meeting_notice()
