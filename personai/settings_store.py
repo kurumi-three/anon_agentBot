@@ -38,8 +38,11 @@ def _read_json(name: str, default):
 
 
 def _write_json(name: str, data) -> None:
+    """原子性写入（先写临时文件再替换），防止写一半崩溃留下损坏的 JSON。"""
     path = ensure_personai_dir() / name
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
+    tmp.replace(path)
 
 
 def normalize_base_url(url: str) -> str:
