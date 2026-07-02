@@ -28,6 +28,10 @@ from .chat_panel import ChatPanel
 from .config import get_companion_live2d_path
 from .pet_sprite import PetSprite
 
+from .log import get_logger
+
+_log = get_logger("window_pet")
+
 WIN_WIDTH_COMPACT = 156
 WIN_WIDTH_EXPANDED = 360
 SPRITE_SIZE_COMPACT = 118
@@ -305,7 +309,7 @@ class PetWindow(QWidget):
                 if pet.loaded:
                     return pet
             except Exception as e:  # noqa: BLE001
-                print(f"[live2d] 立绘构建失败，回退 Doro：{e}", flush=True)
+                _log.warning(f"立绘构建失败，回退 Doro：{e}")
         return PetSprite(*args)
 
     def _update_badge(self) -> None:

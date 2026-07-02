@@ -14,6 +14,10 @@ from typing import Optional
 from . import context_provider, memory, pack_loader
 from .role_loader import LoadedRole, load_role_by_mode
 
+from .log import get_logger
+
+_log = get_logger("prompt_builder")
+
 
 def build_role_system_prompt(role: LoadedRole, model_info: Optional[str] = None) -> str:
     """角色卡 → 人设系统提示词。"""
@@ -65,7 +69,7 @@ def build_system_prompt(
         role = load_role_by_mode(mode)
         base = build_role_system_prompt(role, model_info)
     except Exception as e:  # noqa: BLE001
-        print(f"[prompt] 角色加载失败，使用中性提示词: {e}", flush=True)
+        _log.warning(f"角色加载失败，使用中性提示词: {e}")
         base = (
             "你是用户的个人 AI 助手，本地优先、务实可靠。"
             "技术与事实准确性优先于表现。"
@@ -75,7 +79,7 @@ def build_system_prompt(
     try:
         packs_section = pack_loader.build_relevant_pack_prompt(user_message)
     except Exception as e:  # noqa: BLE001
-        print(f"[prompt] pack 注入失败，跳过: {e}", flush=True)
+        _log.warning(f"pack 注入失败，跳过: {e}")
         packs_section = ""
 
     context_section = context_provider.build_context_section()
@@ -83,7 +87,7 @@ def build_system_prompt(
     try:
         memory_section = memory.build_memory_section(mode)
     except Exception as e:  # noqa: BLE001
-        print(f"[prompt] 记忆注入失败，跳过: {e}", flush=True)
+        _log.warning(f"记忆注入失败，跳过: {e}")
         memory_section = ""
 
     # 顺序：角色人设 → 长期记忆（你是谁）→ 当前工作上下文（你在做什么）→ 命中 pack（领域知识）

@@ -21,6 +21,10 @@ from sidecar.code_watcher.watcher import ChangeRecord, CodeChangeHandler
 from .. import workspaces
 from ..runtime_status import update_runtime_status
 
+from ..log import get_logger
+
+_log = get_logger("code_watcher_service")
+
 
 class CodeWatcherService:
     def __init__(
@@ -37,7 +41,7 @@ class CodeWatcherService:
         try:
             update_runtime_status("code_watcher", values)
         except Exception as e:  # noqa: BLE001
-            print(f"[code_watcher] 写运行状态失败: {e}", flush=True)
+            _log.warning(f"写运行状态失败: {e}")
 
     def _resolve_watch_dirs(self) -> list[str]:
         """优先监听**当前活跃项目**；没配项目时回退到 config.watch_dirs 或 cwd。
@@ -57,7 +61,7 @@ class CodeWatcherService:
             self._config = get_code_watcher_config()
         except Exception as e:  # noqa: BLE001
             self._write_status(enabled=False, running=False, lastError=str(e), watchedDirs=[])
-            print(f"[code_watcher] 读取配置失败: {e}", flush=True)
+            _log.warning(f"读取配置失败: {e}")
             return
         if not self._config.get("enabled", True):
             self._write_status(enabled=False, running=False, lastError=None, watchedDirs=[])
@@ -98,7 +102,7 @@ class CodeWatcherService:
                 watchedDirs=valid_dirs,
                 projectName=self._project_name,
             )
-            print(f"[code_watcher] 启动失败: {e}", flush=True)
+            _log.warning(f"启动失败: {e}")
             return
 
         interval_ms = self._config.get("snapshot_interval_ms", 5000)
@@ -127,7 +131,7 @@ class CodeWatcherService:
                 self._on_changes(all_changes)
         except Exception as e:  # noqa: BLE001
             self._write_status(lastError=str(e))
-            print(f"[code_watcher] 快照失败: {e}", flush=True)
+            _log.warning(f"快照失败: {e}")
 
     def stop(self) -> None:
         if self._timer is not None:

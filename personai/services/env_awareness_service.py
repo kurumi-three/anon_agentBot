@@ -14,6 +14,10 @@ from PySide6.QtCore import QTimer
 from ..active_window import available as aw_available, get_active_window
 from ..anti_cheat import AntiCheatMatch, detect_anti_cheat
 
+from ..log import get_logger
+
+_log = get_logger("env_awareness_service")
+
 INTERVAL_MS = 10_000
 
 
@@ -28,7 +32,7 @@ class EnvAwarenessService:
 
     def start(self) -> None:
         if not aw_available():
-            print("[env] pywin32/psutil 未安装，活动窗口与反作弊感知已禁用", flush=True)
+            _log.info("pywin32/psutil 未安装，活动窗口与反作弊感知已禁用")
             return
         self._timer = QTimer()
         self._timer.timeout.connect(self._tick)

@@ -11,11 +11,15 @@ from .tray import TrayController
 from .window_pet import PetWindow
 from .workspace_manager import WorkspaceManager
 
+from .log import get_logger
+
+_log = get_logger("app")
+
 
 def _on_code_changes(changes) -> None:
     """文件变更回调——同进程实时拿到，不必轮询 code-context.json。"""
     paths = ", ".join(c.rel_path for c in changes[:5])
-    print(f"[code_watcher] {len(changes)} changed: {paths}", flush=True)
+    _log.info(f"{len(changes)} changed: {paths}")
 
 
 def run() -> int:
@@ -55,16 +59,13 @@ def run() -> int:
     # 伴侣桌宠 + 所有工作模式桌宠都一起躲。
     def on_anti_cheat(active: bool, match) -> None:
         if active and match is not None:
-            print(
-                f"[anti-cheat] 命中 {match.game} ({match.engine})，隐藏桌宠",
-                flush=True,
-            )
+            _log.info(f"反作弊命中 {match.game} ({match.engine})，隐藏桌宠")
             pet.hide()
             workspace_manager.hide_all()
             # 反作弊期间暂停截图：既防误判截到游戏画面被封号，也是隐私门。
             vision_watcher.set_paused(True)
         else:
-            print("[anti-cheat] 解除，恢复桌宠", flush=True)
+            _log.info("反作弊解除，恢复桌宠")
             pet.show()
             workspace_manager.show_all()
             vision_watcher.set_paused(False)

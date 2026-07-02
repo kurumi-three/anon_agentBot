@@ -40,6 +40,10 @@ from .provider_client import (
     stream_chat,
 )
 
+from .log import get_logger
+
+_log = get_logger("delegation")
+
 # 一个任务最多拆几个子步骤，防计划失控。
 DEFAULT_MAX_STEPS = 4
 _WORK_TIMEOUT = 60.0
@@ -260,7 +264,7 @@ def _make_plan(deleg: Delegation, default_cfg: ModelConfig, wid_set: set[str]) -
         )
     except Exception as e:  # noqa: BLE001
         _emit_timing(ev, "任务拆解失败", started)
-        print(f"[delegation] 拆解失败，将走兜底: {e}", flush=True)
+        _log.warning(f"拆解失败，将走兜底: {e}")
         if ev.on_moderator:
             ev.on_moderator("拆解任务失败，改为每位成员各执行一份。")
         return None

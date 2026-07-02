@@ -32,6 +32,10 @@ from .discussion_window import MemberEditDialog
 from .member_avatar import MemberAvatar
 from .provider_client import load_providers
 
+from .log import get_logger
+
+_log = get_logger("discussion_room")
+
 MODE_DISCUSS = "discuss"
 MODE_DELEGATE = "delegate"
 PROFILE_FAST = "fast"
@@ -662,7 +666,7 @@ class DiscussionRoomWindow(QDialog):
         try:
             discussion_engine.set_moderator_provider_id(self.moderator_combo.currentData() or "")
         except Exception as e:  # noqa: BLE001
-            print(f"[discussion-room] 保存主持人模型失败: {e}", flush=True)
+            _log.warning(f"保存主持人模型失败: {e}")
 
     def _set_stage(self, stage: str, detail: str = "") -> None:
         labels = {"prepare": "准备", "running": "进行中", "summary": "整理报告", "done": "完成", "error": "出错"}

@@ -43,6 +43,10 @@ from . import memory
 from .member_avatar import MemberAvatar
 from .provider_client import load_providers
 
+from .log import get_logger
+
+_log = get_logger("discussion_window")
+
 # 用户能选作形象的文件类型 → avatar.kind 的映射。
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 _GIF_EXTS = {".gif"}
@@ -1085,7 +1089,7 @@ class DiscussionWindow(QDialog):
         try:
             discussion_engine.set_moderator_provider_id(self.moderator_combo.currentData() or "")
         except Exception as e:  # noqa: BLE001
-            print(f"[discussion-window] 保存主持人模型失败: {e}", flush=True)
+            _log.warning(f"保存主持人模型失败: {e}")
 
     def _set_running(self, running: bool) -> None:
         self._running = running
