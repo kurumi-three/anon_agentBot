@@ -13,6 +13,7 @@ import httpx
 
 from personai.provider_client import (
     ModelConfig,
+    Provider,
     _parse_sse,
     complete_chat,
     load_providers,
@@ -65,6 +66,39 @@ class ProviderTestBase(unittest.TestCase):
         }
         p.update(overrides)
         return p
+
+
+class RedactedReprTest(unittest.TestCase):
+    """api_key 绝不能出现在 repr 里(否则会随日志/traceback 泄漏进 personai.log)。"""
+
+    def test_model_config_repr_hides_key_keeps_diagnostics(self) -> None:
+        r = repr(ModelConfig("http://host/v1", "sk-super-secret", "gpt-x", 0.3))
+        self.assertNotIn("sk-super-secret", r)
+        self.assertIn("api_key=<set>", r)
+        self.assertIn("http://host/v1", r)  # 非密钥字段仍可见,便于排障
+        self.assertIn("gpt-x", r)
+
+    def test_model_config_repr_marks_empty_key(self) -> None:
+        self.assertIn("api_key=<empty>", repr(ModelConfig("http://h/v1", "", "m", 0.7)))
+
+    def test_provider_repr_hides_key(self) -> None:
+        p = Provider("p1", "Local", "http://h/v1", "sk-leak-me", "m", 0.5, True)
+        r = repr(p)
+        self.assertNotIn("sk-leak-me", r)
+        self.assertIn("api_key=<set>", r)
+        self.assertIn("id='p1'", r)
+
+    def test_repr_used_in_container_and_fstring(self) -> None:
+        # 列表/f-string 场景(最可能出现在日志语句里)也不泄漏
+        cfg = ModelConfig("http://h/v1", "sk-secret", "m", 0.7)
+        self.assertNotIn("sk-secret", str([cfg]))
+        self.assertNotIn("sk-secret", f"{cfg}")
+
+    def test_eq_still_works_key_included(self) -> None:
+        # 自定义 repr 不应破坏 dataclass 生成的 __eq__(api_key 仍参与相等判断)
+        a = ModelConfig("http://h/v1", "k1", "m", 0.7)
+        self.assertEqual(a, ModelConfig("http://h/v1", "k1", "m", 0.7))
+        self.assertNotEqual(a, ModelConfig("http://h/v1", "k2", "m", 0.7))
 
 
 class LoadProvidersTest(ProviderTestBase):
