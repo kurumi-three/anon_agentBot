@@ -158,7 +158,7 @@ class _TimelineEntry(QWidget):
 
 
 class DiscussionRoomWindow(QDialog):
-    """完整讨论室的新实现。"""
+    """完整讨论室 — frameless 悬浮卡片(第1步:窗口标志+拖拽,保持原布局浅色)。"""
 
     def __init__(self, parent=None, mode: str = "work") -> None:
         super().__init__(parent)
@@ -173,6 +173,7 @@ class DiscussionRoomWindow(QDialog):
         self._last_total_timing = ""
         self._latest_summary = ""
         self._cur_topic = ""
+        self._drag_pos = None  # 拖拽起点
 
         self._signals = _RoomSignals()
         self._signals.moderator.connect(self._on_moderator)
@@ -184,15 +185,32 @@ class DiscussionRoomWindow(QDialog):
         self._signals.timing.connect(self._on_timing)
         self._signals.finished.connect(self._on_finished)
 
-        self.setWindowTitle("完整讨论室")
-        self.setMinimumSize(980, 650)
+        # Frameless 悬浮窗设置
+        self.setWindowFlags(
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.resize(600, 720)
         self._build_ui()
         self._reload_members()
+        self._center_on_screen()
 
     def _build_ui(self) -> None:
+        # === 第1步:透明根容器 + 内层卡片(暂保持浅色),添加拖拽栏 ===
         self.setObjectName("discussionRoom")
-        self.setStyleSheet(
-            "QWidget#discussionRoom{background:#f4f6fa;}"
+        self.setStyleSheet("QWidget#discussionRoom{background:transparent;}")
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(8, 8, 8, 8)
+        outer.setSpacing(0)
+
+        # 内层卡片(浅色,后续步骤改深色)
+        card = QWidget()
+        card.setObjectName("discussionCard")
+        card.setStyleSheet(
+            "QWidget#discussionCard{background:#f4f6fa; border:1px solid #d9e2ef; border-radius:16px;}"
             "QWidget{font-family:'Microsoft YaHei UI','Microsoft YaHei','Segoe UI';}"
             "QPushButton{background:#ffffff; color:#344054; border:1px solid #d0d7e2;"
             "border-radius:8px; padding:6px 10px; font-size:12px;}"
@@ -207,8 +225,39 @@ class DiscussionRoomWindow(QDialog):
             "QScrollBar:vertical{background:transparent;width:7px;}"
             "QScrollBar::handle:vertical{background:#c4cdd8;border-radius:3px;}"
         )
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(0, 0, 0, 0)
+        card_layout.setSpacing(0)
 
-        root = QHBoxLayout(self)
+        # 自定义拖拽标题栏
+        self.drag_bar = QWidget()
+        self.drag_bar.setObjectName("dragBar")
+        self.drag_bar.setFixedHeight(40)
+        self.drag_bar.setStyleSheet("QWidget#dragBar{background:transparent;}")
+        drag_layout = QHBoxLayout(self.drag_bar)
+        drag_layout.setContentsMargins(16, 0, 12, 0)
+        drag_layout.setSpacing(0)
+
+        drag_title = QLabel("讨论室")
+        drag_title.setStyleSheet("color:#111827; font-size:13px; font-weight:600;")
+        drag_layout.addWidget(drag_title)
+        drag_layout.addStretch(1)
+
+        close_btn = QPushButton("×")
+        close_btn.setFixedSize(24, 24)
+        close_btn.setStyleSheet(
+            "QPushButton{background:#e8eef6; color:#667085; border:none; border-radius:12px;"
+            "font-size:16px; font-weight:bold; padding:0;}"
+            "QPushButton:hover{background:#d0d7e2; color:#111827;}"
+        )
+        close_btn.clicked.connect(self.reject)
+        drag_layout.addWidget(close_btn)
+        card_layout.addWidget(self.drag_bar)
+
+        # 原有内容区(保持原布局不变)
+        content_wrapper = QWidget()
+        content_wrapper.setStyleSheet("background:transparent;")
+        root = QHBoxLayout(content_wrapper)
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(12)
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -473,6 +522,11 @@ class DiscussionRoomWindow(QDialog):
         right.addWidget(self.status)
         splitter.addWidget(right_panel)
         splitter.setStretchFactor(1, 1)
+
+        # 收尾:包装原内容区到卡片,挂到外层布局
+        card_layout.addWidget(content_wrapper)
+        outer.addWidget(card)
+
         self._set_stage("prepare", "等待开始")
 
     def _seg_button(self, text: str) -> QPushButton:
@@ -905,6 +959,35 @@ class DiscussionRoomWindow(QDialog):
             self._handle.cancel()
             self._handle = None
         self._running = False
+
+    def _center_on_screen(self) -> None:
+        """窗口居中到主屏幕。"""
+        from PySide6.QtGui import QGuiApplication
+        screen = QGuiApplication.primaryScreen().availableGeometry()
+        self.move((screen.width() - self.width()) // 2, (screen.height() - self.height()) // 2)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        """记录拖拽起点(仅在拖拽栏区域)。"""
+        if event.button() == Qt.MouseButton.LeftButton and hasattr(self, "drag_bar"):
+            if self.drag_bar.geometry().contains(event.pos()):
+                self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        """拖拽窗口。"""
+        if event.buttons() == Qt.MouseButton.LeftButton and self._drag_pos is not None:
+            self.move(event.globalPosition().toPoint() - self._drag_pos)
+            event.accept()
+        else:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        """清除拖拽状态。"""
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_pos = None
+        super().mouseReleaseEvent(event)
 
     def reject(self) -> None:
         self._cancel_running()
