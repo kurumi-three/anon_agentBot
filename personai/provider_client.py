@@ -34,6 +34,22 @@ Mode = Literal["work", "companion", "default"]
 _RETRIABLE_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 _DEFAULT_RETRIES = 2            # 首次尝试之外最多再重试 2 次(共 3 次)
 _RETRY_BACKOFF_SECONDS = 0.5    # 线性退避:第 n 次重试前等 0.5 * n 秒
+_RETRY_SLEEP_SLICE = 0.1        # 退避睡眠切片:每 0.1s 醒来查一次 should_stop
+
+
+def _interruptible_sleep(seconds: float, should_stop) -> bool:
+    """分片睡眠,期间可被 should_stop 打断。返回是否已被取消。
+
+    退避不能用整段 time.sleep:用户在退避期间点了取消,不该等满再重试。
+    每个切片前查一次,睡满后再查一次(否则最后一个切片内的取消会漏掉)。
+    """
+    slept = 0.0
+    while slept < seconds:
+        if should_stop and should_stop():
+            return True
+        time.sleep(min(_RETRY_SLEEP_SLICE, seconds - slept))
+        slept += _RETRY_SLEEP_SLICE
+    return bool(should_stop and should_stop())
 
 _MODE_ENV = {
     "work": {
@@ -227,8 +243,13 @@ def resolve_model_config_by_id(provider_id: Optional[str]) -> Optional[ModelConf
 
 # ---------- 聊天补全 ----------
 
-def _post_with_retry(url: str, headers: dict, payload: dict, timeout: float, retries: int) -> httpx.Response:
-    """发 POST;仅在连接阶段失败(请求没送达)时退避重试,守住 POST 非幂等。"""
+def _post_with_retry(
+    url: str, headers: dict, payload: dict, timeout: float, retries: int, should_stop=None
+) -> httpx.Response:
+    """发 POST;仅在连接阶段失败(请求没送达)时退避重试,守住 POST 非幂等。
+
+    should_stop 给定时,退避期间被取消就立刻抛出当前连接错误,不等满也不再重试。
+    """
     attempts = max(0, retries) + 1
     for attempt in range(1, attempts + 1):
         try:
@@ -237,7 +258,8 @@ def _post_with_retry(url: str, headers: dict, payload: dict, timeout: float, ret
             if attempt >= attempts:
                 raise
             _log.warning("连接失败,准备第 %d/%d 次重试:%s", attempt, attempts - 1, e)
-            time.sleep(_RETRY_BACKOFF_SECONDS * attempt)
+            if _interruptible_sleep(_RETRY_BACKOFF_SECONDS * attempt, should_stop):
+                raise  # 退避期间被取消:放弃重试,向上抛原始连接错误
     raise AssertionError("unreachable")  # 循环要么 return 要么 raise
 
 
@@ -249,11 +271,13 @@ def complete_chat(
     max_tokens: Optional[int] = None,
     timeout: float = 30.0,
     retries: int = _DEFAULT_RETRIES,
+    should_stop=None,
 ) -> str:
     """非流式聊天补全。返回助手回复文本。
 
     config 显式给定时用它（多 AI 讨论里每个成员挂各自模型）；否则按 mode 解析。
     retries：仅对连接阶段失败重试(见 _RETRIABLE_ERRORS)；0 表示只试一次。
+    should_stop：给定时,退避期间被取消就放弃重试并抛出连接错误。
     """
     cfg = config or resolve_model_config(mode)
     url = cfg.base_url.rstrip("/") + "/chat/completions"
@@ -269,7 +293,7 @@ def complete_chat(
         "Content-Type": "application/json",
         "Authorization": f"Bearer {cfg.api_key}",
     }
-    resp = _post_with_retry(url, headers, payload, timeout, retries)
+    resp = _post_with_retry(url, headers, payload, timeout, retries, should_stop)
     if resp.status_code >= 400:
         raise RuntimeError(f"Provider request failed: {resp.status_code} {resp.text}")
     body = resp.text
@@ -374,6 +398,9 @@ def stream_chat(
 
     attempts = max(0, retries) + 1
     for attempt in range(1, attempts + 1):
+        # 每次尝试前查取消:重试前用户可能已点停,不该再开新连接产出内容
+        if should_stop and should_stop():
+            return ""
         collected: list[str] = []
         try:
             with httpx.stream(
@@ -418,5 +445,6 @@ def stream_chat(
             if collected or attempt >= attempts:
                 raise
             _log.warning("流式连接失败,准备第 %d/%d 次重试:%s", attempt, attempts - 1, e)
-            time.sleep(_RETRY_BACKOFF_SECONDS * attempt)
+            if _interruptible_sleep(_RETRY_BACKOFF_SECONDS * attempt, should_stop):
+                raise  # 退避期间被取消:放弃重试,向上抛原始连接错误
     raise AssertionError("unreachable")  # 循环要么 return 要么 raise

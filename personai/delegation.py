@@ -261,6 +261,7 @@ def _make_plan(deleg: Delegation, default_cfg: ModelConfig, wid_set: set[str]) -
             config=default_cfg,
             max_tokens=_PLAN_MAX_TOKENS,
             timeout=_PLAN_TIMEOUT,
+            should_stop=deleg._cancelled.is_set,
         )
     except Exception as e:  # noqa: BLE001
         _emit_timing(ev, "任务拆解失败", started)
@@ -349,6 +350,7 @@ def _aggregate(deleg: Delegation, done: list[_Step], default_cfg: ModelConfig) -
             config=default_cfg,
             max_tokens=_AGGREGATE_MAX_TOKENS,
             timeout=_WORK_TIMEOUT,
+            should_stop=deleg._cancelled.is_set,
         )
     except Exception as e:  # noqa: BLE001
         _emit_timing(ev, "汇总失败", started)

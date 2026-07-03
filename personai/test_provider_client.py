@@ -378,8 +378,10 @@ class RetryTest(ProviderTestBase):
             reply = complete_chat([{"role": "user", "content": "hi"}], config=_CFG)
         self.assertEqual(reply, "ok")
         self.assertEqual(post.call_count, 3)  # 2 次失败 + 1 次成功
-        # 线性退避 0.5、1.0
-        self.assertEqual([c.args[0] for c in sleep.call_args_list], [0.5, 1.0])
+        # 线性退避总时长 0.5 + 1.0(切片睡眠,按各片求和验证)
+        self.assertAlmostEqual(
+            sum(c.args[0] for c in sleep.call_args_list), 1.5, places=6
+        )
 
     def test_complete_chat_exhausts_retries_and_raises(self) -> None:
         with patch("personai.provider_client.time.sleep"), patch(
@@ -423,7 +425,10 @@ class RetryTest(ProviderTestBase):
         self.assertEqual(full, "你好")
         self.assertEqual(deltas, ["你", "好"])
         self.assertEqual(stream.call_count, 2)
-        sleep.assert_called_once()
+        # 一次退避,切片总时长 0.5s
+        self.assertAlmostEqual(
+            sum(c.args[0] for c in sleep.call_args_list), 0.5, places=6
+        )
 
     def test_stream_chat_does_not_retry_after_producing_output(self) -> None:
         # 已回调过 on_delta 后即便碰到可重试错误也不重试,避免重复产出
@@ -455,6 +460,67 @@ class RetryTest(ProviderTestBase):
         self.assertEqual(second_call_json["model"], "model-x")
         self.assertTrue(second_call_json["stream"])
         self.assertEqual(second_call_json["messages"], [{"role": "user", "content": "hi"}])
+
+
+class CancelDuringRetryTest(ProviderTestBase):
+    """取消要能打断重试:退避期间点停不该等满、更不该再开新连接。"""
+
+    def test_complete_chat_cancel_during_backoff_raises_without_second_attempt(self) -> None:
+        posts = [httpx.ConnectError("refused"), _FakeResponse(payload=_OK_PAYLOAD)]
+        with patch("personai.provider_client.time.sleep"), patch(
+            "personai.provider_client.httpx.post", side_effect=posts
+        ) as post:
+            with self.assertRaises(httpx.ConnectError):
+                complete_chat(
+                    [{"role": "user", "content": "hi"}],
+                    config=_CFG,
+                    should_stop=lambda: True,
+                )
+        self.assertEqual(post.call_count, 1)  # 本可重试成功,但取消后放弃
+
+    def test_complete_chat_should_stop_false_does_not_block_retry(self) -> None:
+        posts = [httpx.ConnectError("refused"), _FakeResponse(payload=_OK_PAYLOAD)]
+        with patch("personai.provider_client.time.sleep"), patch(
+            "personai.provider_client.httpx.post", side_effect=posts
+        ) as post:
+            reply = complete_chat(
+                [{"role": "user", "content": "hi"}],
+                config=_CFG,
+                should_stop=lambda: False,
+            )
+        self.assertEqual(reply, "ok")
+        self.assertEqual(post.call_count, 2)
+
+    def test_stream_chat_cancelled_before_attempt_skips_connection(self) -> None:
+        with patch("personai.provider_client.httpx.stream") as stream:
+            full = stream_chat(
+                [{"role": "user", "content": "hi"}],
+                config=_CFG,
+                should_stop=lambda: True,
+            )
+        self.assertEqual(full, "")           # 与流中途取消的返回一致
+        self.assertEqual(stream.call_count, 0)  # 完全不发请求
+
+    def test_stream_chat_cancel_during_backoff_raises_without_reconnect(self) -> None:
+        # 用被 patch 的 sleep 翻转取消标志,模拟「退避睡眠期间用户点停」
+        cancelled = [False]
+
+        def flip_on_sleep(_seconds) -> None:
+            cancelled[0] = True
+
+        with patch(
+            "personai.provider_client.time.sleep", side_effect=flip_on_sleep
+        ), patch(
+            "personai.provider_client.httpx.stream",
+            side_effect=[httpx.ConnectError("refused"), _FakeStream(_GOOD_STREAM_CHUNKS)],
+        ) as stream:
+            with self.assertRaises(httpx.ConnectError):
+                stream_chat(
+                    [{"role": "user", "content": "hi"}],
+                    config=_CFG,
+                    should_stop=lambda: cancelled[0],
+                )
+        self.assertEqual(stream.call_count, 1)  # 取消后没有第二次连接
 
 
 class TestConnectionTest(ProviderTestBase):
