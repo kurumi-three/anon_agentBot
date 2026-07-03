@@ -319,6 +319,7 @@ def _moderate(disc: Discussion, default_cfg: ModelConfig, turn_no: int) -> Optio
             config=default_cfg,
             max_tokens=_MODERATE_MAX_TOKENS,
             timeout=_MODERATE_TIMEOUT,
+            should_stop=disc._cancelled.is_set,
         )
     except Exception as e:  # noqa: BLE001
         _emit_timing(ev, "主持人判断失败", started)
@@ -404,6 +405,7 @@ def _summarize(disc: Discussion, default_cfg: ModelConfig) -> None:
             config=default_cfg,
             max_tokens=_SUMMARY_MAX_TOKENS,
             timeout=_SPEAK_TIMEOUT,
+            should_stop=disc._cancelled.is_set,
         )
     except Exception as e:  # noqa: BLE001
         _emit_timing(ev, "总结失败", started)
