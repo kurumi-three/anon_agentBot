@@ -75,9 +75,9 @@ class _StatusChip(QWidget):
         text_col.setContentsMargins(0, 0, 0, 0)
         text_col.setSpacing(1)
         name = QLabel(self.member.get("name", ""))
-        name.setStyleSheet("color:#111827; font-size:12px; font-weight:800;")
+        name.setStyleSheet("color:#f7f8fb; font-size:12px; font-weight:800;")
         self.state = QLabel("")
-        self.state.setStyleSheet("color:#667085; font-size:10.5px;")
+        self.state.setStyleSheet("color:#9aa0b2; font-size:10.5px;")
         text_col.addWidget(name)
         text_col.addWidget(self.state)
         root.addLayout(text_col, 1)
@@ -87,10 +87,10 @@ class _StatusChip(QWidget):
 
     def set_status(self, status: str, detail: str = "") -> None:
         tones = {
-            "等待": ("#ffffff", "#d0d7e2", "#98a2b3"),
-            "发言中": ("#eaf2ff", "#9dbbf8", "#2563eb"),
-            "完成": ("#edf9f1", "#b9e7ca", "#167947"),
-            "失败": ("#fff0f0", "#f0b8b8", "#c23b3b"),
+            "等待": ("#44495a", "#5a5a66", "#9aa0b2"),
+            "发言中": ("#263448", "#3a4a5f", "#8cb4ff"),
+            "完成": ("#243329", "#2e4938", "#7fe0a8"),
+            "失败": ("#3a2428", "#5a3338", "#ff6b6b"),
         }
         bg, border, accent = tones.get(status, tones["等待"])
         self.setStyleSheet(
@@ -122,9 +122,9 @@ class _TimelineEntry(QWidget):
 
         card = QWidget()
         card.setObjectName("timelineCard")
-        tint = self.member.get("tint") or "#2563eb"
+        tint = self.member.get("tint") or "#8cb4ff"
         card.setStyleSheet(
-            f"QWidget#timelineCard{{background:#ffffff; border:1px solid #dde5ef;"
+            f"QWidget#timelineCard{{background:#34343f; border:1px solid #44495a;"
             f"border-radius:12px; border-left:3px solid {tint};}}"
         )
         card_l = QVBoxLayout(card)
@@ -133,9 +133,9 @@ class _TimelineEntry(QWidget):
 
         head = QHBoxLayout()
         name = QLabel(self.member.get("name", ""))
-        name.setStyleSheet("color:#111827; font-size:12.5px; font-weight:800;")
+        name.setStyleSheet("color:#f7f8fb; font-size:12.5px; font-weight:800;")
         self.meta = QLabel(f"第 {turn_no} 次发言")
-        self.meta.setStyleSheet("color:#667085; font-size:11px;")
+        self.meta.setStyleSheet("color:#9aa0b2; font-size:11px;")
         head.addWidget(name)
         head.addWidget(self.meta, 1)
         card_l.addLayout(head)
@@ -143,7 +143,7 @@ class _TimelineEntry(QWidget):
         self.body = QLabel("正在发言...")
         self.body.setWordWrap(True)
         self.body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.body.setStyleSheet("color:#182230; font-size:12.5px; line-height:150%;")
+        self.body.setStyleSheet("color:#f0f0f4; font-size:12.5px; line-height:150%;")
         card_l.addWidget(self.body)
         root.addWidget(card, 1)
 
@@ -198,7 +198,7 @@ class DiscussionRoomWindow(QDialog):
         self._center_on_screen()
 
     def _build_ui(self) -> None:
-        # === 第1步:透明根容器 + 内层卡片(暂保持浅色),添加拖拽栏 ===
+        # === 第2步:深色配色(chat_panel风格),保持布局不变 ===
         self.setObjectName("discussionRoom")
         self.setStyleSheet("QWidget#discussionRoom{background:transparent;}")
 
@@ -206,30 +206,33 @@ class DiscussionRoomWindow(QDialog):
         outer.setContentsMargins(8, 8, 8, 8)
         outer.setSpacing(0)
 
-        # 内层卡片(浅色,后续步骤改深色)
+        # 内层深色卡片
         card = QWidget()
         card.setObjectName("discussionCard")
         card.setStyleSheet(
-            "QWidget#discussionCard{background:#f4f6fa; border:1px solid #d9e2ef; border-radius:16px;}"
+            "QWidget#discussionCard{background:#20202a; border:1px solid #3a3a46; border-radius:16px;}"
             "QWidget{font-family:'Microsoft YaHei UI','Microsoft YaHei','Segoe UI';}"
-            "QPushButton{background:#ffffff; color:#344054; border:1px solid #d0d7e2;"
+            "QPushButton{background:#2a2f3d; color:#aeb5c8; border:1px solid #44495a;"
             "border-radius:8px; padding:6px 10px; font-size:12px;}"
-            "QPushButton:hover{background:#f2f6fb; border-color:#b8c2cf;}"
-            "QPushButton:pressed{background:#e8eef6;}"
-            "QPushButton:disabled{background:#edf1f6; color:#98a2b3; border-color:#dbe1e8;}"
-            "QPlainTextEdit{background:#ffffff; color:#111827; border:1px solid #d0d7e2;"
+            "QPushButton:hover{background:#3a3a46; border-color:#5a5a66;}"
+            "QPushButton:pressed{background:#34343f;}"
+            "QPushButton:disabled{background:#23232c; color:#5a5a66; border-color:#34343f;}"
+            "QPlainTextEdit{background:#14141c; color:#f4f4f8; border:1px solid #5f6270;"
             "border-radius:10px; padding:8px 10px; font-size:12.5px;}"
-            "QPlainTextEdit:focus{border-color:#2563eb;}"
-            "QComboBox{background:#ffffff; color:#1f2937; border:1px solid #d0d7e2;"
+            "QPlainTextEdit:focus{border-color:#78b4ff;}"
+            "QComboBox{background:#23232c; color:#f7f8fb; border:1px solid #44495a;"
             "border-radius:8px; padding:5px 9px; font-size:12px;}"
+            "QComboBox::drop-down{border:none;}"
+            "QComboBox QAbstractItemView{background:#23232c; color:#f7f8fb;"
+            "selection-background-color:#263448; border:1px solid #44495a;}"
             "QScrollBar:vertical{background:transparent;width:7px;}"
-            "QScrollBar::handle:vertical{background:#c4cdd8;border-radius:3px;}"
+            "QScrollBar::handle:vertical{background:#5a5a66;border-radius:3px;}"
         )
         card_layout = QVBoxLayout(card)
         card_layout.setContentsMargins(0, 0, 0, 0)
         card_layout.setSpacing(0)
 
-        # 自定义拖拽标题栏
+        # 自定义拖拽标题栏(深色)
         self.drag_bar = QWidget()
         self.drag_bar.setObjectName("dragBar")
         self.drag_bar.setFixedHeight(40)
@@ -239,16 +242,16 @@ class DiscussionRoomWindow(QDialog):
         drag_layout.setSpacing(0)
 
         drag_title = QLabel("讨论室")
-        drag_title.setStyleSheet("color:#111827; font-size:13px; font-weight:600;")
+        drag_title.setStyleSheet("color:#f7f8fb; font-size:13px; font-weight:600;")
         drag_layout.addWidget(drag_title)
         drag_layout.addStretch(1)
 
         close_btn = QPushButton("×")
         close_btn.setFixedSize(24, 24)
         close_btn.setStyleSheet(
-            "QPushButton{background:#e8eef6; color:#667085; border:none; border-radius:12px;"
+            "QPushButton{background:#2a2f3d; color:#aeb5c8; border:none; border-radius:12px;"
             "font-size:16px; font-weight:bold; padding:0;}"
-            "QPushButton:hover{background:#d0d7e2; color:#111827;}"
+            "QPushButton:hover{background:#3a3a46; color:#f7f8fb;}"
         )
         close_btn.clicked.connect(self.reject)
         drag_layout.addWidget(close_btn)
@@ -267,17 +270,17 @@ class DiscussionRoomWindow(QDialog):
         left_panel = QWidget()
         left_panel.setObjectName("setupPanel")
         left_panel.setStyleSheet(
-            "QWidget#setupPanel{background:#ffffff; border:1px solid #dde5ef; border-radius:14px;}"
+            "QWidget#setupPanel{background:#23232c; border:1px solid #3a3a46; border-radius:14px;}"
         )
         left = QVBoxLayout(left_panel)
         left.setContentsMargins(14, 14, 14, 14)
         left.setSpacing(10)
 
         title = QLabel("会议设置")
-        title.setStyleSheet("color:#111827; font-size:16px; font-weight:900;")
+        title.setStyleSheet("color:#f7f8fb; font-size:16px; font-weight:900;")
         left.addWidget(title)
         hint = QLabel("这里负责配置；右侧只看过程和报告。")
-        hint.setStyleSheet("color:#667085; font-size:11px;")
+        hint.setStyleSheet("color:#9aa0b2; font-size:11px;")
         left.addWidget(hint)
 
         self.topic_input = QPlainTextEdit()
@@ -327,23 +330,23 @@ class DiscussionRoomWindow(QDialog):
 
         self.estimate_label = QLabel("")
         self.estimate_label.setWordWrap(True)
-        self.estimate_label.setStyleSheet("color:#667085; font-size:11px;")
+        self.estimate_label.setStyleSheet("color:#9aa0b2; font-size:11px;")
         left.addWidget(self.estimate_label)
 
         self.member_state = QLabel("")
         self.member_state.setWordWrap(True)
-        self.member_state.setStyleSheet("color:#667085; font-size:11px;")
+        self.member_state.setStyleSheet("color:#9aa0b2; font-size:11px;")
         left.addWidget(self.member_state)
 
         self.member_list = QListWidget()
         self.member_list.itemChanged.connect(lambda _i: self._update_member_status())
         self.member_list.itemDoubleClicked.connect(lambda _i: self._edit_member())
         self.member_list.setStyleSheet(
-            "QListWidget{background:#f8fafc; color:#1f2937; border:1px solid #e1e7ef;"
+            "QListWidget{background:#1a1d23; color:#f7f8fb; border:1px solid #34343f;"
             "border-radius:10px; outline:none; padding:3px;}"
-            "QListWidget::item{border-bottom:1px solid #e8edf3; border-radius:7px; margin:1px;}"
-            "QListWidget::item:hover{background:#eef4ff;}"
-            "QListWidget::item:selected{background:#eaf2ff; color:#111827;}"
+            "QListWidget::item{border-bottom:1px solid #2a2f3d; border-radius:7px; margin:1px;}"
+            "QListWidget::item:hover{background:#2a3040;}"
+            "QListWidget::item:selected{background:#263448; color:#f7f8fb;}"
         )
         left.addWidget(self.member_list, 1)
 
@@ -369,7 +372,7 @@ class DiscussionRoomWindow(QDialog):
         left.addLayout(member_buttons)
 
         self.moderator_label = QLabel("主持人模型")
-        self.moderator_label.setStyleSheet("color:#667085; font-size:11px;")
+        self.moderator_label.setStyleSheet("color:#9aa0b2; font-size:11px;")
         left.addWidget(self.moderator_label)
         self.moderator_combo = QComboBox()
         self.moderator_combo.addItem("默认模型", "")
@@ -384,10 +387,10 @@ class DiscussionRoomWindow(QDialog):
 
         self.start_btn = QPushButton("开始讨论")
         self.start_btn.setStyleSheet(
-            "QPushButton{background:#2563eb; color:#ffffff; border:1px solid #2563eb;"
+            "QPushButton{background:#332b20; color:#f4d06f; border:1px solid #6b5c2b;"
             "border-radius:10px; padding:9px 14px; font-size:13px; font-weight:900;}"
-            "QPushButton:hover{background:#1d4ed8; border-color:#1d4ed8;}"
-            "QPushButton:disabled{background:#c8d3e3; border-color:#c8d3e3; color:#ffffff;}"
+            "QPushButton:hover{background:#413523; border-color:#6b5c2b;}"
+            "QPushButton:disabled{background:#23232c; border-color:#34343f; color:#5a5a66;}"
         )
         self.start_btn.clicked.connect(self._toggle)
         left.addWidget(self.start_btn)
@@ -403,7 +406,7 @@ class DiscussionRoomWindow(QDialog):
         header = QWidget()
         header.setObjectName("roomHeader")
         header.setStyleSheet(
-            "QWidget#roomHeader{background:#ffffff; border:1px solid #dde5ef; border-radius:14px;}"
+            "QWidget#roomHeader{background:#23232c; border:1px solid #3a3a46; border-radius:14px;}"
         )
         header_l = QHBoxLayout(header)
         header_l.setContentsMargins(14, 11, 14, 11)
@@ -411,9 +414,9 @@ class DiscussionRoomWindow(QDialog):
         head_text = QVBoxLayout()
         head_text.setContentsMargins(0, 0, 0, 0)
         page_title = QLabel("会议记录")
-        page_title.setStyleSheet("color:#111827; font-size:16px; font-weight:900;")
+        page_title.setStyleSheet("color:#f7f8fb; font-size:16px; font-weight:900;")
         self.room_subtitle = QLabel("过程按时间线呈现，最终报告会置顶显示。")
-        self.room_subtitle.setStyleSheet("color:#667085; font-size:11px;")
+        self.room_subtitle.setStyleSheet("color:#9aa0b2; font-size:11px;")
         head_text.addWidget(page_title)
         head_text.addWidget(self.room_subtitle)
         header_l.addLayout(head_text, 1)
@@ -421,7 +424,7 @@ class DiscussionRoomWindow(QDialog):
         self.stage_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         header_l.addWidget(self.stage_badge)
         self.stage_detail = QLabel("")
-        self.stage_detail.setStyleSheet("color:#667085; font-size:11px;")
+        self.stage_detail.setStyleSheet("color:#9aa0b2; font-size:11px;")
         header_l.addWidget(self.stage_detail)
         right.addWidget(header)
 
@@ -429,16 +432,16 @@ class DiscussionRoomWindow(QDialog):
         self.report_card.setObjectName("roomReportCard")
         self.report_card.setVisible(False)
         self.report_card.setStyleSheet(
-            "QWidget#roomReportCard{background:#ffffff; border:1px solid #c7d7fe; border-radius:14px;}"
+            "QWidget#roomReportCard{background:#23232c; border:1px solid #3a4a5f; border-radius:14px;}"
         )
         report_l = QVBoxLayout(self.report_card)
         report_l.setContentsMargins(14, 11, 14, 12)
         report_l.setSpacing(8)
         report_head = QHBoxLayout()
         report_title = QLabel("最终报告")
-        report_title.setStyleSheet("color:#111827; font-size:14px; font-weight:900;")
+        report_title.setStyleSheet("color:#f7f8fb; font-size:14px; font-weight:900;")
         self.report_meta = QLabel("")
-        self.report_meta.setStyleSheet("color:#667085; font-size:11px;")
+        self.report_meta.setStyleSheet("color:#9aa0b2; font-size:11px;")
         report_head.addWidget(report_title)
         report_head.addWidget(self.report_meta, 1)
         report_l.addLayout(report_head)
@@ -452,7 +455,7 @@ class DiscussionRoomWindow(QDialog):
         self.save_report_btn = QPushButton("存入长期记忆")
         self.save_report_btn.clicked.connect(self._save_report)
         self.report_note = QLabel("")
-        self.report_note.setStyleSheet("color:#167947; font-size:11px;")
+        self.report_note.setStyleSheet("color:#7fe0a8; font-size:11px;")
         report_actions.addWidget(self.copy_report_btn)
         report_actions.addWidget(self.save_report_btn)
         report_actions.addWidget(self.report_note, 1)
@@ -462,13 +465,13 @@ class DiscussionRoomWindow(QDialog):
         roster_card = QWidget()
         roster_card.setObjectName("rosterCard")
         roster_card.setStyleSheet(
-            "QWidget#rosterCard{background:#ffffff; border:1px solid #dde5ef; border-radius:14px;}"
+            "QWidget#rosterCard{background:#23232c; border:1px solid #3a3a46; border-radius:14px;}"
         )
         roster_l = QVBoxLayout(roster_card)
         roster_l.setContentsMargins(12, 10, 12, 10)
         roster_l.setSpacing(8)
         roster_title = QLabel("成员状态")
-        roster_title.setStyleSheet("color:#111827; font-size:12.5px; font-weight:900;")
+        roster_title.setStyleSheet("color:#f7f8fb; font-size:12.5px; font-weight:900;")
         roster_l.addWidget(roster_title)
         self.roster_layout = QHBoxLayout()
         self.roster_layout.setContentsMargins(0, 0, 0, 0)
@@ -481,7 +484,7 @@ class DiscussionRoomWindow(QDialog):
         self.timeline_scroll.setWidgetResizable(True)
         self.timeline_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self.timeline_scroll.setStyleSheet(
-            "QScrollArea{background:#ffffff; border:1px solid #dde5ef; border-radius:14px;}"
+            "QScrollArea{background:#20202a; border:1px solid #3a3a46; border-radius:14px;}"
         )
         self.timeline_host = QWidget()
         self.timeline_host.setStyleSheet("background:transparent;")
@@ -492,7 +495,7 @@ class DiscussionRoomWindow(QDialog):
         self.empty_state.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_state.setWordWrap(True)
         self.empty_state.setStyleSheet(
-            "color:#667085; background:#f8fafc; border:1px dashed #cfd8e3;"
+            "color:#9aa0b2; background:#23232c; border:1px dashed #44495a;"
             "border-radius:12px; padding:40px 20px; font-size:12.5px;"
         )
         self.timeline_layout.addWidget(self.empty_state)
@@ -505,10 +508,10 @@ class DiscussionRoomWindow(QDialog):
         self.event_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self.event_scroll.setMaximumHeight(104)
         self.event_scroll.setStyleSheet(
-            "QScrollArea{background:#ffffff; border:1px solid #dde5ef; border-radius:12px;}"
+            "QScrollArea{background:#23232c; border:1px solid #3a3a46; border-radius:12px;}"
         )
         self.event_host = QWidget()
-        self.event_host.setStyleSheet("background:#ffffff;")
+        self.event_host.setStyleSheet("background:#23232c;")
         self.event_layout = QVBoxLayout(self.event_host)
         self.event_layout.setContentsMargins(10, 7, 10, 7)
         self.event_layout.setSpacing(4)
@@ -518,7 +521,7 @@ class DiscussionRoomWindow(QDialog):
         self.event_scroll.setVisible(False)
 
         self.status = QLabel("")
-        self.status.setStyleSheet("color:#667085; font-size:11px;")
+        self.status.setStyleSheet("color:#9aa0b2; font-size:11px;")
         right.addWidget(self.status)
         splitter.addWidget(right_panel)
         splitter.setStretchFactor(1, 1)
@@ -533,11 +536,11 @@ class DiscussionRoomWindow(QDialog):
         btn = QPushButton(text)
         btn.setCheckable(True)
         btn.setStyleSheet(
-            "QPushButton{background:#ffffff; color:#475467; border:1px solid #d0d7e2;"
+            "QPushButton{background:#2a2f3d; color:#9aa0b2; border:1px solid #44495a;"
             "border-radius:8px; padding:6px 10px; font-size:12px; font-weight:800;}"
-            "QPushButton:hover{background:#f2f6fb; border-color:#b8c2cf;}"
-            "QPushButton:checked{background:#eaf2ff; color:#1d4ed8; border-color:#9dbbf8;}"
-            "QPushButton:disabled{color:#98a2b3; background:#edf1f6; border-color:#dbe1e8;}"
+            "QPushButton:hover{background:#3a3a46; border-color:#5a5a66;}"
+            "QPushButton:checked{background:#263448; color:#8cb4ff; border-color:#3a4a5f;}"
+            "QPushButton:disabled{color:#5a5a66; background:#23232c; border-color:#34343f;}"
         )
         return btn
 
@@ -672,10 +675,10 @@ class DiscussionRoomWindow(QDialog):
         mode_label = "任务委派" if self._paradigm() == MODE_DELEGATE else "圆桌讨论"
         if total <= 0:
             self.member_state.setText("还没有成员。先添加至少 1 个成员。")
-            self.member_state.setStyleSheet("color:#c23b3b; font-size:11px;")
+            self.member_state.setStyleSheet("color:#ff6b6b; font-size:11px;")
         else:
             self.member_state.setText(f"已选 {selected} / 共 {total}，{mode_label}至少需要 {min_n} 个成员。")
-            self.member_state.setStyleSheet("color:#167947; font-size:11px;" if ready else "color:#9a6700; font-size:11px;")
+            self.member_state.setStyleSheet("color:#7fe0a8; font-size:11px;" if ready else "color:#f4d06f; font-size:11px;")
         self._refresh_estimate()
         self._update_start_state()
 
@@ -725,11 +728,11 @@ class DiscussionRoomWindow(QDialog):
     def _set_stage(self, stage: str, detail: str = "") -> None:
         labels = {"prepare": "准备", "running": "进行中", "summary": "整理报告", "done": "完成", "error": "出错"}
         tones = {
-            "prepare": ("#ffffff", "#667085", "#d0d7e2"),
-            "running": ("#eaf2ff", "#1d4ed8", "#9dbbf8"),
-            "summary": ("#fff7e6", "#9a6700", "#efd399"),
-            "done": ("#edf9f1", "#167947", "#b9e7ca"),
-            "error": ("#fff0f0", "#c23b3b", "#f0b8b8"),
+            "prepare": ("#2a2f3d", "#9aa0b2", "#44495a"),
+            "running": ("#263448", "#8cb4ff", "#3a4a5f"),
+            "summary": ("#3a2f1a", "#f4d06f", "#6b5c2b"),
+            "done": ("#243329", "#7fe0a8", "#2e4938"),
+            "error": ("#3a2428", "#ff6b6b", "#5a3338"),
         }
         bg, fg, border = tones.get(stage, tones["prepare"])
         self.stage_badge.setText(labels.get(stage, "准备"))
@@ -849,7 +852,7 @@ class DiscussionRoomWindow(QDialog):
         label = QLabel(text)
         label.setWordWrap(True)
         label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        label.setStyleSheet("color:#667085; font-size:11px; padding:1px 4px;")
+        label.setStyleSheet("color:#9aa0b2; font-size:11px; padding:1px 4px;")
         self.event_layout.insertWidget(self.event_layout.count() - 1, label)
         bar = self.event_scroll.verticalScrollBar()
         bar.setValue(bar.maximum())
@@ -929,30 +932,30 @@ class DiscussionRoomWindow(QDialog):
     def _copy_report(self) -> None:
         if not self._latest_summary:
             self.report_note.setText("没有可复制的报告。")
-            self.report_note.setStyleSheet("color:#c23b3b; font-size:11px;")
+            self.report_note.setStyleSheet("color:#ff6b6b; font-size:11px;")
             return
         QApplication.clipboard().setText(self._latest_summary)
         self.report_note.setText("已复制。")
-        self.report_note.setStyleSheet("color:#167947; font-size:11px;")
+        self.report_note.setStyleSheet("color:#7fe0a8; font-size:11px;")
 
     def _save_report(self) -> None:
         if not self._latest_summary:
             self.report_note.setText("没有可保存的报告。")
-            self.report_note.setStyleSheet("color:#c23b3b; font-size:11px;")
+            self.report_note.setStyleSheet("color:#ff6b6b; font-size:11px;")
             return
         try:
             ok = memory.remember_conclusion(self._cur_topic, self._latest_summary)
         except Exception as e:  # noqa: BLE001
             self.report_note.setText(f"保存失败：{e}")
-            self.report_note.setStyleSheet("color:#c23b3b; font-size:11px;")
+            self.report_note.setStyleSheet("color:#ff6b6b; font-size:11px;")
             return
         if ok:
             self.save_report_btn.setEnabled(False)
             self.report_note.setText("已存入长期记忆。")
-            self.report_note.setStyleSheet("color:#167947; font-size:11px;")
+            self.report_note.setStyleSheet("color:#7fe0a8; font-size:11px;")
         else:
             self.report_note.setText("未保存，主题或报告为空。")
-            self.report_note.setStyleSheet("color:#c23b3b; font-size:11px;")
+            self.report_note.setStyleSheet("color:#ff6b6b; font-size:11px;")
 
     def _cancel_running(self) -> None:
         if self._handle is not None:
