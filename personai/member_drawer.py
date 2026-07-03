@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import members as members_store
-from .discussion_window import MemberEditDialog
+from .member_edit_dialog import MemberEditDialog
 from .member_avatar import MemberAvatar
 from .provider_client import load_providers
 
