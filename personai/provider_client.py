@@ -42,12 +42,28 @@ _MODE_ENV = {
 }
 
 
+def _redact(secret: str) -> str:
+    """把密钥脱敏成可安全写日志的占位:只保留「是否已设置」,不泄漏内容。
+
+    personai.log 是打包后用户报 bug 会附带的文件;这两个 dataclass 一旦被日志
+    或未捕获异常的 traceback 带上,默认 repr 会打印 api_key 明文。自定义 repr
+    堵住这条路(dataclass 不覆盖类内显式定义的 __repr__,__eq__ 等不受影响)。
+    """
+    return "<set>" if secret else "<empty>"
+
+
 @dataclass
 class ModelConfig:
     base_url: str
     api_key: str
     model: str
     temperature: float
+
+    def __repr__(self) -> str:
+        return (
+            f"ModelConfig(base_url={self.base_url!r}, api_key={_redact(self.api_key)}, "
+            f"model={self.model!r}, temperature={self.temperature!r})"
+        )
 
 
 @dataclass
@@ -59,6 +75,13 @@ class Provider:
     model: str
     temperature: float
     enabled: bool
+
+    def __repr__(self) -> str:
+        return (
+            f"Provider(id={self.id!r}, name={self.name!r}, base_url={self.base_url!r}, "
+            f"api_key={_redact(self.api_key)}, model={self.model!r}, "
+            f"temperature={self.temperature!r}, enabled={self.enabled!r})"
+        )
 
 
 # ---------- 配置文件读取 ----------
