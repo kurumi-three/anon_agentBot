@@ -28,7 +28,7 @@ from . import delegation as delegation_engine
 from . import discussion as discussion_engine
 from . import members as members_store
 from . import memory
-from .discussion_window import MemberEditDialog
+from .member_edit_dialog import MemberEditDialog
 from .member_avatar import MemberAvatar
 from .provider_client import load_providers
 
