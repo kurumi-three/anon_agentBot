@@ -333,6 +333,130 @@ class StreamChatTest(ProviderTestBase):
                 stream_chat([{"role": "user", "content": "hi"}], config=_CFG)
 
 
+class _RaisingStream:
+    """先吐若干 chunk,再从 iter_text 抛异常——模拟"已产出后中断"。"""
+
+    def __init__(self, chunks: list[str], exc: Exception) -> None:
+        self._chunks = chunks
+        self._exc = exc
+        self.status_code = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def iter_text(self):
+        yield from self._chunks
+        raise self._exc
+
+    def read(self) -> bytes:
+        return b""
+
+
+_OK_PAYLOAD = {"choices": [{"message": {"content": "ok"}}]}
+_GOOD_STREAM_CHUNKS = [
+    'data: {"choices":[{"delta":{"content":"你"}}]}\n',
+    'data: {"choices":[{"delta":{"content":"好"}}]}\n',
+    "data: [DONE]\n",
+]
+
+
+class RetryTest(ProviderTestBase):
+    """连接阶段失败才重试;可能已送达的错误(ReadTimeout 等)绝不重试。"""
+
+    def test_complete_chat_retries_connect_error_then_succeeds(self) -> None:
+        posts = [
+            httpx.ConnectError("refused"),
+            httpx.ConnectError("refused"),
+            _FakeResponse(payload=_OK_PAYLOAD),
+        ]
+        with patch("personai.provider_client.time.sleep") as sleep, patch(
+            "personai.provider_client.httpx.post", side_effect=posts
+        ) as post:
+            reply = complete_chat([{"role": "user", "content": "hi"}], config=_CFG)
+        self.assertEqual(reply, "ok")
+        self.assertEqual(post.call_count, 3)  # 2 次失败 + 1 次成功
+        # 线性退避 0.5、1.0
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [0.5, 1.0])
+
+    def test_complete_chat_exhausts_retries_and_raises(self) -> None:
+        with patch("personai.provider_client.time.sleep"), patch(
+            "personai.provider_client.httpx.post",
+            side_effect=httpx.ConnectTimeout("timeout"),
+        ) as post:
+            with self.assertRaises(httpx.ConnectTimeout):
+                complete_chat([{"role": "user", "content": "hi"}], config=_CFG)
+        self.assertEqual(post.call_count, 3)  # 首次 + _DEFAULT_RETRIES(2)
+
+    def test_complete_chat_does_not_retry_read_timeout(self) -> None:
+        # ReadTimeout:请求可能已送达并被处理,POST 非幂等,不能重试
+        with patch("personai.provider_client.time.sleep") as sleep, patch(
+            "personai.provider_client.httpx.post",
+            side_effect=httpx.ReadTimeout("read"),
+        ) as post:
+            with self.assertRaises(httpx.ReadTimeout):
+                complete_chat([{"role": "user", "content": "hi"}], config=_CFG)
+        self.assertEqual(post.call_count, 1)
+        sleep.assert_not_called()
+
+    def test_complete_chat_retries_zero_is_single_shot(self) -> None:
+        with patch("personai.provider_client.time.sleep") as sleep, patch(
+            "personai.provider_client.httpx.post",
+            side_effect=httpx.ConnectError("refused"),
+        ) as post:
+            with self.assertRaises(httpx.ConnectError):
+                complete_chat([{"role": "user", "content": "hi"}], config=_CFG, retries=0)
+        self.assertEqual(post.call_count, 1)
+        sleep.assert_not_called()
+
+    def test_stream_chat_retries_connect_error_before_any_delta(self) -> None:
+        deltas: list[str] = []
+        with patch("personai.provider_client.time.sleep") as sleep, patch(
+            "personai.provider_client.httpx.stream",
+            side_effect=[httpx.ConnectError("refused"), _FakeStream(_GOOD_STREAM_CHUNKS)],
+        ) as stream:
+            full = stream_chat(
+                [{"role": "user", "content": "hi"}], config=_CFG, on_delta=deltas.append
+            )
+        self.assertEqual(full, "你好")
+        self.assertEqual(deltas, ["你", "好"])
+        self.assertEqual(stream.call_count, 2)
+        sleep.assert_called_once()
+
+    def test_stream_chat_does_not_retry_after_producing_output(self) -> None:
+        # 已回调过 on_delta 后即便碰到可重试错误也不重试,避免重复产出
+        raising = _RaisingStream(
+            ['data: {"choices":[{"delta":{"content":"a"}}]}\n'],
+            httpx.ConnectError("mid-stream"),
+        )
+        deltas: list[str] = []
+        with patch("personai.provider_client.time.sleep") as sleep, patch(
+            "personai.provider_client.httpx.stream",
+            side_effect=[raising, _FakeStream(_GOOD_STREAM_CHUNKS)],
+        ) as stream:
+            with self.assertRaises(httpx.ConnectError):
+                stream_chat(
+                    [{"role": "user", "content": "hi"}], config=_CFG, on_delta=deltas.append
+                )
+        self.assertEqual(deltas, ["a"])       # 已产出的保留
+        self.assertEqual(stream.call_count, 1)  # 没有第二次尝试
+        sleep.assert_not_called()
+
+    def test_stream_chat_reuses_request_payload_across_retries(self) -> None:
+        # 回归:内层 SSE 变量曾名为 payload,会覆盖请求体;重试时第二次请求必须仍带完整 body
+        with patch("personai.provider_client.time.sleep"), patch(
+            "personai.provider_client.httpx.stream",
+            side_effect=[httpx.ConnectError("x"), _FakeStream(_GOOD_STREAM_CHUNKS)],
+        ) as stream:
+            stream_chat([{"role": "user", "content": "hi"}], config=_CFG)
+        second_call_json = stream.call_args_list[1].kwargs["json"]
+        self.assertEqual(second_call_json["model"], "model-x")
+        self.assertTrue(second_call_json["stream"])
+        self.assertEqual(second_call_json["messages"], [{"role": "user", "content": "hi"}])
+
+
 class TestConnectionTest(ProviderTestBase):
     def test_missing_fields_fail_fast_without_request(self) -> None:
         ok, msg = test_connection(ModelConfig("", "k", "m", 0.7))

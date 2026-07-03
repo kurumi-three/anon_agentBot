@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from dataclasses import dataclass
 from typing import Iterable, Literal, Optional
 
@@ -25,6 +26,14 @@ from .log import get_logger
 _log = get_logger("provider_client")
 
 Mode = Literal["work", "companion", "default"]
+
+# 重试策略:只对「请求确定没送达服务器」的错误重试——连接建立、连接池等待阶段
+# 失败时补全绝不会产生。ReadTimeout/ReadError/RemoteProtocolError 等发生时请求
+# 可能已抵达并被处理,而 /chat/completions 是非幂等 POST(盲目重试会重复补全甚至
+# 重复计费),故一律不重试。测试连接按钮传 retries=0,保持探测即时。
+_RETRIABLE_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+_DEFAULT_RETRIES = 2            # 首次尝试之外最多再重试 2 次(共 3 次)
+_RETRY_BACKOFF_SECONDS = 0.5    # 线性退避:第 n 次重试前等 0.5 * n 秒
 
 _MODE_ENV = {
     "work": {
@@ -218,6 +227,20 @@ def resolve_model_config_by_id(provider_id: Optional[str]) -> Optional[ModelConf
 
 # ---------- 聊天补全 ----------
 
+def _post_with_retry(url: str, headers: dict, payload: dict, timeout: float, retries: int) -> httpx.Response:
+    """发 POST;仅在连接阶段失败(请求没送达)时退避重试,守住 POST 非幂等。"""
+    attempts = max(0, retries) + 1
+    for attempt in range(1, attempts + 1):
+        try:
+            return httpx.post(url, headers=headers, json=payload, timeout=timeout)
+        except _RETRIABLE_ERRORS as e:
+            if attempt >= attempts:
+                raise
+            _log.warning("连接失败,准备第 %d/%d 次重试:%s", attempt, attempts - 1, e)
+            time.sleep(_RETRY_BACKOFF_SECONDS * attempt)
+    raise AssertionError("unreachable")  # 循环要么 return 要么 raise
+
+
 def complete_chat(
     messages: list[dict],
     mode: Mode = "default",
@@ -225,10 +248,12 @@ def complete_chat(
     config: Optional[ModelConfig] = None,
     max_tokens: Optional[int] = None,
     timeout: float = 30.0,
+    retries: int = _DEFAULT_RETRIES,
 ) -> str:
     """非流式聊天补全。返回助手回复文本。
 
     config 显式给定时用它（多 AI 讨论里每个成员挂各自模型）；否则按 mode 解析。
+    retries：仅对连接阶段失败重试(见 _RETRIABLE_ERRORS)；0 表示只试一次。
     """
     cfg = config or resolve_model_config(mode)
     url = cfg.base_url.rstrip("/") + "/chat/completions"
@@ -240,15 +265,11 @@ def complete_chat(
     }
     if max_tokens is not None and max_tokens > 0:
         payload["max_tokens"] = int(max_tokens)
-    resp = httpx.post(
-        url,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {cfg.api_key}",
-        },
-        json=payload,
-        timeout=timeout,
-    )
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {cfg.api_key}",
+    }
+    resp = _post_with_retry(url, headers, payload, timeout, retries)
     if resp.status_code >= 400:
         raise RuntimeError(f"Provider request failed: {resp.status_code} {resp.text}")
     body = resp.text
@@ -274,10 +295,12 @@ def test_connection(config: ModelConfig, *, timeout: float = 15.0) -> tuple[bool
     if not config.model:
         return False, "缺少模型名"
     try:
+        # retries=0:测试连接是即时探测,用户在等结论,不做退避重试拖慢反馈
         reply = complete_chat(
             [{"role": "user", "content": "ping"}],
             config=config,
             timeout=timeout,
+            retries=0,
         )
     except httpx.TimeoutException:
         return False, f"连接超时（>{timeout:.0f}s），检查 Base URL 或网络"
@@ -326,14 +349,16 @@ def stream_chat(
     should_stop=None,
     max_tokens: Optional[int] = None,
     timeout: float = 30.0,
+    retries: int = _DEFAULT_RETRIES,
 ) -> str:
     """流式聊天补全：每个文本片段回调 on_delta(text)，返回完整文本。
 
     config 显式给定时用它（多 AI 讨论里每个成员挂各自模型）；否则按 mode 解析。
+    retries：仅在「连接阶段失败且还没吐出任何内容」时退避重试——一旦开始产出
+    就不重试(否则会重复回调 on_delta,且服务端已在生成非幂等补全)。
     """
     cfg = config or resolve_model_config(mode)
     url = cfg.base_url.rstrip("/") + "/chat/completions"
-    collected: list[str] = []
     payload = {
         "model": cfg.model,
         "messages": messages,
@@ -342,47 +367,56 @@ def stream_chat(
     }
     if max_tokens is not None and max_tokens > 0:
         payload["max_tokens"] = int(max_tokens)
-    with httpx.stream(
-        "POST",
-        url,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {cfg.api_key}",
-        },
-        json=payload,
-        timeout=timeout,
-    ) as resp:
-        if resp.status_code >= 400:
-            raise RuntimeError(
-                f"Provider request failed: {resp.status_code} {resp.read().decode('utf-8', 'ignore')}"
-            )
-        buffer = ""
-        for chunk in resp.iter_text():
-            if should_stop and should_stop():
-                break
-            buffer += chunk
-            lines = buffer.split("\n")
-            buffer = lines.pop()
-            done = False
-            for line in lines:
-                if should_stop and should_stop():
-                    done = True
-                    break
-                if not line.startswith("data:"):
-                    continue
-                payload = line[len("data:"):].strip()
-                if payload == "[DONE]":
-                    done = True
-                    break
-                try:
-                    obj = json.loads(payload)
-                except json.JSONDecodeError:
-                    continue
-                delta = obj.get("choices", [{}])[0].get("delta", {}).get("content", "")
-                if delta:
-                    collected.append(delta)
-                    if on_delta:
-                        on_delta(delta)
-            if done:
-                break
-    return "".join(collected)
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {cfg.api_key}",
+    }
+
+    attempts = max(0, retries) + 1
+    for attempt in range(1, attempts + 1):
+        collected: list[str] = []
+        try:
+            with httpx.stream(
+                "POST", url, headers=headers, json=payload, timeout=timeout
+            ) as resp:
+                if resp.status_code >= 400:
+                    raise RuntimeError(
+                        f"Provider request failed: {resp.status_code} {resp.read().decode('utf-8', 'ignore')}"
+                    )
+                buffer = ""
+                for chunk in resp.iter_text():
+                    if should_stop and should_stop():
+                        break
+                    buffer += chunk
+                    lines = buffer.split("\n")
+                    buffer = lines.pop()
+                    done = False
+                    for line in lines:
+                        if should_stop and should_stop():
+                            done = True
+                            break
+                        if not line.startswith("data:"):
+                            continue
+                        payload_line = line[len("data:"):].strip()
+                        if payload_line == "[DONE]":
+                            done = True
+                            break
+                        try:
+                            obj = json.loads(payload_line)
+                        except json.JSONDecodeError:
+                            continue
+                        delta = obj.get("choices", [{}])[0].get("delta", {}).get("content", "")
+                        if delta:
+                            collected.append(delta)
+                            if on_delta:
+                                on_delta(delta)
+                    if done:
+                        break
+            return "".join(collected)
+        except _RETRIABLE_ERRORS as e:
+            # 只有连接阶段就失败(还没产出)才重试;否则已回调过 on_delta,重试会重复
+            if collected or attempt >= attempts:
+                raise
+            _log.warning("流式连接失败,准备第 %d/%d 次重试:%s", attempt, attempts - 1, e)
+            time.sleep(_RETRY_BACKOFF_SECONDS * attempt)
+    raise AssertionError("unreachable")  # 循环要么 return 要么 raise
