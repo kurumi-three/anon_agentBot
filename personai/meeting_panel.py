@@ -5,7 +5,6 @@
 """
 from __future__ import annotations
 
-from typing import Callable, Optional
 
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QGuiApplication
@@ -108,11 +107,9 @@ class MeetingPanel(QWidget):
         parent=None,
         *,
         mode: str = "work",
-        open_details: Optional[Callable[[str], None]] = None,
     ) -> None:
         super().__init__(parent)
         self._mode = mode
-        self._open_details = open_details
         self._running = False
         self._handle = None
         self._members: list[dict] = []
@@ -233,9 +230,6 @@ class MeetingPanel(QWidget):
             btn.clicked.connect(self._on_mode_changed)
             mode_row.addWidget(btn)
         mode_row.addStretch(1)
-        self.detail_btn = QPushButton("完整讨论室")
-        self.detail_btn.clicked.connect(self._open_detail_room)
-        mode_row.addWidget(self.detail_btn)
         root.addLayout(mode_row)
 
         profile_row = QHBoxLayout()
@@ -441,10 +435,10 @@ class MeetingPanel(QWidget):
         selected = len(self._participants())
         min_n = 1 if self._paradigm() == MODE_DELEGATE else 2
         if total <= 0:
-            self.member_hint.setText("还没有讨论成员。请先打开完整讨论室添加成员。")
+            self.member_hint.setText("还没有讨论成员。请在「进入工作模式」的成员抽屉里添加。")
             self.member_hint.setStyleSheet("color:#c23b3b; font-size:11px;")
             return
-        extra = "，更多成员可在完整讨论室里选择" if total > selected else ""
+        extra = "，更多成员可在工作模式的成员抽屉里管理" if total > selected else ""
         self.member_hint.setText(f"默认使用 {selected} / {total} 个成员，当前模式至少需要 {min_n} 个{extra}。")
         self.member_hint.setStyleSheet(
             "color:#167947; font-size:11px;" if selected >= min_n else "color:#9a6700; font-size:11px;"
@@ -720,9 +714,3 @@ class MeetingPanel(QWidget):
         else:
             self.note_label.setText("未保存，主题或报告为空。")
             self.note_label.setStyleSheet("color:#c23b3b; font-size:11px;")
-
-    def _open_detail_room(self) -> None:
-        if self._open_details is None:
-            return
-        topic = self._cur_topic or self.topic_input.toPlainText().strip()
-        self._open_details(topic)
