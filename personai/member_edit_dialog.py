@@ -1,7 +1,7 @@
 """成员编辑对话框:新增/编辑一个讨论成员。
 
-被圆桌讨论室(discussion_room)和成员抽屉(member_drawer)共用;
-每个成员可挂不同的已配置模型、自定义形象(图片/GIF/动作表)与主题色。
+由成员抽屉(member_drawer,工作模式入口)使用;每个成员可挂不同的已配置
+模型、自定义形象(图片/GIF/动作表)与主题色。
 """
 from __future__ import annotations
 

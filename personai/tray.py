@@ -10,7 +10,6 @@ from PySide6.QtCore import Qt, QObject, Signal
 from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor
 from PySide6.QtWidgets import QSystemTrayIcon, QMenu
 
-from .discussion_room import DiscussionRoomWindow
 from .meeting_panel import MeetingPanel
 from .settings_center import SettingsCenter
 from . import workspaces
@@ -76,7 +75,6 @@ class TrayController(QObject):
         self._workspace_manager = workspace_manager
         self._settings_center: SettingsCenter | None = None
         self._meeting_panel: MeetingPanel | None = None
-        self._discussion_window: DiscussionRoomWindow | None = None
         self._member_drawer = None
         if hasattr(pet_window, "meeting_requested"):
             pet_window.meeting_requested.connect(self._open_meeting_panel)
@@ -96,8 +94,6 @@ class TrayController(QObject):
         act_meeting.triggered.connect(self._open_meeting_panel)
         act_workmode = menu.addAction("🖥 进入工作模式")
         act_workmode.triggered.connect(self._open_work_mode)
-        act_discussion = menu.addAction("完整讨论室")
-        act_discussion.triggered.connect(self._open_discussion)
         act_settings = menu.addAction("⚙ 设置")
         act_settings.triggered.connect(self._open_settings_center)
         self._act_show = menu.addAction("显示桌宠")
@@ -187,7 +183,6 @@ class TrayController(QObject):
             self._meeting_panel = MeetingPanel(
                 self._pet,
                 mode=getattr(self._pet, "_mode", "work"),
-                open_details=self._open_discussion_with_topic,
             )
             if hasattr(self._pet, "show_meeting_status"):
                 self._meeting_panel.status_changed.connect(self._pet.show_meeting_status)
@@ -195,17 +190,3 @@ class TrayController(QObject):
                 self._meeting_panel.result_ready.connect(self._pet.show_meeting_result)
         self._meeting_panel.set_mode(getattr(self._pet, "_mode", "work"))
         self._meeting_panel.present_near(self._pet)
-
-    def _open_discussion(self) -> None:
-        self._open_discussion_with_topic("")
-
-    def _open_discussion_with_topic(self, topic: str) -> None:
-        if self._discussion_window is None:
-            self._discussion_window = DiscussionRoomWindow(None)
-            self._discussion_window.finished.connect(self._on_discussion_closed)
-        if topic and not getattr(self._discussion_window, "_running", False):
-            self._discussion_window.set_topic(topic)
-        _present(self._discussion_window)
-
-    def _on_discussion_closed(self) -> None:
-        self._discussion_window = None
