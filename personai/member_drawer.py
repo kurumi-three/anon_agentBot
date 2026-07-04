@@ -46,7 +46,10 @@ class MemberDrawer(QDialog):
         title = QLabel("把成员放到桌面")
         title.setStyleSheet("font-weight:600; font-size:14px;")
         root.addWidget(title)
-        hint = QLabel("点「放到桌面」生成一只桌宠；拖动它，从右侧圆点拉线到另一只，它俩就开始讨论。")
+        hint = QLabel(
+            "点「放到桌面」生成一只桌宠；从右侧圆点拉线到另一只桌宠即开始讨论,"
+            "拉线到任务卡则把它挂到任务上——连 1 只独立执行,连多只圆桌讨论。"
+        )
         hint.setWordWrap(True)
         hint.setStyleSheet("color:#999; font-size:11px;")
         root.addWidget(hint)
@@ -70,6 +73,13 @@ class MemberDrawer(QDialog):
         btns = QHBoxLayout()
         self.spawn_btn = QPushButton("放到桌面")
         self.spawn_btn.clicked.connect(self._spawn_selected)
+        self.task_btn = QPushButton("新建任务卡")
+        self.task_btn.setStyleSheet(
+            "QPushButton{background:#332b20; color:#f4d06f; border:1px solid #6b5c2b;"
+            "border-radius:7px; padding:5px 10px; font-size:12px; font-weight:600;}"
+            "QPushButton:hover{background:#413523;}"
+        )
+        self.task_btn.clicked.connect(self._create_task_card)
         self.add_btn = QPushButton("新增")
         self.add_btn.clicked.connect(self._add_member)
         self.edit_btn = QPushButton("编辑")
@@ -77,6 +87,7 @@ class MemberDrawer(QDialog):
         self.del_btn = QPushButton("删除")
         self.del_btn.clicked.connect(self._remove_member)
         btns.addWidget(self.spawn_btn)
+        btns.addWidget(self.task_btn)
         btns.addWidget(self.add_btn)
         btns.addWidget(self.edit_btn)
         btns.addWidget(self.del_btn)
@@ -197,6 +208,12 @@ class MemberDrawer(QDialog):
             QMessageBox.information(self, "已在桌面", f"「{m['name']}」已经在桌面上了。")
             return
         self._reload()
+
+    def _create_task_card(self) -> None:
+        """在桌面新建一张空任务卡,用户直接在卡上写任务。"""
+        if self._manager is None:
+            return
+        self._manager.create_task_card()
 
     def _add_member(self) -> None:
         if MemberEditDialog(self).exec():

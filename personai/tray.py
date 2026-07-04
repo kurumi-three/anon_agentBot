@@ -168,9 +168,10 @@ class TrayController(QObject):
         self._settings_center = None
 
     def _open_work_mode(self) -> None:
-        """进入工作模式：打开成员抽屉，从中把成员放到桌面生成桌宠。"""
+        """进入工作模式：打开成员抽屉 + 恢复持久化的任务卡。"""
         if self._workspace_manager is None:
             return
+        self._workspace_manager.restore_task_cards()  # 幂等,重复进入不重复生成
         if self._member_drawer is None:
             from .member_drawer import MemberDrawer
 

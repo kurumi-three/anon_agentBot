@@ -23,10 +23,15 @@ class ConnectionOverlay(QWidget):
         self,
         pet_lookup: Callable[[], dict],
         connections: Callable[[], list],
+        card_lookup: Optional[Callable[[], dict]] = None,
+        task_links: Optional[Callable[[], dict]] = None,
     ) -> None:
         super().__init__()
         self._pet_lookup = pet_lookup
         self._connections = connections
+        # 任务卡:card_lookup() → {task_id: TaskCard},task_links() → {task_id: [member_id]}
+        self._card_lookup = card_lookup or (lambda: {})
+        self._task_links = task_links or (lambda: {})
         self._preview: Optional[tuple[QPoint, QPoint]] = None  # (起点, 当前鼠标)
 
         self.setWindowFlags(
@@ -64,7 +69,7 @@ class ConnectionOverlay(QWidget):
         origin = self.geometry().topLeft()  # 把屏幕坐标转成本控件局部坐标
 
         pets = self._pet_lookup()
-        # 已建立的连接：实线
+        # 桌宠↔桌宠：成员 tint 实线
         for id_a, id_b in self._connections():
             pa, pb = pets.get(id_a), pets.get(id_b)
             if pa is None or pb is None:
@@ -75,6 +80,21 @@ class ConnectionOverlay(QWidget):
             a = pa.anchor_point() - origin
             b = pb.anchor_point() - origin
             painter.drawLine(a, b)
+
+        # 桌宠↔任务卡：金色虚线（视觉上区别于宠↔宠实线）
+        cards = self._card_lookup()
+        for task_id, member_ids in self._task_links().items():
+            card = cards.get(task_id)
+            if card is None:
+                continue
+            pen = QPen(QColor("#f4d06f"), 2, Qt.PenStyle.DashLine)
+            painter.setPen(pen)
+            card_anchor = card.anchor_point() - origin
+            for member_id in member_ids:
+                pet = pets.get(member_id)
+                if pet is None:
+                    continue
+                painter.drawLine(pet.anchor_point() - origin, card_anchor)
 
         # 拉线预览：虚线
         if self._preview is not None:
