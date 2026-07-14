@@ -1,7 +1,6 @@
 """添加 / 编辑模型 Provider 的独立对话框。
 
-与设置中心主页分离：列表在设置页，填写表单在弹窗里，避免「新建」无反馈、
-表单与开关挤在同一屏。
+与设置中心主页分离：列表在设置页，填写表单在弹窗里。
 """
 from __future__ import annotations
 
@@ -12,16 +11,17 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
-    QDialogButtonBox,
     QFormLayout,
     QHBoxLayout,
     QLabel,
     QMessageBox,
     QVBoxLayout,
+    QWidget,
 )
 
 from qfluentwidgets import (
     BodyLabel,
+    CaptionLabel,
     ComboBox,
     DoubleSpinBox,
     InfoBar,
@@ -30,10 +30,12 @@ from qfluentwidgets import (
     PasswordLineEdit,
     PrimaryPushButton,
     PushButton,
+    SubtitleLabel,
 )
 
 from .provider_client import ModelConfig, test_connection
 from .settings_store import new_provider_id, normalize_base_url
+from . import settings_ui as sui
 
 PROVIDER_TYPES = (
     ("openai-compatible", "OpenAI compatible"),
@@ -66,31 +68,47 @@ class ProviderEditDialog(QDialog):
 
         self.setWindowTitle("编辑模型" if self._editing_id else "添加模型")
         self.setModal(True)
-        self.setMinimumWidth(440)
+        self.setMinimumWidth(480)
+        self.resize(500, 520)
         self._build_ui()
         if self._provider:
             self._load(self._provider)
         else:
             self._apply_type_defaults()
+        self.name_input.setFocus()
 
     def result_provider(self) -> dict[str, Any] | None:
         return self._result
 
     def _build_ui(self) -> None:
+        c = sui.colors()
         root = QVBoxLayout(self)
-        root.setContentsMargins(18, 16, 18, 14)
-        root.setSpacing(12)
+        root.setContentsMargins(22, 20, 22, 16)
+        root.setSpacing(14)
 
-        title = BodyLabel(
-            "修改已有模型配置" if self._editing_id else "填写新模型后点「确定」加入列表"
+        root.addWidget(
+            SubtitleLabel("编辑模型" if self._editing_id else "添加模型")
+        )
+        title = CaptionLabel(
+            "修改后点「确定」写回列表；记得在设置页点「保存设置」落盘。"
+            if self._editing_id
+            else "填写连接信息后可先「测试连接」，再点「确定」加入列表。"
         )
         title.setWordWrap(True)
         root.addWidget(title)
 
+        form_host = QWidget()
+        form_host.setObjectName("providerFormPanel")
+        form_host.setStyleSheet(sui.panel_qss("providerFormPanel"))
+        form_layout = QVBoxLayout(form_host)
+        form_layout.setContentsMargins(16, 14, 16, 14)
+        form_layout.setSpacing(4)
+
         form = QFormLayout()
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
-        form.setHorizontalSpacing(12)
-        form.setVerticalSpacing(10)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(12)
+        form.setContentsMargins(0, 0, 0, 0)
 
         self.name_input = LineEdit()
         self.name_input.setPlaceholderText("例如：本地 LM Studio")
@@ -119,32 +137,31 @@ class ProviderEditDialog(QDialog):
         form.addRow(BodyLabel("API Key"), self.api_key_input)
         form.addRow(BodyLabel("模型"), self.model_input)
         form.addRow(BodyLabel("温度"), self.temperature_input)
-        form.addRow(BodyLabel(""), self.enabled_input)
-        root.addLayout(form)
+        form.addRow("", self.enabled_input)
+        form_layout.addLayout(form)
+        root.addWidget(form_host)
 
         self.status_label = QLabel("")
         self.status_label.setWordWrap(True)
-        self.status_label.setStyleSheet("color:#5f6673; font-size:12px;")
+        self.status_label.setStyleSheet(
+            f"color:{c['text_secondary']}; font-size:12px; min-height:18px;"
+        )
         root.addWidget(self.status_label)
 
         actions = QHBoxLayout()
+        actions.setSpacing(10)
         self.test_btn = PushButton("测试连接")
         self.test_btn.clicked.connect(self._test_connection)
         actions.addWidget(self.test_btn)
         actions.addStretch(1)
-        root.addLayout(actions)
-
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
-        )
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("确定")
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
-        # 用 Fluent 主按钮样式感：替换 OK 为 Primary 外观靠 setDefault
-        ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        cancel_btn = PushButton("取消")
+        cancel_btn.clicked.connect(self.reject)
+        ok_btn = PrimaryPushButton("确定")
         ok_btn.setDefault(True)
-        buttons.accepted.connect(self._on_accept)
-        buttons.rejected.connect(self.reject)
-        root.addWidget(buttons)
+        ok_btn.clicked.connect(self._on_accept)
+        actions.addWidget(cancel_btn)
+        actions.addWidget(ok_btn)
+        root.addLayout(actions)
 
     def _load(self, provider: dict[str, Any]) -> None:
         self.name_input.setText(str(provider.get("name") or ""))

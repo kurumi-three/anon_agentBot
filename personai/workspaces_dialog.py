@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
+    FluentIcon as FIF,
     InfoBar,
     InfoBarPosition,
     ListWidget,
@@ -33,6 +34,7 @@ from qfluentwidgets import (
 
 from . import workspaces
 from .config import get_personai_dir
+from . import settings_ui as sui
 
 
 class WorkspacesPage(QWidget):
@@ -48,49 +50,59 @@ class WorkspacesPage(QWidget):
         self.setObjectName("workspacesPage")
 
     def _build_ui(self) -> None:
+        c = sui.colors()
         root = QHBoxLayout(self)
-        root.setContentsMargins(20, 20, 20, 20)
-        root.setSpacing(16)
+        root.setContentsMargins(*sui.page_margins())
+        root.setSpacing(18)
 
         # —— 左：项目列表 ——
-        left = QVBoxLayout()
-        left.setSpacing(8)
-        title = SubtitleLabel("我的项目")
-        left.addWidget(title)
+        left_panel = QWidget()
+        left_panel.setObjectName("workspacesListPanel")
+        left_panel.setStyleSheet(sui.panel_qss("workspacesListPanel"))
+        left = QVBoxLayout(left_panel)
+        left.setContentsMargins(14, 14, 14, 12)
+        left.setSpacing(10)
+        left.addWidget(SubtitleLabel("我的项目"))
 
         self.list = ListWidget()
         self.list.currentItemChanged.connect(self._on_selected)
+        self.list.setStyleSheet(sui.list_widget_qss())
         left.addWidget(self.list, 1)
 
         btns = QHBoxLayout()
-        self.add_btn = PrimaryPushButton("添加项目…")
+        btns.setSpacing(8)
+        self.add_btn = PrimaryPushButton(FIF.FOLDER_ADD, "添加项目")
         self.add_btn.clicked.connect(self._add)
-        self.remove_btn = PushButton("删除")
+        self.remove_btn = PushButton(FIF.DELETE, "删除")
         self.remove_btn.clicked.connect(self._remove)
-        self.reload_btn = PushButton("刷新")
+        self.reload_btn = PushButton(FIF.SYNC, "刷新")
         self.reload_btn.clicked.connect(self._reload)
         btns.addWidget(self.add_btn)
         btns.addWidget(self.remove_btn)
         btns.addWidget(self.reload_btn)
         left.addLayout(btns)
-        root.addLayout(left, 1)
+        root.addWidget(left_panel, 2)
 
         # —— 右：详情 ——
         right_host = QWidget()
+        right_host.setObjectName("workspacesDetailPanel")
+        right_host.setStyleSheet(sui.panel_qss("workspacesDetailPanel"))
         right = QVBoxLayout(right_host)
-        right.setContentsMargins(0, 0, 0, 0)
+        right.setContentsMargins(16, 14, 16, 14)
         right.setSpacing(10)
 
-        detail_title = SubtitleLabel("项目详情")
-        right.addWidget(detail_title)
+        right.addWidget(SubtitleLabel("项目详情"))
 
         self.name_label = BodyLabel("—")
-        self.name_label.setStyleSheet("font-size:14px; font-weight:600;")
+        self.name_label.setStyleSheet(
+            f"font-size:15px; font-weight:600; color:{c['text']};"
+        )
         self.name_label.setWordWrap(True)
         right.addWidget(self.name_label)
 
         self.path_label = BodyLabel("选择左侧的项目查看详情。")
         self.path_label.setWordWrap(True)
+        self.path_label.setStyleSheet(f"color:{c['text_secondary']};")
         self.path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         right.addWidget(self.path_label)
 
@@ -187,17 +199,8 @@ class WorkspacesPage(QWidget):
         self.open_dir_btn.setEnabled(False)
 
     def _set_state_badge(self, text: str, tone: str) -> None:
-        colors = {
-            "good": ("#dff6dd", "#107c10", "#9fd89f"),
-            "danger": ("#fde7e9", "#a4262c", "#f1a7ad"),
-            "muted": ("#f3f3f3", "#616161", "#d0d0d0"),
-        }
-        bg, fg, border = colors.get(tone, colors["muted"])
         self.state_label.setText(text)
-        self.state_label.setStyleSheet(
-            f"background-color:{bg}; color:{fg}; border:1px solid {border};"
-            "border-radius:11px; padding:2px 9px; font-size:11px; font-weight:bold;"
-        )
+        self.state_label.setStyleSheet(sui.pill_style(tone))
 
     # —— 操作 ——
 

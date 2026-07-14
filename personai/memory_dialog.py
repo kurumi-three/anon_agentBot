@@ -30,6 +30,7 @@ from qfluentwidgets import (
 )
 
 from . import memory
+from . import settings_ui as sui
 
 
 class MemoryPage(QWidget):
@@ -43,42 +44,46 @@ class MemoryPage(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 20, 20, 20)
-        root.setSpacing(12)
+        root.setContentsMargins(*sui.page_margins())
+        root.setSpacing(sui.page_spacing())
 
-        # —— 顶部：标题 ——
         self.title = SubtitleLabel("长期记忆")
         root.addWidget(self.title)
 
         hint = CaptionLabel(
-            "这些是桌宠从过往对话里自动沉淀的、关于你的长期记忆。"
-            "选中可删除单条；担心隐私可随时清空或关掉自动记忆。"
+            "桌宠从过往对话自动沉淀的事实。可逐条删除，或关闭自动记忆保护隐私。"
         )
         hint.setWordWrap(True)
         root.addWidget(hint)
 
-        # —— 自动记忆开关（卡片）——
         self.auto_card = SwitchSettingCard(
             FIF.HISTORY,
             "自动记忆",
-            "开启时，每轮对话后会在后台从你说的话里抽取值得长期记住的事实；关闭则不再自动记。",
+            "开启后每轮对话会在后台抽取值得长期记住的事实；关闭则不再自动记录。",
         )
         self.auto_card.checkedChanged.connect(self._on_auto_toggled)
         root.addWidget(self.auto_card)
 
-        # —— 列表 ——
+        list_panel = QWidget()
+        list_panel.setObjectName("memoryListPanel")
+        list_panel.setStyleSheet(sui.panel_qss("memoryListPanel"))
+        list_l = QVBoxLayout(list_panel)
+        list_l.setContentsMargins(10, 10, 10, 10)
+        list_l.setSpacing(0)
         self.list = ListWidget()
         self.list.currentItemChanged.connect(self._on_selected)
-        root.addWidget(self.list, 1)
+        self.list.setStyleSheet(sui.list_widget_qss())
+        list_l.addWidget(self.list)
+        root.addWidget(list_panel, 1)
 
-        # —— 底部按钮 ——
         btns = QHBoxLayout()
-        self.delete_btn = PushButton("删除选中")
+        btns.setSpacing(8)
+        self.delete_btn = PushButton(FIF.DELETE, "删除选中")
         self.delete_btn.setEnabled(False)
         self.delete_btn.clicked.connect(self._delete_selected)
         self.clear_btn = PushButton("清空全部")
         self.clear_btn.clicked.connect(self._clear_all)
-        self.reload_btn = PushButton("刷新")
+        self.reload_btn = PushButton(FIF.SYNC, "刷新")
         self.reload_btn.clicked.connect(self._reload)
         btns.addWidget(self.delete_btn)
         btns.addWidget(self.clear_btn)
