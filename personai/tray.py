@@ -94,9 +94,9 @@ class TrayController(QObject):
         act_settings = menu.addAction("⚙ 设置")
         act_settings.triggered.connect(self._open_settings_center)
         self._act_show = menu.addAction("显示桌宠")
-        self._act_show.triggered.connect(pet_window.show)
+        self._act_show.triggered.connect(self._show_pet)
         self._act_hide = menu.addAction("隐藏桌宠")
-        self._act_hide.triggered.connect(pet_window.hide)
+        self._act_hide.triggered.connect(self._hide_pet)
         self._act_voice = menu.addAction("🔊 语音朗读")
         self._act_voice.setCheckable(True)
         self._act_voice.toggled.connect(self._toggle_voice)
@@ -146,10 +146,25 @@ class TrayController(QObject):
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
             self._open_chat()
 
+    def _show_pet(self) -> None:
+        """显示桌宠；若被拖出屏幕则复位右下角。"""
+        ensure = getattr(self._pet, "ensure_visible", None)
+        if callable(ensure):
+            ensure()
+        else:
+            self._pet.show()
+            self._pet.raise_()
+
+    def _hide_pet(self) -> None:
+        hide = getattr(self._pet, "request_hide", None)
+        if callable(hide):
+            hide()
+        else:
+            self._pet.hide()
+
     def _open_chat(self) -> None:
         """对话框常驻在桌宠下方，这里只把窗口带到前台并聚焦输入。"""
-        if self._pet.isHidden():
-            self._pet.show()
+        self._show_pet()
         self._pet.focus_chat()
         self._pet.raise_()
         self._pet.activateWindow()

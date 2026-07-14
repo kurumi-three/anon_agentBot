@@ -60,13 +60,23 @@ def run() -> int:
     # 主桌宠 + 所有帮手桌宠都一起躲。
     def on_anti_cheat(active: bool, match) -> None:
         if active and match is not None:
-            _log.info(f"反作弊命中 {match.game} ({match.engine})，隐藏桌宠")
-            pet.hide()
-            workspace_manager.hide_all()
+            # 用户刚点过「显示桌宠」时尊重强制可见，避免连点后以为修好了又被藏掉
+            if getattr(pet, "_force_visible", False):
+                _log.info(
+                    f"反作弊命中 {match.game} ({match.engine})，"
+                    "但用户强制显示桌宠，本次不自动隐藏"
+                )
+            else:
+                _log.info(f"反作弊命中 {match.game} ({match.engine})，隐藏桌宠")
+                pet.hide()
+                workspace_manager.hide_all()
             # 反作弊期间暂停截图：既防误判截到游戏画面被封号，也是隐私门。
             vision_watcher.set_paused(True)
         else:
             _log.info("反作弊解除，恢复桌宠")
+            # 解除后清掉强制标志，下次进游戏仍可正常躲
+            if hasattr(pet, "_force_visible"):
+                pet._force_visible = False
             pet.show()
             workspace_manager.show_all()
             vision_watcher.set_paused(False)

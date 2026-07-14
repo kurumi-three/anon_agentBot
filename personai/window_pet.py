@@ -219,6 +219,8 @@ class PetWindow(QWidget):
         self._drag_offset: QPoint | None = None
         self._drag_last_x: int | None = None
         self._drag_was_moved = False
+        # 用户点「显示桌宠」后为 True：反作弊命中时暂不自动隐藏，避免「显示了又没了」
+        self._force_visible = False
         self._voice = None  # VoicePlayer 懒加载;False = 初始化失败不再试
         self._restore_animation_timer = QTimer(self)
         self._restore_animation_timer.setSingleShot(True)
@@ -419,6 +421,40 @@ class PetWindow(QWidget):
         self.move(x, y)
         self._anchor_meeting_notice()
 
+    def is_mostly_offscreen(self) -> bool:
+        """窗口与可用桌面的交集面积是否过小（拖丢/多屏切换后常见）。"""
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            return False
+        inter = self.geometry().intersected(screen.availableGeometry())
+        if inter.isEmpty():
+            return True
+        area = inter.width() * inter.height()
+        mine = max(1, self.width() * self.height())
+        return area < max(_MIN_VISIBLE_PX * _MIN_VISIBLE_PX, mine // 4)
+
+    def ensure_visible(self) -> None:
+        """托盘「显示桌宠」/双击托盘：强制可见并回到可点区域。
+
+        解决：连续拖动后整窗出屏、只 show() 仍看不见；以及用户主动显示时
+        覆盖反作弊的自动隐藏（直到用户再点隐藏或反作弊解除后重新命中）。
+        """
+        self._force_visible = True
+        if self.isHidden():
+            self.show()
+        if self.is_mostly_offscreen():
+            self._place_bottom_right()
+        else:
+            self._clamp_to_screen()
+        self.raise_()
+        self.activateWindow()
+        self._refresh_visible_layout()
+
+    def request_hide(self) -> None:
+        """用户主动隐藏：清掉 force_visible，允许反作弊继续管理。"""
+        self._force_visible = False
+        self.hide()
+
     def set_mode(self, mode: str) -> None:
         self._mode = "default"
         self._update_sprite_size()
@@ -501,7 +537,7 @@ class PetWindow(QWidget):
         act_reset = menu.addAction("回到右下角")
         act_reset.triggered.connect(self._place_bottom_right)
         act_hide = menu.addAction("隐藏桌宠")
-        act_hide.triggered.connect(self.hide)
+        act_hide.triggered.connect(self.request_hide)
 
         menu.addSeparator()
         act_quit = menu.addAction("退出")
@@ -565,8 +601,12 @@ class PetWindow(QWidget):
         if pressed is None:
             self._drag_offset = None
             self._drag_last_x = None
+            # 松手时若几乎出屏（连点/甩动），复位右下角；否则只夹紧边界
+            if self.is_mostly_offscreen():
+                self._place_bottom_right()
+            else:
+                self._clamp_to_screen()
             self._drag_was_moved = False
-            self._clamp_to_screen()
             self.sprite.set_animation(self._default_animation())
             return
 
