@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from .config import get_personai_dir
+from .config import atomic_write_json, get_personai_dir
 
 from .log import get_logger
 
@@ -229,11 +229,7 @@ def set_pack_enabled(
         raise ValueError(f"Pack not found: {normalized}")
     next_manifest = {**target.manifest, "enabled": enabled}
     # 原子性写回：pack.json 是用户手工维护的文件，写坏了整个 pack 报废
-    tmp = target.manifest_path.with_suffix(".json.tmp")
-    tmp.write_text(
-        json.dumps(next_manifest, ensure_ascii=False, indent=2) + "\n", "utf-8"
-    )
-    tmp.replace(target.manifest_path)
+    atomic_write_json(target.manifest_path, next_manifest, trailing_newline=True)
     updated_id = (next_manifest.get("id") or "").strip() or target.directory
     for summary in list_pack_summaries(base_dir):
         if summary.id == updated_id:

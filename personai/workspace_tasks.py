@@ -1,11 +1,11 @@
-"""桌面任务卡存储（工作模式）。
+"""桌面委托卡/委托小屋卡存储。
 
-参考 OpenCove 的空间任务模型:任务是工作区里的一等实体,和桌宠一样摆在桌面上。
-用户在任务卡上写任务、把桌宠连上去、点开始;连 1 只宠是独立执行,连 ≥2 只是
-圆桌讨论。这里只管持久化,卡片 UI 在 task_card.py,编排在 workspace_manager.py。
+委托是工作区里的一等实体,既可以作为桌面委托卡出现,也可以在委托小屋里出现。
+这里只管持久化；卡片 UI 和编排分别在 task_card.py、meeting_panel.py、
+workspace_manager.py。
 
 存储:`.personai/workspace-tasks.json`
-  {"tasks": [{"id", "title", "desc", "status", "result", "pos", "createdAt", "updatedAt"}]}
+  {"tasks": [{"id", "title", "desc", "status", "result", "pos", "lodgePos", "createdAt", "updatedAt"}]}
 
 状态机:pending → running → done/error。**running 永不落盘**——进程中断后
 「进行中」无意义,加载时一律归一化回 pending,update_task 也拒写 running。
@@ -19,13 +19,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from .config import get_personai_dir
+from .config import atomic_write_json, get_personai_dir
 
 # 可持久化的任务状态(running 是纯运行时状态,故不在此列)
 _PERSISTED_STATUSES = {"pending", "done", "error"}
 _DEFAULT_POS = [200, 200]
 # 编辑白名单:update_task 只接受这些字段
-_EDITABLE_FIELDS = {"title", "desc", "status", "result", "pos"}
+_EDITABLE_FIELDS = {"title", "desc", "status", "result", "pos", "lodgePos"}
 
 
 def _store_path() -> Path:
@@ -47,6 +47,12 @@ def _coerce_pos(value) -> list[int]:
     return list(_DEFAULT_POS)
 
 
+def _coerce_optional_pos(value) -> Optional[list[int]]:
+    if value is None:
+        return None
+    return _coerce_pos(value)
+
+
 def _normalize(task) -> Optional[dict]:
     """把一条读到的任务修整到当前结构;没有 id 的条目丢弃。"""
     if not isinstance(task, dict) or not task.get("id"):
@@ -61,6 +67,7 @@ def _normalize(task) -> Optional[dict]:
         "status": status,
         "result": str(task.get("result") or ""),
         "pos": _coerce_pos(task.get("pos")),
+        "lodgePos": _coerce_optional_pos(task.get("lodgePos")),
         "createdAt": str(task.get("createdAt") or _now_iso()),
         "updatedAt": str(task.get("updatedAt") or _now_iso()),
     }
@@ -83,11 +90,7 @@ def _load() -> list[dict]:
 
 
 def _save(tasks: list[dict]) -> None:
-    path = _store_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps({"tasks": tasks}, ensure_ascii=False, indent=2), "utf-8")
-    tmp.replace(path)
+    atomic_write_json(_store_path(), {"tasks": tasks})
 
 
 def list_tasks() -> list[dict]:
@@ -105,6 +108,7 @@ def add_task(title: str = "", desc: str = "", pos: Optional[list] = None) -> dic
         "status": "pending",
         "result": "",
         "pos": _coerce_pos(pos),
+        "lodgePos": None,
         "createdAt": now,
         "updatedAt": now,
     }
@@ -131,6 +135,8 @@ def update_task(task_id: str, **fields) -> Optional[dict]:
                 continue
             if key == "pos":
                 value = _coerce_pos(value)
+            if key == "lodgePos":
+                value = _coerce_optional_pos(value)
             task[key] = value
             changed = True
         if changed:

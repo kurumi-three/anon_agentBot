@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from .config import ensure_personai_dir
+from .config import atomic_write_json, ensure_personai_dir
 
 
 @dataclass
@@ -39,10 +39,7 @@ def _read_json(name: str, default):
 
 def _write_json(name: str, data) -> None:
     """原子性写入（先写临时文件再替换），防止写一半崩溃留下损坏的 JSON。"""
-    path = ensure_personai_dir() / name
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
-    tmp.replace(path)
+    atomic_write_json(ensure_personai_dir() / name, data)
 
 
 def normalize_base_url(url: str) -> str:

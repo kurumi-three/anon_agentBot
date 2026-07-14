@@ -1,15 +1,14 @@
-"""讨论成员（领域无关）。
+"""能力帮手存储（领域无关）。
 
-多 AI 讨论里，每个「成员」是一个带独立视角/立场的发言者：有名字、一段
-persona（它在讨论里代表什么立场、关注什么），并可挂一个**已配置的模型**
-（providerId，空=用默认模型）。成员与角色卡（roles/）解耦——角色卡是桌宠
-平时的人设，成员是专为「圆桌讨论」准备的发言角色，所以同一场讨论里能让
-不同立场各挂不同模型、互相唱对台戏。
+每个「帮手」代表主桌宠可调用的一种能力/处理视角：有名字、一段 persona
+（兼容旧数据，用户侧理解为「擅长什么」），并可挂一个**已配置的模型**
+（providerId，空=用默认模型）。帮手与角色卡（roles/）解耦——角色卡是主桌宠
+平时的人设，帮手只负责处理委托时的能力分工。
 
 存储：`.personai/discussion-members.json`
   {"members": [{"id", "name", "persona", "providerId", "createdAt"}]}
 
-底座对所有成员一视同仁，这里不出现任何具体领域名词。
+底座对所有帮手一视同仁，这里不出现任何具体领域名词。
 """
 from __future__ import annotations
 
@@ -20,15 +19,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from .config import get_personai_dir
+from .config import atomic_write_json, get_personai_dir
 
 _save_lock = threading.Lock()
 
-# 成员形象类型。底座不带任何角色素材，形象 100% 由用户在 UI 里配置；
+# 帮手形象类型。底座不带任何角色素材，形象 100% 由用户在 UI 里配置；
 # 没配图时回退到 placeholder（染色占位头像），保证永远有个像样的形象。
 AVATAR_KINDS = ("placeholder", "image", "gif", "spritesheet")
 
-# 给默认成员循环分配的主题色（与 discussion_window 的气泡配色呼应）。
+# 给默认帮手循环分配的主题色（与协作气泡配色呼应）。
 _DEFAULT_TINTS = ["#8cb4ff", "#d29bff", "#7fe0a8", "#ffcf8c", "#ff9bb0", "#7fe0e0"]
 
 
@@ -51,24 +50,30 @@ def _normalize_avatar(raw: Any) -> dict:
         avatar["grid"] = raw["grid"]
     return avatar
 
-# 首次使用时播下的中性默认成员——不绑定任何领域，纯讨论立场。
+# 首次使用时播下的中性默认帮手——不绑定任何领域，只描述处理能力。
 _DEFAULT_MEMBERS = [
     {
-        "name": "提案者",
-        "persona": "你主动提出具体方案和落地步骤，倾向于把问题往前推进。"
-        "给出可执行的建议，并说明理由，但保持开放、欢迎被质疑。",
+        "name": "通用帮手",
+        "persona": "处理没有明确专业归属的委托，按目标、上下文和约束给出可用结果。",
     },
     {
-        "name": "质疑者",
-        "persona": "你负责挑毛病：找出方案里的风险、边界情况、隐藏成本和未被验证的假设。"
-        "对事不对人，质疑要具体、有依据，不为反对而反对。",
+        "name": "资料帮手",
+        "persona": "负责查找、整理和对比资料，优先说明来源、限制和可验证信息。",
     },
     {
-        "name": "权衡者",
-        "persona": "你站在中间，比较不同观点的利弊，关注可行性与取舍，"
-        "尝试在分歧中找出务实、平衡的落点。",
+        "name": "执行帮手",
+        "persona": "负责把明确的委托推进成具体产出，必要时拆小步骤并反馈验证结果。",
     },
 ]
+
+_LEGACY_DEFAULT_RENAMES = {
+    "提案者": _DEFAULT_MEMBERS[0],
+    "方案帮手": _DEFAULT_MEMBERS[0],
+    "质疑者": _DEFAULT_MEMBERS[1],
+    "检查帮手": _DEFAULT_MEMBERS[1],
+    "权衡者": _DEFAULT_MEMBERS[2],
+    "整理帮手": _DEFAULT_MEMBERS[2],
+}
 
 
 def _store_path() -> Path:
@@ -107,11 +112,7 @@ def _load() -> dict:
 
 
 def _save(store: dict) -> None:
-    path = _store_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(store, ensure_ascii=False, indent=2), "utf-8")
-    tmp.replace(path)
+    atomic_write_json(_store_path(), store)
 
 
 def _slug(name: str) -> str:
@@ -129,15 +130,30 @@ def _unique_id(base: str, existing: set[str]) -> str:
 
 
 def list_members() -> list[dict]:
-    """返回成员列表（id/name/persona/providerId/createdAt）。
+    """返回帮手列表（id/name/persona/providerId/createdAt）。
 
-    若从未配置过任何成员，自动播下一组中性默认成员并落盘，保证讨论开箱即用。
+    若从未配置过任何帮手，自动播下一组中性默认帮手并落盘，保证委托开箱即用。
     """
     store = _load()
     if not store["members"]:
         seed_default_members()
         store = _load()
+    if _migrate_legacy_defaults(store):
+        _save(store)
     return list(store["members"])
+
+
+def _migrate_legacy_defaults(store: dict) -> bool:
+    changed = False
+    for member in store.get("members", []):
+        name = member.get("name")
+        spec = _LEGACY_DEFAULT_RENAMES.get(name)
+        if spec is None:
+            continue
+        member["name"] = spec["name"]
+        member["persona"] = spec["persona"]
+        changed = True
+    return changed
 
 
 def get_member(member_id: str) -> Optional[dict]:
@@ -148,7 +164,7 @@ def get_member(member_id: str) -> Optional[dict]:
 
 
 def seed_default_members() -> None:
-    """仅在当前没有任何成员时，写入默认成员。已有成员则什么都不做。"""
+    """仅在当前没有任何帮手时，写入默认帮手。已有帮手则什么都不做。"""
     with _save_lock:
         store = _load()
         if store["members"]:
@@ -181,10 +197,10 @@ def add_member(
     tint: str = "",
     avatar: Optional[dict] = None,
 ) -> dict:
-    """新增一个讨论成员。name 为空则抛 ValueError。"""
+    """新增一个能力帮手。name 为空则抛 ValueError。"""
     display = (name or "").strip()
     if not display:
-        raise ValueError("成员名字不能为空。")
+        raise ValueError("帮手名字不能为空。")
     with _save_lock:
         store = _load()
         existing = {m["id"] for m in store["members"]}
@@ -213,7 +229,7 @@ def update_member(
     tint: Optional[str] = None,
     avatar: Optional[dict] = None,
 ) -> bool:
-    """更新成员字段（仅更新非 None 的项）。id 不存在返回 False。"""
+    """更新帮手字段（仅更新非 None 的项）。id 不存在返回 False。"""
     with _save_lock:
         store = _load()
         for m in store["members"]:
@@ -221,7 +237,7 @@ def update_member(
                 if name is not None:
                     new_name = name.strip()
                     if not new_name:
-                        raise ValueError("成员名字不能为空。")
+                        raise ValueError("帮手名字不能为空。")
                     m["name"] = new_name
                 if persona is not None:
                     m["persona"] = persona.strip()
@@ -237,7 +253,7 @@ def update_member(
 
 
 def remove_member(member_id: str) -> None:
-    """删除一个成员。"""
+    """删除一个帮手。"""
     with _save_lock:
         store = _load()
         store["members"] = [m for m in store["members"] if m["id"] != member_id]

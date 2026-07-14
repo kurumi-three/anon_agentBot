@@ -8,7 +8,35 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from personai.config import get_companion_live2d_path
+from personai.config import atomic_write_json, get_companion_live2d_path
+
+
+class AtomicWriteJsonTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_writes_json_and_leaves_no_tmp(self) -> None:
+        path = self.dir / "nested" / "data.json"
+        atomic_write_json(path, {"a": 1, "中文": "值"})
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"a": 1, "中文": "值"})
+        self.assertFalse(path.with_suffix(path.suffix + ".tmp").exists())
+
+    def test_trailing_newline_option(self) -> None:
+        path = self.dir / "pack.json"
+        atomic_write_json(path, {"id": "x"}, trailing_newline=True)
+        text = path.read_text(encoding="utf-8")
+        self.assertTrue(text.endswith("\n"))
+        self.assertEqual(json.loads(text), {"id": "x"})
+
+    def test_overwrites_existing(self) -> None:
+        path = self.dir / "data.json"
+        atomic_write_json(path, {"v": 1})
+        atomic_write_json(path, {"v": 2})
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["v"], 2)
 
 
 class CompanionLive2DPathTest(unittest.TestCase):

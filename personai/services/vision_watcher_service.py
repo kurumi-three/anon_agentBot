@@ -18,7 +18,7 @@ import threading
 from datetime import datetime, timezone
 from typing import Optional
 
-from ..config import get_personai_dir
+from ..config import atomic_write_json, get_personai_dir
 from ..runtime_status import now_iso, update_runtime_status
 
 from ..log import get_logger
@@ -169,7 +169,6 @@ class VisionWatcherService:
     def _write_context(summary: str, confidence: float = 0.8) -> None:
         """写 .personai/vision-context.json，格式与 sidecar 独立模式一致。"""
         path = get_personai_dir() / "vision-context.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
         data = {
             "capturedAt": datetime.now(timezone.utc)
             .isoformat()
@@ -178,6 +177,4 @@ class VisionWatcherService:
             "confidence": confidence,
         }
         # 原子性写入：该文件每个采集周期都重写，被 context_provider 随时读取
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
-        tmp.replace(path)
+        atomic_write_json(path, data)

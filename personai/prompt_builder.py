@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from . import context_provider, memory, pack_loader
+from . import context_provider, knowledge_loader, memory, pack_loader
 from .role_loader import LoadedRole, load_role_by_mode
 
 from .log import get_logger
@@ -82,6 +82,12 @@ def build_system_prompt(
         _log.warning(f"pack 注入失败，跳过: {e}")
         packs_section = ""
 
+    try:
+        knowledge_section = knowledge_loader.build_relevant_knowledge_prompt(user_message)
+    except Exception as e:  # noqa: BLE001
+        _log.warning(f"knowledge 注入失败，跳过: {e}")
+        knowledge_section = ""
+
     context_section = context_provider.build_context_section()
 
     try:
@@ -90,6 +96,12 @@ def build_system_prompt(
         _log.warning(f"记忆注入失败，跳过: {e}")
         memory_section = ""
 
-    # 顺序：角色人设 → 长期记忆（你是谁）→ 当前工作上下文（你在做什么）→ 命中 pack（领域知识）
-    sections = [base, memory_section, context_section, packs_section]
+    # 顺序：角色 → 记忆 → 当前上下文 → 本地 knowledge 笔记 → 命中 pack
+    sections = [
+        base,
+        memory_section,
+        context_section,
+        knowledge_section,
+        packs_section,
+    ]
     return "\n\n".join(s for s in sections if s)
