@@ -1,13 +1,13 @@
-"""成员形象统一渲染组件（用户自定义形象的展示层）。
+"""帮手形象统一渲染组件（用户自定义形象的展示层）。
 
-一个 widget，按成员的 avatar 配置（kind + path）自动选渲染方式，对外接口统一：
+一个 widget，按帮手的 avatar 配置（kind + path）自动选渲染方式，对外接口统一：
   - placeholder  染色圆 + 首字/emoji（无图时的回退，永远可用）
   - image        静态图（png/webp/jpg…）→ QPixmap
   - gif          动图 → QMovie
   - spritesheet  帧动作表 → 复用 PetSprite 的帧采样逻辑（默认 8×9，可在 avatar.grid 覆盖）
 
-成员形象统一走 Q 版（图片 / GIF / 动作表 / 占位）；Live2D 仅用于主桌宠，不在成员侧。
-底座不带任何角色素材；形象 100% 来自用户在成员编辑里配置的本地资源。
+帮手形象统一走 Q 版（图片 / GIF / 动作表 / 占位）；Live2D 仅用于主桌宠，不在帮手侧。
+底座不带任何角色素材；形象 100% 来自用户在帮手编辑里配置的本地资源。
 """
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ def _normalize_sheet_grid(grid: Optional[dict]) -> tuple[int, int]:
 
 
 class MemberAvatar(QWidget):
-    """统一成员形象。给定 member dict（含 name/tint/avatar），自渲染。"""
+    """统一帮手形象。给定 member dict（含 name/tint/avatar），自渲染。"""
 
     def __init__(self, member: dict, size: int = 72, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -74,7 +74,7 @@ class MemberAvatar(QWidget):
     # —— 配置 ——
 
     def set_member(self, member: dict) -> None:
-        """重新按成员配置加载形象。可在编辑后热更新。"""
+        """重新按帮手配置加载形象。可在编辑后热更新。"""
         self._teardown_dynamic()
         self._glyph = _first_glyph(member.get("name", ""))
         tint = member.get("tint")

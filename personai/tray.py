@@ -8,9 +8,8 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QObject, Signal
 from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor
-from PySide6.QtWidgets import QSystemTrayIcon, QMenu
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu
 
-from .meeting_panel import MeetingPanel
 from .settings_center import SettingsCenter
 from . import workspaces
 
@@ -74,32 +73,33 @@ class TrayController(QObject):
         self._on_vision_changed = on_vision_changed
         self._workspace_manager = workspace_manager
         self._settings_center: SettingsCenter | None = None
-        self._meeting_panel: MeetingPanel | None = None
+        self._task_canvas = None
         self._member_drawer = None
         if hasattr(pet_window, "meeting_requested"):
-            pet_window.meeting_requested.connect(self._open_meeting_panel)
+            pet_window.meeting_requested.connect(self._open_task_canvas)
+        if self._workspace_manager is not None and hasattr(self._workspace_manager, "pet_dropped"):
+            self._workspace_manager.pet_dropped.connect(self._on_workspace_pet_dropped)
         self.tray = QSystemTrayIcon(_make_icon(), parent=pet_window)
         self.tray.setToolTip("PersonAI Assistant")
 
         menu = QMenu()
-        self._mode_action = menu.addAction("桌宠模式：伴侣模式")
-        self._mode_action.setEnabled(False)
         self._project_action = menu.addAction("当前项目：未设置")
         self._project_action.setEnabled(False)
         menu.addSeparator()
 
         self._act_chat = menu.addAction("💬 打开聊天")
         self._act_chat.triggered.connect(self._open_chat)
-        act_meeting = menu.addAction("开个小会")
-        act_meeting.triggered.connect(self._open_meeting_panel)
-        act_workmode = menu.addAction("🖥 进入工作模式")
-        act_workmode.triggered.connect(self._open_work_mode)
+        act_meeting = menu.addAction("打开桌宠房间")
+        act_meeting.triggered.connect(self._open_task_canvas)
         act_settings = menu.addAction("⚙ 设置")
         act_settings.triggered.connect(self._open_settings_center)
         self._act_show = menu.addAction("显示桌宠")
         self._act_show.triggered.connect(pet_window.show)
         self._act_hide = menu.addAction("隐藏桌宠")
         self._act_hide.triggered.connect(pet_window.hide)
+        self._act_voice = menu.addAction("🔊 语音朗读")
+        self._act_voice.setCheckable(True)
+        self._act_voice.toggled.connect(self._toggle_voice)
         menu.addSeparator()
         act_quit = menu.addAction("退出")
         act_quit.triggered.connect(self.quit_requested.emit)
@@ -111,9 +111,6 @@ class TrayController(QObject):
         self.tray.show()
 
     def _refresh_menu_status(self) -> None:
-        mode = getattr(self._pet, "_mode", "companion")
-        self._mode_action.setText("桌宠模式：工作模式" if mode == "work" else "桌宠模式：伴侣模式")
-
         active = workspaces.get_active()
         if active is None:
             self._project_action.setText("当前项目：未设置")
@@ -127,6 +124,23 @@ class TrayController(QObject):
         self._act_chat.setText("💬 打开聊天" if hidden else "💬 聚焦聊天")
         self._act_show.setEnabled(hidden)
         self._act_hide.setEnabled(not hidden)
+
+        from .config import load_app_config
+
+        self._act_voice.blockSignals(True)
+        self._act_voice.setChecked(bool(load_app_config().get("voiceEnabled", True)))
+        self._act_voice.blockSignals(False)
+
+    def _toggle_voice(self, checked: bool) -> None:
+        from .config import load_app_config
+        from .settings_store import save_app_config
+
+        cfg = load_app_config()
+        cfg["voiceEnabled"] = checked
+        try:
+            save_app_config(cfg)  # 原子写
+        except Exception:  # noqa: BLE001
+            pass
 
     def _on_activated(self, reason) -> None:
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
@@ -163,8 +177,8 @@ class TrayController(QObject):
     def _on_center_closed(self) -> None:
         self._settings_center = None
 
-    def _open_work_mode(self) -> None:
-        """进入工作模式：打开成员抽屉 + 恢复持久化的任务卡。"""
+    def _open_member_workspace(self) -> None:
+        """打开帮手抽屉 + 恢复持久化的委托卡。"""
         if self._workspace_manager is None:
             return
         self._workspace_manager.restore_task_cards()  # 幂等,重复进入不重复生成
@@ -178,15 +192,51 @@ class TrayController(QObject):
     def _on_drawer_closed(self) -> None:
         self._member_drawer = None
 
+    def _on_workspace_pet_dropped(self, member_id, global_pos) -> None:
+        return
+
+    def _open_task_canvas(self) -> None:
+        """打开桌宠房间。"""
+        if self._workspace_manager is None:
+            return
+        self._workspace_manager.restore_task_cards()
+        if self._task_canvas is None:
+            from .task_canvas_window import TaskCanvasWindow
+
+            self._task_canvas = TaskCanvasWindow(self._workspace_manager, None)
+        _present(self._task_canvas)
+
     def _open_meeting_panel(self) -> None:
-        if self._meeting_panel is None:
-            self._meeting_panel = MeetingPanel(
-                self._pet,
-                mode=getattr(self._pet, "_mode", "work"),
-            )
-            if hasattr(self._pet, "show_meeting_status"):
-                self._meeting_panel.status_changed.connect(self._pet.show_meeting_status)
-            if hasattr(self._pet, "show_meeting_result"):
-                self._meeting_panel.result_ready.connect(self._pet.show_meeting_result)
-        self._meeting_panel.set_mode(getattr(self._pet, "_mode", "work"))
-        self._meeting_panel.present_near(self._pet)
+        self._open_task_canvas()
+
+    def shutdown(self) -> None:
+        """应用退出时关闭所有由托盘持有的窗口，避免残留窗口阻止退出。"""
+        # 语音可能正在播,先停(QMediaPlayer 退出时残留会卡进程)
+        voice = getattr(self._pet, "_voice", None)
+        if voice:
+            try:
+                voice.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        # 桌宠房间用了 QWebEngineView，退出时必须先同步拆掉它的渲染进程，
+        # 否则 aboutToQuit 阶段 deleteLater 不会被处理，主进程会卡住退不出。
+        if self._task_canvas is not None:
+            teardown = getattr(self._task_canvas, "_teardown_web", None)
+            if callable(teardown):
+                teardown()
+
+        for window in (
+            self._settings_center,
+            self._task_canvas,
+            self._member_drawer,
+            self._meeting_panel if hasattr(self, "_meeting_panel") else None,
+        ):
+            if window is not None:
+                window.close()
+
+        # 让上面 close/teardown 里排的 deleteLater 在事件循环收尾前真正执行。
+        app = QApplication.instance()
+        if app is not None:
+            app.processEvents()
+
+        self.tray.hide()

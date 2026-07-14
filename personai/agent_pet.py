@@ -1,11 +1,11 @@
-"""轻量桌宠窗（工作模式：桌面上一只独立的 AI）。
+"""轻量桌宠窗：桌面上一只能力帮手。
 
-每只 AgentPet = 一个成员的形象立绘 + 浮动气泡 + 右侧连接点。可在桌面任意拖动；
-从右侧连接点拖出连线连到另一只桌宠即触发两者讨论（连线/讨论由 WorkspaceManager
+每只 AgentPet = 一个帮手的形象立绘 + 浮动气泡 + 右侧连接点。可在桌面任意拖动；
+从右侧连接点拖出连线连到另一只帮手或委托卡即触发协作（连线/协作由 WorkspaceManager
 + ConnectionOverlay 驱动，这里只负责自身展示、拖动、暴露锚点、冒气泡）。
 
-与主桌宠 PetWindow 的区别：极轻——无聊天面板、无模式徽标、无一堆动画 timer，
-右键菜单只作用于自己（绝不退应用）。形象用成员自己的 avatar（MemberAvatar），
+与主桌宠 PetWindow 的区别：极轻——无聊天面板、无一堆动画 timer，
+右键菜单只作用于自己（绝不退应用）。形象用帮手自己的 avatar（MemberAvatar），
 而不是固定的 Doro。
 """
 from __future__ import annotations
@@ -44,7 +44,7 @@ class _ConnectorDot(QWidget):
         self._active = False
         self.setFixedSize(CONNECTOR_SIZE, CONNECTOR_SIZE)
         self.setCursor(Qt.CursorShape.CrossCursor)
-        self.setToolTip("拖到另一只桌宠上，让它俩讨论")
+        self.setToolTip("拖到另一只帮手或委托卡上协作")
         self.setStyleSheet(
             f"background:{tint}; border:2px solid white; border-radius:{CONNECTOR_SIZE // 2}px;"
         )
@@ -114,6 +114,8 @@ class AgentPet(QWidget):
         on_link_start: Optional[Callable[["AgentPet", QPoint], None]] = None,
         on_link_move: Optional[Callable[[QPoint], None]] = None,
         on_link_release: Optional[Callable[["AgentPet", QPoint], None]] = None,
+        on_drag_moved: Optional[Callable[["AgentPet", QPoint], None]] = None,
+        on_drag_released: Optional[Callable[["AgentPet", QPoint], None]] = None,
         on_close: Optional[Callable[["AgentPet"], None]] = None,
         on_disconnect: Optional[Callable[["AgentPet"], None]] = None,
     ) -> None:
@@ -125,6 +127,8 @@ class AgentPet(QWidget):
         self._on_link_start = on_link_start
         self._on_link_move = on_link_move
         self._on_link_release = on_link_release
+        self._on_drag_moved = on_drag_moved
+        self._on_drag_released = on_drag_released
         self._on_close = on_close
         self._on_disconnect = on_disconnect
 
@@ -198,12 +202,17 @@ class AgentPet(QWidget):
                 self.move(event.globalPosition().toPoint() - self._drag_offset)
                 if self._on_moved:
                     self._on_moved()
+                if self._on_drag_moved:
+                    self._on_drag_moved(self, event.globalPosition().toPoint())
                 return True
             if et == QEvent.Type.MouseButtonRelease:
+                release_pos = event.globalPosition().toPoint()
                 self._drag_offset = None
                 self._clamp_to_screen()
                 if self._on_moved:
                     self._on_moved()
+                if self._on_drag_released:
+                    self._on_drag_released(self, release_pos)
                 return True
             if et == QEvent.Type.ContextMenu:
                 self._show_menu(event.globalPos())
@@ -243,7 +252,7 @@ class AgentPet(QWidget):
         c = self.connector.geometry().center()
         return self.mapToGlobal(c)
 
-    # —— 气泡三件套（被 manager 的讨论桥按 member_id 路由调用） ——
+    # —— 气泡三件套（被 manager 的协作桥按 member_id 路由调用） ——
 
     def bubble_start(self) -> None:
         self._hide_bubble_timer.stop()

@@ -121,7 +121,7 @@ class LoadProvidersTest(ProviderTestBase):
 
 
 class ResolveModelConfigTest(ProviderTestBase):
-    def test_mode_specific_provider_wins_over_global_default(self) -> None:
+    def test_legacy_mode_state_is_ignored_in_unified_model_selection(self) -> None:
         self.write_json(
             "model-providers.json",
             [self.write_provider("global"), self.write_provider("work-only")],
@@ -129,7 +129,7 @@ class ResolveModelConfigTest(ProviderTestBase):
         self.write_json("app-config.json", {"selectedProviderId": "global"})
         self.write_json("mode-state.json", {"workProviderId": "work-only"})
 
-        self.assertEqual(resolve_model_config("work").model, "model-work-only")
+        self.assertEqual(resolve_model_config("work").model, "model-global")
         self.assertEqual(resolve_model_config("companion").model, "model-global")
         self.assertEqual(resolve_model_config("default").model, "model-global")
 
@@ -154,15 +154,15 @@ class ResolveModelConfigTest(ProviderTestBase):
         cfg = resolve_model_config("default")
         self.assertEqual(cfg.model, "env-model")
 
-    def test_env_fallback_prefers_mode_specific_vars(self) -> None:
+    def test_env_fallback_uses_unified_vars_for_legacy_modes(self) -> None:
         os.environ["AI_BASE_URL"] = "http://env/v1"
         os.environ["AI_API_KEY"] = "env-key"
         os.environ["AI_MODEL"] = "env-model"
         os.environ["WORK_MODE_MODEL"] = "work-model"
         os.environ["WORK_MODE_TEMPERATURE"] = "0.1"
         cfg = resolve_model_config("work")
-        self.assertEqual(cfg.model, "work-model")
-        self.assertEqual(cfg.temperature, 0.1)
+        self.assertEqual(cfg.model, "env-model")
+        self.assertEqual(cfg.temperature, 0.7)
         self.assertEqual(resolve_model_config("companion").model, "env-model")
 
     def test_no_providers_and_no_env_raises(self) -> None:

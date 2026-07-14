@@ -39,11 +39,11 @@ ANIMATIONS: dict[str, PetAnimation] = {
 }
 
 ANIMATION_EVENT_MAP: dict[str, str] = {
-    "idle": "companion mode default, app startup, animation restore",
+    "idle": "default idle, app startup, animation restore",
     "thinking": "message sending, manual think action",
-    "cheerful": "assistant reply complete, companion mode switch",
+    "cheerful": "assistant reply complete, positive feedback",
     "waving": "mouse hover, chat open, manual greet action",
-    "serious": "work mode default, assistant reply failed",
+    "serious": "assistant reply failed, focused state",
     "jumping": "defined from spritesheet but intentionally not bound to UI events",
     "shy": "chat closed, mouse leaves after hover",
 }
