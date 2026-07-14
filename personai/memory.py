@@ -5,17 +5,22 @@
 
 存储：`.personai/memory/long-term.json`，与 Electron 原型同构（同一份文件两边能读）。
 结构按记忆类型分桶：
-  - user_preferences  用户偏好（跨模式，如主用引擎、编码风格）—— dict[key] -> {value,...}
-  - project_context   项目上下文（work，如引擎版本、架构）—— dict[key] -> {value,...}
-  - knowledge_base    技术问答沉淀（work）—— list[{question, solution, occurrences}]
-  - life_habits       生活习惯（companion）—— dict[key] -> {value,...}
-  - emotion_states    情绪记录（companion，追加式，留最近 30）—— list[{state, note?, timestamp}]
-  - important_dates   重要日期（companion）—— dict[key] -> {date, note?}
+  - user_preferences  用户偏好（如主用引擎、编码风格）—— dict[key] -> {value,...}
+  - project_context   项目上下文—— **按工作区隔离**：
+        dict[workspaceId | "_global"] -> dict[key] -> {value,...}
+        旧版扁平 dict[key]->entry 读入时自动迁到 _global
+  - knowledge_base    技术问答沉淀—— list[{question, solution, occurrences}]
+  - life_habits       生活习惯—— dict[key] -> {value,...}
+  - emotion_states    情绪记录（追加式，留最近 30）—— list[{state, note?, timestamp}]
+  - important_dates   重要日期—— dict[key] -> {date, note?}
 
 抽取：每轮对话结束后用轻量 LLM（complete_chat 非流式）从「用户消息+助手回复」里
 抽结构化事实，静默失败、绝不阻塞对话。规则化抽取作为兜底并存。
 
-注入：按当前模式选相关桶渲染成 system 提示词段，叠进 build_system_prompt。
+注入：按模式分流渲染相关记忆桶成 system 提示词段，叠进 build_system_prompt。
+  - work：偏好 + **当前活跃项目**上下文(+_global) + 技术沉淀
+  - companion：偏好 + 生活习惯 + 最近情绪 + 重要日期
+  - default / 其它：全部桶（项目上下文仍只展开当前活跃项目）
 
 移植并精简自原型 lib/memory-system.ts（去掉了重要性评分/时间衰减检索那套，
 先把「记 + 取 + 注入」跑通；后续要做自动遗忘再加）。
@@ -28,7 +33,7 @@ import threading
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from .config import get_personai_dir
+from .config import atomic_write_json, get_personai_dir
 from .provider_client import complete_chat
 
 from .log import get_logger
@@ -50,6 +55,11 @@ _VALID_TYPES = {
     "emotion_state",
     "important_date",
 }
+
+# 无活跃工作区时 project_context 落此 scope；旧扁平数据迁移目标
+GLOBAL_PROJECT_SCOPE = "_global"
+# list_entries / delete 用的复合 key 分隔符
+_SCOPE_KEY_SEP = "::"
 
 _save_lock = threading.Lock()
 
@@ -73,6 +83,75 @@ def _empty_memory() -> dict:
     }
 
 
+def _is_memory_entry(obj: Any) -> bool:
+    """一条 dict 桶记忆：含 value 字段（与「scope → 多条 entry」区分）。"""
+    return isinstance(obj, dict) and "value" in obj
+
+
+def _migrate_project_context(bucket: Any) -> dict:
+    """扁平 projectContext → {scope: {key: entry}}；已是嵌套则规范化。"""
+    if not isinstance(bucket, dict) or not bucket:
+        return {}
+    values = list(bucket.values())
+    # 旧版：顶层直接是 entry
+    if all(_is_memory_entry(v) for v in values):
+        return {GLOBAL_PROJECT_SCOPE: dict(bucket)}
+    out: dict = {}
+    for scope, facts in bucket.items():
+        scope_id = str(scope) if scope else GLOBAL_PROJECT_SCOPE
+        if _is_memory_entry(facts):
+            out.setdefault(GLOBAL_PROJECT_SCOPE, {})[scope_id] = facts
+            continue
+        if not isinstance(facts, dict):
+            continue
+        cleaned = {k: v for k, v in facts.items() if _is_memory_entry(v)}
+        if cleaned:
+            out[scope_id] = cleaned
+    return out
+
+
+def _active_project_scope() -> str:
+    """当前写入/注入用的 workspace id；无活跃项目 → _global。"""
+    try:
+        from . import workspaces
+
+        active = workspaces.get_active()
+        if isinstance(active, dict) and active.get("id"):
+            return str(active["id"])
+    except Exception as e:  # noqa: BLE001
+        _log.debug(f"读取活跃工作区失败，用全局 scope: {e}")
+    return GLOBAL_PROJECT_SCOPE
+
+
+def _workspace_label(scope_id: str) -> str:
+    if scope_id == GLOBAL_PROJECT_SCOPE:
+        return "全局"
+    try:
+        from . import workspaces
+
+        for w in workspaces.list_workspaces():
+            if w.get("id") == scope_id:
+                return str(w.get("name") or scope_id)
+    except Exception:  # noqa: BLE001
+        pass
+    return scope_id
+
+
+def _project_facts_for_inject(mem: dict) -> dict:
+    """合并 _global + 当前活跃项目（同 key 时项目覆盖全局）。"""
+    scopes = _migrate_project_context(mem.get("projectContext", {}))
+    merged: dict = {}
+    global_facts = scopes.get(GLOBAL_PROJECT_SCOPE) or {}
+    if isinstance(global_facts, dict):
+        merged.update(global_facts)
+    scope = _active_project_scope()
+    if scope != GLOBAL_PROJECT_SCOPE:
+        local = scopes.get(scope) or {}
+        if isinstance(local, dict):
+            merged.update(local)
+    return merged
+
+
 def _normalize(data: Any) -> dict:
     """把读到的旧版/缺字段记忆补全到当前结构。"""
     base = _empty_memory()
@@ -81,6 +160,7 @@ def _normalize(data: Any) -> dict:
             v = data.get(k)
             if isinstance(v, type(base[k])):
                 base[k] = v
+    base["projectContext"] = _migrate_project_context(base.get("projectContext", {}))
     return base
 
 
@@ -96,12 +176,8 @@ def load_memory() -> dict:
 
 def save_memory(mem: dict) -> None:
     """原子性写回（先写临时文件再替换），加锁防后台抽取线程并发写坏。"""
-    path = _memory_path()
     with _save_lock:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(mem, ensure_ascii=False, indent=2), "utf-8")
-        tmp.replace(path)
+        atomic_write_json(_memory_path(), mem)
 
 
 # ---------- 写入 ----------
@@ -126,10 +202,20 @@ def remember(
     ts = _now_iso()
     entry = {"value": value, "confidence": confidence, "source": source, "timestamp": ts}
 
-    if mem_type in ("user_preference", "project_context", "life_habit"):
+    if mem_type == "project_context":
+        scopes = _migrate_project_context(mem.get("projectContext", {}))
+        mem["projectContext"] = scopes
+        scope = _active_project_scope()
+        bucket = scopes.setdefault(scope, {})
+        existing = bucket.get(key)
+        if existing and not _should_overwrite(existing, entry):
+            return False
+        bucket[key] = entry
+        return True
+
+    if mem_type in ("user_preference", "life_habit"):
         bucket_name = {
             "user_preference": "userPreferences",
-            "project_context": "projectContext",
             "life_habit": "lifeHabits",
         }[mem_type]
         bucket = mem.setdefault(bucket_name, {})
@@ -209,32 +295,29 @@ def _similar_question(q1: str, q2: str) -> bool:
 # ---------- LLM 抽取 ----------
 
 def _extraction_system_prompt(mode: str) -> str:
-    if mode == "companion":
-        allowed = '"user_preference" | "life_habit" | "important_date" | "emotion_state"'
-        examples = (
-            "用户：我一般晚上 9 点到凌晨 2 点工作\n"
-            '→ { "type": "life_habit", "key": "work_time", "value": "晚上 9 点到凌晨 2 点", "confidence": 0.9 }\n\n'
-            "用户：我下周一要交项目\n"
-            '→ { "type": "important_date", "key": "project_deadline", "value": { "date": "MM-DD", "note": "项目交付" }, "confidence": 0.9 }\n\n'
-            "用户：最近一直很焦虑，压力好大\n"
-            '→ { "type": "emotion_state", "key": "recent_stress", "value": "焦虑、压力大", "confidence": 0.8 }'
-        )
-        knowledge_rule = ""
-    else:
-        allowed = '"user_preference" | "project_context" | "knowledge"'
-        examples = (
-            "用户：我主要用 Unity 2022.3 开发\n"
-            '→ { "type": "user_preference", "key": "primary_tool", "value": "Unity", "confidence": 0.9 }\n'
-            '→ { "type": "project_context", "key": "tool_version", "value": "Unity 2022.3", "confidence": 1.0 }\n\n'
-            "用户：我们项目用的是 ECS 架构\n"
-            '→ { "type": "project_context", "key": "architecture", "value": "ECS", "confidence": 0.9 }\n\n'
-            "用户：我喜欢 async/await 而不是回调\n"
-            '→ { "type": "user_preference", "key": "coding_style", "value": "prefer async/await", "confidence": 0.9 }'
-        )
-        knowledge_rule = (
-            "- knowledge 用于记录技术问题和解决方案，value 必须是 "
-            '{ "question": string, "solution": string }。\n'
-        )
+    allowed = (
+        '"user_preference" | "project_context" | "knowledge" | '
+        '"life_habit" | "important_date" | "emotion_state"'
+    )
+    examples = (
+        "用户：我主要用 Unity 2022.3 开发\n"
+        '→ { "type": "user_preference", "key": "primary_tool", "value": "Unity", "confidence": 0.9 }\n'
+        '→ { "type": "project_context", "key": "tool_version", "value": "Unity 2022.3", "confidence": 1.0 }\n\n'
+        "用户：我们项目用的是 ECS 架构\n"
+        '→ { "type": "project_context", "key": "architecture", "value": "ECS", "confidence": 0.9 }\n\n'
+        "用户：我喜欢 async/await 而不是回调\n"
+        '→ { "type": "user_preference", "key": "coding_style", "value": "prefer async/await", "confidence": 0.9 }\n\n'
+        "用户：我一般晚上 9 点到凌晨 2 点工作\n"
+        '→ { "type": "life_habit", "key": "work_time", "value": "晚上 9 点到凌晨 2 点", "confidence": 0.9 }\n\n'
+        "用户：我下周一要交项目\n"
+        '→ { "type": "important_date", "key": "project_deadline", "value": { "date": "MM-DD", "note": "项目交付" }, "confidence": 0.9 }\n\n'
+        "用户：最近一直很焦虑，压力好大\n"
+        '→ { "type": "emotion_state", "key": "recent_stress", "value": "焦虑、压力大", "confidence": 0.8 }'
+    )
+    knowledge_rule = (
+        "- knowledge 用于记录技术问题和解决方案，value 必须是 "
+        '{ "question": string, "solution": string }。\n'
+    )
 
     return (
         "你是记忆抽取器。只输出 JSON，不要任何说明文字、markdown 代码块或前后注释。\n\n"
@@ -258,6 +341,10 @@ def _extraction_system_prompt(mode: str) -> str:
 
 
 def _parse_extraction(raw: str) -> list[dict]:
+    """解析 LLM 抽取结果。先校验合法条目，再截到 MAX_EXTRACT_PER_TURN。
+
+    无效条目不占名额——避免低质量/坏字段条目把后面的合法记忆挤出窗口。
+    """
     trimmed = raw.strip()
     trimmed = re.sub(r"^```(?:json)?\s*", "", trimmed, flags=re.IGNORECASE)
     trimmed = re.sub(r"\s*```$", "", trimmed).strip()
@@ -270,7 +357,9 @@ def _parse_extraction(raw: str) -> list[dict]:
         return []
 
     out: list[dict] = []
-    for m in memories[:MAX_EXTRACT_PER_TURN]:
+    for m in memories:
+        if len(out) >= MAX_EXTRACT_PER_TURN:
+            break
         if (
             isinstance(m, dict)
             and isinstance(m.get("type"), str)
@@ -308,7 +397,7 @@ def extract_from_conversation(user_message: str, assistant_response: str, mode: 
             "助手回复：\n" + (assistant_response or "") + "\n\n"
             "请抽取本轮值得长期记住的事实，按 schema 返回。没有就返回空数组。"
         )
-        # 抽取走 default 模式解析，避免和对话本身抢同一份温度/模型语义；
+        # 抽取走统一默认解析，避免和对话本身抢同一份温度/模型语义；
         # 实际仍复用同一份 provider 配置。
         raw = complete_chat(
             [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -339,11 +428,12 @@ def extract_from_conversation(user_message: str, assistant_response: str, mode: 
 # ---------- 注入 ----------
 
 def build_memory_section(mode: str = "default") -> str:
-    """按模式渲染长期记忆为 system 提示词段。无记忆时返回空串。
+    """渲染长期记忆为 system 提示词段。无记忆时返回空串。
 
-    work：偏好 + 项目上下文 + 技术沉淀。
-    companion：偏好 + 生活习惯 + 最近情绪 + 重要日期。
-    default：偏好（两边都有用的最小集）。
+    按模式分流，避免 work/companion 互相串味、浪费 token：
+      - work：偏好 + 项目上下文 + 技术沉淀
+      - companion：偏好 + 生活习惯 + 最近情绪 + 重要日期
+      - default / 其它：全部桶
     """
     try:
         mem = load_memory()
@@ -351,19 +441,32 @@ def build_memory_section(mode: str = "default") -> str:
         _log.warning(f"读取失败，跳过注入: {e}")
         return ""
 
-    include_work = mode != "companion"
-    include_companion = mode != "work"
+    mode_key = (mode or "default").strip().lower()
+    if mode_key == "work":
+        include_work, include_companion = True, False
+    elif mode_key == "companion":
+        include_work, include_companion = False, True
+    else:
+        # default 及未知 mode：全部桶（兼容旧调用）
+        include_work = include_companion = True
+
     parts: list[str] = []
 
-    prefs = mem.get("userPreferences", {})
-    pref_lines = _kv_lines(prefs)
+    # 用户偏好：两种模式都注入
+    pref_lines = _kv_lines(mem.get("userPreferences", {}))
     if pref_lines:
         parts.append("用户偏好：\n" + "\n".join(pref_lines))
 
     if include_work:
-        proj_lines = _kv_lines(mem.get("projectContext", {}))
+        proj_lines = _kv_lines(_project_facts_for_inject(mem))
         if proj_lines:
-            parts.append("项目上下文：\n" + "\n".join(proj_lines))
+            scope = _active_project_scope()
+            scope_note = (
+                f"（当前项目：{_workspace_label(scope)}）"
+                if scope != GLOBAL_PROJECT_SCOPE
+                else "（无活跃项目时为全局）"
+            )
+            parts.append(f"项目上下文{scope_note}：\n" + "\n".join(proj_lines))
 
         kb = mem.get("knowledgeBase", [])
         kb_lines = [
@@ -458,12 +561,32 @@ def list_entries() -> list[dict]:
     """把所有记忆铺平成可展示/可删除的条目列表，供管理 UI 用。
 
     每条含稳定删除句柄：dict 桶用 key，list 桶用 index（删除即时重载，不缓存索引）。
+    projectContext 的 key 为 ``{scope}::{fact_key}``，便于按项目删除。
     返回顺序与 _BUCKET_META 一致。
     """
     mem = load_memory()
     out: list[dict] = []
     for bucket, label, kind in _BUCKET_META:
         data = mem.get(bucket)
+        if bucket == "projectContext" and isinstance(data, dict):
+            scopes = _migrate_project_context(data)
+            for scope_id, facts in scopes.items():
+                if not isinstance(facts, dict):
+                    continue
+                scope_label = _workspace_label(scope_id)
+                for fact_key, item in facts.items():
+                    out.append(
+                        {
+                            "bucket": bucket,
+                            "type_label": label,
+                            "kind": "dict",
+                            "key": f"{scope_id}{_SCOPE_KEY_SEP}{fact_key}",
+                            "index": None,
+                            "title": f"[{scope_label}] {fact_key}",
+                            "detail": _stringify_value(bucket, item),
+                        }
+                    )
+            continue
         if kind == "dict" and isinstance(data, dict):
             for key, item in data.items():
                 out.append(
@@ -499,12 +622,40 @@ def list_entries() -> list[dict]:
 
 
 def delete_entry(bucket: str, *, key: Optional[str] = None, index: Optional[int] = None) -> bool:
-    """删除一条记忆。dict 桶给 key，list 桶给 index。返回是否删掉。"""
+    """删除一条记忆。dict 桶给 key，list 桶给 index。返回是否删掉。
+
+    projectContext 的 key 为 ``{scope}::{fact_key}``（list_entries 生成的复合句柄）。
+    """
     valid_buckets = {b for b, _, _ in _BUCKET_META}
     if bucket not in valid_buckets:
         return False
     mem = load_memory()
     data = mem.get(bucket)
+    if bucket == "projectContext" and isinstance(data, dict) and key is not None:
+        scopes = _migrate_project_context(data)
+        mem["projectContext"] = scopes
+        if _SCOPE_KEY_SEP in key:
+            scope_id, fact_key = key.split(_SCOPE_KEY_SEP, 1)
+        else:
+            # 兼容误传扁平 key：在全部 scope 里找
+            scope_id, fact_key = "", key
+        if scope_id:
+            facts = scopes.get(scope_id)
+            if isinstance(facts, dict) and fact_key in facts:
+                del facts[fact_key]
+                if not facts:
+                    del scopes[scope_id]
+                save_memory(mem)
+                return True
+            return False
+        for sid, facts in list(scopes.items()):
+            if isinstance(facts, dict) and fact_key in facts:
+                del facts[fact_key]
+                if not facts:
+                    del scopes[sid]
+                save_memory(mem)
+                return True
+        return False
     if isinstance(data, dict) and key is not None:
         if key in data:
             del data[key]
@@ -527,7 +678,17 @@ def memory_counts() -> dict:
     total = 0
     for bucket, _, kind in _BUCKET_META:
         data = mem.get(bucket)
-        n = len(data) if isinstance(data, (dict, list)) else 0
+        if bucket == "projectContext" and isinstance(data, dict):
+            scopes = _migrate_project_context(data)
+            n = sum(
+                len(facts)
+                for facts in scopes.values()
+                if isinstance(facts, dict)
+            )
+        elif isinstance(data, (dict, list)):
+            n = len(data)
+        else:
+            n = 0
         counts[bucket] = n
         total += n
     counts["total"] = total
@@ -538,17 +699,17 @@ def clear_all_memories() -> None:
     save_memory(_empty_memory())
 
 
-# ---------- 讨论/委派结论回流 ----------
+# ---------- 委托协作结论回流 ----------
 # 单条结论摘要存进 knowledgeBase 时的长度上限（太长截断，注入时也才不会爆 token）。
 MAX_CONCLUSION_LEN = 600
 
 
 def remember_conclusion(topic: str, conclusion: str, *, source: str = "discussion") -> bool:
-    """把一场多 AI 讨论/委派的结论沉进长期记忆（knowledgeBase 桶）。
+    """把一场多帮手委托协作的结论沉进长期记忆（knowledgeBase 桶）。
 
     topic 当 question、conclusion 当 solution，复用 remember() 的去重逻辑：
-    同主题再次讨论会累加 occurrences 而非重复存。这是**用户显式动作**触发
-    （讨论窗的「存入记忆」按钮），不受自动记忆开关影响。
+    同主题再次协作会累加 occurrences 而非重复存。这是**用户显式动作**触发
+    （委托结果区的「存入记忆」按钮），不受自动记忆开关影响。
 
     返回是否写入。topic/conclusion 任一为空则不写。
     """
@@ -602,7 +763,4 @@ def set_auto_memory_enabled(enabled: bool) -> None:
         except (FileNotFoundError, json.JSONDecodeError, OSError):
             data = {}
         data["autoMemoryEnabled"] = bool(enabled)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
-        tmp.replace(path)
+        atomic_write_json(path, data)

@@ -25,6 +25,7 @@ from .settings_dialog import ModelSettingsPage
 from .workspaces_dialog import WorkspacesPage
 from .packs_dialog import PacksPage
 from .memory_dialog import MemoryPage
+from .data_page import DataPage
 from .diagnostics_page import DiagnosticsPage
 
 
@@ -46,7 +47,7 @@ def _make_icon() -> QIcon:
 
 
 class SettingsCenter(FluentWindow):
-    """侧栏导航的设置中心，聚合模型 / 项目 / 知识包 / 长期记忆 / 运行状态。"""
+    """侧栏导航的设置中心，聚合模型 / 项目 / 知识包 / 记忆 / 数据 / 运行状态。"""
 
     vision_settings_changed = Signal()  # 转发自模型页
     active_changed = Signal()           # 转发自项目页
@@ -65,6 +66,7 @@ class SettingsCenter(FluentWindow):
         self.workspaces_page = WorkspacesPage(self)
         self.packs_page = PacksPage(self)
         self.memory_page = MemoryPage(self)
+        self.data_page = DataPage(self)
         self.diagnostics_page = DiagnosticsPage(self)
 
         # 每页包一层竖向滚动区：内容超出就滚动，而不是把窗口最小尺寸顶大，
@@ -78,6 +80,9 @@ class SettingsCenter(FluentWindow):
         )
         self.addSubInterface(
             self._wrap_scroll(self.memory_page, "memoryScroll"), FIF.HISTORY, "长期记忆"
+        )
+        self.addSubInterface(
+            self._wrap_scroll(self.data_page, "dataScroll"), FIF.ZIP_FOLDER, "数据"
         )
         self.addSubInterface(
             self._wrap_scroll(self.diagnostics_page, "diagnosticsScroll"), FIF.INFO, "运行状态"

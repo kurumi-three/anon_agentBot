@@ -17,3 +17,11 @@ venv/
 *.log
 logs/
 *.tmp
+
+# 前端任务画布
+ui/node_modules/
+ui/dist/
+ui/*.tsbuildinfo
+
+# 大体量家具库（Kenney 等，开发时可本地解压；不进版本库）
+personai/assets/room_library/

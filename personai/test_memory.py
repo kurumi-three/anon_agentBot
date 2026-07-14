@@ -197,17 +197,16 @@ class ParseExtractionTest(unittest.TestCase):
             {"type": "user_preference", "key": "e", "value": "v", "confidence": "high"},
         ]
         good = {"type": "user_preference", "key": "ok", "value": "v", "confidence": 0.8}
-        # 逐条与合法条目配对:截断发生在校验前,混在一起会被前 3 条窗口挡住
         for bad in bad_entries:
             out = _parse_extraction(json.dumps({"memories": [bad, good]}))
             self.assertEqual([m["key"] for m in out], ["ok"], msg=f"bad={bad}")
 
-    def test_invalid_entries_consume_the_cap_window(self) -> None:
-        # 记录现状:先截前 MAX_EXTRACT_PER_TURN 条再校验,排在窗口外的合法条目会丢
+    def test_invalid_entries_do_not_consume_the_cap_window(self) -> None:
+        # 先校验再截断：无效条目不占名额，后面的合法条目仍能入选
         bad = {"type": "nope", "key": "x", "value": "v", "confidence": 0.9}
         good = {"type": "user_preference", "key": "ok", "value": "v", "confidence": 0.9}
         out = _parse_extraction(json.dumps({"memories": [bad, bad, bad, good]}))
-        self.assertEqual(out, [])
+        self.assertEqual([m["key"] for m in out], ["ok"])
 
     def test_caps_at_max_per_turn(self) -> None:
         raw = json.dumps(
@@ -254,7 +253,13 @@ class ExtractFromConversationTest(MemoryTestBase):
         self.assertEqual(written, 2)
         mem = load_memory()
         self.assertEqual(mem["userPreferences"]["primary_tool"]["value"], "Unity")
-        self.assertEqual(mem["projectContext"]["tool_version"]["value"], "Unity 2022.3")
+        # project_context 按活跃工作区隔离；无活跃项目 → _global
+        from personai.memory import GLOBAL_PROJECT_SCOPE
+
+        self.assertEqual(
+            mem["projectContext"][GLOBAL_PROJECT_SCOPE]["tool_version"]["value"],
+            "Unity 2022.3",
+        )
         self.assertEqual(mem["userPreferences"]["primary_tool"]["source"], "extracted")
 
     def test_llm_failure_swallowed_returns_zero(self) -> None:
@@ -278,7 +283,7 @@ class BuildMemorySectionTest(MemoryTestBase):
     def test_empty_memory_renders_empty_string(self) -> None:
         self.assertEqual(build_memory_section("work"), "")
 
-    def test_work_mode_includes_work_buckets_excludes_companion(self) -> None:
+    def test_work_mode_injects_work_buckets_only(self) -> None:
         self._seed()
         section = build_memory_section("work")
         self.assertIn("[关于用户的长期记忆]", section)
@@ -289,7 +294,7 @@ class BuildMemorySectionTest(MemoryTestBase):
         self.assertNotIn("最近情绪", section)
         self.assertNotIn("重要日期", section)
 
-    def test_companion_mode_includes_companion_buckets_excludes_work(self) -> None:
+    def test_companion_mode_injects_companion_buckets_only(self) -> None:
         self._seed()
         section = build_memory_section("companion")
         self.assertIn("用户偏好", section)
@@ -298,6 +303,129 @@ class BuildMemorySectionTest(MemoryTestBase):
         self.assertIn("重要日期：\n- deadline：2026-08-01（交付）", section)
         self.assertNotIn("项目上下文", section)
         self.assertNotIn("过往技术沉淀", section)
+
+    def test_default_mode_injects_all_buckets(self) -> None:
+        self._seed()
+        section = build_memory_section("default")
+        self.assertIn("用户偏好", section)
+        self.assertIn("项目上下文", section)
+        self.assertIn("过往技术沉淀", section)
+        self.assertIn("生活习惯", section)
+        self.assertIn("最近情绪", section)
+        self.assertIn("重要日期", section)
+
+
+class ProjectScopeTest(MemoryTestBase):
+    def test_legacy_flat_project_context_migrates_to_global(self) -> None:
+        from personai.memory import GLOBAL_PROJECT_SCOPE
+
+        self.memory_path.parent.mkdir(parents=True)
+        self.memory_path.write_text(
+            json.dumps(
+                {
+                    "projectContext": {
+                        "engine": {
+                            "value": "Unity",
+                            "confidence": 0.9,
+                            "source": "extracted",
+                            "timestamp": "2026-01-01T00:00:00.000Z",
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        mem = load_memory()
+        self.assertIn(GLOBAL_PROJECT_SCOPE, mem["projectContext"])
+        self.assertEqual(
+            mem["projectContext"][GLOBAL_PROJECT_SCOPE]["engine"]["value"], "Unity"
+        )
+
+    def test_remember_project_context_scoped_by_active_workspace(self) -> None:
+        from personai.memory import GLOBAL_PROJECT_SCOPE
+
+        mem = load_memory()
+        with patch(
+            "personai.workspaces.get_active",
+            return_value={"id": "proj-a", "name": "Alpha"},
+        ):
+            remember(mem, "project_context", "engine", "Unity")
+        with patch(
+            "personai.workspaces.get_active",
+            return_value={"id": "proj-b", "name": "Beta"},
+        ):
+            remember(mem, "project_context", "engine", "Unreal")
+        self.assertEqual(mem["projectContext"]["proj-a"]["engine"]["value"], "Unity")
+        self.assertEqual(mem["projectContext"]["proj-b"]["engine"]["value"], "Unreal")
+        self.assertNotIn(GLOBAL_PROJECT_SCOPE, mem["projectContext"])
+
+    def test_inject_merges_global_and_active_project(self) -> None:
+        from personai.memory import GLOBAL_PROJECT_SCOPE
+
+        mem = load_memory()
+        mem["projectContext"] = {
+            GLOBAL_PROJECT_SCOPE: {
+                "lang": {
+                    "value": "C#",
+                    "confidence": 0.9,
+                    "source": "extracted",
+                    "timestamp": "t",
+                }
+            },
+            "proj-a": {
+                "engine": {
+                    "value": "Unity",
+                    "confidence": 0.9,
+                    "source": "extracted",
+                    "timestamp": "t",
+                },
+                "lang": {
+                    "value": "C# 9",
+                    "confidence": 0.95,
+                    "source": "user_stated",
+                    "timestamp": "t",
+                },
+            },
+            "proj-b": {
+                "engine": {
+                    "value": "Godot",
+                    "confidence": 0.9,
+                    "source": "extracted",
+                    "timestamp": "t",
+                }
+            },
+        }
+        save_memory(mem)
+        with patch(
+            "personai.workspaces.get_active",
+            return_value={"id": "proj-a", "name": "Alpha"},
+        ), patch(
+            "personai.workspaces.list_workspaces",
+            return_value=[{"id": "proj-a", "name": "Alpha"}],
+        ):
+            section = build_memory_section("work")
+        self.assertIn("Unity", section)
+        self.assertIn("C# 9", section)  # 项目覆盖全局
+        self.assertNotIn("Godot", section)
+
+    def test_list_and_delete_scoped_project_entry(self) -> None:
+        mem = load_memory()
+        with patch(
+            "personai.workspaces.get_active",
+            return_value={"id": "proj-a", "name": "Alpha"},
+        ):
+            remember(mem, "project_context", "engine", "Unity")
+        save_memory(mem)
+        with patch(
+            "personai.workspaces.list_workspaces",
+            return_value=[{"id": "proj-a", "name": "Alpha"}],
+        ):
+            entries = [e for e in list_entries() if e["bucket"] == "projectContext"]
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["key"], "proj-a::engine")
+        self.assertIn("Alpha", entries[0]["title"])
+        self.assertTrue(delete_entry("projectContext", key="proj-a::engine"))
+        self.assertEqual(load_memory()["projectContext"], {})
 
 
 class ManagementTest(MemoryTestBase):

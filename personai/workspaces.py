@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from .config import get_personai_dir
+from .config import atomic_write_json, get_personai_dir
 
 
 def _store_path() -> Path:
@@ -56,11 +56,7 @@ def _load() -> dict:
 
 
 def _save(store: dict) -> None:
-    path = _store_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(store, ensure_ascii=False, indent=2), "utf-8")
-    tmp.replace(path)
+    atomic_write_json(_store_path(), store)
 
 
 def _slug(name: str) -> str:

@@ -18,10 +18,16 @@ Python + PySide6 实现,Windows 优先、跨平台可移植。前身是 Electron
   - 屏幕感知:定时截图 + vision 模型生成画面摘要 → `.personai/vision-context.json`
     (默认关闭,「模型设置 → 屏幕感知」开启);
   - 活跃窗口 / 游戏识别。
+- **看见并听见你**:可选屏幕感知让桌宠理解当前画面；聊天框麦克风录音后
+  默认由本地 sherpa-onnx 中文模型识别，说完停顿后自动发送；也可切换到
+  OpenAI 兼容语音转写接口。常驻监听默认识别到说话就直接发送，也可在设置中
+  开启“小喵/悠小喵”唤醒词过滤。
+  回复仍支持 TTS 与 Live2D 口型，朗读期间会自动暂停监听避免回声循环。
 - **反作弊防护**:命中内核级反作弊游戏时自动隐藏所有桌宠并暂停截图,解除后恢复。
 - **长期记忆**:对话中自动抽取用户事实,`.personai/long-term.json`。
-- **知识库与角色**:`knowledge/` 存用户知识,`roles/` 定义角色提示词,
-  `.personai/packs/` 挂载领域 Pack(示例:unity-dev、writing-assistant)。
+- **知识库与角色**:`knowledge/` 存用户知识(对话时按关键词命中注入提示词),
+  `roles/` 定义角色提示词,`.personai/packs/` 挂载领域 Pack(示例:unity-dev、writing-assistant)。
+  长期记忆中的「项目上下文」按当前活跃工作区隔离,切换项目不会串味。
 - **Provider 无关**:任意 OpenAI 兼容 `/v1` 接口,多 provider 配置,UI 内切换。
 
 ## 快速开始
@@ -38,8 +44,18 @@ python main.py
 启动后从系统托盘操作:模型设置(配置 API 地址与密钥)、项目(选择要监听的
 代码目录)、进入工作模式等。
 
-依赖分层见 `requirements.txt` 内注释:PySide6 与 httpx、watchdog 为硬依赖,
-Live2D / 屏幕感知 / 反作弊为可选能力,缺失时自动降级。
+依赖分层见 `requirements.txt` 内注释:PySide6 与 httpx、watchdog 为硬依赖;
+Live2D / 屏幕感知 / 反作弊 / TTS(edge-tts) 为可选能力,缺失时自动降级。
+**桌宠房间**依赖 `PySide6.QtWebEngineWidgets`(QWebEngineView 加载 `ui/` Phaser
+画布);官方完整 `PySide6` wheel 通常已含 WebEngine。若 `import` 失败,请安装
+与 PySide6 版本对齐的 `PySide6-Addons`,或重装完整 PySide6。前端开发:
+
+```powershell
+cd ui
+npm install
+npm run build   # 产出 ui/dist,主程序自动加载
+# 开发热更: npm run dev 后设 PERSONAI_TASK_CANVAS_URL=http://127.0.0.1:5173
+```
 
 ## 数据目录
 
@@ -54,6 +70,9 @@ Live2D / 屏幕感知 / 反作弊为可选能力,缺失时自动降级。
 | `code-context.json` / `vision-context.json` | 感知快照(消费端按新鲜度门读取) |
 | `packs/` | 领域 Pack |
 | `logs/personai.log` | 文件日志(DEBUG,轮转 1MB×3;控制台仅 INFO) |
+
+设置中心 → **数据**：可查看目录路径/体积、在资源管理器打开、导出 zip 备份、
+清空运行时数据(默认保留 packs 与 API/应用配置及本地下载模型)。
 
 ## 目录结构
 
