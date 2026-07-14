@@ -15,8 +15,9 @@ from typing import Optional
 
 from .config import get_app_root
 
-DEFAULT_WORK_ROLE = "personal-work-partner"
-DEFAULT_COMPANION_ROLE = "companion"
+DEFAULT_ROLE = "personal-work-partner"
+DEFAULT_WORK_ROLE = DEFAULT_ROLE
+DEFAULT_COMPANION_ROLE = DEFAULT_ROLE
 
 _REQUIRED_STR = ("id", "name", "archetype", "positioning", "tone")
 _REQUIRED_LIST = ("personality", "abilities", "rules")
@@ -84,10 +85,9 @@ def load_role(role_id: str) -> LoadedRole:
 
 
 def load_role_by_mode(mode: str) -> LoadedRole:
-    """work → 工作搭档；其它（companion/default）→ 陪伴角色。"""
-    role_id = DEFAULT_WORK_ROLE if mode == "work" else DEFAULT_COMPANION_ROLE
-    return load_role(role_id)
+    """统一角色入口；mode 仅为旧调用兼容保留。"""
+    return load_role(DEFAULT_ROLE)
 
 
 def load_default_role() -> LoadedRole:
-    return load_role(DEFAULT_WORK_ROLE)
+    return load_role(DEFAULT_ROLE)

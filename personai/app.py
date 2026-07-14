@@ -36,7 +36,7 @@ def run() -> int:
     # 由 context_provider 注入提示词。默认关闭，在「模型设置 → 屏幕感知」开启。
     vision_watcher = VisionWatcherService()
 
-    # 工作模式：桌面多桌宠 + 连线讨论。托盘「进入工作模式」从成员抽屉生成桌宠。
+    # 帮手工作区：桌面多桌宠 + 连线协作。托盘入口从帮手抽屉生成桌宠。
     workspace_manager = WorkspaceManager()
 
     # 托盘的「项目」窗切换活跃项目后，重启 watcher 去监听新项目；
@@ -48,6 +48,7 @@ def run() -> int:
         on_vision_changed=vision_watcher.restart,
     )
     tray.quit_requested.connect(app.quit)
+    app.aboutToQuit.connect(tray.shutdown)
 
     code_watcher.start()
     vision_watcher.start()
@@ -56,7 +57,7 @@ def run() -> int:
     app.aboutToQuit.connect(workspace_manager.shutdown)
 
     # 反作弊：命中内核级反作弊游戏时隐藏桌宠（封号防护），解除时恢复。
-    # 伴侣桌宠 + 所有工作模式桌宠都一起躲。
+    # 主桌宠 + 所有帮手桌宠都一起躲。
     def on_anti_cheat(active: bool, match) -> None:
         if active and match is not None:
             _log.info(f"反作弊命中 {match.game} ({match.engine})，隐藏桌宠")

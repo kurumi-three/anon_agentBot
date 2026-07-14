@@ -2,9 +2,8 @@
 
 配置解析优先级（与 Electron 版同构，复用同一份 .personai/ 配置文件）：
   1) .personai/model-providers.json 里按以下顺序选 providerId：
-     a) 模式特定（mode-state.json 的 workProviderId / companionProviderId）；
-     b) 全局默认（app-config.json 的 selectedProviderId）；
-     c) 第一个 enabled 的 provider。
+     a) 全局默认（app-config.json 的 selectedProviderId）；
+     b) 第一个 enabled 的 provider。
   2) 全部失败回退到环境变量（AI_BASE_URL / AI_API_KEY / AI_MODEL 等）。
 
 用 httpx 同步发请求（PyQt 主循环之外用线程调用），非流式 + SSE 流式都支持。
@@ -50,22 +49,6 @@ def _interruptible_sleep(seconds: float, should_stop) -> bool:
         time.sleep(min(_RETRY_SLEEP_SLICE, seconds - slept))
         slept += _RETRY_SLEEP_SLICE
     return bool(should_stop and should_stop())
-
-_MODE_ENV = {
-    "work": {
-        "baseUrl": ("WORK_MODE_BASE_URL", "AI_BASE_URL"),
-        "apiKey": ("WORK_MODE_API_KEY", "AI_API_KEY"),
-        "model": ("WORK_MODE_MODEL", "AI_MODEL"),
-        "temperature": ("WORK_MODE_TEMPERATURE", "AI_TEMPERATURE"),
-    },
-    "companion": {
-        "baseUrl": ("COMPANION_MODE_BASE_URL", "AI_BASE_URL"),
-        "apiKey": ("COMPANION_MODE_API_KEY", "AI_API_KEY"),
-        "model": ("COMPANION_MODE_MODEL", "AI_MODEL"),
-        "temperature": ("COMPANION_MODE_TEMPERATURE", "AI_TEMPERATURE"),
-    },
-}
-
 
 def _redact(secret: str) -> str:
     """把密钥脱敏成可安全写日志的占位:只保留「是否已设置」,不泄漏内容。
@@ -160,12 +143,7 @@ def _get_active_provider(
 
 
 def _resolve_id_from_files(mode: Mode) -> Optional[str]:
-    """按模式从 mode-state.json 取 providerId，回退到 app-config 的 selectedProviderId。"""
-    if mode in ("work", "companion"):
-        ms = _read_json("mode-state.json", {})
-        key = "workProviderId" if mode == "work" else "companionProviderId"
-        if isinstance(ms, dict) and ms.get(key):
-            return ms[key]
+    """读取统一默认 providerId。mode 参数保留用于旧调用兼容。"""
     app = _read_json("app-config.json", {})
     if isinstance(app, dict):
         return app.get("selectedProviderId")
@@ -175,16 +153,13 @@ def _resolve_id_from_files(mode: Mode) -> Optional[str]:
 # ---------- 解析入口 ----------
 
 def _from_env(mode: Mode) -> ModelConfig:
-    """从环境变量解析；字段缺失抛错（与旧版一致）。"""
-    if mode in _MODE_ENV:
-        keys = _MODE_ENV[mode]
-    else:
-        keys = {
-            "baseUrl": ("AI_BASE_URL",),
-            "apiKey": ("AI_API_KEY",),
-            "model": ("AI_MODEL",),
-            "temperature": ("AI_TEMPERATURE",),
-        }
+    """从统一环境变量解析；mode 参数保留用于旧调用兼容。"""
+    keys = {
+        "baseUrl": ("AI_BASE_URL",),
+        "apiKey": ("AI_API_KEY",),
+        "model": ("AI_MODEL",),
+        "temperature": ("AI_TEMPERATURE",),
+    }
 
     def first(env_keys, default=None):
         for k in env_keys:
@@ -227,7 +202,7 @@ def resolve_model_config(mode: Mode = "default") -> ModelConfig:
 def resolve_model_config_by_id(provider_id: Optional[str]) -> Optional[ModelConfig]:
     """按指定 providerId 解析配置；找不到/缺字段返回 None（调用方决定回退）。
 
-    多 AI 讨论里每个成员可挂不同模型，靠这个按 id 取各自的 provider。
+    多帮手协作里每个帮手可挂不同模型，靠这个按 id 取各自的 provider。
     provider_id 为空表示「用默认配置」，由调用方处理。
     """
     if not provider_id:
@@ -275,7 +250,7 @@ def complete_chat(
 ) -> str:
     """非流式聊天补全。返回助手回复文本。
 
-    config 显式给定时用它（多 AI 讨论里每个成员挂各自模型）；否则按 mode 解析。
+    config 显式给定时用它（多帮手协作里每个帮手挂各自模型）；否则按 mode 解析。
     retries：仅对连接阶段失败重试(见 _RETRIABLE_ERRORS)；0 表示只试一次。
     should_stop：给定时,退避期间被取消就放弃重试并抛出连接错误。
     """
@@ -377,7 +352,7 @@ def stream_chat(
 ) -> str:
     """流式聊天补全：每个文本片段回调 on_delta(text)，返回完整文本。
 
-    config 显式给定时用它（多 AI 讨论里每个成员挂各自模型）；否则按 mode 解析。
+    config 显式给定时用它（多帮手协作里每个帮手挂各自模型）；否则按 mode 解析。
     retries：仅在「连接阶段失败且还没吐出任何内容」时退避重试——一旦开始产出
     就不重试(否则会重复回调 on_delta,且服务端已在生成非幂等补全)。
     """

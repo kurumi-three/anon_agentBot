@@ -71,6 +71,7 @@ class CodeWatcherService:
         ignore = self._config.get("ignore_patterns", [])
 
         self._observer = Observer()
+        self._observer.daemon = True  # 卡住时随进程一起收走，不阻塞退出
         valid_dirs: list[str] = []
         for d in watch_dirs:
             p = Path(d).resolve()
@@ -139,7 +140,9 @@ class CodeWatcherService:
             self._timer = None
         if self._observer is not None:
             self._observer.stop()
-            self._observer.join()
+            # 带超时 join：watchdog observer 偶尔卡在文件句柄上，
+            # 无限 join 会让整个程序退不出去。超时后放手，daemon 线程随进程收走。
+            self._observer.join(timeout=2.0)
             self._observer = None
         self._handlers.clear()
         self._write_status(running=False)

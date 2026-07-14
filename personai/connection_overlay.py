@@ -69,7 +69,7 @@ class ConnectionOverlay(QWidget):
         origin = self.geometry().topLeft()  # 把屏幕坐标转成本控件局部坐标
 
         pets = self._pet_lookup()
-        # 桌宠↔桌宠：成员 tint 实线
+        # 桌宠↔桌宠：帮手 tint 实线
         for id_a, id_b in self._connections():
             pa, pb = pets.get(id_a), pets.get(id_b)
             if pa is None or pb is None:
@@ -85,7 +85,7 @@ class ConnectionOverlay(QWidget):
         cards = self._card_lookup()
         for task_id, member_ids in self._task_links().items():
             card = cards.get(task_id)
-            if card is None:
+            if card is None or not card.isVisible():
                 continue
             pen = QPen(QColor("#f4d06f"), 2, Qt.PenStyle.DashLine)
             painter.setPen(pen)
