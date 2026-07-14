@@ -17,6 +17,11 @@ from PySide6.QtGui import QCursor, QImage, QPainter
 from PySide6.QtWidgets import QWidget
 
 from .live2d_render import Live2DRenderer
+from . import emotion as emotion_map
+from .gesture import GestureEngine
+from .log import get_logger
+
+_log = get_logger("live2d_pet")
 
 # 事件名 → Live2D motion 组名的默认映射。不同模型组名各异，命中不到就安全 no-op；
 # 框架阶段先给 Cubism 样板模型常见的组名，真机可按所用模型再调。
@@ -29,8 +34,61 @@ _DEFAULT_MOTION_MAP: dict[str, str] = {
     "shy": "TapBody",
 }
 
-# 立绘默认宽高比（无模型 canvas 信息时用）：竖向，贴近半身像。
-_DEFAULT_ASPECT = 208 / 192  # 与 Doro 单格一致，保证替换后版面不跳
+# 立绘默认宽高比（无模型 canvas 信息时用）：全身 Live2D 模型通常 2:1 竖向。
+_DEFAULT_ASPECT = 2.0
+
+
+def _load_model_refs(model_path: str) -> dict:
+    """安全读取 model3.json 的 FileReferences,失败返回空 dict。"""
+    try:
+        import json
+        from pathlib import Path
+
+        data = json.loads(Path(model_path).read_text(encoding="utf-8"))
+        refs = data.get("FileReferences", {})
+        return refs if isinstance(refs, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _existing_expressions(model_path: str, candidates: list[str]) -> list[str]:
+    """从 model3.json 里筛出模型真实存在的表情名（SetExpression 不存在的名字会顶掉当前表情）。"""
+    names = {e.get("Name") for e in _load_model_refs(model_path).get("Expressions", [])}
+    return [c for c in candidates if c in names]
+
+
+def _existing_motion_groups(model_path: str) -> set[str]:
+    """model3.json 里声明的动作组名集合。"""
+    motions = _load_model_refs(model_path).get("Motions")
+    return set(motions.keys()) if isinstance(motions, dict) else set()
+
+
+def _load_part_names(model_path: str) -> dict[str, str]:
+    """cdi3.json 的 部件ID→显示名(中文)。没有 cdi3 时空表,摸哪都是默认反应。"""
+    try:
+        import json
+        from pathlib import Path
+
+        mp = Path(model_path)
+        data = json.loads(mp.read_text(encoding="utf-8"))
+        cdi = data.get("FileReferences", {}).get("DisplayInfo")
+        if not cdi:
+            return {}
+        d = json.loads((mp.parent / cdi).read_text(encoding="utf-8"))
+        return {p["Id"]: p.get("Name", "") for p in d.get("Parts", [])}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+# 点击部位 → 情绪反应。按顺序匹配部件显示名关键词,先命中先用。
+# 只把头部(摸头/捏脸/耳朵/尾巴)当抚摸区;身体/裙子不拦——留给默认行为(开关聊天),
+# 否则点哪儿都是摸,聊天就没有入口了。
+_TOUCH_RULES: list[tuple[tuple[str, ...], str]] = [
+    (("耳",), "调皮"),
+    (("尾",), "惊讶"),
+    (("脸", "五官", "眼", "嘴", "鼻"), "害羞"),
+    (("头", "发", "帽"), "开心"),
+]
 
 
 class Live2DPet(QWidget):
@@ -46,7 +104,11 @@ class Live2DPet(QWidget):
     ) -> None:
         super().__init__()
         self._renderer = Live2DRenderer.instance()
-        self._handle = self._renderer.load_model(model_path)
+        # 常驻初始表情:不同模型的隐藏水印开关命名不同,按模型实际有的表情过滤
+        self._handle = self._renderer.load_model(
+            model_path,
+            init_expressions=_existing_expressions(model_path, ["关闭水印", "水印开关"]),
+        )
         self._on_drag_window = on_drag_window
         self._on_click = on_click
         self._on_context_menu = on_context_menu
@@ -54,17 +116,48 @@ class Live2DPet(QWidget):
         self._moved = False
         self._press_pos: Optional[QPoint] = None
         self._animation_name = "idle"
-        self._motion_map = dict(_DEFAULT_MOTION_MAP)
+        # 只保留模型真实存在的动作组,其余映射剔除(避免每帧 MotionGroup not found 刷屏)
+        groups = _existing_motion_groups(model_path)
+        self._motion_map = {
+            k: v for k, v in _DEFAULT_MOTION_MAP.items() if v in groups
+        }
+        # 模型有 Idle 但没有 TapBody 之类时,把落空的事件退回 Idle,至少有动作可播
+        if "Idle" in groups:
+            for k in _DEFAULT_MOTION_MAP:
+                self._motion_map.setdefault(k, "Idle")
 
         # 宽高比：优先用模型 canvas，否则默认竖向。
         self._aspect = _DEFAULT_ASPECT
         if self._handle and self._handle.canvas_w > 0 and self._handle.canvas_h > 0:
             self._aspect = self._handle.canvas_h / self._handle.canvas_w
 
+        # 底部裁剪比例(0~0.6):裁掉画布底部——小到去固定水印(0.08),
+        # 大到只留上半身的半身像模式(悠小喵 0.45 ≈ 头到裙摆)。
+        # 配 app-config.json 的 companionBottomCrop,默认 0 不裁。
+        try:
+            from .config import load_app_config
+
+            crop = float(load_app_config().get("companionBottomCrop", 0) or 0)
+        except Exception:  # noqa: BLE001
+            crop = 0.0
+        self._bottom_crop = min(max(crop, 0.0), 0.6)
+        self._aspect *= 1.0 - self._bottom_crop
+
         self._timer = QTimer(self)
         self._timer.setInterval(33)  # ~30fps，与 PetSprite 同量级
-        self._timer.timeout.connect(self.update)
+        self._timer.timeout.connect(self._tick)
         self._timer.start()
+
+        # 情绪表情:说话时切,过一阵自动回默认脸(表情不该永远挂在脸上)
+        self._emotion_revert = QTimer(self)
+        self._emotion_revert.setSingleShot(True)
+        self._emotion_revert.setInterval(10_000)
+        self._emotion_revert.timeout.connect(self._clear_emotion)
+
+        # 参数手势:情绪触发大动作,空闲随机微动作(面捕模型没有 motion 文件也能动)
+        self._gestures = GestureEngine()
+        # 摸头摸尾巴:点击命中部件 → 部位反应(表情+手势)
+        self._part_names = _load_part_names(model_path)
 
         self.setCursor(QCursor(Qt.CursorShape.SizeAllCursor))
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -95,20 +188,68 @@ class Live2DPet(QWidget):
     def animation_name(self) -> str:
         return self._animation_name
 
+    # —— 情绪表情(LLM 结构化输出驱动) ——
+
+    def set_emotion(self, emotion: str) -> None:
+        """按情绪词切表情;"平静"/未知词清表情。10 秒后自动回默认脸。"""
+        if self._handle is None:
+            return
+        expr = emotion_map.expression_for(emotion)
+        _log.info(f"情绪→表情: {emotion} → {expr}")
+        self._renderer.set_emotion_expression(self._handle, expr)
+        self._gestures.play_emotion(emotion)
+        if expr:
+            self._emotion_revert.start()
+        else:
+            self._emotion_revert.stop()
+
+    def _clear_emotion(self) -> None:
+        if self._handle is not None:
+            self._renderer.set_emotion_expression(self._handle, None)
+
+    # —— 语音口型(VoicePlayer.mouth_level 驱动) ——
+
+    def set_mouth_level(self, level: float) -> None:
+        """0~1 张嘴幅度;说完话传 0 后释放控制权(动作/表情继续管嘴)。"""
+        if self._handle is None:
+            return
+        self._handle.mouth_open = max(0.0, min(1.0, level)) if level > 0.0 else None
+
     # —— 绘制 ——
+
+    def _tick(self) -> None:
+        """每帧:全局眼神跟随(鼠标在屏幕任何位置都看向它)+ 重绘。"""
+        if self._handle is not None and not self._dragging:
+            cursor = QCursor.pos()
+            center = self.mapToGlobal(QPoint(self.width() // 2, self.height() // 3))
+            # 以"头部"(窗口上 1/3 处)为原点;半个屏幕的距离≈看满偏角,超出截断
+            screen = self.screen() or self.window().screen()
+            geo = screen.geometry() if screen else None
+            span_x = (geo.width() if geo else 1920) / 2.0
+            span_y = (geo.height() if geo else 1080) / 2.0
+            nx = max(-1.0, min(1.0, (cursor.x() - center.x()) / span_x))
+            ny = max(-1.0, min(1.0, -(cursor.y() - center.y()) / span_y))
+            self._renderer.drag(self._handle, nx, ny)
+        self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802
         if self._handle is None:
             return  # 透明：实际不会走到（window_pet 会回退 PetSprite），仅防御
+        self._handle.param_offsets = self._gestures.sample()
         dpr = self.devicePixelRatioF()
         pw = max(1, int(round(self.width() * dpr)))
         ph = max(1, int(round(self.height() * dpr)))
-        image = self._renderer.render(self._handle, pw, ph)
+        # 底部裁剪:按未裁剪的完整高度渲染,只画上面部分(水印区留在画外)
+        full_ph = max(1, int(round(ph / (1.0 - self._bottom_crop)))) if self._bottom_crop else ph
+        image = self._renderer.render(self._handle, pw, full_ph)
         if image is None or image.isNull():
             return
         image.setDevicePixelRatio(dpr)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        # 整帧替换(含 alpha),不与上一帧合成——否则半透明窗复用表面时旧帧透出,
+        # 看起来就是"画了一次再也不更新"(眼神/表情像被冻住)。
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
         painter.drawImage(0, 0, image)
 
     # —— 可见性：隐藏时停渲染，省 GL（反作弊隐藏桌宠期间不空跑）——
@@ -135,30 +276,51 @@ class Live2DPet(QWidget):
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         if self._dragging:
             pos = event.globalPosition().toPoint()
-            if self._press_pos is not None:
+            if not self._moved and self._press_pos is not None:
                 delta = pos - self._press_pos
                 if abs(delta.x()) > 4 or abs(delta.y()) > 4:
                     self._moved = True
-            self._on_drag_window(pos, False)
+            # 超过阈值才真的拖窗口:轻点(手抖 1~2px)算点击→摸头反应,不挪窗
+            if self._moved:
+                self._on_drag_window(pos, False)
             event.accept()
             return
-        # 未拖动时让模型眼神跟随鼠标。Live2D Drag 期望归一化坐标：
-        # x∈[-1,1] 左→右，y∈[-1,1] 下→上（屏幕 y 向下，故取负）。
-        w = max(1, self.width())
-        h = max(1, self.height())
-        local = event.position()
-        nx = local.x() / w * 2.0 - 1.0
-        ny = -(local.y() / h * 2.0 - 1.0)
-        self._renderer.drag(self._handle, nx, ny)
+        # 眼神跟随由 _tick 全局驱动(鼠标不在窗口上也跟),这里无需处理
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         was_click = self._dragging and not self._moved
         self._dragging = False
         self._press_pos = None
         self._on_drag_window(event.globalPosition().toPoint(), None)
-        if was_click and self._on_click is not None:
-            self._on_click()
+        if was_click:
+            pos = event.position()
+            if not self._touch_react(pos.x(), pos.y()) and self._on_click is not None:
+                self._on_click()
         event.accept()
+
+    def _touch_react(self, x: float, y: float) -> bool:
+        """点击命中模型部位时做出反应,返回 True 拦截默认点击(开关聊天)。"""
+        if self._handle is None:
+            return False
+        try:
+            # HitPart 用的是最近一次 Resize 的坐标系 = 渲染物理像素
+            # (paintEvent 里是 逻辑尺寸×dpr;裁剪只影响底部,顶部原点对齐,x/y 直接放大即可)
+            dpr = self.devicePixelRatioF()
+            hits = self._handle.model.HitPart(float(x * dpr), float(y * dpr), False)
+        except Exception:  # noqa: BLE001
+            return False
+        if not hits:
+            return False  # 点在透明区,交给默认行为
+        # 逐个部件按命中顺序匹配(靠前的是视觉上层,如前发在脸之上)
+        for pid in hits:
+            name = self._part_names.get(pid, "")
+            for keywords, emotion in _TOUCH_RULES:
+                if any(k in name for k in keywords):
+                    _log.info(f"摸到 {name}({pid}) → {emotion}")
+                    self.set_emotion(emotion)
+                    return True
+        # 命中了模型但没匹配到规则(身体/裙子):开关聊天(默认行为)
+        return False
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802
         if self._on_context_menu is not None:
