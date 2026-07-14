@@ -34,16 +34,14 @@ _log = get_logger("window_pet")
 
 WIN_WIDTH_COMPACT = 156
 WIN_WIDTH_EXPANDED = 360
-SPRITE_SIZE_COMPACT = 118
-SPRITE_SIZE_COMPANION = 138
-SPRITE_SIZE_WORK = 112
+SPRITE_SIZE_COMPACT = 240
+SPRITE_SIZE_EXPANDED = 260
 BADGE_ROW_H = 30
-SPRITE_HOST_H_COMPACT = 164
-SPRITE_HOST_H_EXPANDED = 188
 CHAT_MIN_H = 160
 CHAT_DEFAULT_H = 260
 CHAT_MAX_H = 600
 HANDLE_H = 10
+_MIN_VISIBLE_PX = 120  # 往屏幕底外拖时窗口至少留这么多像素可见(约头部高度)
 
 PANEL_BG = "#14141c"
 
@@ -88,7 +86,7 @@ class _ResizeHandle(QWidget):
 
 
 class _MeetingNotice(QWidget):
-    """桌宠旁边的会议状态卡。运行中显示进度，完成后显示结果摘要。"""
+    """桌宠旁边的委托状态浮层。运行中显示进度，完成后显示结果摘要。"""
 
     open_requested = Signal()
 
@@ -112,12 +110,12 @@ class _MeetingNotice(QWidget):
         card = QWidget()
         card.setObjectName("meetingNotice")
         card.setStyleSheet(
-            "QWidget#meetingNotice{background:#ffffff; border:1px solid #d9e2ef;"
-            "border-radius:14px;}"
+            "QWidget#meetingNotice{background:#1b1a2a; border:1px solid #815472;"
+            "border-radius:10px;}"
             "QWidget{font-family:'Microsoft YaHei UI','Microsoft YaHei','Segoe UI';}"
-            "QPushButton{background:#f8fafc; color:#344054; border:1px solid #d0d7e2;"
+            "QPushButton{background:#17131f; color:#cfc6d6; border:1px solid #3b304a;"
             "border-radius:8px; padding:5px 9px; font-size:11.5px;}"
-            "QPushButton:hover{background:#eef4ff; border-color:#9dbbf8; color:#1d4ed8;}"
+            "QPushButton:hover{background:#211b2a; border-color:#d06fa9; color:#f8edf6;}"
         )
         outer.addWidget(card)
 
@@ -127,8 +125,8 @@ class _MeetingNotice(QWidget):
 
         header = QHBoxLayout()
         header.setSpacing(8)
-        self.title_label = QLabel("小会")
-        self.title_label.setStyleSheet("color:#111827; font-size:13px; font-weight:800;")
+        self.title_label = QLabel("目标状态")
+        self.title_label.setStyleSheet("color:#f8edf6; font-size:13px; font-weight:800;")
         header.addWidget(self.title_label, 1)
         self.stage_label = QLabel("")
         self.stage_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -141,14 +139,14 @@ class _MeetingNotice(QWidget):
 
         self.body_label = QLabel("")
         self.body_label.setWordWrap(True)
-        self.body_label.setStyleSheet("color:#344054; font-size:12px; line-height:150%;")
+        self.body_label.setStyleSheet("color:#d8d0df; font-size:12px; line-height:150%;")
         root.addWidget(self.body_label)
 
         self.actions = QWidget()
         actions_l = QHBoxLayout(self.actions)
         actions_l.setContentsMargins(0, 0, 0, 0)
         actions_l.setSpacing(7)
-        self.open_btn = QPushButton("查看")
+        self.open_btn = QPushButton("打开画布")
         self.open_btn.clicked.connect(self.open_requested.emit)
         self.copy_btn = QPushButton("复制结论")
         self.copy_btn.clicked.connect(self._copy_summary)
@@ -161,18 +159,18 @@ class _MeetingNotice(QWidget):
         self._summary = summary
         is_result = bool(summary)
         titles = {
-            "running": "正在开小会",
-            "summary": "结论整理好了",
-            "done": "小会完成",
-            "error": "小会出错",
+            "running": "委托进行中",
+            "summary": "结果已生成",
+            "done": "委托完成",
+            "error": "委托出错",
         }
-        self.title_label.setText(titles.get(stage, "小会"))
+        self.title_label.setText(titles.get(stage, "目标状态"))
         self.body_label.setText(self._clip(summary, 180) if is_result else message)
         self.actions.setVisible(is_result)
 
         tones = {
-            "running": ("#eaf2ff", "#1d4ed8", "#9dbbf8"),
-            "summary": ("#fff7e6", "#9a6700", "#efd399"),
+            "running": ("#2b1a34", "#ffc5e4", "#d06fa9"),
+            "summary": ("#2b1a34", "#ffc5e4", "#d06fa9"),
             "done": ("#edf9f1", "#167947", "#b9e7ca"),
             "error": ("#fff0f0", "#c23b3b", "#f0b8b8"),
         }
@@ -207,7 +205,7 @@ class _MeetingNotice(QWidget):
 class PetWindow(QWidget):
     meeting_requested = Signal()
 
-    def __init__(self, mode: str = "companion") -> None:
+    def __init__(self, mode: str = "default") -> None:
         super().__init__()
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -215,12 +213,13 @@ class PetWindow(QWidget):
             | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self._mode = mode
+        self._mode = "default"
         self._chat_h = CHAT_DEFAULT_H
         self._chat_visible = False
         self._drag_offset: QPoint | None = None
         self._drag_last_x: int | None = None
         self._drag_was_moved = False
+        self._voice = None  # VoicePlayer 懒加载;False = 初始化失败不再试
         self._restore_animation_timer = QTimer(self)
         self._restore_animation_timer.setSingleShot(True)
         self._restore_animation_timer.timeout.connect(self._restore_default_animation)
@@ -241,17 +240,20 @@ class PetWindow(QWidget):
 
         # —— 立绘区（拖动整窗）——
         self._sprite_host = QWidget()
-        self._sprite_host.setFixedHeight(SPRITE_HOST_H_COMPACT)
         self._sprite_host.setStyleSheet("background:transparent;")
         sprite_grid = QGridLayout(self._sprite_host)
         sprite_grid.setContentsMargins(8, 0, 8, 0)
         sprite_grid.setVerticalSpacing(0)
         sprite_grid.setRowMinimumHeight(0, BADGE_ROW_H)
 
-        self.badge = QLabel()
-        self._update_badge()
+        self.badge = QLabel("PersonAI")
         self.badge.setVisible(False)
         self.badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.badge.setStyleSheet(
+            "background:#12141c;"
+            "border:1px solid #3a3a46; border-radius:13px;"
+            "padding:3px 10px; font-size:11.5px; color:#f7f8fb;"
+        )
         sprite_grid.addWidget(
             self.badge,
             0,
@@ -285,6 +287,11 @@ class PetWindow(QWidget):
         # 聊天面板（历史 + 输入）
         self.chat = ChatPanel(self._mode)
         self.chat.animation_requested.connect(self._play_chat_animation)
+        # 立绘支持情绪表情时才让 LLM 输出情绪标记(Live2DPet 有 set_emotion,Doro 没有)
+        self.chat.set_emotion_enabled(hasattr(self.sprite, "set_emotion"))
+        self.chat.emotion_detected.connect(self._on_chat_emotion)
+        self.chat.reply_finished.connect(self._on_reply_finished)
+        self.chat.voice_recording_started.connect(self._on_voice_recording_started)
         panel_layout.addWidget(self.chat, 1)
 
         # 底部拖拽手柄
@@ -312,19 +319,38 @@ class PetWindow(QWidget):
                 _log.warning(f"立绘构建失败，回退 Doro：{e}")
         return PetSprite(*args)
 
-    def _update_badge(self) -> None:
-        is_work = self._mode == "work"
-        dot = "#fbbf24" if is_work else "#7dd3fc"
-        label = "工作模式" if is_work else "伴侣模式"
-        self.badge.setText(
-            f'<span style="color:{dot}">●</span>'
-            f'<span style="color:#f7f8fb"> &nbsp;{label}</span>'
-        )
-        self.badge.setStyleSheet(
-            "background:#12141c;"
-            "border:1px solid #3a3a46; border-radius:13px;"
-            "padding:3px 10px; font-size:11.5px;"
-        )
+    def _on_chat_emotion(self, emotion: str) -> None:
+        set_emotion = getattr(self.sprite, "set_emotion", None)
+        if callable(set_emotion):
+            set_emotion(emotion)
+
+    def _on_reply_finished(self, text: str) -> None:
+        """回复完成 → TTS 朗读 + 口型同步(懒加载;不支持口型的立绘只出声)。"""
+        if self._voice is None:
+            try:
+                from .voice import VoicePlayer
+
+                self._voice = VoicePlayer(self)
+                mouth = getattr(self.sprite, "set_mouth_level", None)
+                if callable(mouth):
+                    self._voice.mouth_level.connect(mouth)
+                self._voice.started.connect(
+                    lambda: self.chat.set_speech_suspended(True)
+                )
+                self._voice.finished.connect(
+                    lambda: self.chat.set_speech_suspended(False)
+                )
+            except Exception as e:  # noqa: BLE001
+                _log.warning(f"语音不可用: {e}")
+                self._voice = False  # 标记失败,不再重试
+                return
+        if self._voice:
+            self._voice.speak(text)
+
+    def _on_voice_recording_started(self) -> None:
+        """开始听用户说话前停止桌宠朗读，避免扬声器声音被录回去。"""
+        if self._voice and hasattr(self._voice, "stop"):
+            self._voice.stop()
 
     def eventFilter(self, watched, event) -> bool:
         if watched in {self._sprite_host, self.sprite}:
@@ -349,14 +375,16 @@ class PetWindow(QWidget):
             self._play_temporary_animation("shy", 800)
 
     def _apply_heights(self) -> None:
-        host_h = SPRITE_HOST_H_EXPANDED if self._chat_visible else SPRITE_HOST_H_COMPACT
-        self._sprite_host.setFixedHeight(host_h)
         self._update_sprite_size()
+        # 立绘区高度跟随立绘实际高度（Live2D 全身模型是竖长比例，不能固定死）
+        host_h = BADGE_ROW_H + self.sprite.height()
+        self._sprite_host.setFixedHeight(host_h)
         self._panel.setFixedHeight(self._chat_h)
         total = host_h
         if self._chat_visible:
             total += 6 + self._chat_h + 4
         width = WIN_WIDTH_EXPANDED if self._chat_visible else WIN_WIDTH_COMPACT
+        width = max(width, self.sprite.width() + 16)
         self.setFixedSize(width, total)
         self._panel.setVisible(self._chat_visible)
 
@@ -381,33 +409,30 @@ class PetWindow(QWidget):
         self._anchor_meeting_notice()
 
     def _clamp_to_screen(self) -> None:
-        geo = QGuiApplication.primaryScreen().availableGeometry()
-        x = min(max(self.x(), geo.left()), geo.right() - self.width())
-        y = min(max(self.y(), geo.top()), geo.bottom() - self.height())
+        # 顶部/左右不许拖丢;底部放开——允许把立绘下半身拖出屏幕
+        # (腿沉到任务栏后面只露上半身),但至少留 _MIN_VISIBLE_PX 可见。
+        screen = QGuiApplication.primaryScreen()
+        avail = screen.availableGeometry()
+        full = screen.geometry()
+        x = min(max(self.x(), avail.left()), avail.right() - self.width())
+        y = min(max(self.y(), avail.top()), full.bottom() - _MIN_VISIBLE_PX)
         self.move(x, y)
         self._anchor_meeting_notice()
 
     def set_mode(self, mode: str) -> None:
-        self._mode = mode
-        self._update_badge()
+        self._mode = "default"
         self._update_sprite_size()
-        self.chat.set_mode(mode)
-        if mode == "work":
-            self.sprite.set_animation("serious")
-        else:
-            self._play_temporary_animation("cheerful", 1000)
+        self.chat.set_mode("default")
+        self._play_temporary_animation("cheerful", 1000)
 
     def _update_sprite_size(self) -> None:
         if not self._chat_visible:
             self.sprite.setFixedDisplaySize(SPRITE_SIZE_COMPACT)
             return
-        if self._mode == "work":
-            self.sprite.setFixedDisplaySize(SPRITE_SIZE_WORK)
-        else:
-            self.sprite.setFixedDisplaySize(SPRITE_SIZE_COMPANION)
+        self.sprite.setFixedDisplaySize(SPRITE_SIZE_EXPANDED)
 
     def _default_animation(self) -> str:
-        return "serious" if self._mode == "work" else "idle"
+        return "idle"
 
     def _restore_default_animation(self) -> None:
         if self._drag_offset is None:
@@ -446,7 +471,7 @@ class PetWindow(QWidget):
             self._play_temporary_animation("shy", 1400)
 
     def show_meeting_result(self, topic: str, summary: str) -> None:
-        self._meeting_notice.show_status("done", "小会完成", summary=summary)
+        self._meeting_notice.show_status("done", "委托完成", summary=summary)
         self._meeting_notice.anchor_to(self)
         self._meeting_notice.show()
         self._meeting_notice.raise_()
@@ -469,15 +494,10 @@ class PetWindow(QWidget):
         act_chat.triggered.connect(self.toggle_chat)
 
         menu.addSeparator()
-        act_meeting = menu.addAction("开个小会")
+        act_meeting = menu.addAction("打开桌宠房间")
         act_meeting.triggered.connect(self.meeting_requested.emit)
-        act_wave = menu.addAction("打招呼")
-        act_wave.triggered.connect(lambda: self._play_temporary_animation("waving", 1500))
 
         menu.addSeparator()
-        next_mode = "work" if self._mode != "work" else "companion"
-        act_mode = menu.addAction("切换工作模式" if next_mode == "work" else "切换陪伴模式")
-        act_mode.triggered.connect(lambda: self.set_mode(next_mode))
         act_reset = menu.addAction("回到右下角")
         act_reset.triggered.connect(self._place_bottom_right)
         act_hide = menu.addAction("隐藏桌宠")

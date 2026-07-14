@@ -81,6 +81,19 @@ class ModelSettingsPage(QWidget):
         self.setObjectName("modelSettingsPage")
         self._settings = load_provider_settings()
         self._vision = load_vision_settings()
+        app_cfg = self._settings.app_config
+        self._speech = {
+            "enabled": bool(app_cfg.get("speechInputEnabled", True)),
+            "backend": app_cfg.get("speechBackend") or "sherpa-onnx",
+            "always_listening": bool(
+                app_cfg.get("speechAlwaysListeningEnabled", False)
+            ),
+            "wake_required": bool(app_cfg.get("speechWakeWordRequired", False)),
+            "wake_words": app_cfg.get("speechWakeWords") or ["小喵", "悠小喵"],
+            "provider_id": app_cfg.get("speechProviderId"),
+            "model": app_cfg.get("speechModel") or "whisper-1",
+            "language": app_cfg.get("speechLanguage") or "zh",
+        }
         self._editing_id: str | None = None
         self._test_signals = _TestSignals()
         self._test_signals.done.connect(self._on_test_done)
@@ -88,6 +101,7 @@ class ModelSettingsPage(QWidget):
         self._refresh_provider_list()
         self._refresh_provider_combos()
         self._refresh_vision_section()
+        self._refresh_speech_section()
         self._clear_form()
 
     def _build_ui(self) -> None:
@@ -139,28 +153,22 @@ class ModelSettingsPage(QWidget):
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(12)
 
-        # 模型分配：默认 / 工作 / 伴侣 —— 各一张卡挂一个下拉
+        # 模型分配：统一默认模型。
         assign = SettingCardGroup("模型分配", right_host)
         self.default_combo = ComboBox()
-        self.work_combo = ComboBox()
-        self.companion_combo = ComboBox()
-        for icon, title, combo in (
-            (FIF.ROBOT, "默认模型", self.default_combo),
-            (FIF.PEOPLE, "工作模式", self.work_combo),
-            (FIF.HEART, "伴侣模式", self.companion_combo),
-        ):
-            card = SettingCard(icon, title)
-            combo.setMinimumWidth(240)
-            card.hBoxLayout.addWidget(combo)
-            card.hBoxLayout.addSpacing(16)
-            assign.addSettingCard(card)
+        card = SettingCard(FIF.ROBOT, "默认模型", "聊天、任务画布和帮手协作都会优先使用它")
+        self.default_combo.setMinimumWidth(240)
+        card.hBoxLayout.addWidget(self.default_combo)
+        card.hBoxLayout.addSpacing(16)
+        assign.addSettingCard(card)
         right.addWidget(assign)
         self.default_combo.currentIndexChanged.connect(self._on_assignment_changed)
-        self.work_combo.currentIndexChanged.connect(self._on_assignment_changed)
-        self.companion_combo.currentIndexChanged.connect(self._on_assignment_changed)
 
         # 屏幕感知
         self._build_vision_section(right)
+
+        # 麦克风语音输入
+        self._build_speech_section(right)
 
         # 桌宠形象（主桌宠 Live2D）
         self._build_avatar_section(right)
@@ -219,6 +227,7 @@ class ModelSettingsPage(QWidget):
         self.base_url_input.textChanged.connect(lambda _text: self._refresh_form_summary_from_inputs())
         self.model_input.textChanged.connect(lambda _text: self._refresh_form_summary_from_inputs())
         self.type_combo.currentIndexChanged.connect(lambda _idx: self._refresh_form_summary_from_inputs())
+        self.type_combo.currentIndexChanged.connect(lambda _idx: self._on_provider_type_changed())
         self.enabled_input.stateChanged.connect(lambda _state: self._refresh_form_summary_from_inputs())
 
         form.addRow(BodyLabel("名称"), self.name_input)
@@ -302,6 +311,66 @@ class ModelSettingsPage(QWidget):
         group.addSettingCard(self.vision_switch_card)
         group.addSettingCard(self.vision_interval_card)
         group.addSettingCard(self.vision_provider_card)
+        parent.addWidget(group)
+
+    def _build_speech_section(self, parent: QVBoxLayout) -> None:
+        group = SettingCardGroup("语音输入", self)
+        self.speech_switch_card = SwitchSettingCard(
+            FIF.MICROPHONE,
+            "启用麦克风说话",
+            "点击聊天框麦克风后直接说话，停顿后自动识别发送",
+        )
+        self.speech_always_switch_card = SwitchSettingCard(
+            FIF.MICROPHONE,
+            "常驻监听",
+            "无需点击按钮；说“小喵”或“悠小喵”后开始对话",
+        )
+        self.speech_wake_required_card = SwitchSettingCard(
+            FIF.MICROPHONE,
+            "必须使用唤醒词",
+            "关闭后，识别到有效说话就直接发送；开启可减少环境声音误触",
+        )
+        wake_card = SettingCard(
+            FIF.EDIT, "唤醒词", "多个词用逗号分隔，环境对话未命中时会被忽略"
+        )
+        self.speech_wake_words_input = LineEdit()
+        self.speech_wake_words_input.setMinimumWidth(240)
+        self.speech_wake_words_input.setPlaceholderText("小喵, 悠小喵")
+        wake_card.hBoxLayout.addWidget(self.speech_wake_words_input)
+        wake_card.hBoxLayout.addSpacing(16)
+        backend_card = SettingCard(
+            FIF.MICROPHONE, "识别方式", "本地模式不上传录音；说完停顿约 1 秒自动发送"
+        )
+        self.speech_backend_combo = ComboBox()
+        self.speech_backend_combo.addItem("本地 sherpa-onnx（推荐）", userData="sherpa-onnx")
+        self.speech_backend_combo.addItem("OpenAI 兼容语音 API", userData="openai-api")
+        self.speech_backend_combo.setMinimumWidth(240)
+        backend_card.hBoxLayout.addWidget(self.speech_backend_combo)
+        backend_card.hBoxLayout.addSpacing(16)
+        provider_card = SettingCard(
+            FIF.ROBOT, "转写 Provider", "需支持 OpenAI 兼容 /audio/transcriptions 接口"
+        )
+        self.speech_provider_combo = ComboBox()
+        self.speech_provider_combo.setMinimumWidth(240)
+        provider_card.hBoxLayout.addWidget(self.speech_provider_combo)
+        provider_card.hBoxLayout.addSpacing(16)
+
+        model_card = SettingCard(
+            FIF.MUSIC, "转写模型", "常用 whisper-1 或 gpt-4o-mini-transcribe"
+        )
+        self.speech_model_input = LineEdit()
+        self.speech_model_input.setMinimumWidth(240)
+        self.speech_model_input.setPlaceholderText("whisper-1")
+        model_card.hBoxLayout.addWidget(self.speech_model_input)
+        model_card.hBoxLayout.addSpacing(16)
+
+        group.addSettingCard(self.speech_switch_card)
+        group.addSettingCard(self.speech_always_switch_card)
+        group.addSettingCard(self.speech_wake_required_card)
+        group.addSettingCard(wake_card)
+        group.addSettingCard(backend_card)
+        group.addSettingCard(provider_card)
+        group.addSettingCard(model_card)
         parent.addWidget(group)
 
     def _build_avatar_section(self, parent: QVBoxLayout) -> None:
@@ -494,6 +563,66 @@ class ModelSettingsPage(QWidget):
             "vision_provider_id": provider if isinstance(provider, str) and provider else None,
         }
 
+    def _refresh_speech_section(self) -> None:
+        self.speech_switch_card.setChecked(bool(self._speech.get("enabled", True)))
+        self.speech_always_switch_card.setChecked(
+            bool(self._speech.get("always_listening", False))
+        )
+        self.speech_wake_required_card.setChecked(
+            bool(self._speech.get("wake_required", False))
+        )
+        wake_words = self._speech.get("wake_words") or ["小喵", "悠小喵"]
+        if isinstance(wake_words, str):
+            wake_text = wake_words
+        else:
+            wake_text = ", ".join(str(x) for x in wake_words)
+        self.speech_wake_words_input.setText(wake_text)
+        idx = self.speech_backend_combo.findData(
+            self._speech.get("backend") or "sherpa-onnx"
+        )
+        self.speech_backend_combo.setCurrentIndex(max(idx, 0))
+        self.speech_model_input.setText(str(self._speech.get("model") or "whisper-1"))
+        self._refresh_speech_provider_combo()
+
+    def _refresh_speech_provider_combo(self) -> None:
+        combo = self.speech_provider_combo
+        prior = combo.currentData() if combo.count() else None
+        want = (
+            prior
+            if isinstance(prior, str)
+            else (self._speech.get("provider_id") or "")
+        )
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("（使用默认模型 Provider）", userData="")
+        for p in self._settings.providers:
+            name = p.get("name") or p.get("id") or "未命名模型"
+            model = p.get("model") or "未指定模型"
+            combo.addItem(f"{name} ({model})", userData=p.get("id") or "")
+        idx = combo.findData(want or "")
+        combo.setCurrentIndex(max(idx, 0))
+        combo.blockSignals(False)
+
+    def _collect_speech_from_ui(self) -> dict[str, Any]:
+        provider = self.speech_provider_combo.currentData()
+        wake_words = [
+            x.strip()
+            for x in self.speech_wake_words_input.text().replace("，", ",").split(",")
+            if x.strip()
+        ]
+        return {
+            "enabled": self.speech_switch_card.isChecked(),
+            "always_listening": self.speech_always_switch_card.isChecked(),
+            "wake_required": self.speech_wake_required_card.isChecked(),
+            "wake_words": wake_words or ["小喵", "悠小喵"],
+            "backend": self.speech_backend_combo.currentData() or "sherpa-onnx",
+            "provider_id": (
+                provider if isinstance(provider, str) and provider else None
+            ),
+            "model": self.speech_model_input.text().strip() or "whisper-1",
+            "language": "zh",
+        }
+
     def _refresh_provider_list(self) -> None:
         selected_id = self._editing_id
         self.provider_list.blockSignals(True)
@@ -517,6 +646,24 @@ class ModelSettingsPage(QWidget):
                 return label
         return provider_type or "OpenAI compatible"
 
+    def _on_provider_type_changed(self) -> None:
+        provider_type = self.type_combo.currentData()
+        current_base = self.base_url_input.text().strip()
+        known_local_defaults = {"http://localhost:11434", "http://localhost:1234"}
+        if provider_type == "ollama":
+            if not current_base or current_base in known_local_defaults:
+                self.base_url_input.setText("http://localhost:11434")
+            if not self.model_input.text().strip():
+                self.model_input.setPlaceholderText("例如：qwen2.5:7b / llama3.1:8b")
+        elif provider_type == "lm-studio":
+            if not current_base or current_base in known_local_defaults:
+                self.base_url_input.setText("http://localhost:1234")
+            if not self.model_input.text().strip():
+                self.model_input.setPlaceholderText("例如：local-model")
+        else:
+            self.model_input.setPlaceholderText("例如：gpt-4o-mini")
+        self._refresh_form_summary_from_inputs()
+
     def _assignment_ids(self) -> dict[str, str | None]:
         def combo_value(combo: ComboBox, fallback: str | None) -> str | None:
             if hasattr(self, "default_combo") and combo.count():
@@ -526,8 +673,6 @@ class ModelSettingsPage(QWidget):
 
         return {
             "默认": combo_value(self.default_combo, self._settings.selected_provider_id),
-            "工作": combo_value(self.work_combo, self._settings.work_provider_id),
-            "伴侣": combo_value(self.companion_combo, self._settings.companion_provider_id),
         }
 
     def _provider_assignment_labels(self, provider_id: str | None) -> list[str]:
@@ -607,22 +752,17 @@ class ModelSettingsPage(QWidget):
         return value[: max(0, limit - 3)] + "..."
 
     def _refresh_provider_combos(self) -> None:
-        combos = (
-            (self.default_combo, self._settings.selected_provider_id),
-            (self.work_combo, self._settings.work_provider_id),
-            (self.companion_combo, self._settings.companion_provider_id),
-        )
-        for combo, selected_id in combos:
-            combo.blockSignals(True)
-            combo.clear()
-            combo.addItem("未设置", userData="")
-            for p in self._settings.providers:
-                name = p.get("name") or p.get("id") or "未命名模型"
-                model = p.get("model") or "未指定模型"
-                combo.addItem(f"{name} ({model})", userData=p.get("id") or "")
-            idx = combo.findData(selected_id or "")
-            combo.setCurrentIndex(max(idx, 0))
-            combo.blockSignals(False)
+        combo = self.default_combo
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("未设置", userData="")
+        for p in self._settings.providers:
+            name = p.get("name") or p.get("id") or "未命名模型"
+            model = p.get("model") or "未指定模型"
+            combo.addItem(f"{name} ({model})", userData=p.get("id") or "")
+        idx = combo.findData(self._settings.selected_provider_id or "")
+        combo.setCurrentIndex(max(idx, 0))
+        combo.blockSignals(False)
 
     def _on_assignment_changed(self, *_args) -> None:
         self._sync_combo_values_from_ui()
@@ -752,6 +892,7 @@ class ModelSettingsPage(QWidget):
         self._refresh_provider_list()
         self._refresh_provider_combos()
         self._refresh_vision_provider_combo()
+        self._refresh_speech_provider_combo()
         self._refresh_provider_summary(provider)
         return True
 
@@ -775,19 +916,21 @@ class ModelSettingsPage(QWidget):
         self._settings.providers = [
             p for p in self._settings.providers if p.get("id") != provider_id
         ]
-        for attr in ("selected_provider_id", "work_provider_id", "companion_provider_id"):
-            if getattr(self._settings, attr) == provider_id:
-                setattr(self._settings, attr, None)
+        if self._settings.selected_provider_id == provider_id:
+            self._settings.selected_provider_id = None
+        self._settings.work_provider_id = None
+        self._settings.companion_provider_id = None
         self._refresh_provider_list()
         self._refresh_provider_combos()
         self._refresh_vision_provider_combo()
+        self._refresh_speech_provider_combo()
         self._clear_form()
         self.status_label.setText("已删除，点击保存写入配置。")
 
     def _sync_combo_values_from_ui(self) -> None:
         self._settings.selected_provider_id = self._selected_combo_value(self.default_combo)
-        self._settings.work_provider_id = self._selected_combo_value(self.work_combo)
-        self._settings.companion_provider_id = self._selected_combo_value(self.companion_combo)
+        self._settings.work_provider_id = None
+        self._settings.companion_provider_id = None
 
     def _save(self) -> None:
         # 「保存」直接成事：若右侧表单填了内容（且尚未加入列表），先提交进列表，
@@ -798,16 +941,30 @@ class ModelSettingsPage(QWidget):
 
         self._sync_combo_values_from_ui()
         new_vision = self._collect_vision_from_ui()
+        new_speech = self._collect_speech_from_ui()
         vision_changed = new_vision != {
             k: self._vision.get(k) for k in new_vision
         }
         try:
+            self._settings.app_config["speechInputEnabled"] = new_speech["enabled"]
+            self._settings.app_config["speechAlwaysListeningEnabled"] = new_speech[
+                "always_listening"
+            ]
+            self._settings.app_config["speechWakeWords"] = new_speech["wake_words"]
+            self._settings.app_config["speechWakeWordRequired"] = new_speech[
+                "wake_required"
+            ]
+            self._settings.app_config["speechBackend"] = new_speech["backend"]
+            self._settings.app_config["speechProviderId"] = new_speech["provider_id"]
+            self._settings.app_config["speechModel"] = new_speech["model"]
+            self._settings.app_config["speechLanguage"] = new_speech["language"]
             save_provider_settings(self._settings)
             save_vision_settings(new_vision)
         except OSError as e:
             QMessageBox.critical(self, "保存失败", str(e))
             return
         self._vision.update(new_vision)
+        self._speech.update(new_speech)
         if vision_changed:
             # 通知外层重启 vision_watcher，让开关/间隔/模型改动立即生效。
             self.vision_settings_changed.emit()

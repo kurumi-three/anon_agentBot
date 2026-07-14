@@ -8,7 +8,6 @@
 """
 from __future__ import annotations
 
-import os
 import threading
 
 from PySide6.QtCore import Qt, Signal, QObject, QTimer
@@ -23,9 +22,11 @@ from PySide6.QtWidgets import (
 )
 
 from . import memory
+from . import emotion as emotion_mod
 from .prompt_builder import build_system_prompt
 from .provider_client import load_providers, stream_chat
 from .settings_store import load_provider_settings
+from .config import load_app_config
 
 from .log import get_logger
 
@@ -91,10 +92,13 @@ class ChatPanel(QWidget):
     """内嵌聊天面板。可被 PetWindow 在展开时加入布局。"""
 
     animation_requested = Signal(str)
+    emotion_detected = Signal(str)  # LLM 回复开头的 [情绪] 标记 → Live2D 表情
+    reply_finished = Signal(str)  # 完整回复文本(已剥情绪标记),用于 TTS 朗读
+    voice_recording_started = Signal()  # 通知外层停止 TTS，避免录到桌宠自己的声音
 
-    def __init__(self, mode: str = "companion") -> None:
+    def __init__(self, mode: str = "default") -> None:
         super().__init__()
-        self._mode = mode
+        self._mode = "default"
         self._messages: list[dict] = []
         self._busy = False
         self._cur_bubble: _Bubble | None = None
@@ -102,11 +106,28 @@ class ChatPanel(QWidget):
         self._last_failed_user: str | None = None
         self._error_action_widget: QWidget | None = None
         self._cancel_event: threading.Event | None = None
+        self._speech_input = None
+        self._speech_recording = False
+        self._speech_recognizing = False
+        self._speech_always_cycle = False
+        self._speech_suspended = False
+        self._speech_restart_timer = QTimer(self)
+        self._speech_restart_timer.setSingleShot(True)
+        self._speech_restart_timer.timeout.connect(self._start_always_listening)
+        # 情绪标记流式剥离:标记在最前几个 delta 里,先缓冲到能判定再上屏
+        self._emotion_enabled = False
+        self._emo_pending = False
+        self._emo_buf = ""
         self._signals = _Signals()
         self._signals.delta.connect(self._append_delta)
         self._signals.done.connect(self._on_done)
         self._signals.failed.connect(self._on_failed)
         self._build_ui()
+        self._schedule_always_listening(1200)
+
+    def set_emotion_enabled(self, enabled: bool) -> None:
+        """立绘支持表情时开启(window_pet 在构造后按 sprite 能力设置)。"""
+        self._emotion_enabled = bool(enabled)
 
     def _build_ui(self) -> None:
         self.setStyleSheet("background:transparent;")
@@ -175,6 +196,17 @@ class ChatPanel(QWidget):
             "QScrollBar::handle:vertical{background:#5a5a66;border-radius:2px;}"
         )
         bar.addWidget(self.input, 1)
+        self.mic_btn = QPushButton("🎙")
+        self.mic_btn.setFixedWidth(42)
+        self.mic_btn.setToolTip("点击开始说话；停顿约 1 秒自动识别，再点可提前结束")
+        self.mic_btn.clicked.connect(self._toggle_speech_input)
+        self.mic_btn.setStyleSheet(
+            "QPushButton{background:#253141;color:#8fd3ff;border:none;"
+            "border-radius:10px;padding:6px;font-size:15px;}"
+            "QPushButton:hover{background:#31445a;}"
+            "QPushButton:disabled{color:#566777;}"
+        )
+        bar.addWidget(self.mic_btn)
         self.send_btn = QPushButton("发送")
         self.send_btn.clicked.connect(self._send)
         self.send_btn.setStyleSheet(
@@ -192,6 +224,156 @@ class ChatPanel(QWidget):
 
     def focus_input(self) -> None:
         self.input.setFocus()
+
+    def submit_text(self, text: str) -> bool:
+        """供麦克风等外部输入直接发送。忙碌/空文本时返回 False。"""
+        value = (text or "").strip()
+        blocking_recording = self._speech_recording and not self._speech_always_cycle
+        if self._busy or blocking_recording or self._speech_recognizing or not value:
+            return False
+        self._send_text(value, render_user=True)
+        return True
+
+    def _ensure_speech_input(self):
+        if self._speech_input is not None:
+            return self._speech_input
+        try:
+            from .speech_input import SpeechInput
+
+            speech = SpeechInput(self)
+            speech.recording_changed.connect(self._on_speech_recording_changed)
+            speech.recognizing_changed.connect(self._on_speech_recognizing_changed)
+            speech.voice_detected.connect(self.voice_recording_started.emit)
+            speech.transcribed.connect(self._on_speech_transcribed)
+            speech.failed.connect(self._on_speech_failed)
+            self._speech_input = speech
+            return speech
+        except Exception as e:  # noqa: BLE001
+            self._on_speech_failed(f"语音输入不可用：{e}")
+            return None
+
+    def _always_listening_enabled(self) -> bool:
+        cfg = load_app_config()
+        return bool(
+            cfg.get("speechInputEnabled", True)
+            and cfg.get("speechAlwaysListeningEnabled", False)
+        )
+
+    def _schedule_always_listening(self, delay_ms: int = 450) -> None:
+        if not self._always_listening_enabled() or self._speech_suspended:
+            return
+        self._speech_restart_timer.start(max(0, int(delay_ms)))
+
+    def _start_always_listening(self) -> None:
+        if (
+            not self._always_listening_enabled()
+            or self._speech_suspended
+            or self._busy
+            or self._speech_recording
+            or self._speech_recognizing
+        ):
+            return
+        speech = self._ensure_speech_input()
+        if speech is None:
+            return
+        self._speech_always_cycle = True
+        if not speech.start_recording(wait_forever=True):
+            self._speech_always_cycle = False
+            self._schedule_always_listening(1500)
+
+    def set_speech_suspended(self, suspended: bool) -> None:
+        """桌宠朗读期间暂停常驻监听，结束后自动恢复。"""
+        self._speech_suspended = bool(suspended)
+        if suspended:
+            self._speech_restart_timer.stop()
+            self._speech_always_cycle = False
+            if self._speech_input is not None:
+                self._speech_input.cancel()
+        else:
+            self._schedule_always_listening(300)
+
+    def _toggle_speech_input(self) -> None:
+        if self._busy or self._speech_recognizing:
+            return
+        if not load_app_config().get("speechInputEnabled", True):
+            self._set_status("语音输入已在设置中关闭")
+            return
+        speech = self._ensure_speech_input()
+        if speech is None:
+            return
+        if speech.is_recording:
+            # 用户主动点按钮时按普通听写处理，不要求唤醒词。
+            self._speech_always_cycle = False
+            speech.stop_and_transcribe()
+            return
+        self._speech_always_cycle = False
+        self.voice_recording_started.emit()
+        speech.start_recording()
+
+    def _on_speech_recording_changed(self, recording: bool) -> None:
+        self._speech_recording = recording
+        self.mic_btn.setText("■" if recording else "🎙")
+        if recording:
+            style = (
+                "QPushButton{background:#8b2d3b;color:white;border:none;"
+                "border-radius:10px;padding:6px;font-size:14px;}"
+                "QPushButton:hover{background:#a63b4b;}"
+            )
+        else:
+            style = (
+                "QPushButton{background:#253141;color:#8fd3ff;border:none;"
+                "border-radius:10px;padding:6px;font-size:15px;}"
+                "QPushButton:hover{background:#31445a;}"
+                "QPushButton:disabled{color:#566777;}"
+            )
+        self.mic_btn.setStyleSheet(style)
+        self._set_status("正在听…说完停顿会自动发送" if recording else "录音结束")
+        self._sync_input_enabled()
+
+    def _on_speech_recognizing_changed(self, recognizing: bool) -> None:
+        self._speech_recognizing = recognizing
+        if recognizing:
+            self._set_status("正在识别语音…")
+        self._sync_input_enabled()
+
+    def _on_speech_transcribed(self, text: str) -> None:
+        was_always = self._speech_always_cycle
+        self._speech_always_cycle = False
+        _log.info("语音识别完成（%d 字，常驻=%s）", len(text), was_always)
+        if was_always:
+            from .speech_input import extract_wake_command
+
+            cfg = load_app_config()
+            words = cfg.get("speechWakeWords") or ["小喵", "悠小喵"]
+            if isinstance(words, str):
+                words = [x.strip() for x in words.replace("，", ",").split(",")]
+            command = extract_wake_command(
+                text,
+                [str(x) for x in words],
+                required=bool(cfg.get("speechWakeWordRequired", True)),
+            )
+            if command is None:
+                _log.info("常驻语音未命中唤醒词，忽略")
+                self._set_status("常驻监听中 · 说“小喵”唤醒")
+                self._schedule_always_listening(250)
+                return
+            text = command
+        self._set_status(f"听到：{self._compact_label(text, 28)}")
+        # recognizing_changed(False) 已先到达，因此这里可以直接发送。
+        if not self.submit_text(text):
+            self.input.setPlainText(text)
+            self._schedule_always_listening()
+
+    def _on_speech_failed(self, error: str) -> None:
+        was_always = self._speech_always_cycle
+        self._speech_always_cycle = False
+        self._speech_recording = False
+        self._speech_recognizing = False
+        self.mic_btn.setText("🎙")
+        self._set_status(error)
+        self._sync_input_enabled()
+        if was_always:
+            self._schedule_always_listening(800)
 
     def _add_bubble(self, text: str, role: str) -> _Bubble:
         row = QHBoxLayout()
@@ -254,6 +436,10 @@ class ChatPanel(QWidget):
         self._send_text(text, render_user=True)
 
     def _send_text(self, text: str, *, render_user: bool) -> None:
+        # 用户手动输入时停掉后台监听，避免思考期间仍占用麦克风。
+        if self._speech_input is not None and self._speech_input.is_recording:
+            self._speech_always_cycle = False
+            self._speech_input.cancel()
         self.input.clear()
         self._remove_error_action()
         self.retry_btn.setVisible(False)
@@ -264,6 +450,8 @@ class ChatPanel(QWidget):
             self._add_bubble(text, "user")
 
         self._cur_text = ""
+        self._emo_pending = self._emotion_enabled
+        self._emo_buf = ""
         self._cur_bubble = self._add_bubble("▍", "assistant")
         self._set_busy(True)
         self._set_status("正在思考…")
@@ -324,7 +512,7 @@ class ChatPanel(QWidget):
 
     def _run_stream(self, cancel_event: threading.Event) -> None:
         try:
-            # 每轮按「最新用户消息 + 当前模式」重算 system 提示词：
+            # 每轮按最新用户消息重算 system 提示词：
             # 角色人设 + 命中的 pack 上下文。system 不进 self._messages，
             # 这样下一轮命中别的 pack 时不会残留上一轮的领域上下文。
             last_user = next(
@@ -332,6 +520,8 @@ class ChatPanel(QWidget):
                 "",
             )
             system = build_system_prompt(self._mode, last_user)
+            if self._emotion_enabled:
+                system = system + "\n\n" + emotion_mod.emotion_instruction()
             api_messages = [{"role": "system", "content": system}, *self._messages]
             full = stream_chat(
                 api_messages,
@@ -346,6 +536,33 @@ class ChatPanel(QWidget):
     # —— UI 更新（UI 线程）——
 
     def _append_delta(self, delta: str) -> None:
+        # 情绪标记在最前几个 delta 里:缓冲到出现闭括号/换行或攒够 24 字再判定,
+        # 判定前气泡只显示光标,避免 "[开" 这种半截标记闪现。
+        if self._emo_pending:
+            self._emo_buf += delta
+            head = self._emo_buf.lstrip()
+            # 不以 [ 开头就不可能是情绪标记,立即放行,不让首字延迟
+            not_a_tag = bool(head) and head[0] not in "[【"
+            done_buffering = (
+                not_a_tag
+                or "]" in self._emo_buf
+                or "】" in self._emo_buf
+                or "\n" in self._emo_buf
+                or len(self._emo_buf) > 24
+            )
+            if not done_buffering:
+                return
+            emotion, cleaned = emotion_mod.parse_leading_emotion(self._emo_buf)
+            self._emo_pending = False
+            self._emo_buf = ""
+            if emotion:
+                _log.info(f"情绪标记: {emotion}")
+                self.emotion_detected.emit(emotion)
+            else:
+                _log.info("回复未带情绪标记(模型未遵循格式或已剥未知词)")
+            delta = cleaned
+            if not delta:
+                return
         self._cur_text += delta
         if self._cur_bubble:
             self._cur_bubble.setText(self._cur_text + "▍")
@@ -353,6 +570,14 @@ class ChatPanel(QWidget):
 
     def _on_done(self, full: str, canceled: bool = False) -> None:
         text = full or self._cur_text
+        # 短回复可能整条都停在缓冲里;完成时统一兜底剥一次标记
+        if text:
+            emotion, cleaned = emotion_mod.parse_leading_emotion(text)
+            if emotion and self._emo_pending:
+                self.emotion_detected.emit(emotion)
+            text = cleaned
+        self._emo_pending = False
+        self._emo_buf = ""
         if self._cur_bubble:
             self._cur_bubble.setText(text if text else "已停止")
         if text:
@@ -363,6 +588,7 @@ class ChatPanel(QWidget):
         self._set_status("已停止" if canceled else "已回复")
         self.animation_requested.emit("serious" if canceled else "cheerful")
         if text and not canceled:
+            self.reply_finished.emit(text)
             self._extract_memory_async(text)
 
     def _extract_memory_async(self, assistant_response: str) -> None:
@@ -405,12 +631,24 @@ class ChatPanel(QWidget):
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
-        self.input.setEnabled(not busy)
-        self.clear_btn.setEnabled(not busy)
         self.send_btn.setText("停止" if busy else "发送")
+        self._sync_input_enabled()
         self._sync_send_enabled()
         if not busy:
             self.input.setFocus()
+            self._schedule_always_listening(500)
+
+    def _sync_input_enabled(self) -> None:
+        background_recording = self._speech_recording and self._speech_always_cycle
+        available = (
+            not self._busy
+            and not self._speech_recognizing
+            and (not self._speech_recording or background_recording)
+        )
+        self.input.setEnabled(available)
+        self.clear_btn.setEnabled(available)
+        self.mic_btn.setEnabled((not self._busy) and (not self._speech_recognizing))
+        self._sync_send_enabled()
 
     def _sync_send_enabled(self) -> None:
         if not hasattr(self, "send_btn"):
@@ -419,29 +657,27 @@ class ChatPanel(QWidget):
             stopping = self._cancel_event is not None and self._cancel_event.is_set()
             self.send_btn.setEnabled(not stopping)
             return
+        blocking_recording = self._speech_recording and not self._speech_always_cycle
+        if blocking_recording or self._speech_recognizing:
+            self.send_btn.setEnabled(False)
+            return
         has_text = bool(self.input.toPlainText().strip())
         self.send_btn.setEnabled((not self._busy) and has_text)
 
     def set_mode(self, mode: str) -> None:
-        self._mode = mode
+        self._mode = "default"
         if not self._busy:
             self._set_status("就绪")
 
     def _set_status(self, text: str) -> None:
-        mode_label = "工作模式" if self._mode == "work" else "伴侣模式"
         model_label = self._model_status_label()
-        self.status_label.setText(f"{mode_label} · {text} · {model_label}")
+        self.status_label.setText(f"{text} · {model_label}")
         self.status_label.setToolTip(model_label)
 
     def _model_status_label(self) -> str:
         try:
             settings = load_provider_settings()
-            selected_id = (
-                settings.work_provider_id
-                if self._mode == "work"
-                else settings.companion_provider_id
-            )
-            selected_id = selected_id or settings.selected_provider_id
+            selected_id = settings.selected_provider_id
             providers = load_providers()
             active = None
             if selected_id:
@@ -464,11 +700,9 @@ class ChatPanel(QWidget):
             return self._compact_label(f"模型状态未知：{e}", 34)
 
     def _env_model_name(self) -> str:
-        if self._mode == "work":
-            return os.environ.get("WORK_MODE_MODEL") or os.environ.get("AI_MODEL", "")
-        if self._mode == "companion":
-            return os.environ.get("COMPANION_MODE_MODEL") or os.environ.get("AI_MODEL", "")
-        return os.environ.get("AI_MODEL", "")
+        from os import environ
+
+        return environ.get("AI_MODEL", "")
 
     def _compact_label(self, text: str, limit: int) -> str:
         value = " ".join((text or "").split())
