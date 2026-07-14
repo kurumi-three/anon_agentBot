@@ -145,13 +145,16 @@ class PetSprite(QWidget):
                 delta = pos - self._press_pos
                 if abs(delta.x()) > 4 or abs(delta.y()) > 4:
                     self._moved = True
-            self._on_drag_window(pos, False)
+            # 超过阈值才真的挪窗：轻点/连点不拖，避免把桌宠甩出屏幕
+            if self._moved:
+                self._on_drag_window(pos, False)
             event.accept()
 
     def mouseReleaseEvent(self, event) -> None:
         was_click = self._dragging and not self._moved
         self._dragging = False
         self._press_pos = None
+        # 未真正移动时仍结束拖动手势，但不要用 release 坐标去 move 窗口
         self._on_drag_window(event.globalPosition().toPoint(), None)
         if was_click and self._on_click is not None:
             self._on_click()

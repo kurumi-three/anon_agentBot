@@ -129,7 +129,7 @@ class ModelSettingsPage(QWidget):
 
         list_buttons = QHBoxLayout()
         self.new_btn = PushButton("新建")
-        self.new_btn.clicked.connect(self._clear_form)
+        self.new_btn.clicked.connect(self._start_new_provider)
         self.delete_btn = PushButton("删除")
         self.delete_btn.clicked.connect(self._delete_selected)
         list_buttons.addWidget(self.new_btn)
@@ -251,8 +251,9 @@ class ModelSettingsPage(QWidget):
         right.addWidget(editor_host)
 
         hint = CaptionLabel(
-            "填完直接点「保存」即可写入（会自动补全 Base URL 的 /v1）。"
-            "「添加」用于一次录入多个模型再统一保存。"
+            "点左侧「新建」清空表单录入新模型；填完可点「添加」加入列表，"
+            "或直接点底部「保存」写入磁盘（会自动补全 Base URL 的 /v1）。"
+            "「添加」适合一次录入多个模型再统一保存。"
         )
         hint.setWordWrap(True)
         right.addWidget(hint)
@@ -811,6 +812,19 @@ class ModelSettingsPage(QWidget):
         self._refresh_provider_summary(None)
         self.status_label.clear()
 
+    def _start_new_provider(self) -> None:
+        """左侧「新建」：清空表单并给明确反馈，聚焦名称框方便立刻输入。"""
+        self._clear_form()
+        self.name_input.setFocus()
+        self.status_label.setText("新建模型：请填写右侧表单，完成后点「添加」或「保存」。")
+        InfoBar.info(
+            "新建模型",
+            "已清空表单，请在右侧填写 Base URL 与模型名。",
+            parent=self,
+            position=InfoBarPosition.TOP,
+            duration=3500,
+        )
+
     def _test_connection(self) -> None:
         """用当前表单里的配置（无需先保存）发一个最小请求验证能否连上。"""
         base_url = normalize_base_url(self.base_url_input.text())
@@ -897,8 +911,40 @@ class ModelSettingsPage(QWidget):
         return True
 
     def _add_or_update_provider(self) -> None:
-        if self._commit_form():
-            self.status_label.setText("已加入列表，点「保存」写入磁盘。")
+        creating = self._editing_id is None
+        if not self._commit_form():
+            return
+        name = self.name_input.text().strip() or "未命名模型"
+        if creating:
+            self.status_label.setText(f"已添加「{name}」，点「保存」写入磁盘。")
+            InfoBar.success(
+                "已加入列表",
+                f"「{name}」已添加，记得点底部「保存」落盘。",
+                parent=self,
+                position=InfoBarPosition.TOP,
+                duration=3500,
+            )
+            # 继续方便录入下一个：清空为新建态但保留成功提示
+            self._editing_id = None
+            self.provider_list.clearSelection()
+            self.name_input.clear()
+            self.base_url_input.clear()
+            self.api_key_input.clear()
+            self.model_input.clear()
+            self.temperature_input.setValue(0.7)
+            self.enabled_input.setChecked(True)
+            self.add_update_btn.setText("添加")
+            self._refresh_provider_summary(None)
+            self.name_input.setFocus()
+        else:
+            self.status_label.setText(f"已更新「{name}」，点「保存」写入磁盘。")
+            InfoBar.success(
+                "已更新",
+                f"「{name}」已更新，记得点「保存」。",
+                parent=self,
+                position=InfoBarPosition.TOP,
+                duration=3000,
+            )
 
     def _delete_selected(self) -> None:
         item = self.provider_list.currentItem()
@@ -969,4 +1015,15 @@ class ModelSettingsPage(QWidget):
             # 通知外层重启 vision_watcher，让开关/间隔/模型改动立即生效。
             self.vision_settings_changed.emit()
         self.status_label.setText("已保存。")
-        InfoBar.success("已保存", "模型设置已写入。", parent=self, position=InfoBarPosition.TOP, duration=2000)
+        InfoBar.success(
+            "已保存",
+            "模型设置已写入。",
+            parent=self,
+            position=InfoBarPosition.TOP,
+            duration=2000,
+        )
+        # 保存后若正在编辑，按钮文案保持「更新」；否则回到「添加」
+        if self._editing_id is None:
+            self.add_update_btn.setText("添加")
+        else:
+            self.add_update_btn.setText("更新")
