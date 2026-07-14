@@ -26,6 +26,7 @@ from qfluentwidgets import (
 )
 
 from . import data_manager
+from . import settings_ui as sui
 
 
 class DataPage(QWidget):
@@ -38,32 +39,41 @@ class DataPage(QWidget):
         self.refresh()
 
     def _build_ui(self) -> None:
+        c = sui.colors()
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 20, 20, 20)
-        root.setSpacing(12)
+        root.setContentsMargins(*sui.page_margins())
+        root.setSpacing(sui.page_spacing())
 
         root.addWidget(SubtitleLabel("数据管理"))
         hint = CaptionLabel(
-            "所有运行时配置、记忆、任务与感知快照都在本地数据目录。"
-            "可随时导出备份；清空时默认保留知识包、模型 API 配置与本地下载的语音/Live2D 模型。"
+            "运行时配置、记忆、任务与感知快照都在本地数据目录。"
+            "可导出备份；清空时默认保留知识包、API 配置与本地下载模型。"
         )
         hint.setWordWrap(True)
         root.addWidget(hint)
 
-        # —— 路径 ——
-        root.addWidget(BodyLabel("数据目录"))
+        # —— 路径卡片 ——
+        path_panel = QWidget()
+        path_panel.setObjectName("dataPathPanel")
+        path_panel.setStyleSheet(sui.panel_qss("dataPathPanel"))
+        path_l = QVBoxLayout(path_panel)
+        path_l.setContentsMargins(16, 14, 16, 14)
+        path_l.setSpacing(8)
+        path_l.addWidget(BodyLabel("数据目录"))
         self.path_label = BodyLabel("—")
         self.path_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
         self.path_label.setWordWrap(True)
-        root.addWidget(self.path_label)
+        self.path_label.setStyleSheet(f"color:{c['text']}; font-weight:500;")
+        path_l.addWidget(self.path_label)
 
         self.size_label = CaptionLabel("")
         self.size_label.setWordWrap(True)
-        root.addWidget(self.size_label)
+        path_l.addWidget(self.size_label)
 
         path_btns = QHBoxLayout()
+        path_btns.setSpacing(8)
         open_btn = PrimaryPushButton(FIF.FOLDER, "打开目录")
         open_btn.clicked.connect(self._open_dir)
         refresh_btn = PushButton(FIF.SYNC, "刷新")
@@ -71,41 +81,55 @@ class DataPage(QWidget):
         path_btns.addWidget(open_btn)
         path_btns.addWidget(refresh_btn)
         path_btns.addStretch(1)
-        root.addLayout(path_btns)
+        path_l.addLayout(path_btns)
+        root.addWidget(path_panel)
 
         # —— 导出 ——
-        root.addWidget(BodyLabel("导出备份"))
+        export_panel = QWidget()
+        export_panel.setObjectName("dataExportPanel")
+        export_panel.setStyleSheet(sui.panel_qss("dataExportPanel"))
+        export_l = QVBoxLayout(export_panel)
+        export_l.setContentsMargins(16, 14, 16, 14)
+        export_l.setSpacing(8)
+        export_l.addWidget(BodyLabel("导出备份"))
         export_hint = CaptionLabel(
-            "打包为 zip。默认不含 speech-models / live2d-models / logs / tts-cache，"
-            "以控制体积；需要完整迁移时可勾选下方选项。"
+            "打包为 zip。默认不含 speech-models / live2d-models / logs / tts-cache；"
+            "完整迁移时可勾选下方选项。"
         )
         export_hint.setWordWrap(True)
-        root.addWidget(export_hint)
+        export_l.addWidget(export_hint)
 
         self.chk_models = CheckBox("包含本地语音与 Live2D 模型（体积可能很大）")
         self.chk_logs = CheckBox("包含日志")
         self.chk_tts = CheckBox("包含 TTS 缓存")
-        root.addWidget(self.chk_models)
-        root.addWidget(self.chk_logs)
-        root.addWidget(self.chk_tts)
+        export_l.addWidget(self.chk_models)
+        export_l.addWidget(self.chk_logs)
+        export_l.addWidget(self.chk_tts)
 
         export_btn = PrimaryPushButton(FIF.SAVE, "导出为 zip…")
         export_btn.clicked.connect(self._export)
-        root.addWidget(export_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        export_l.addWidget(export_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        root.addWidget(export_panel)
 
         # —— 清空 ——
-        root.addWidget(BodyLabel("清空运行时数据"))
+        clear_panel = QWidget()
+        clear_panel.setObjectName("dataClearPanel")
+        clear_panel.setStyleSheet(sui.panel_qss("dataClearPanel"))
+        clear_l = QVBoxLayout(clear_panel)
+        clear_l.setContentsMargins(16, 14, 16, 14)
+        clear_l.setSpacing(8)
+        clear_l.addWidget(BodyLabel("清空运行时数据"))
         clear_hint = CaptionLabel(
             "将删除记忆、任务、画布状态、感知快照、运行状态、成员列表等。"
-            "默认保留：packs、model-providers.json、app-config / mode-state / sidecar-config、"
-            "speech-models、live2d-models。"
+            "默认保留：packs、model-providers、应用配置与本地下载模型。"
         )
         clear_hint.setWordWrap(True)
-        root.addWidget(clear_hint)
+        clear_l.addWidget(clear_hint)
 
         clear_btn = PushButton(FIF.DELETE, "清空运行时数据…")
         clear_btn.clicked.connect(self._clear)
-        root.addWidget(clear_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        clear_l.addWidget(clear_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        root.addWidget(clear_panel)
 
         root.addStretch(1)
 

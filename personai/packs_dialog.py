@@ -21,6 +21,7 @@ from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
     CheckBox,
+    FluentIcon as FIF,
     InfoBar,
     InfoBarPosition,
     ListWidget,
@@ -30,6 +31,7 @@ from qfluentwidgets import (
 
 from . import pack_loader
 from .config import get_personai_dir
+from . import settings_ui as sui
 
 
 class PacksPage(QWidget):
@@ -43,46 +45,54 @@ class PacksPage(QWidget):
         self.setObjectName("packsPage")
 
     def _build_ui(self) -> None:
+        c = sui.colors()
         root = QHBoxLayout(self)
-        root.setContentsMargins(20, 20, 20, 20)
-        root.setSpacing(16)
+        root.setContentsMargins(*sui.page_margins())
+        root.setSpacing(18)
 
-        # —— 左：pack 列表 ——
-        left = QVBoxLayout()
-        left.setSpacing(8)
-        title = SubtitleLabel("已安装的知识包")
-        left.addWidget(title)
+        left_panel = QWidget()
+        left_panel.setObjectName("packsListPanel")
+        left_panel.setStyleSheet(sui.panel_qss("packsListPanel"))
+        left = QVBoxLayout(left_panel)
+        left.setContentsMargins(14, 14, 14, 12)
+        left.setSpacing(10)
+        left.addWidget(SubtitleLabel("已安装的知识包"))
 
         self.pack_list = ListWidget()
         self.pack_list.currentItemChanged.connect(self._on_selected)
+        self.pack_list.setStyleSheet(sui.list_widget_qss())
         left.addWidget(self.pack_list, 1)
 
         list_buttons = QHBoxLayout()
-        self.open_dir_btn = PushButton("打开目录")
+        list_buttons.setSpacing(8)
+        self.open_dir_btn = PushButton(FIF.FOLDER, "打开目录")
         self.open_dir_btn.clicked.connect(self._open_packs_dir)
-        self.reload_btn = PushButton("刷新")
+        self.reload_btn = PushButton(FIF.SYNC, "刷新")
         self.reload_btn.clicked.connect(self._reload)
         list_buttons.addWidget(self.open_dir_btn)
         list_buttons.addWidget(self.reload_btn)
         left.addLayout(list_buttons)
-        root.addLayout(left, 1)
+        root.addWidget(left_panel, 2)
 
-        # —— 右：详情 ——
         right_host = QWidget()
+        right_host.setObjectName("packsDetailPanel")
+        right_host.setStyleSheet(sui.panel_qss("packsDetailPanel"))
         right = QVBoxLayout(right_host)
-        right.setContentsMargins(0, 0, 0, 0)
+        right.setContentsMargins(16, 14, 16, 14)
         right.setSpacing(10)
 
-        detail_title = SubtitleLabel("知识包详情")
-        right.addWidget(detail_title)
+        right.addWidget(SubtitleLabel("知识包详情"))
 
         self.name_label = BodyLabel("—")
-        self.name_label.setStyleSheet("font-size:14px; font-weight:600;")
+        self.name_label.setStyleSheet(
+            f"font-size:15px; font-weight:600; color:{c['text']};"
+        )
         self.name_label.setWordWrap(True)
         right.addWidget(self.name_label)
 
         self.desc_label = BodyLabel("选择左侧的知识包查看详情。")
         self.desc_label.setWordWrap(True)
+        self.desc_label.setStyleSheet(f"color:{c['text_secondary']};")
         right.addWidget(self.desc_label)
 
         self.meta_label = CaptionLabel("")

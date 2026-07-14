@@ -48,8 +48,9 @@ from .settings_store import (
     save_provider_settings,
     save_vision_settings,
 )
+from . import settings_ui as sui
 
-PROVIDER_ITEM_HEIGHT = 76
+PROVIDER_ITEM_HEIGHT = 82
 
 
 class ModelSettingsPage(QWidget):
@@ -87,65 +88,84 @@ class ModelSettingsPage(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 16, 16, 16)
-        root.setSpacing(10)
+        root.setContentsMargins(*sui.page_margins())
+        root.setSpacing(sui.page_spacing())
+
+        header = QVBoxLayout()
+        header.setSpacing(4)
+        header.addWidget(SubtitleLabel("模型与能力"))
+        head_hint = CaptionLabel(
+            "管理已接入的模型，并配置屏幕感知、语音输入与桌宠形象。"
+            "添加/编辑模型会打开独立窗口。"
+        )
+        head_hint.setWordWrap(True)
+        header.addWidget(head_hint)
+        root.addLayout(header)
 
         content = QHBoxLayout()
-        content.setSpacing(16)
+        content.setSpacing(18)
 
         # —— 左：已配置的模型列表 ——
-        left = QVBoxLayout()
-        left.setSpacing(8)
-        left.addWidget(SubtitleLabel("已配置的模型"))
+        left_panel = QWidget()
+        left_panel.setObjectName("modelListPanel")
+        left_panel.setStyleSheet(sui.panel_qss("modelListPanel"))
+        left = QVBoxLayout(left_panel)
+        left.setContentsMargins(14, 14, 14, 12)
+        left.setSpacing(10)
+
+        left_title = QHBoxLayout()
+        left_title.addWidget(BodyLabel("已配置的模型"))
+        left_title.addStretch(1)
+        self.provider_count_label = CaptionLabel("")
+        left_title.addWidget(self.provider_count_label)
+        left.addLayout(left_title)
 
         self.provider_list = ListWidget()
         self.provider_list.itemDoubleClicked.connect(self._on_provider_double_clicked)
-        self.provider_list.setStyleSheet(
-            "QListWidget{background:transparent; border:none; outline:none;}"
-            "QListWidget::item{border-radius:8px; margin:2px 0; padding:0;}"
-            "QListWidget::item:selected{background:rgba(0,150,170,24);}"
-            "QListWidget::item:hover{background:rgba(0,0,0,10);}"
-        )
+        self.provider_list.setStyleSheet(sui.list_widget_qss())
         left.addWidget(self.provider_list, 1)
 
         list_buttons = QHBoxLayout()
-        self.new_btn = PrimaryPushButton("添加模型…")
+        list_buttons.setSpacing(8)
+        self.new_btn = PrimaryPushButton(FIF.ADD, "添加模型")
         self.new_btn.clicked.connect(self._open_new_provider_dialog)
-        self.edit_btn = PushButton("编辑…")
+        self.edit_btn = PushButton(FIF.EDIT, "编辑")
         self.edit_btn.clicked.connect(self._open_edit_provider_dialog)
-        self.delete_btn = PushButton("删除")
+        self.delete_btn = PushButton(FIF.DELETE, "删除")
         self.delete_btn.clicked.connect(self._delete_selected)
         list_buttons.addWidget(self.new_btn)
         list_buttons.addWidget(self.edit_btn)
         list_buttons.addWidget(self.delete_btn)
         left.addLayout(list_buttons)
-        list_hint = CaptionLabel("双击列表项也可编辑。添加/编辑在独立窗口完成。")
-        list_hint.setWordWrap(True)
+        list_hint = CaptionLabel("双击列表项可快速编辑")
         left.addWidget(list_hint)
 
-        content.addLayout(left, 1)
+        content.addWidget(left_panel, 2)
 
-        # —— 右：模型分配 + 屏幕感知 + 语音 + 形象（不含模型表单）——
+        # —— 右：模型分配 + 屏幕感知 + 语音 + 形象 ——
         right_scroll = QScrollArea()
         right_scroll.setWidgetResizable(True)
         right_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         right_scroll.setStyleSheet(
             "QScrollArea{background:transparent; border:none;}"
             "QScrollBar:vertical{background:transparent;width:8px;}"
-            "QScrollBar::handle:vertical{background:rgba(90,90,102,140);border-radius:4px;}"
+            "QScrollBar::handle:vertical{background:rgba(128,128,128,90);border-radius:4px;}"
+            "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}"
         )
         right_host = QWidget()
         right_host.setStyleSheet("background:transparent;")
         right = QVBoxLayout(right_host)
-        right.setContentsMargins(0, 0, 0, 0)
-        right.setSpacing(12)
+        right.setContentsMargins(0, 0, 4, 0)
+        right.setSpacing(14)
 
-        assign = SettingCardGroup("模型分配", right_host)
+        assign = SettingCardGroup("默认模型", right_host)
         self.default_combo = ComboBox()
-        card = SettingCard(FIF.ROBOT, "默认模型", "聊天、任务画布和帮手协作都会优先使用它")
-        self.default_combo.setMinimumWidth(240)
+        card = SettingCard(
+            FIF.ROBOT, "当前使用的模型", "聊天、任务画布和帮手协作都会优先使用它"
+        )
+        self.default_combo.setMinimumWidth(260)
         card.hBoxLayout.addWidget(self.default_combo)
-        card.hBoxLayout.addSpacing(16)
+        card.hBoxLayout.addSpacing(12)
         assign.addSettingCard(card)
         right.addWidget(assign)
         self.default_combo.currentIndexChanged.connect(self._on_assignment_changed)
@@ -153,32 +173,21 @@ class ModelSettingsPage(QWidget):
         self._build_vision_section(right)
         self._build_speech_section(right)
         self._build_avatar_section(right)
-
-        hint = CaptionLabel(
-            "模型连接信息在「添加模型…」弹窗中填写；本页负责默认模型、屏幕感知、语音与桌宠形象。"
-            "改完后点底部「保存」写入磁盘。"
-        )
-        hint.setWordWrap(True)
-        right.addWidget(hint)
         right.addStretch(1)
 
         right_scroll.setWidget(right_host)
-        content.addWidget(right_scroll, 2)
+        content.addWidget(right_scroll, 3)
         root.addLayout(content, 1)
 
         bottom_host = QWidget()
         bottom_host.setObjectName("modelSettingsBottomBar")
-        bottom_host.setStyleSheet(
-            "QWidget#modelSettingsBottomBar{"
-            "background:rgba(255,255,255,190);"
-            "border:1px solid rgba(128,128,128,55);"
-            "border-radius:10px;"
-            "}"
-        )
+        bottom_host.setStyleSheet(sui.bottom_bar_qss("modelSettingsBottomBar"))
         bottom = QHBoxLayout(bottom_host)
-        bottom.setContentsMargins(12, 8, 12, 8)
-        self.status_label = BodyLabel("")
-        save_btn = PrimaryPushButton("保存")
+        bottom.setContentsMargins(14, 10, 14, 10)
+        bottom.setSpacing(12)
+        self.status_label = CaptionLabel("修改后点「保存」写入磁盘")
+        save_btn = PrimaryPushButton(FIF.SAVE, "保存设置")
+        save_btn.setMinimumWidth(120)
         save_btn.clicked.connect(self._save)
         bottom.addWidget(self.status_label, 1)
         bottom.addWidget(save_btn)
@@ -336,18 +345,8 @@ class ModelSettingsPage(QWidget):
         return "可用", "good", "基础校验通过。重启桌宠后会尝试加载这个 Live2D 模型。"
 
     def _set_avatar_status(self, text: str, tone: str) -> None:
-        colors = {
-            "good": ("#dff6dd", "#107c10", "#9fd89f"),
-            "warning": ("#fff4ce", "#8a5a00", "#f3d26a"),
-            "danger": ("#fde7e9", "#a4262c", "#f1a7ad"),
-            "muted": ("#f3f3f3", "#616161", "#d0d0d0"),
-        }
-        bg, fg, border = colors.get(tone, colors["muted"])
         self.avatar_status.setText(text)
-        self.avatar_status.setStyleSheet(
-            f"background-color:{bg}; color:{fg}; border:1px solid {border};"
-            "border-radius:11px; padding:2px 9px; font-size:11px; font-weight:bold;"
-        )
+        self.avatar_status.setStyleSheet(sui.pill_style(tone))
 
     def _refresh_avatar_card(self) -> None:
         status, tone, _detail = self._live2d_model_status()
@@ -508,6 +507,9 @@ class ModelSettingsPage(QWidget):
         if current_row >= 0:
             self.provider_list.setCurrentRow(current_row)
         self.provider_list.blockSignals(False)
+        n = len(self._settings.providers)
+        if hasattr(self, "provider_count_label"):
+            self.provider_count_label.setText(f"{n} 个" if n else "暂无")
 
     def _provider_type_label(self, provider_type: str | None) -> str:
         for value, label in PROVIDER_TYPES:
@@ -548,48 +550,48 @@ class ModelSettingsPage(QWidget):
         protocol = self._provider_type_label(provider.get("type"))
         enabled = bool(provider.get("enabled", True))
         assignments = self._provider_assignment_labels(provider_id)
+        c = sui.colors()
 
         row = QWidget()
         row.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         row.setStyleSheet("background:transparent;")
         layout = QVBoxLayout(row)
-        layout.setContentsMargins(10, 7, 10, 7)
-        layout.setSpacing(4)
+        layout.setContentsMargins(12, 9, 12, 9)
+        layout.setSpacing(5)
 
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
-        top.setSpacing(6)
-        name_label = QLabel(self._compact_provider_text(name, 18))
+        top.setSpacing(8)
+        name_label = QLabel(self._compact_provider_text(name, 20))
         name_label.setToolTip(name)
-        name_label.setStyleSheet("font-size:13px; font-weight:600; color:#111827;")
+        name_label.setStyleSheet(
+            f"font-size:13px; font-weight:600; color:{c['text']}; background:transparent;"
+        )
         top.addWidget(name_label, 1)
         state_label = QLabel("启用" if enabled else "停用")
         state_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        state_label.setStyleSheet(
-            "background:#dff6dd; color:#107c10; border:1px solid #9fd89f;"
-            "border-radius:8px; padding:1px 7px; font-size:10.5px; font-weight:600;"
-            if enabled
-            else "background:#f3f3f3; color:#616161; border:1px solid #d0d0d0;"
-            "border-radius:8px; padding:1px 7px; font-size:10.5px; font-weight:600;"
-        )
+        state_label.setStyleSheet(sui.pill_style("good" if enabled else "muted"))
         top.addWidget(state_label)
         layout.addLayout(top)
 
-        model_label = QLabel(self._compact_provider_text(f"{model} · {protocol}", 30))
+        model_label = QLabel(self._compact_provider_text(f"{model} · {protocol}", 36))
         model_label.setToolTip(f"{model} · {protocol}")
-        model_label.setStyleSheet("font-size:11px; color:#5f6673;")
+        model_label.setStyleSheet(
+            f"font-size:11.5px; color:{c['text_secondary']}; background:transparent;"
+        )
         layout.addWidget(model_label)
 
         chips = QHBoxLayout()
         chips.setContentsMargins(0, 0, 0, 0)
-        chips.setSpacing(4)
-        chip_labels = assignments if assignments else ["未分配"]
+        chips.setSpacing(5)
+        chip_labels = assignments if assignments else ["未设为默认"]
         for label in chip_labels:
             chip = QLabel(label)
             chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
             chip.setStyleSheet(
-                "background:#eef2f7; color:#475569; border:1px solid #d7dde7;"
-                "border-radius:7px; padding:1px 6px; font-size:10px;"
+                f"background:{c['chip_bg']}; color:{c['chip_fg']};"
+                f"border:1px solid {c['chip_border']};"
+                "border-radius:7px; padding:1px 7px; font-size:10.5px;"
             )
             chips.addWidget(chip)
         chips.addStretch(1)
