@@ -5,6 +5,7 @@ from PySide6.QtWidgets import QApplication
 
 from .config import ensure_personai_dir
 from .services.code_watcher_service import CodeWatcherService
+from .services.agent_api_service import get_agent_api_service
 from .services.env_awareness_service import EnvAwarenessService
 from .services.vision_watcher_service import VisionWatcherService
 from .tray import TrayController
@@ -36,8 +37,11 @@ def run() -> int:
     # 由 context_provider 注入提示词。默认关闭，在「模型设置 → 屏幕感知」开启。
     vision_watcher = VisionWatcherService()
 
-    # 帮手工作区：桌面多桌宠 + 连线协作。托盘入口从帮手抽屉生成桌宠。
+    # 桌宠空间的能力协作运行管理；主桌宠仍然只有上面的 PetWindow 一个。
     workspace_manager = WorkspaceManager()
+    # 可选的本机/局域网 Agent API 与桌宠共用同一个进程内 AgentHost。
+    # 默认关闭；启用后由独立 daemon 线程运行 Uvicorn，不占用 Qt 主线程。
+    agent_api = get_agent_api_service()
 
     # 托盘的「项目」窗切换活跃项目后，重启 watcher 去监听新项目；
     # 「模型设置」改了屏幕感知配置后，重启 vision_watcher 让其立即生效。
@@ -48,13 +52,20 @@ def run() -> int:
         on_vision_changed=vision_watcher.restart,
     )
     tray.quit_requested.connect(app.quit)
+    tray.quit_requested.connect(agent_api.stop)
     app.aboutToQuit.connect(tray.shutdown)
 
     code_watcher.start()
     vision_watcher.start()
+    try:
+        agent_api.start()
+    except Exception as exc:  # noqa: BLE001
+        # 网络服务永远是可选能力，异常不能阻止桌宠主进程启动。
+        _log.error("Agent API start skipped (%s)", type(exc).__name__)
     app.aboutToQuit.connect(code_watcher.stop)
     app.aboutToQuit.connect(vision_watcher.stop)
     app.aboutToQuit.connect(workspace_manager.shutdown)
+    app.aboutToQuit.connect(agent_api.stop)
 
     # 反作弊：命中内核级反作弊游戏时隐藏桌宠（封号防护），解除时恢复。
     # 主桌宠 + 所有帮手桌宠都一起躲。
@@ -91,4 +102,11 @@ def run() -> int:
 
     app.aboutToQuit.connect(Live2DRenderer.instance().dispose)
 
-    return app.exec()
+    # exec 返回后不走 QApplication 的 C++ 析构:开过 QWebEngineView 时,
+    # Chromium 的全局清理偶发卡死在析构阶段(exec 已正常结束、界面全没了,
+    # 但进程留在后台)。aboutToQuit 各服务已停、数据全是操作时原子写,
+    # 这里直接 os._exit 结束进程,不给析构卡死的机会。项目未用 atexit。
+    code = app.exec()
+    import os
+
+    os._exit(int(code))

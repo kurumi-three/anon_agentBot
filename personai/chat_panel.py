@@ -347,10 +347,16 @@ class ChatPanel(QWidget):
             words = cfg.get("speechWakeWords") or ["小喵", "悠小喵"]
             if isinstance(words, str):
                 words = [x.strip() for x in words.replace("，", ",").split(",")]
+            # KWS 声学唤醒已确认时不再做文本门槛:唤醒词音频没进 ASR,文本里通常没有它
+            wake_confirmed = bool(
+                self._speech_input is not None
+                and getattr(self._speech_input, "last_cycle_wake_confirmed", False)
+            )
             command = extract_wake_command(
                 text,
                 [str(x) for x in words],
-                required=bool(cfg.get("speechWakeWordRequired", True)),
+                required=bool(cfg.get("speechWakeWordRequired", True))
+                and not wake_confirmed,
             )
             if command is None:
                 _log.info("常驻语音未命中唤醒词，忽略")
@@ -522,13 +528,71 @@ class ChatPanel(QWidget):
             system = build_system_prompt(self._mode, last_user)
             if self._emotion_enabled:
                 system = system + "\n\n" + emotion_mod.emotion_instruction()
+            # 只读工具提示：有 tools 时让模型知道可以调用，而不是瞎编屏幕/文件内容
+            try:
+                from .tools.policy import load_tools_config
+
+                tools_on = load_tools_config().enabled
+            except Exception:  # noqa: BLE001
+                tools_on = False
+            if tools_on:
+                system = (
+                    system
+                    + "\n\n你可以使用只读工具了解屏幕、代码改动、工作区文件与本地知识。"
+                    "需要事实时先调用工具，不要编造看不到的内容。"
+                )
             api_messages = [{"role": "system", "content": system}, *self._messages]
-            full = stream_chat(
-                api_messages,
-                mode=self._mode,
-                on_delta=self._signals.delta.emit,
-                should_stop=cancel_event.is_set,
-            )
+
+            full = ""
+            if tools_on:
+                try:
+                    from .provider_client import complete_chat_result, resolve_model_config
+                    from .tools.loop import run_tool_loop
+                    from .tools.policy import load_tools_config
+                    from .tools.registry import get_default_registry
+
+                    cfg = resolve_model_config(self._mode)
+                    tools_cfg = load_tools_config()
+
+                    def complete_fn(messages, **kwargs):
+                        return complete_chat_result(
+                            messages,
+                            mode=self._mode,
+                            config=cfg,
+                            tools=kwargs.get("tools"),
+                            tool_choice=kwargs.get("tool_choice"),
+                            should_stop=cancel_event.is_set,
+                        )
+
+                    def stream_fn(messages, **kwargs):
+                        return stream_chat(
+                            messages,
+                            mode=self._mode,
+                            config=cfg,
+                            on_delta=kwargs.get("on_delta") or self._signals.delta.emit,
+                            should_stop=kwargs.get("should_stop") or cancel_event.is_set,
+                        )
+
+                    full = run_tool_loop(
+                        api_messages,
+                        registry=get_default_registry(),
+                        complete_fn=complete_fn,
+                        stream_fn=stream_fn,
+                        max_rounds=tools_cfg.max_rounds,
+                        on_delta=self._signals.delta.emit,
+                        should_stop=cancel_event.is_set,
+                    )
+                except Exception as tool_exc:  # noqa: BLE001
+                    _log.warning("tool loop failed, fallback stream: %s", tool_exc)
+                    full = ""
+
+            if not full and not cancel_event.is_set():
+                full = stream_chat(
+                    api_messages,
+                    mode=self._mode,
+                    on_delta=self._signals.delta.emit,
+                    should_stop=cancel_event.is_set,
+                )
             self._signals.done.emit(full, cancel_event.is_set())
         except Exception as e:  # noqa: BLE001
             self._signals.failed.emit(str(e))

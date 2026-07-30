@@ -1,7 +1,7 @@
 # PersonAI Assistant
 
 本地优先的桌面 AI 助手,以桌宠形态常驻桌面。通用底座 + Packs 扩展:核心只做
-模型接入、上下文感知、记忆、多角色协作,领域能力(如 Unity 开发、写作)通过
+模型接入、上下文感知、记忆、多 Agent 能力协作,领域能力(如 Unity 开发、写作)通过
 Pack 挂载,不硬编码进核心。
 
 Python + PySide6 实现,Windows 优先、跨平台可移植。前身是 Electron/Next.js
@@ -11,8 +11,9 @@ Python + PySide6 实现,Windows 优先、跨平台可移植。前身是 Electron
 
 - **桌宠**:Live2D 模型渲染(可选,需 GPU;未配置或初始化失败自动回退立绘),
   托盘常驻,关窗不退出。
-- **双模式**:伴侣模式(单桌宠陪伴)/ 工作模式(桌面多桌宠 + 连线讨论),
-  两种模式可分别配置模型 provider。
+- **统一桌宠空间**:只有一个持续存在的主桌宠和一套长期人设；需要推进任务时，
+  主桌宠可调度能力帮手进行讨论或委派。思考、讨论、执行、等待、交付和失败都是
+  任务运行状态，不是可切换人格。
 - **上下文感知**(注入对话提示词):
   - 代码监听:watchdog 监听活跃项目文件改动 → `.personai/code-context.json`;
   - 屏幕感知:定时截图 + vision 模型生成画面摘要 → `.personai/vision-context.json`
@@ -22,13 +23,16 @@ Python + PySide6 实现,Windows 优先、跨平台可移植。前身是 Electron
   默认由本地 sherpa-onnx 中文模型识别，说完停顿后自动发送；也可切换到
   OpenAI 兼容语音转写接口。常驻监听默认识别到说话就直接发送，也可在设置中
   开启“小喵/悠小喵”唤醒词过滤。
-  回复仍支持 TTS 与 Live2D 口型，朗读期间会自动暂停监听避免回声循环。
-- **反作弊防护**:命中内核级反作弊游戏时自动隐藏所有桌宠并暂停截图,解除后恢复。
-- **长期记忆**:对话中自动抽取用户事实,`.personai/long-term.json`。
+  回复支持 Edge TTS 或本地 GPT-SoVITS，并继续驱动 Live2D 口型；朗读期间会
+  自动暂停监听，避免回声循环。
+- **反作弊防护**:命中内核级反作弊游戏时自动隐藏主桌宠并暂停截图,解除后恢复。
+- **长期记忆**:对话中自动抽取用户事实,`.personai/memory/long-term.json`。
 - **知识库与角色**:`knowledge/` 存用户知识(对话时按关键词命中注入提示词),
-  `roles/` 定义角色提示词,`.personai/packs/` 挂载领域 Pack(示例:unity-dev、writing-assistant)。
+  `roles/` 以 system / identity / soul / style 分层定义唯一主桌宠人设，
+  `.personai/packs/` 挂载领域 Pack(示例:unity-dev、writing-assistant)。
   长期记忆中的「项目上下文」按当前活跃工作区隔离,切换项目不会串味。
-- **Provider 无关**:任意 OpenAI 兼容 `/v1` 接口,多 provider 配置,UI 内切换。
+- **Provider 无关**:任意 OpenAI 兼容 `/v1` 接口,可保存多个 provider，
+  UI 内选择一个统一默认 provider。
 
 ## 快速开始
 
@@ -41,13 +45,13 @@ pip install -r requirements.txt
 python main.py
 ```
 
-启动后从系统托盘操作:模型设置(配置 API 地址与密钥)、项目(选择要监听的
-代码目录)、进入工作模式等。
+启动后从系统托盘打开桌宠空间，并可进入模型设置(配置 API 地址与密钥)、
+项目管理(选择要监听的代码目录)等入口。
 
 依赖分层见 `requirements.txt` 内注释:PySide6 与 httpx、watchdog 为硬依赖;
-Live2D / 屏幕感知 / 反作弊 / TTS(edge-tts) 为可选能力,缺失时自动降级。
-**桌宠房间**依赖 `PySide6.QtWebEngineWidgets`(QWebEngineView 加载 `ui/` Phaser
-画布);官方完整 `PySide6` wheel 通常已含 WebEngine。若 `import` 失败,请安装
+Live2D / 屏幕感知 / 反作弊 / Edge TTS 为可选能力,缺失时自动降级。
+**桌宠空间**依赖 `PySide6.QtWebEngineWidgets`（QWebEngineView 加载 `ui/`
+React/Vite 界面）；官方完整 `PySide6` wheel 通常已含 WebEngine。若 `import` 失败,请安装
 与 PySide6 版本对齐的 `PySide6-Addons`,或重装完整 PySide6。前端开发:
 
 ```powershell
@@ -57,6 +61,59 @@ npm run build   # 产出 ui/dist,主程序自动加载
 # 开发热更: npm run dev 后设 PERSONAI_TASK_CANVAS_URL=http://127.0.0.1:5173
 ```
 
+## 语音输出
+
+在「模型与能力 → 语音输出」中选择合成引擎。Edge TTS 是零配置默认项；
+GPT-SoVITS 需要先在本机启动官方 api_v2 服务（默认
+`http://127.0.0.1:9880`），再选择参考音频并填写与音频逐字对应的参考文本。
+设置会在下一次朗读时生效，不需要重启桌宠。
+
+“服务状态”右侧刷新按钮只检查引擎端点是否可达；“试听”输入框右侧播放按钮会
+使用当前尚未保存的配置完成真实合成、播放和主桌宠口型同步。试听期间同一按钮
+变为停止按钮。只有试听成功才能确认 GPT-SoVITS 音色模型和参考音频都可用。
+
+GPT-SoVITS 模式不会在本地服务失败后自动转发到 Edge，避免用户选择本地语音后
+意外把待朗读文本发送到在线服务。音色模型训练仍在独立的 GPT-SoVITS 项目中完成；
+本项目只负责调用推理服务、播放音频和驱动口型。
+
+## Agent 会话接口
+
+桌面进程内置同进程 FastAPI + WebSocket 服务，可读取会话/增量消息、创建或续问
+单 Agent、取消运行会话，以及把任务放进桌宠空间的收件箱。当前供桌面端和本地
+开发客户端复用，手机端适配留到后续阶段。服务与桌宠共用同一个
+`AgentHost` 和 EventBus，不会另起一个争用 SQLite 的业务进程。
+
+网络服务**默认关闭且默认只绑定 `127.0.0.1`**。开发期可在
+`.personai/app-config.json` 合并以下配置：
+
+```json
+{
+  "agentApi": {
+    "enabled": true,
+    "host": "127.0.0.1",
+    "port": 8765,
+    "allowLan": false
+  }
+}
+```
+
+未显式配置 `apiToken` 时，会在 `.personai/agent-api-token` 生成并复用高熵 Token；
+Token 不会写入日志或 WebSocket URL。HTTP 业务接口使用 Bearer 鉴权，WebSocket
+先用 Bearer 换取 30 秒、单次消费的 ticket。也可用环境变量覆盖：
+
+```text
+PERSONAI_AGENT_API_ENABLED
+PERSONAI_AGENT_API_HOST
+PERSONAI_AGENT_API_PORT
+PERSONAI_AGENT_API_TOKEN
+PERSONAI_AGENT_API_ALLOW_LAN
+```
+
+`allowLan=true` 只是受信任局域网的显式开发开关，当前尚未提供 TLS。手机配对、
+HTTPS/WSS 和证书指纹固定尚未实现，因此不要把端口开放到公共 Wi-Fi、互联网或
+不可信局域网。运行中多 Agent Discussion 也暂不支持即时插入新要求；客户端应等待
+安全检查点，当前接口会明确返回能力边界错误，而不会只写数据库假装运行中的讨论引擎已经收到。
+
 ## 数据目录
 
 所有运行时数据存 `<项目根>/.personai/`(可用环境变量 `PERSONAI_DATA_DIR`
@@ -65,7 +122,11 @@ npm run build   # 产出 ui/dist,主程序自动加载
 | 文件 | 内容 |
 | --- | --- |
 | `model-providers.json` | provider 列表(经设置界面维护,**含明文 API key**) |
-| `app-config.json` / `mode-state.json` | 应用与模式选择 |
+| `app-config.json` | 应用配置与统一默认 provider 选择 |
+| `discussion-members.json` | 帮手的职责、工作方式、介入条件、模型与形象配置；主桌宠人设仍由 `roles/` 管理 |
+| `agent-sessions.db` | Agent Session、Turn、Message、Handoff 与共享资源 |
+| `agent-api.db` | Agent API 创建命令的持久幂等回执 |
+| `agent-api-token` | 本地生成的高熵 API Token（不要分享或提交） |
 | `sidecar-config.json` | 感知模块配置(屏幕感知开关、间隔等) |
 | `code-context.json` / `vision-context.json` | 感知快照(消费端按新鲜度门读取) |
 | `packs/` | 领域 Pack |
@@ -84,14 +145,29 @@ personai/               主包
   provider_client.py    OpenAI 兼容聊天补全客户端
   memory.py             长期记忆(抽取、合并、原子写)
   pack_loader.py        Pack 发现与启停
-  discussion_*.py       工作模式多桌宠讨论
+  discussion_*.py       多 Agent 讨论、委派与会话控制
+  prompt_protocols/     内部 Agent 的协调、Worker、Handoff 与交付协议模板
   test_*.py             单元测试(与被测模块同目录)
 sidecar/                感知模块(被 services/ 进程内导入;
                         也可独立调试:python -m sidecar.vision_watcher)
-roles/                  角色定义(json + prompt.md)
+roles/                  主桌宠角色卡与分层提示词；旧 prompt.md 仅作兼容
 knowledge/              用户知识库
 tools/                  开发辅助脚本
 ```
+
+## Prompt 结构
+
+主桌宠长期身份仍由 `roles/personal-work-partner/` 管理。内部能力帮手不保存
+独立人格或原始 System Prompt；界面中的职责预设会被渲染成结构化工作配置。
+
+多 Agent 运行时按顺序组合：
+
+1. `prompt_protocols/base-agent.md` 的稳定运行边界；
+2. coordinator / worker / handoff 阶段协议；
+3. Session ID、当前委托、参与 Agent、历史参考与共享资源；
+4. 放在最后的严格输出契约。
+
+最终收敛阶段才重新注入主桌宠人设，并通过 `final-delivery.md` 向用户交付。
 
 ## 测试
 

@@ -4,9 +4,12 @@
 """
 from __future__ import annotations
 
+import os
+import threading
+import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QObject, Signal
+from PySide6.QtCore import Qt, QObject, Signal, QTimer, QCoreApplication, QEvent
 from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu
 
@@ -74,11 +77,12 @@ class TrayController(QObject):
         self._workspace_manager = workspace_manager
         self._settings_center: SettingsCenter | None = None
         self._task_canvas = None
-        self._member_drawer = None
         if hasattr(pet_window, "meeting_requested"):
             pet_window.meeting_requested.connect(self._open_task_canvas)
-        if self._workspace_manager is not None and hasattr(self._workspace_manager, "pet_dropped"):
-            self._workspace_manager.pet_dropped.connect(self._on_workspace_pet_dropped)
+        if hasattr(pet_window, "tts_preview_state"):
+            pet_window.tts_preview_state.connect(
+                self._on_pet_tts_preview_state
+            )
         self.tray = QSystemTrayIcon(_make_icon(), parent=pet_window)
         self.tray.setToolTip("PersonAI Assistant")
 
@@ -89,7 +93,7 @@ class TrayController(QObject):
 
         self._act_chat = menu.addAction("💬 打开聊天")
         self._act_chat.triggered.connect(self._open_chat)
-        act_meeting = menu.addAction("打开桌宠房间")
+        act_meeting = menu.addAction("打开桌宠空间")
         act_meeting.triggered.connect(self._open_task_canvas)
         act_settings = menu.addAction("⚙ 设置")
         act_settings.triggered.connect(self._open_settings_center)
@@ -102,7 +106,7 @@ class TrayController(QObject):
         self._act_voice.toggled.connect(self._toggle_voice)
         menu.addSeparator()
         act_quit = menu.addAction("退出")
-        act_quit.triggered.connect(self.quit_requested.emit)
+        act_quit.triggered.connect(self._request_quit)
 
         self._menu = menu
         menu.aboutToShow.connect(self._refresh_menu_status)
@@ -177,6 +181,12 @@ class TrayController(QObject):
         if self._settings_center is None:
             self._settings_center = SettingsCenter(None)
             self._settings_center.closed.connect(self._on_center_closed)
+            self._settings_center.tts_preview_requested.connect(
+                self._on_tts_preview_requested
+            )
+            self._settings_center.tts_preview_cancel_requested.connect(
+                self._on_tts_preview_cancel_requested
+            )
             if self._on_vision_changed is not None:
                 self._settings_center.vision_settings_changed.connect(
                     self._on_vision_changed
@@ -189,32 +199,51 @@ class TrayController(QObject):
         self._settings_center.raise_()
         self._settings_center.activateWindow()
 
+    def _on_tts_preview_requested(
+        self,
+        request_id: str,
+        text: str,
+        config: object,
+    ) -> None:
+        preview = getattr(self._pet, "preview_voice", None)
+        if not callable(preview) or not isinstance(config, dict):
+            self._on_pet_tts_preview_state(
+                request_id,
+                "failed",
+                "当前桌宠不支持语音试听。",
+            )
+            return
+        self._show_pet()
+        preview(request_id, text, config)
+
+    def _on_tts_preview_cancel_requested(self, request_id: str) -> None:
+        cancel = getattr(self._pet, "cancel_voice_preview", None)
+        if callable(cancel):
+            cancel(request_id)
+            return
+        self._on_pet_tts_preview_state(
+            request_id,
+            "cancelled",
+            "试听已经结束。",
+        )
+
+    def _on_pet_tts_preview_state(
+        self,
+        request_id: str,
+        state: str,
+        message: str,
+    ) -> None:
+        center = self._settings_center
+        if center is not None:
+            center.set_tts_preview_state(request_id, state, message)
+
     def _on_center_closed(self) -> None:
         self._settings_center = None
 
-    def _open_member_workspace(self) -> None:
-        """打开帮手抽屉 + 恢复持久化的委托卡。"""
-        if self._workspace_manager is None:
-            return
-        self._workspace_manager.restore_task_cards()  # 幂等,重复进入不重复生成
-        if self._member_drawer is None:
-            from .member_drawer import MemberDrawer
-
-            self._member_drawer = MemberDrawer(self._workspace_manager, None)
-            self._member_drawer.finished.connect(self._on_drawer_closed)
-        _present(self._member_drawer)
-
-    def _on_drawer_closed(self) -> None:
-        self._member_drawer = None
-
-    def _on_workspace_pet_dropped(self, member_id, global_pos) -> None:
-        return
-
     def _open_task_canvas(self) -> None:
-        """打开桌宠房间。"""
+        """打开桌宠空间。"""
         if self._workspace_manager is None:
             return
-        self._workspace_manager.restore_task_cards()
         if self._task_canvas is None:
             from .task_canvas_window import TaskCanvasWindow
 
@@ -223,6 +252,41 @@ class TrayController(QObject):
 
     def _open_meeting_panel(self) -> None:
         self._open_task_canvas()
+
+    def _request_quit(self) -> None:
+        """退出入口：先趁事件循环还活着拆掉 WebEngine/窗口，再真正 quit。
+
+        直接 app.quit() 会把拆除推迟到 aboutToQuit——那时 deleteLater 不再被
+        处理、渲染进程收尾完不成，主进程退不出（表现为：桌宠空间开着时点退
+        出没反应，必须先手动关窗）。shutdown 幂等，aboutToQuit 里那份保留作兜底。
+
+        Chromium 的退出收尾要事件循环多转几拍才能走完，所以 quit 延后一点;
+        另起 5 秒看门狗:若 Qt 仍卡在 WebEngine 析构上退不出来,os._exit 强退
+        ——桌宠是托盘应用,「退出必须退得掉」优先级高于优雅收尾;数据全部
+        走操作时原子写,强退不丢数据。
+        """
+        self.shutdown()
+        app = QApplication.instance()
+        for _ in range(3):
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            if app is not None:
+                app.processEvents()
+        # 单次 quit 会被 WebEngine 收尾期的嵌套事件处理吞掉(离屏冒烟实测:
+        # quit 后 exec 不返回,几秒后再 exit 才生效)。改成重试锤:每 250ms
+        # 敲一次 exit(0),哪一击落在 Chromium 歇下来之后就成功;exec 一返回
+        # 定时器随事件循环一起消亡。quit_requested 仍先发,走正常收尾链。
+        QTimer.singleShot(120, self.quit_requested.emit)
+        self._quit_hammer = QTimer(self)
+        self._quit_hammer.setInterval(250)
+        self._quit_hammer.timeout.connect(lambda: QApplication.exit(0))
+        self._quit_hammer.start()
+
+        def _force_exit_if_hung() -> None:
+            time.sleep(5.0)
+            # 正常退出时进程早已结束,走不到这里;走到即说明卡死了。
+            os._exit(0)
+
+        threading.Thread(target=_force_exit_if_hung, daemon=True).start()
 
     def shutdown(self) -> None:
         """应用退出时关闭所有由托盘持有的窗口，避免残留窗口阻止退出。"""
@@ -233,7 +297,7 @@ class TrayController(QObject):
                 voice.stop()
             except Exception:  # noqa: BLE001
                 pass
-        # 桌宠房间用了 QWebEngineView，退出时必须先同步拆掉它的渲染进程，
+        # 桌宠空间用了 QWebEngineView，退出时必须先同步拆掉它的渲染进程，
         # 否则 aboutToQuit 阶段 deleteLater 不会被处理，主进程会卡住退不出。
         if self._task_canvas is not None:
             teardown = getattr(self._task_canvas, "_teardown_web", None)
@@ -243,7 +307,6 @@ class TrayController(QObject):
         for window in (
             self._settings_center,
             self._task_canvas,
-            self._member_drawer,
             self._meeting_panel if hasattr(self, "_meeting_panel") else None,
         ):
             if window is not None:

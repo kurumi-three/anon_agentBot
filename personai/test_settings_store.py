@@ -48,7 +48,9 @@ class SettingsStoreConfigTest(unittest.TestCase):
         self.assertEqual(normalize_base_url("https://api.example.com/v1"), "https://api.example.com/v1")
         self.assertEqual(normalize_base_url("https://api.example.com/v1/"), "https://api.example.com/v1")
 
-    def test_load_provider_settings_filters_invalid_provider_entries(self) -> None:
+    def test_load_provider_settings_filters_entries_and_ignores_legacy_mode_state(
+        self,
+    ) -> None:
         self.write_json(
             "model-providers.json",
             [{"id": "p1", "name": "Valid"}, "bad", ["bad"], {"id": "p2"}],
@@ -63,18 +65,16 @@ class SettingsStoreConfigTest(unittest.TestCase):
 
         self.assertEqual([p.get("id") for p in settings.providers], ["p1", "p2"])
         self.assertEqual(settings.selected_provider_id, "p1")
-        self.assertEqual(settings.work_provider_id, "p2")
-        self.assertEqual(settings.companion_provider_id, "missing")
         self.assertTrue(settings.app_config["other"])
+        self.assertFalse(hasattr(settings, "work_provider_id"))
+        self.assertFalse(hasattr(settings, "companion_provider_id"))
+        self.assertFalse(hasattr(settings, "mode_state"))
 
-    def test_save_provider_settings_removes_invalid_assignments(self) -> None:
+    def test_save_provider_settings_writes_only_unified_provider_files(self) -> None:
         settings = ProviderSettings(
             providers=[{"id": "p1", "name": "Primary"}],
             selected_provider_id="p1",
-            work_provider_id="missing",
-            companion_provider_id="p1",
             app_config={"selectedProviderId": "old", "companionLive2D": "E:/avatar.model3.json"},
-            mode_state={"workProviderId": "old", "companionProviderId": "old", "other": True},
         )
 
         save_provider_settings(settings)
@@ -87,9 +87,27 @@ class SettingsStoreConfigTest(unittest.TestCase):
                 "companionLive2D": "E:/avatar.model3.json",
             },
         )
+        self.assertFalse((self.data_dir / "mode-state.json").exists())
+
+    def test_save_provider_settings_leaves_legacy_mode_state_untouched(self) -> None:
+        legacy_state = {
+            "workProviderId": "old-work",
+            "companionProviderId": "old-companion",
+            "other": True,
+        }
+        self.write_json("mode-state.json", legacy_state)
+        settings = ProviderSettings(
+            providers=[{"id": "p1", "name": "Primary"}],
+            selected_provider_id="missing",
+            app_config={"selectedProviderId": "old", "other": True},
+        )
+
+        save_provider_settings(settings)
+
+        self.assertEqual(self.read_json("app-config.json"), {"other": True})
         self.assertEqual(
             self.read_json("mode-state.json"),
-            {"companionProviderId": "p1", "other": True},
+            legacy_state,
         )
 
     def test_load_vision_settings_merges_defaults(self) -> None:

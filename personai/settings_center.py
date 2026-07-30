@@ -3,6 +3,7 @@
 托盘「⚙ 设置」打开此窗口。外观跟随系统深浅色；子页共用 settings_ui 主题色。
 信号转发：
 - vision_settings_changed（模型页）→ 重启 vision_watcher
+- tts_preview_requested（模型页）→ 主桌宠 VoicePlayer
 - active_changed（项目页）→ 重启 code_watcher
 """
 from __future__ import annotations
@@ -48,6 +49,8 @@ class SettingsCenter(FluentWindow):
 
     vision_settings_changed = Signal()
     active_changed = Signal()
+    tts_preview_requested = Signal(str, str, object)
+    tts_preview_cancel_requested = Signal(str)
     closed = Signal()
 
     def __init__(self, parent=None) -> None:
@@ -101,7 +104,25 @@ class SettingsCenter(FluentWindow):
         )
 
         self.model_page.vision_settings_changed.connect(self.vision_settings_changed)
+        self.model_page.tts_preview_requested.connect(
+            self.tts_preview_requested.emit
+        )
+        self.model_page.tts_preview_cancel_requested.connect(
+            self.tts_preview_cancel_requested.emit
+        )
         self.workspaces_page.active_changed.connect(self.active_changed)
+
+    def set_tts_preview_state(
+        self,
+        request_id: str,
+        state: str,
+        message: str,
+    ) -> None:
+        self.model_page.handle_tts_preview_state(
+            request_id,
+            state,
+            message,
+        )
 
     def _wrap_scroll(self, page, object_name: str) -> SingleDirectionScrollArea:
         scroll = SingleDirectionScrollArea(self, orient=Qt.Orientation.Vertical)

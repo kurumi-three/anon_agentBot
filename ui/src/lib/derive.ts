@@ -1,0 +1,747 @@
+// 会话状态推导层:全部纯函数,从 App.tsx 原样抽出。
+// 原则不变:runtime 事件只做即时动画,detail 重拉才是持久真相。
+
+import type {
+  AgentEvent,
+  AgentSessionCard,
+  AgentSessionDetail,
+  AgentSessionMessage,
+  AgentTarget,
+  Helper,
+  Task,
+} from '../types';
+import type { StagePhase, StageSync } from './stage';
+
+// ── 小工具 ──
+
+export function compact(text: string | undefined, limit: number): string {
+  const value = (text || '').replace(/\s+/g, ' ').trim();
+  if (value.length <= limit) return value;
+  return value.slice(0, Math.max(0, limit - 1)) + '…';
+}
+
+export function taskIsRunning(task: Task): boolean {
+  return Boolean(task.running || task.status === 'running');
+}
+
+export function sessionIsActive(status: string): boolean {
+  return ['running', 'pausing', 'paused'].includes(status);
+}
+
+export function sessionTone(status: string): 'pending' | 'running' | 'done' | 'error' {
+  if (sessionIsActive(status)) return 'running';
+  if (status === 'completed') return 'done';
+  if (status === 'failed' || status === 'cancelled') return 'error';
+  return 'pending';
+}
+
+export function sessionStatusLabel(status: string, kind = ''): string {
+  if (status === 'running') {
+    if (kind === 'agent' || kind === 'task') return '执行中';
+    if (kind === 'delegation') return '协作中';
+    if (kind === 'discussion') return '讨论中';
+    return '运行中';
+  }
+  if (status === 'pausing') return '暂停中';
+  if (status === 'paused') return '等待继续';
+  if (status === 'completed') return '已完成';
+  if (status === 'failed') return '失败';
+  if (status === 'cancelled') return '已取消';
+  return status || '未知';
+}
+
+export function sessionKindLabel(kind: string): string {
+  return kind === 'delegation'
+    ? '多 Agent 协作'
+    : kind === 'discussion'
+      ? '多 Agent 讨论'
+      : kind === 'agent' || kind === 'task'
+        ? '单 Agent 执行'
+        : kind || '会话';
+}
+
+export function sessionTime(value?: string | null): string {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date);
+}
+
+export function clockTime(value?: string | null): string {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date);
+}
+
+export function friendlySessionError(text?: string | null): string {
+  const value = (text || '').trim().toLowerCase();
+  if (!value) return '任务没有正常完成，可以检查模型设置后重新发起。';
+  if (
+    value.includes('no model') ||
+    value.includes('model config') ||
+    value.includes('provider') ||
+    value.includes('没有可用的模型') ||
+    value.includes('未配置')
+  ) {
+    return '还没有可用的模型配置，请先在模型设置中完成配置。';
+  }
+  if (value.includes('runtime') || value.includes('运行环境')) {
+    return 'Agent 运行环境当前不可用，请检查运行目标后重试。';
+  }
+  if (
+    value.includes('timeout') ||
+    value.includes('timed out') ||
+    value.includes('超时')
+  ) {
+    return '模型响应超时，可以稍后重试或换一个模型。';
+  }
+  if (
+    value.includes('connection') ||
+    value.includes('refused') ||
+    value.includes('network') ||
+    value.includes('连接失败')
+  ) {
+    return '暂时无法连接模型服务，请检查服务是否正在运行。';
+  }
+  if (value.includes('disabled') || value.includes('已停用')) {
+    return '对应的 Agent 当前已停用，请启用后重新发起。';
+  }
+  return '任务在执行过程中中断，可以检查模型设置后重新发起。';
+}
+
+export function messageSpeaker(message: AgentSessionMessage, detail: AgentSessionDetail): string {
+  if (message.kind === 'summary') return '主桌宠交付';
+  if (message.role === 'moderator') return '主桌宠';
+  if (message.role === 'system') return '系统';
+  const participant = detail.participants.find((item) => item.id === message.agent_id);
+  return participant?.name || message.agent_id || '帮手';
+}
+
+export function hashString(s: string): number {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+  return h;
+}
+
+// 稳定的形象序号:按 helper 在名单里的位置分配,保证同一 helper 每次同一形象。
+export function charIndexFor(id: string, helpers: Helper[]): number {
+  const idx = helpers.findIndex((h) => h.id === id);
+  return idx >= 0 ? idx : Math.abs(hashString(id)) % 6;
+}
+
+export function clientSubmitId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `desktop-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+export function sessionActionMessage(reason: string): string {
+  const labels: Record<string, string> = {
+    accepted: '新的要求已经交给这位 Agent',
+    session_busy: '这位 Agent 还在处理上一轮，请稍后再追加',
+    unsupported_session_type: '这类会话不支持继续追加单 Agent 要求',
+    session_not_found: '这场会话已经不存在',
+    input_empty: '先写下要追加的要求',
+    target_not_found: '对应的 Agent 已不存在',
+    target_disabled: '对应的 Agent 当前已停用',
+    runtime_unavailable: '对应的运行环境当前不可用',
+    runtime_launch_failed: 'Agent 启动失败，可检查模型设置后重试',
+  };
+  return labels[reason] || '这次操作没有成功，请稍后重试';
+}
+
+export function discussionControlMessage(reason: string): string {
+  const labels: Record<string, string> = {
+    instruction_queued: '新要求已排入当前讨论',
+    pause_requested: '将在当前 Agent 完成本轮后暂停',
+    already_paused: '讨论已经处于暂停状态',
+    resume_requested: '讨论已收到继续指令',
+    retry_queued: '已安排指定 Agent 补充一轮',
+    reconverge_queued: '主桌宠将在安全检查点重新整理交付',
+    session_not_active: '这场讨论已经结束，无法继续控制',
+    not_paused: '这场讨论当前没有暂停',
+    target_not_found: '指定的参与 Agent 已不存在',
+    agent_not_found: '指定的参与 Agent 已不存在',
+    input_empty: '先写下要追加的要求',
+    controller_unavailable: '实时讨论控制器当前不可用',
+    unsupported_session_type: '这类会话不支持讨论控制',
+    invalid_response: '控制请求没有收到有效响应',
+  };
+  return labels[reason] || '这次讨论控制没有成功，请稍后重试';
+}
+
+// ── 运行时事件 → 流式状态 ──
+
+export type LiveRun = {
+  sessionId: string;
+  turnId: string;
+  targetId: string;
+  parentSessionId: string;
+  rootSessionId: string;
+  status: string;
+  thinking: boolean;
+  text: string;
+  interactionText: string;
+  interactionId: string;
+  interactionTitle: string;
+  interactionRisk: string;
+  interactionAction: Record<string, unknown>;
+  toolText: string;
+  messageId: string;
+  revision: number;
+};
+
+export type LiveRuns = {
+  bySession: Record<string, LiveRun>;
+  revision: number;
+};
+
+export const emptyLiveRuns: LiveRuns = { bySession: {}, revision: 0 };
+
+function eventText(payload: Record<string, unknown>, key: string): string {
+  const value = payload[key];
+  return typeof value === 'string' ? value : '';
+}
+
+function confirmationInteraction(
+  payload: Record<string, unknown>,
+): Record<string, unknown> | null {
+  const interaction = payload.interaction;
+  if (!interaction || typeof interaction !== 'object') return null;
+  const record = interaction as Record<string, unknown>;
+  return record.type === 'confirmation' ? record : null;
+}
+
+export function interactionText(payload: Record<string, unknown>): string {
+  const interaction = payload.interaction;
+  if (typeof interaction === 'string') return interaction;
+  if (!interaction || typeof interaction !== 'object') return '等待你的确认';
+  const record = interaction as Record<string, unknown>;
+  for (const key of ['message', 'prompt', 'title', 'reason', 'type']) {
+    const value = record[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return '等待你的确认';
+}
+
+// 工具调用名 → 友好中文短语，落到「🔧 正在调用 xx」气泡
+const TOOL_LABELS: Record<string, string> = {
+  get_screen_summary: '看屏幕',
+  get_code_context: '看最近改动',
+  search_workspace: '搜索工作区',
+  read_file: '读取文件',
+  list_files: '列出文件',
+  search_knowledge: '查本地知识',
+  propose_code_change: '准备代码修改提案',
+};
+
+// tool_call 事件是「进行中的动作」而非「等待你确认」。返回 running 提示串；
+// 非工具事件返回 null，交回原有确认流程。
+export function toolCallText(payload: Record<string, unknown>): string | null {
+  const interaction = payload.interaction;
+  if (!interaction || typeof interaction !== 'object') return null;
+  const record = interaction as Record<string, unknown>;
+  if (record.type !== 'tool_call') return null;
+  const name = typeof record.name === 'string' ? record.name : '';
+  const status = typeof record.status === 'string' ? record.status : 'running';
+  if (status === 'done' || status === 'error') return '';
+  const label = TOOL_LABELS[name] || name || '工具';
+  return `正在${label}…`;
+}
+
+export function runtimeEventReducer(state: LiveRuns, event: AgentEvent): LiveRuns {
+  if (!event.type.startsWith('agent.runtime.')) return state;
+  const payload = event.payload || {};
+  const sessionId = eventText(payload, 'sessionId');
+  if (!sessionId) return state;
+
+  const previous = state.bySession[sessionId];
+  const turnId = eventText(payload, 'turnId') || previous?.turnId || '';
+  const sameRuntime = Boolean(
+    previous && (!turnId || !previous.turnId || previous.turnId === turnId),
+  );
+  const prior = sameRuntime ? previous : undefined;
+  const revision = state.revision + 1;
+  const base: LiveRun = {
+    sessionId,
+    turnId,
+    targetId: eventText(payload, 'targetId') || prior?.targetId || '',
+    parentSessionId:
+      eventText(payload, 'parentSessionId') || prior?.parentSessionId || '',
+    rootSessionId: eventText(payload, 'rootSessionId') || prior?.rootSessionId || '',
+    status: prior?.status || 'running',
+    thinking: prior?.thinking ?? true,
+    text: prior?.text || '',
+    interactionText: prior?.interactionText || '',
+    interactionId: prior?.interactionId || '',
+    interactionTitle: prior?.interactionTitle || '',
+    interactionRisk: prior?.interactionRisk || '',
+    interactionAction: prior?.interactionAction || {},
+    toolText: prior?.toolText || '',
+    messageId: `runtime:${sessionId}:${turnId || sessionId}`,
+    revision,
+  };
+
+  if (event.type === 'agent.runtime.started') {
+    base.status = 'running';
+    base.thinking = true;
+    base.text = '';
+    base.interactionText = '';
+    base.interactionId = '';
+    base.interactionTitle = '';
+    base.interactionRisk = '';
+    base.interactionAction = {};
+    base.toolText = '';
+  } else if (event.type === 'agent.runtime.delta') {
+    const chunk = eventText(payload, 'text');
+    if (!chunk) return state;
+    base.status = 'running';
+    base.thinking = false;
+    base.text = `${prior?.text || ''}${chunk}`;
+    base.interactionText = '';
+    base.interactionId = '';
+    base.interactionTitle = '';
+    base.interactionRisk = '';
+    base.interactionAction = {};
+    base.toolText = '';
+  } else if (event.type === 'agent.runtime.interaction') {
+    // tool_call 是进行中的动作，走独立的 toolText 提示；不冻结为「等待确认」
+    const tool = toolCallText(payload);
+    if (tool !== null) {
+      base.status = 'running';
+      base.thinking = false;
+      base.toolText = tool;
+    } else {
+      const confirmation = confirmationInteraction(payload);
+      if (!confirmation) return state;
+      const status = String(confirmation.status || '').toLowerCase();
+      const interactionId = String(confirmation.interactionId || '');
+      if (status === 'waiting') {
+        base.status = 'waiting';
+        base.thinking = false;
+        base.interactionText = interactionText(payload);
+        base.interactionId = interactionId;
+        base.interactionTitle = String(confirmation.title || '需要你的确认');
+        base.interactionRisk = String(confirmation.risk || 'medium');
+        base.interactionAction =
+          confirmation.action && typeof confirmation.action === 'object'
+            ? (confirmation.action as Record<string, unknown>)
+            : {};
+        base.toolText = '';
+      } else if (prior?.interactionId === interactionId) {
+        base.status = 'running';
+        base.thinking = true;
+        base.interactionText = '';
+        base.interactionId = '';
+        base.interactionTitle = '';
+        base.interactionRisk = '';
+        base.interactionAction = {};
+        base.toolText = '';
+      } else {
+        return state;
+      }
+    }
+  } else if (event.type === 'agent.runtime.error') {
+    base.status = 'failed';
+    base.thinking = false;
+    base.toolText = '';
+  } else if (event.type === 'agent.runtime.finished') {
+    base.status = eventText(payload, 'status') || 'completed';
+    base.thinking = false;
+    base.interactionText = '';
+    base.interactionId = '';
+    base.interactionTitle = '';
+    base.interactionRisk = '';
+    base.interactionAction = {};
+    base.toolText = '';
+  } else {
+    return state;
+  }
+
+  return {
+    bySession: { ...state.bySession, [sessionId]: base },
+    revision,
+  };
+}
+
+// ── 会话树成员索引(deriveStage 与 buildChatItems 共用) ──
+
+export function memberIdForTarget(
+  targetId: string,
+  targetById: Map<string, AgentTarget>,
+  participantIds: Set<string>,
+): string | null {
+  if (!targetId) return null;
+  const mapped = targetById.get(targetId)?.memberId;
+  if (mapped) return mapped;
+  return participantIds.has(targetId) ? targetId : null;
+}
+
+export type SessionMemberIndex = {
+  rootSessionId: string;
+  sessionById: Map<string, AgentSessionDetail['session']>;
+  targetById: Map<string, AgentTarget>;
+  participantIds: Set<string>;
+  memberForSession: (sessionId: string) => string | null;
+};
+
+export function buildSessionMemberIndex(
+  detail: AgentSessionDetail,
+  card: AgentSessionCard,
+  agentTargets: AgentTarget[],
+): SessionMemberIndex {
+  const participantIds = new Set([
+    ...card.participants.map((item) => item.id),
+    ...detail.participants.map((item) => item.id),
+  ]);
+  const targetById = new Map(agentTargets.map((target) => [target.id, target]));
+  const rootSessionId =
+    detail.session.root_session_id || card.root_session_id || card.id;
+
+  // Prefer the complete collaboration tree; fall back to direct children for old bridges.
+  const relatedWithoutCurrent = (detail.relatedSessions || []).filter(
+    (session) => session.id !== detail.session.id,
+  );
+  const relatedSessions = relatedWithoutCurrent.length
+    ? relatedWithoutCurrent
+    : detail.children || [];
+  const sessionById = new Map(
+    [detail.session, ...relatedSessions, ...(detail.children || [])].map((session) => [
+      session.id,
+      session,
+    ]),
+  );
+
+  const memberForSession = (sessionId: string): string | null => {
+    const session = sessionById.get(sessionId);
+    if (!session) return null;
+    const direct = memberIdForTarget(
+      session.agent_target_id,
+      targetById,
+      participantIds,
+    );
+    if (direct) return direct;
+    const handoff = detail.handoffs.find(
+      (item) => item.target_session_id === sessionId,
+    );
+    return memberIdForTarget(
+      handoff?.target_id || '',
+      targetById,
+      participantIds,
+    );
+  };
+
+  return { rootSessionId, sessionById, targetById, participantIds, memberForSession };
+}
+
+// ── 从会话详情推导舞台状态(核心,逻辑原样保留) ──
+
+export function deriveStage(
+  detail: AgentSessionDetail | null,
+  card: AgentSessionCard | null,
+  agentTargets: AgentTarget[],
+  liveRuns: LiveRuns,
+): StageSync {
+  const idle: StageSync = {
+    phase: 'idle',
+    round: 0,
+    maxRound: 0,
+    moderatorReason: null,
+    activeSpeakerId: null,
+    activeThinking: false,
+    speakerMessageId: null,
+    speakerText: '',
+    spokenIds: [],
+    summaryReady: false,
+    agentStates: {},
+    handoffs: [],
+    resources: [],
+  };
+  if (!detail || !card || detail.session.id !== card.id) return idle;
+
+  const status = card.status;
+  const messages = [...detail.messages].sort((a, b) => a.version - b.version);
+  const speakerMsgs = messages.filter((m) => m.kind === 'speaker');
+  const summaryMsg = [...messages].reverse().find((m) => m.kind === 'summary') || null;
+  const lastMsg = messages[messages.length - 1] || null;
+  const runningTurn = detail.turns.find((t) => t.status === 'running') || null;
+
+  const spokenIds = Array.from(new Set(speakerMsgs.map((m) => m.agent_id || '').filter(Boolean)));
+
+  const index = buildSessionMemberIndex(detail, card, agentTargets);
+  const { rootSessionId, sessionById, targetById, participantIds, memberForSession } = index;
+
+  const agentSessions = Array.from(sessionById.values()).filter(
+    (session) =>
+      session.id !== rootSessionId || Boolean(session.agent_target_id),
+  );
+
+  const normalizeAgentStatus = (
+    value: string,
+  ): StageSync['agentStates'][string]['status'] => {
+    if (value === 'running') return 'running';
+    if (value === 'waiting') return 'waiting';
+    if (value === 'completed') return 'completed';
+    if (value === 'failed') return 'failed';
+    if (value === 'cancelled') return 'cancelled';
+    return 'idle';
+  };
+
+  const selectedSessionByMember = new Map<string, (typeof agentSessions)[number]>();
+  for (const session of agentSessions) {
+    const memberId = memberForSession(session.id);
+    if (!memberId) continue;
+    const previous = selectedSessionByMember.get(memberId);
+    const isActive = session.status === 'running';
+    const previousActive = previous?.status === 'running';
+    if (
+      !previous ||
+      (isActive && !previousActive) ||
+      (isActive === previousActive && session.updated_at >= previous.updated_at)
+    ) {
+      selectedSessionByMember.set(memberId, session);
+    }
+  }
+
+  const agentStates: StageSync['agentStates'] = {};
+  for (const [memberId, session] of selectedSessionByMember) {
+    agentStates[memberId] = {
+      status: normalizeAgentStatus(session.status),
+      childSessionId: session.id,
+      targetId: session.agent_target_id || undefined,
+    };
+  }
+
+  const liveWithMember = Object.values(liveRuns.bySession)
+    .filter(
+      (run) =>
+        (sessionById.has(run.sessionId) ||
+          run.rootSessionId === rootSessionId ||
+          (Boolean(run.parentSessionId) && sessionById.has(run.parentSessionId))),
+    )
+    .map((run) => ({
+      run,
+      memberId:
+        memberIdForTarget(run.targetId, targetById, participantIds) ||
+        memberForSession(run.sessionId),
+    }))
+    .filter(
+      (item): item is { run: LiveRun; memberId: string } => Boolean(item.memberId),
+    )
+    .filter(({ run, memberId }) => {
+      const persisted = sessionById.get(run.sessionId);
+      if (
+        persisted &&
+        persisted.status !== 'running' &&
+        (run.status === 'running' || run.status === 'waiting')
+      ) {
+        return false;
+      }
+      const selected = selectedSessionByMember.get(memberId);
+      return !(
+        selected?.status === 'running' && selected.id !== run.sessionId
+      );
+    })
+    .sort((a, b) => a.run.revision - b.run.revision);
+
+  // Runtime events only provide animation immediacy; detail reloads settle durable truth.
+  for (const { run, memberId } of liveWithMember) {
+    agentStates[memberId] = {
+      status: normalizeAgentStatus(run.status),
+      childSessionId: run.sessionId,
+      targetId: run.targetId || undefined,
+    };
+  }
+
+  const mappedHandoffs: StageSync['handoffs'] = detail.handoffs.map((handoff) => {
+    const sourceMemberId =
+      handoff.source_session_id === rootSessionId
+        ? null
+        : memberForSession(handoff.source_session_id);
+    const targetMemberId =
+      memberIdForTarget(handoff.target_id, targetById, participantIds) ||
+      memberForSession(handoff.target_session_id || '');
+    return {
+      id: handoff.id,
+      sourceMemberId,
+      targetMemberId,
+      status: handoff.status,
+    };
+  });
+  const stageData = {
+    agentStates,
+    handoffs: mappedHandoffs,
+    resources: detail.resources || [],
+  };
+
+  if (status === 'paused') {
+    return {
+      phase: 'paused',
+      round: speakerMsgs.length,
+      maxRound: 0,
+      moderatorReason: '讨论已暂停，等待继续',
+      activeSpeakerId: null,
+      activeThinking: false,
+      speakerMessageId: null,
+      speakerText: '',
+      spokenIds,
+      summaryReady: Boolean(summaryMsg),
+      ...stageData,
+    };
+  }
+
+  // 历史会话:静态终局
+  if (!sessionIsActive(status)) {
+    return {
+      phase: status === 'completed' ? 'done' : 'failed',
+      round: speakerMsgs.length,
+      maxRound: 0,
+      moderatorReason: null,
+      activeSpeakerId: null,
+      activeThinking: false,
+      speakerMessageId: null,
+      speakerText: '',
+      spokenIds,
+      summaryReady: Boolean(summaryMsg),
+      ...stageData,
+    };
+  }
+
+  const activePhase = (phase: StagePhase): StagePhase =>
+    status === 'pausing' ? 'pausing' : phase;
+  const activeModeratorReason = (reason: string | null): string | null =>
+    status === 'pausing' ? '当前 Agent 完成后暂停…' : reason;
+
+  const activeLive = [...liveWithMember]
+    .reverse()
+    .find(({ run }) => run.status === 'running' || run.status === 'waiting');
+  if (activeLive) {
+    const streamText = activeLive.run.status === 'running' ? activeLive.run.text : '';
+    const modReason =
+      activeLive.run.interactionText ||
+      (lastMsg && lastMsg.kind === 'moderator' ? lastMsg.content : null);
+    return {
+      phase: activePhase('speaking'),
+      round: speakerMsgs.length + (streamText ? 1 : 0),
+      maxRound: 0,
+      moderatorReason: activeModeratorReason(modReason),
+      activeSpeakerId: activeLive.memberId,
+      activeThinking:
+        activeLive.run.status === 'waiting' ||
+        activeLive.run.thinking ||
+        !streamText,
+      speakerMessageId: streamText ? activeLive.run.messageId : null,
+      speakerText: streamText,
+      spokenIds: spokenIds.filter((id) => id !== activeLive.memberId),
+      summaryReady: false,
+      ...stageData,
+    };
+  }
+
+  const persistentActive = [...agentSessions]
+    .filter((session) => session.status === 'running')
+    .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+    .map((session) => ({ session, memberId: memberForSession(session.id) }))
+    .find(
+      (item): item is {
+        session: (typeof agentSessions)[number];
+        memberId: string;
+      } => Boolean(item.memberId),
+    );
+  if (persistentActive) {
+    const modReason =
+      lastMsg && lastMsg.kind === 'moderator' ? lastMsg.content : null;
+    return {
+      phase: activePhase('speaking'),
+      round: speakerMsgs.length + 1,
+      maxRound: 0,
+      moderatorReason: activeModeratorReason(modReason),
+      activeSpeakerId: persistentActive.memberId,
+      activeThinking: true,
+      speakerMessageId: null,
+      speakerText: '',
+      spokenIds: spokenIds.filter((id) => id !== persistentActive.memberId),
+      summaryReady: false,
+      ...stageData,
+    };
+  }
+
+  if (runningTurn && runningTurn.agent_id) {
+    const modReason =
+      lastMsg && lastMsg.kind === 'moderator' ? lastMsg.content : null;
+    return {
+      phase: activePhase('speaking'),
+      round: speakerMsgs.length + 1,
+      maxRound: 0,
+      moderatorReason: activeModeratorReason(modReason),
+      activeSpeakerId: runningTurn.agent_id,
+      activeThinking: true,
+      speakerMessageId: null,
+      speakerText: '',
+      spokenIds: spokenIds.filter((id) => id !== runningTurn.agent_id),
+      summaryReady: false,
+      ...stageData,
+    };
+  }
+
+  // 2) 最新消息是发言 → 该帮手「发言中」(打字机演出时长)
+  if (lastMsg && lastMsg.kind === 'speaker' && lastMsg.agent_id) {
+    return {
+      phase: activePhase('speaking'),
+      round: speakerMsgs.length,
+      maxRound: 0,
+      moderatorReason: activeModeratorReason(null),
+      activeSpeakerId: lastMsg.agent_id,
+      activeThinking: false,
+      speakerMessageId: lastMsg.id,
+      speakerText: lastMsg.content || '',
+      spokenIds: spokenIds.filter((id) => id !== lastMsg.agent_id),
+      summaryReady: false,
+      ...stageData,
+    };
+  }
+
+  // 3) 最新消息是主桌宠的调度决策 → 等待下一位能力帮手处理。
+  if (lastMsg && lastMsg.kind === 'moderator') {
+    return {
+      phase: activePhase('moderating'),
+      round: speakerMsgs.length,
+      maxRound: 0,
+      moderatorReason: activeModeratorReason(lastMsg.content),
+      activeSpeakerId: null,
+      activeThinking: false,
+      speakerMessageId: null,
+      speakerText: '',
+      spokenIds,
+      summaryReady: false,
+      ...stageData,
+    };
+  }
+
+  // 4) 刚开场,还没有任何消息
+  return {
+    phase: activePhase('warmup'),
+    round: 0,
+    maxRound: 0,
+    moderatorReason: activeModeratorReason('快速首轮:帮手依次各处理一轮'),
+    activeSpeakerId: null,
+    activeThinking: false,
+    speakerMessageId: null,
+    speakerText: '',
+    spokenIds,
+    summaryReady: false,
+    ...stageData,
+  };
+}

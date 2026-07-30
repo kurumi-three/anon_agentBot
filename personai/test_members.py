@@ -62,6 +62,14 @@ class MembersStoreTest(unittest.TestCase):
         self.assertEqual(loaded[0]["id"], "legacy")
         self.assertTrue(loaded[0]["tint"])
         self.assertEqual(loaded[0]["avatar"], {"kind": "placeholder", "path": ""})
+        self.assertEqual(loaded[0]["description"], "Old record without avatar fields.")
+        self.assertEqual(loaded[0]["persona"], loaded[0]["description"])
+        self.assertEqual(loaded[0]["instructions"], "")
+        self.assertEqual(loaded[0]["callConditions"], [])
+        self.assertEqual(loaded[0]["profilePresetId"], "custom")
+        self.assertEqual(loaded[0]["profileRevision"], 1)
+        persisted = json.loads(self.store_path.read_text(encoding="utf-8"))
+        self.assertEqual(persisted["members"][0]["description"], loaded[0]["description"])
 
     def test_add_member_normalizes_invalid_avatar(self) -> None:
         created = members.add_member(
@@ -93,6 +101,58 @@ class MembersStoreTest(unittest.TestCase):
     def test_blank_member_name_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
             members.add_member(" ", "No name.")
+
+    def test_add_member_stores_structured_work_profile(self) -> None:
+        created = members.add_member(
+            "Release reviewer",
+            description="Checks release risks.",
+            instructions="List blocking issues first.",
+            call_conditions="Before release\nHigh-risk change\nBefore release",
+            profile_preset_id="custom",
+        )
+
+        self.assertEqual(created["description"], "Checks release risks.")
+        self.assertEqual(created["persona"], created["description"])
+        self.assertEqual(created["instructions"], "List blocking issues first.")
+        self.assertEqual(
+            created["callConditions"],
+            ["Before release", "High-risk change"],
+        )
+        self.assertEqual(created["profilePresetId"], "custom")
+        self.assertEqual(created["profileRevision"], 1)
+
+    def test_manual_profile_update_becomes_custom_and_increments_revision(self) -> None:
+        created = members.add_member("Planner", profile_preset_id="planning")
+
+        updated = members.update_member(
+            created["id"],
+            instructions="Use a project-specific decision matrix.",
+        )
+        loaded = members.get_member(created["id"])
+
+        self.assertTrue(updated)
+        self.assertEqual(loaded["instructions"], "Use a project-specific decision matrix.")
+        self.assertEqual(loaded["profilePresetId"], "custom")
+        self.assertEqual(loaded["profileRevision"], 2)
+
+    def test_selecting_builtin_preset_applies_its_complete_profile(self) -> None:
+        created = members.add_member(
+            "Custom helper",
+            description="Old responsibility",
+            instructions="Old method",
+            call_conditions=["Old condition"],
+            profile_preset_id="custom",
+        )
+
+        members.update_member(created["id"], profile_preset_id="review")
+        loaded = members.get_member(created["id"])
+
+        self.assertEqual(loaded["profilePresetId"], "review")
+        self.assertIn("遗漏", loaded["description"])
+        self.assertIn("严重程度", loaded["instructions"])
+        self.assertTrue(loaded["callConditions"])
+        self.assertEqual(loaded["persona"], loaded["description"])
+        self.assertEqual(loaded["profileRevision"], 2)
 
 
 if __name__ == "__main__":

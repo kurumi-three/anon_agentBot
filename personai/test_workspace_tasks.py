@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from personai.workspace_tasks import (
@@ -39,6 +41,7 @@ class WorkspaceTasksTest(unittest.TestCase):
         self.assertTrue(task["id"].startswith("task-"))
         self.assertEqual(task["status"], "pending")
         self.assertEqual(task["result"], "")
+        self.assertEqual(task["memberIds"], [])
         self.assertEqual(task["pos"], [300, 240])
         self.assertIn("createdAt", task)
 
@@ -59,6 +62,7 @@ class WorkspaceTasksTest(unittest.TestCase):
             desc="新描述",
             status="done",
             result="结论文本",
+            memberIds=["helper-1", "helper-1", "", "helper-2"],
             pos=[10, 20],
             id="hack-id",          # 白名单外,应忽略
             nonsense="x",
@@ -66,6 +70,7 @@ class WorkspaceTasksTest(unittest.TestCase):
         self.assertEqual(updated["title"], "新标题")
         self.assertEqual(updated["status"], "done")
         self.assertEqual(updated["result"], "结论文本")
+        self.assertEqual(updated["memberIds"], ["helper-1", "helper-2"])
         self.assertEqual(updated["pos"], [10, 20])
         self.assertEqual(updated["id"], task["id"])  # id 没被改掉
         self.assertNotIn("nonsense", updated)
@@ -97,6 +102,7 @@ class WorkspaceTasksTest(unittest.TestCase):
         listed = list_tasks()
         self.assertEqual([t["id"] for t in listed], ["task-ok"])
         self.assertEqual(listed[0]["status"], "pending")
+        self.assertEqual(listed[0]["memberIds"], [])
 
     def test_remove_is_idempotent_and_no_tmp_residue(self) -> None:
         task = add_task("t")
@@ -104,6 +110,26 @@ class WorkspaceTasksTest(unittest.TestCase):
         remove_task(task["id"])  # 二次删除不抛
         self.assertEqual(list_tasks(), [])
         self.assertFalse(self.store_path.with_suffix(".json.tmp").exists())
+
+    def test_concurrent_adds_do_not_lose_writes(self) -> None:
+        count = 24
+        barrier = threading.Barrier(count + 1)
+
+        def create(index: int) -> dict:
+            barrier.wait()
+            return add_task(f"concurrent-{index}")
+
+        with ThreadPoolExecutor(max_workers=count) as executor:
+            futures = [executor.submit(create, index) for index in range(count)]
+            barrier.wait()
+            created = [future.result(timeout=5.0) for future in futures]
+
+        listed = list_tasks()
+        self.assertEqual(len(listed), count)
+        self.assertEqual(
+            {task["id"] for task in listed},
+            {task["id"] for task in created},
+        )
 
 
 if __name__ == "__main__":

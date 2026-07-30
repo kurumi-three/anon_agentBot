@@ -1,0 +1,52 @@
+import type { AgentSessionDetail, AgentSessionUpdates } from '../types';
+
+// 把按 message version 返回的增量页合并进当前详情。
+// 会话树、命令和资源仍由完整 detail 刷新负责；这里仅维护消息与轻量状态。
+export function mergeSessionUpdates(
+  detail: AgentSessionDetail,
+  updates: AgentSessionUpdates,
+): AgentSessionDetail {
+  if (detail.session.id !== updates.sessionId) return detail;
+
+  const messagesByVersion = new Map(
+    detail.messages.map((message) => [message.version, message]),
+  );
+  for (const message of updates.messages) {
+    messagesByVersion.set(message.version, message);
+  }
+  const messages = Array.from(messagesByVersion.values()).sort(
+    (a, b) => a.version - b.version,
+  );
+  const nextVersion = Math.max(
+    detail.paging.nextVersion,
+    Number(updates.nextVersion || 0),
+  );
+  const latestVersion = Math.max(
+    detail.paging.latestVersion,
+    Number(updates.latestVersion || 0),
+  );
+
+  return {
+    ...detail,
+    session: {
+      ...detail.session,
+      status: updates.status || detail.session.status,
+      updated_at: updates.updatedAt || detail.session.updated_at,
+    },
+    messages,
+    paging: {
+      ...detail.paging,
+      nextVersion,
+      latestVersion,
+      hasMore: Boolean(updates.hasMore || nextVersion < latestVersion),
+    },
+    counts: {
+      ...detail.counts,
+      messages: Math.max(
+        detail.counts.messages,
+        messages.length,
+        latestVersion,
+      ),
+    },
+  };
+}

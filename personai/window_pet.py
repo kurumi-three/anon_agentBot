@@ -204,6 +204,7 @@ class _MeetingNotice(QWidget):
 
 class PetWindow(QWidget):
     meeting_requested = Signal()
+    tts_preview_state = Signal(str, str, str)
 
     def __init__(self, mode: str = "default") -> None:
         super().__init__()
@@ -326,8 +327,8 @@ class PetWindow(QWidget):
         if callable(set_emotion):
             set_emotion(emotion)
 
-    def _on_reply_finished(self, text: str) -> None:
-        """回复完成 → TTS 朗读 + 口型同步(懒加载;不支持口型的立绘只出声)。"""
+    def _ensure_voice_player(self):
+        """懒加载唯一播放器；聊天朗读和设置试听必须共用这条口型链路。"""
         if self._voice is None:
             try:
                 from .voice import VoicePlayer
@@ -342,12 +343,80 @@ class PetWindow(QWidget):
                 self._voice.finished.connect(
                     lambda: self.chat.set_speech_suspended(False)
                 )
+                self._voice.request_started.connect(
+                    self._on_tts_preview_started
+                )
+                self._voice.request_finished.connect(
+                    self._on_tts_preview_finished
+                )
+                self._voice.request_failed.connect(
+                    self._on_tts_preview_failed
+                )
             except Exception as e:  # noqa: BLE001
                 _log.warning(f"语音不可用: {e}")
                 self._voice = False  # 标记失败,不再重试
-                return
-        if self._voice:
-            self._voice.speak(text)
+        return self._voice if self._voice else None
+
+    def _on_reply_finished(self, text: str) -> None:
+        """回复完成 → TTS 朗读 + 口型同步(懒加载;不支持口型的立绘只出声)。"""
+        voice = self._ensure_voice_player()
+        if voice:
+            voice.speak(text)
+
+    def preview_voice(
+        self,
+        request_id: str,
+        text: str,
+        config: dict,
+    ) -> None:
+        """用设置页的临时配置试听，并把状态返回设置中心。"""
+        voice = self._ensure_voice_player()
+        if voice is None:
+            self.tts_preview_state.emit(
+                request_id,
+                "failed",
+                "桌宠语音播放器初始化失败。",
+            )
+            return
+        self.tts_preview_state.emit(
+            request_id,
+            "synthesizing",
+            "正在生成试听语音...",
+        )
+        voice.speak(
+            text,
+            config=config,
+            request_id=request_id,
+            force=True,
+        )
+
+    def cancel_voice_preview(self, request_id: str) -> None:
+        voice = self._voice if self._voice else None
+        if voice is not None and voice.stop_request(request_id):
+            return
+        self.tts_preview_state.emit(
+            request_id,
+            "cancelled",
+            "试听已经结束。",
+        )
+
+    def _on_tts_preview_started(self, request_id: str) -> None:
+        self.tts_preview_state.emit(
+            request_id,
+            "playing",
+            "正在播放，桌宠口型已同步。",
+        )
+
+    def _on_tts_preview_finished(self, request_id: str) -> None:
+        self.tts_preview_state.emit(
+            request_id,
+            "completed",
+            "试听完成，当前音色可以使用。",
+        )
+
+    def _on_tts_preview_failed(self, request_id: str, error: str) -> None:
+        state = "cancelled" if "停止" in error else "failed"
+        self.tts_preview_state.emit(request_id, state, error)
 
     def _on_voice_recording_started(self) -> None:
         """开始听用户说话前停止桌宠朗读，避免扬声器声音被录回去。"""
@@ -530,7 +599,7 @@ class PetWindow(QWidget):
         act_chat.triggered.connect(self.toggle_chat)
 
         menu.addSeparator()
-        act_meeting = menu.addAction("打开桌宠房间")
+        act_meeting = menu.addAction("打开桌宠空间")
         act_meeting.triggered.connect(self.meeting_requested.emit)
 
         menu.addSeparator()

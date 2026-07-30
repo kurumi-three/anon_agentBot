@@ -8,15 +8,18 @@ from __future__ import annotations
 
 import json
 import threading
+import uuid
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt, QSize, Signal
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidgetItem,
     QMessageBox,
     QScrollArea,
@@ -27,6 +30,7 @@ from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
     ComboBox,
+    DoubleSpinBox,
     InfoBar,
     InfoBarPosition,
     LineEdit,
@@ -38,6 +42,7 @@ from qfluentwidgets import (
     SpinBox,
     SubtitleLabel,
     SwitchSettingCard,
+    ToolButton,
 )
 from qfluentwidgets import FluentIcon as FIF
 
@@ -45,12 +50,24 @@ from .provider_edit_dialog import PROVIDER_TYPES, ProviderEditDialog
 from .settings_store import (
     load_provider_settings,
     load_vision_settings,
+    save_app_config,
     save_provider_settings,
     save_vision_settings,
 )
 from . import settings_ui as sui
+from .tts_engines import (
+    DEFAULT_EDGE_RATE,
+    DEFAULT_EDGE_VOICE,
+    DEFAULT_GPT_SOVITS_SPEED,
+    DEFAULT_GPT_SOVITS_URL,
+    classify_tts_failure,
+    probe_tts_service,
+    tts_engine_id,
+    validate_tts_config,
+)
 
 PROVIDER_ITEM_HEIGHT = 82
+DEFAULT_TTS_PREVIEW_TEXT = "你好，我已经准备好了，接下来要处理什么？"
 
 
 class ModelSettingsPage(QWidget):
@@ -61,6 +78,9 @@ class ModelSettingsPage(QWidget):
 
     # 保存时若屏幕感知配置有改动则 emit，外层据此重启 vision_watcher 让其立即生效。
     vision_settings_changed = Signal()
+    tts_preview_requested = Signal(str, str, object)
+    tts_preview_cancel_requested = Signal(str)
+    _tts_status_checked = Signal(str, str, str)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -80,11 +100,44 @@ class ModelSettingsPage(QWidget):
             "model": app_cfg.get("speechModel") or "whisper-1",
             "language": app_cfg.get("speechLanguage") or "zh",
         }
+        self._tts = {
+            "voiceEnabled": bool(app_cfg.get("voiceEnabled", True)),
+            "ttsEngine": app_cfg.get("ttsEngine") or "edge",
+            "voiceName": app_cfg.get("voiceName") or DEFAULT_EDGE_VOICE,
+            "voiceRate": app_cfg.get("voiceRate") or DEFAULT_EDGE_RATE,
+            "ttsGptSovitsBaseUrl": (
+                app_cfg.get("ttsGptSovitsBaseUrl") or DEFAULT_GPT_SOVITS_URL
+            ),
+            "ttsGptSovitsReferenceAudio": (
+                app_cfg.get("ttsGptSovitsReferenceAudio") or ""
+            ),
+            "ttsGptSovitsReferenceText": (
+                app_cfg.get("ttsGptSovitsReferenceText") or ""
+            ),
+            "ttsGptSovitsSpeed": app_cfg.get(
+                "ttsGptSovitsSpeed",
+                DEFAULT_GPT_SOVITS_SPEED,
+            ),
+            "ttsGptSovitsTextLanguage": (
+                app_cfg.get("ttsGptSovitsTextLanguage") or "zh"
+            ),
+            "ttsGptSovitsPromptLanguage": (
+                app_cfg.get("ttsGptSovitsPromptLanguage") or "zh"
+            ),
+            "ttsGptSovitsTimeoutSeconds": app_cfg.get(
+                "ttsGptSovitsTimeoutSeconds",
+                60,
+            ),
+        }
+        self._tts_status_request_id = ""
+        self._tts_preview_request_id = ""
+        self._tts_status_checked.connect(self._on_tts_status_checked)
         self._build_ui()
         self._refresh_provider_list()
         self._refresh_provider_combos()
         self._refresh_vision_section()
         self._refresh_speech_section()
+        self._refresh_tts_section()
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -95,7 +148,7 @@ class ModelSettingsPage(QWidget):
         header.setSpacing(4)
         header.addWidget(SubtitleLabel("模型与能力"))
         head_hint = CaptionLabel(
-            "管理已接入的模型，并配置屏幕感知、语音输入与桌宠形象。"
+            "管理已接入的模型，并配置屏幕感知、语音输入输出与桌宠形象。"
             "添加/编辑模型会打开独立窗口。"
         )
         head_hint.setWordWrap(True)
@@ -161,7 +214,7 @@ class ModelSettingsPage(QWidget):
         assign = SettingCardGroup("默认模型", right_host)
         self.default_combo = ComboBox()
         card = SettingCard(
-            FIF.ROBOT, "当前使用的模型", "聊天、任务画布和帮手协作都会优先使用它"
+            FIF.ROBOT, "当前使用的模型", "聊天、桌宠空间和帮手协作都会优先使用它"
         )
         self.default_combo.setMinimumWidth(260)
         card.hBoxLayout.addWidget(self.default_combo)
@@ -172,6 +225,7 @@ class ModelSettingsPage(QWidget):
 
         self._build_vision_section(right)
         self._build_speech_section(right)
+        self._build_tts_section(right)
         self._build_avatar_section(right)
         right.addStretch(1)
 
@@ -285,6 +339,179 @@ class ModelSettingsPage(QWidget):
         group.addSettingCard(provider_card)
         group.addSettingCard(model_card)
         parent.addWidget(group)
+
+    def _build_tts_section(self, parent: QVBoxLayout) -> None:
+        group = SettingCardGroup("语音输出", self)
+
+        self.tts_switch_card = SwitchSettingCard(
+            FIF.MUSIC,
+            "启用桌宠朗读",
+            "回复完成后生成语音，并继续驱动现有 Live2D 口型",
+        )
+
+        self.tts_engine_card = SettingCard(
+            FIF.MUSIC,
+            "合成引擎",
+            "Edge 使用在线预置音色；GPT-SoVITS 使用本机服务，保存时检查配置",
+        )
+        self.tts_engine_combo = ComboBox()
+        self.tts_engine_combo.addItem("Edge TTS", userData="edge")
+        self.tts_engine_combo.addItem("本地 GPT-SoVITS", userData="gpt-sovits")
+        self.tts_engine_combo.setMinimumWidth(140)
+        self.tts_engine_card.hBoxLayout.addWidget(self.tts_engine_combo)
+        self.tts_engine_card.hBoxLayout.addSpacing(16)
+
+        self.tts_status_card = SettingCard(
+            FIF.ROBOT,
+            "服务状态",
+            "尚未检查",
+        )
+        self.tts_status_refresh_btn = ToolButton(FIF.SYNC)
+        self.tts_status_refresh_btn.setFixedSize(32, 32)
+        self.tts_status_refresh_btn.setToolTip("检查 TTS 服务")
+        self.tts_status_refresh_btn.clicked.connect(
+            self._request_tts_status_check
+        )
+        self.tts_status_card.hBoxLayout.addWidget(
+            self.tts_status_refresh_btn
+        )
+        self.tts_status_card.hBoxLayout.addSpacing(16)
+
+        self.tts_edge_voice_card = SettingCard(
+            FIF.MUSIC,
+            "Edge 音色",
+            "微软语音名称，例如 zh-CN-XiaoyiNeural",
+        )
+        self.tts_edge_voice_input = LineEdit()
+        self.tts_edge_voice_input.setMinimumWidth(150)
+        self.tts_edge_voice_input.setPlaceholderText(DEFAULT_EDGE_VOICE)
+        self.tts_edge_voice_card.hBoxLayout.addWidget(self.tts_edge_voice_input)
+        self.tts_edge_voice_card.hBoxLayout.addSpacing(16)
+
+        self.tts_edge_rate_card = SettingCard(
+            FIF.STOP_WATCH,
+            "Edge 语速",
+            "相对语速，例如 +8% 或 -10%",
+        )
+        self.tts_edge_rate_input = LineEdit()
+        self.tts_edge_rate_input.setMinimumWidth(120)
+        self.tts_edge_rate_input.setPlaceholderText(DEFAULT_EDGE_RATE)
+        self.tts_edge_rate_card.hBoxLayout.addWidget(self.tts_edge_rate_input)
+        self.tts_edge_rate_card.hBoxLayout.addSpacing(16)
+
+        self.tts_gpt_url_card = SettingCard(
+            FIF.ROBOT,
+            "GPT-SoVITS 服务",
+            "api_v2 服务根地址；系统会自动追加 /tts",
+        )
+        self.tts_gpt_url_input = LineEdit()
+        self.tts_gpt_url_input.setMinimumWidth(150)
+        self.tts_gpt_url_input.setPlaceholderText(DEFAULT_GPT_SOVITS_URL)
+        self.tts_gpt_url_card.hBoxLayout.addWidget(self.tts_gpt_url_input)
+        self.tts_gpt_url_card.hBoxLayout.addSpacing(16)
+
+        self.tts_gpt_reference_card = SettingCard(
+            FIF.FOLDER,
+            "参考音频",
+            "选择本机 GPT-SoVITS 服务可访问的清晰人声音频",
+        )
+        self.tts_gpt_reference_input = LineEdit()
+        self.tts_gpt_reference_input.setMinimumWidth(150)
+        self.tts_gpt_reference_input.setPlaceholderText("参考音频路径")
+        self.tts_gpt_reference_action = QAction(
+            FIF.FOLDER.icon(),
+            "选择参考音频",
+            self,
+        )
+        self.tts_gpt_reference_action.setToolTip("选择参考音频")
+        self.tts_gpt_reference_action.triggered.connect(
+            self._pick_tts_reference_audio
+        )
+        self.tts_gpt_reference_input.addAction(
+            self.tts_gpt_reference_action,
+            QLineEdit.ActionPosition.TrailingPosition,
+        )
+        self.tts_gpt_reference_card.hBoxLayout.addWidget(
+            self.tts_gpt_reference_input
+        )
+        self.tts_gpt_reference_card.hBoxLayout.addSpacing(16)
+
+        self.tts_gpt_reference_text_card = SettingCard(
+            FIF.EDIT,
+            "参考文本",
+            "必须与参考音频中说出的内容逐字对应",
+        )
+        self.tts_gpt_reference_text_input = LineEdit()
+        self.tts_gpt_reference_text_input.setMinimumWidth(150)
+        self.tts_gpt_reference_text_input.setPlaceholderText("参考音频的准确文本")
+        self.tts_gpt_reference_text_card.hBoxLayout.addWidget(
+            self.tts_gpt_reference_text_input
+        )
+        self.tts_gpt_reference_text_card.hBoxLayout.addSpacing(16)
+
+        self.tts_gpt_speed_card = SettingCard(
+            FIF.STOP_WATCH,
+            "GPT-SoVITS 语速",
+            "1.00 为原速",
+        )
+        self.tts_gpt_speed_input = DoubleSpinBox()
+        self.tts_gpt_speed_input.setRange(0.5, 2.0)
+        self.tts_gpt_speed_input.setSingleStep(0.05)
+        self.tts_gpt_speed_input.setDecimals(2)
+        self.tts_gpt_speed_input.setMinimumWidth(120)
+        self.tts_gpt_speed_card.hBoxLayout.addWidget(self.tts_gpt_speed_input)
+        self.tts_gpt_speed_card.hBoxLayout.addSpacing(16)
+
+        self.tts_preview_card = SettingCard(
+            FIF.MUSIC,
+            "试听",
+            "使用当前未保存配置，播放时同步主桌宠口型",
+        )
+        self.tts_preview_input = LineEdit()
+        self.tts_preview_input.setMinimumWidth(150)
+        self.tts_preview_input.setText(DEFAULT_TTS_PREVIEW_TEXT)
+        self.tts_preview_action = QAction(
+            FIF.PLAY.icon(),
+            "开始试听",
+            self,
+        )
+        self.tts_preview_action.setToolTip("开始试听")
+        self.tts_preview_action.triggered.connect(
+            self._on_tts_preview_action
+        )
+        self.tts_preview_input.addAction(
+            self.tts_preview_action,
+            QLineEdit.ActionPosition.TrailingPosition,
+        )
+        self.tts_preview_card.hBoxLayout.addWidget(self.tts_preview_input)
+        self.tts_preview_card.hBoxLayout.addSpacing(16)
+
+        group.addSettingCard(self.tts_switch_card)
+        group.addSettingCard(self.tts_engine_card)
+        group.addSettingCard(self.tts_status_card)
+        group.addSettingCard(self.tts_edge_voice_card)
+        group.addSettingCard(self.tts_edge_rate_card)
+        group.addSettingCard(self.tts_gpt_url_card)
+        group.addSettingCard(self.tts_gpt_reference_card)
+        group.addSettingCard(self.tts_gpt_reference_text_card)
+        group.addSettingCard(self.tts_gpt_speed_card)
+        group.addSettingCard(self.tts_preview_card)
+        parent.addWidget(group)
+
+        self.tts_engine_combo.currentIndexChanged.connect(
+            self._refresh_tts_controls
+        )
+        for field in (
+            self.tts_edge_voice_input,
+            self.tts_edge_rate_input,
+            self.tts_gpt_url_input,
+            self.tts_gpt_reference_input,
+            self.tts_gpt_reference_text_input,
+        ):
+            field.textEdited.connect(self._mark_tts_status_unchecked)
+        self.tts_gpt_speed_input.valueChanged.connect(
+            self._mark_tts_status_unchecked
+        )
 
     def _build_avatar_section(self, parent: QVBoxLayout) -> None:
         """主桌宠形象：选一个 Live2D 模型(.model3.json)；留空用内置 Doro 立绘。
@@ -486,6 +713,274 @@ class ModelSettingsPage(QWidget):
             "model": self.speech_model_input.text().strip() or "whisper-1",
             "language": "zh",
         }
+
+    def _refresh_tts_section(self) -> None:
+        self.tts_switch_card.setChecked(
+            bool(self._tts.get("voiceEnabled", True))
+        )
+        engine = tts_engine_id(self._tts)
+        engine_index = self.tts_engine_combo.findData(engine)
+        self.tts_engine_combo.blockSignals(True)
+        self.tts_engine_combo.setCurrentIndex(max(engine_index, 0))
+        self.tts_engine_combo.blockSignals(False)
+        self.tts_edge_voice_input.setText(
+            str(self._tts.get("voiceName") or DEFAULT_EDGE_VOICE)
+        )
+        self.tts_edge_rate_input.setText(
+            str(self._tts.get("voiceRate") or DEFAULT_EDGE_RATE)
+        )
+        self.tts_gpt_url_input.setText(
+            str(
+                self._tts.get("ttsGptSovitsBaseUrl")
+                or DEFAULT_GPT_SOVITS_URL
+            )
+        )
+        self.tts_gpt_reference_input.setText(
+            str(self._tts.get("ttsGptSovitsReferenceAudio") or "")
+        )
+        self.tts_gpt_reference_text_input.setText(
+            str(self._tts.get("ttsGptSovitsReferenceText") or "")
+        )
+        try:
+            speed = float(
+                self._tts.get(
+                    "ttsGptSovitsSpeed",
+                    DEFAULT_GPT_SOVITS_SPEED,
+                )
+            )
+        except (TypeError, ValueError):
+            speed = DEFAULT_GPT_SOVITS_SPEED
+        self.tts_gpt_speed_input.setValue(min(2.0, max(0.5, speed)))
+        self._refresh_tts_controls()
+
+    def _refresh_tts_controls(self, _value: Any = None) -> None:
+        is_edge = self.tts_engine_combo.currentData() == "edge"
+        self.tts_edge_voice_card.setEnabled(is_edge)
+        self.tts_edge_rate_card.setEnabled(is_edge)
+        self.tts_gpt_url_card.setEnabled(not is_edge)
+        self.tts_gpt_reference_card.setEnabled(not is_edge)
+        self.tts_gpt_reference_text_card.setEnabled(not is_edge)
+        self.tts_gpt_speed_card.setEnabled(not is_edge)
+        self._mark_tts_status_unchecked()
+
+    def _collect_tts_from_ui(self) -> dict[str, Any]:
+        engine = self.tts_engine_combo.currentData()
+        return {
+            "voiceEnabled": self.tts_switch_card.isChecked(),
+            "ttsEngine": (
+                engine
+                if isinstance(engine, str) and engine
+                else "edge"
+            ),
+            "voiceName": (
+                self.tts_edge_voice_input.text().strip()
+                or DEFAULT_EDGE_VOICE
+            ),
+            "voiceRate": (
+                self.tts_edge_rate_input.text().strip()
+                or DEFAULT_EDGE_RATE
+            ),
+            "ttsGptSovitsBaseUrl": (
+                self.tts_gpt_url_input.text().strip()
+                or DEFAULT_GPT_SOVITS_URL
+            ),
+            "ttsGptSovitsReferenceAudio": (
+                self.tts_gpt_reference_input.text().strip()
+            ),
+            "ttsGptSovitsReferenceText": (
+                self.tts_gpt_reference_text_input.text().strip()
+            ),
+            "ttsGptSovitsSpeed": self.tts_gpt_speed_input.value(),
+            "ttsGptSovitsTextLanguage": str(
+                self._tts.get("ttsGptSovitsTextLanguage") or "zh"
+            ),
+            "ttsGptSovitsPromptLanguage": str(
+                self._tts.get("ttsGptSovitsPromptLanguage") or "zh"
+            ),
+            "ttsGptSovitsTimeoutSeconds": self._tts.get(
+                "ttsGptSovitsTimeoutSeconds",
+                60,
+            ),
+        }
+
+    def _pick_tts_reference_audio(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "选择 GPT-SoVITS 参考音频",
+            "",
+            "音频文件 (*.wav *.mp3 *.flac *.ogg *.m4a);;所有文件 (*.*)",
+        )
+        if path:
+            self.tts_gpt_reference_input.setText(path)
+            self._mark_tts_status_unchecked()
+
+    def _set_tts_status(self, state: str, message: str) -> None:
+        labels = {
+            "unchecked": "未检查",
+            "checking": "正在检查",
+            "unconfigured": "未配置",
+            "offline": "服务离线",
+            "timeout": "连接超时",
+            "route-missing": "路由错误",
+            "reachable": "服务在线",
+            "synthesizing": "正在合成",
+            "playing": "正在播放",
+            "ready": "可以使用",
+            "model-not-loaded": "模型未加载",
+            "invalid-reference": "参考音频错误",
+            "cancelled": "已停止",
+            "failed": "失败",
+        }
+        label = labels.get(state, state or "未知")
+        detail = str(message or "").strip()
+        self.tts_status_card.setContent(
+            f"{label} · {detail}" if detail else label
+        )
+        self.tts_status_card.setToolTip(detail)
+
+    def _mark_tts_status_unchecked(self, _value: Any = None) -> None:
+        if self._tts_preview_request_id:
+            return
+        self._tts_status_request_id = ""
+        self.tts_status_refresh_btn.setEnabled(True)
+        engine = self.tts_engine_combo.currentData()
+        message = (
+            "点击试听验证 Edge 网络与音色。"
+            if engine == "edge"
+            else "检查服务后，再用试听验证模型和参考音频。"
+        )
+        self._set_tts_status("unchecked", message)
+
+    def _request_tts_status_check(self) -> None:
+        if self._tts_preview_request_id:
+            return
+        request_id = uuid.uuid4().hex
+        config = self._collect_tts_from_ui()
+        self._tts_status_request_id = request_id
+        self.tts_status_refresh_btn.setEnabled(False)
+        self._set_tts_status("checking", "正在连接 TTS 服务...")
+
+        def worker() -> None:
+            try:
+                result = probe_tts_service(config)
+                state, message = result.state, result.message
+            except Exception as exc:  # noqa: BLE001
+                state, message = "failed", f"服务检查失败: {exc}"
+            self._tts_status_checked.emit(request_id, state, message)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_tts_status_checked(
+        self,
+        request_id: str,
+        state: str,
+        message: str,
+    ) -> None:
+        if request_id != self._tts_status_request_id:
+            return
+        self._tts_status_request_id = ""
+        self.tts_status_refresh_btn.setEnabled(True)
+        self._set_tts_status(state, message)
+        if state not in {"reachable"}:
+            InfoBar.error(
+                "TTS 服务检查失败",
+                message,
+                parent=self,
+                position=InfoBarPosition.TOP,
+                duration=5000,
+            )
+
+    def _set_tts_preview_busy(
+        self,
+        busy: bool,
+        *,
+        cancelling: bool = False,
+    ) -> None:
+        self.tts_preview_action.setIcon(
+            FIF.PAUSE.icon() if busy else FIF.PLAY.icon()
+        )
+        self.tts_preview_action.setToolTip(
+            "正在停止试听"
+            if cancelling
+            else "停止试听"
+            if busy
+            else "开始试听"
+        )
+        self.tts_preview_action.setEnabled(not cancelling)
+        self.tts_status_refresh_btn.setEnabled(not busy)
+
+    def _on_tts_preview_action(self) -> None:
+        if self._tts_preview_request_id:
+            request_id = self._tts_preview_request_id
+            self._set_tts_preview_busy(True, cancelling=True)
+            self._set_tts_status("cancelled", "正在停止试听...")
+            self.tts_preview_cancel_requested.emit(request_id)
+            return
+        self._request_tts_preview()
+
+    def _request_tts_preview(self) -> None:
+        config = self._collect_tts_from_ui()
+        errors = validate_tts_config(config)
+        text = self.tts_preview_input.text().strip()
+        if not text:
+            errors.append("试听文本不能为空")
+        if errors:
+            message = "；".join(errors)
+            self._set_tts_status("unconfigured", message)
+            InfoBar.error(
+                "无法试听",
+                message,
+                parent=self,
+                position=InfoBarPosition.TOP,
+                duration=5000,
+            )
+            return
+
+        request_id = uuid.uuid4().hex
+        self._tts_status_request_id = ""
+        self._tts_preview_request_id = request_id
+        self._set_tts_preview_busy(True)
+        self._set_tts_status("synthesizing", "正在生成试听语音...")
+        self.tts_preview_requested.emit(request_id, text, config)
+
+    def handle_tts_preview_state(
+        self,
+        request_id: str,
+        state: str,
+        message: str,
+    ) -> None:
+        """接收主桌宠播放器状态；过期试听结果不会覆盖当前请求。"""
+        if request_id != self._tts_preview_request_id:
+            return
+        if state in {"synthesizing", "playing"}:
+            self._set_tts_status(state, message)
+            return
+
+        self._tts_preview_request_id = ""
+        self._set_tts_preview_busy(False)
+        if state == "completed":
+            self._set_tts_status("ready", message)
+            InfoBar.success(
+                "试听完成",
+                message,
+                parent=self,
+                position=InfoBarPosition.TOP,
+                duration=3000,
+            )
+            return
+        if state == "cancelled":
+            self._set_tts_status("cancelled", message)
+            return
+
+        failure_state = classify_tts_failure(message)
+        self._set_tts_status(failure_state, message)
+        InfoBar.error(
+            "TTS 试听失败",
+            message,
+            parent=self,
+            position=InfoBarPosition.TOP,
+            duration=6000,
+        )
 
     def _refresh_provider_list(self, *, select_id: str | None = None) -> None:
         keep_id = select_id
@@ -729,8 +1224,6 @@ class ModelSettingsPage(QWidget):
         ]
         if self._settings.selected_provider_id == provider_id:
             self._settings.selected_provider_id = None
-        self._settings.work_provider_id = None
-        self._settings.companion_provider_id = None
         self._after_providers_changed(select_id=None)
         self.status_label.setText("已删除，点击保存写入配置。")
         InfoBar.success(
@@ -743,13 +1236,27 @@ class ModelSettingsPage(QWidget):
 
     def _sync_combo_values_from_ui(self) -> None:
         self._settings.selected_provider_id = self._selected_combo_value(self.default_combo)
-        self._settings.work_provider_id = None
-        self._settings.companion_provider_id = None
 
     def _save(self) -> None:
         self._sync_combo_values_from_ui()
         new_vision = self._collect_vision_from_ui()
         new_speech = self._collect_speech_from_ui()
+        new_tts = self._collect_tts_from_ui()
+        tts_errors = (
+            validate_tts_config(new_tts)
+            if new_tts["voiceEnabled"]
+            else []
+        )
+        if tts_errors:
+            self.status_label.setText("语音输出配置未通过检查。")
+            InfoBar.error(
+                "无法保存语音输出",
+                "；".join(tts_errors),
+                parent=self,
+                position=InfoBarPosition.TOP,
+                duration=5000,
+            )
+            return
         vision_changed = new_vision != {
             k: self._vision.get(k) for k in new_vision
         }
@@ -766,6 +1273,7 @@ class ModelSettingsPage(QWidget):
             self._settings.app_config["speechProviderId"] = new_speech["provider_id"]
             self._settings.app_config["speechModel"] = new_speech["model"]
             self._settings.app_config["speechLanguage"] = new_speech["language"]
+            self._settings.app_config.update(new_tts)
             save_provider_settings(self._settings)
             save_vision_settings(new_vision)
         except OSError as e:
@@ -773,13 +1281,14 @@ class ModelSettingsPage(QWidget):
             return
         self._vision.update(new_vision)
         self._speech.update(new_speech)
+        self._tts.update(new_tts)
         if vision_changed:
             # 通知外层重启 vision_watcher，让开关/间隔/模型改动立即生效。
             self.vision_settings_changed.emit()
         self.status_label.setText("已保存。")
         InfoBar.success(
             "已保存",
-            "模型设置已写入。",
+            "模型、感知与语音设置已写入；语音输出会在下一次朗读时生效。",
             parent=self,
             position=InfoBarPosition.TOP,
             duration=2000,

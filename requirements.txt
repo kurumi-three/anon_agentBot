@@ -15,10 +15,18 @@ numpy>=2.0
 # 聊天补全（provider_client，硬依赖）
 httpx>=0.27
 
+# Local HTTP and WebSocket API for desktop/mobile session access.
+fastapi>=0.115
+uvicorn>=0.30
+websockets>=12
+
 # 麦克风录音复用 PySide6.QtMultimedia；本地中文识别与静音自动断句。
 sherpa-onnx>=1.13
 
-# 回复 TTS（edge-tts 免费微软接口；缺失时静默降级为不朗读）
+# 唤醒词拼音模糊匹配(小猫/小苗≈小喵)与 KWS 关键词生成
+pypinyin>=0.53
+
+# 回复 TTS（Edge 在线音色；本地 GPT-SoVITS 复用上面的 httpx 调用其 api_v2）
 edge-tts>=6.1
 
 # 屏幕视觉感知（vision_watcher，可按配置启用）
@@ -31,3 +39,10 @@ watchdog>=4.0
 # 反作弊感知（active_window，可选；缺失时自动降级关闭该功能）
 pywin32>=306; sys_platform == "win32"
 psutil>=5.9
+
+# UI 自动化的 OCR（automation/ocr_service，可选；缺失时 OCR 类工具返回不可用而非崩）
+# paddleocr 只是封装，真正推理要 paddlepaddle（约 100MB），两个都得装才能识别。
+# 注意：paddlepaddle 3.3 + paddleocr 3.7 默认走 oneDNN 会在识别模型上抛
+# ConvertPirAttribute2RuntimeAttribute，ocr_service 已强制 enable_mkldnn=False 绕开。
+paddleocr>=3.0
+paddlepaddle>=3.0

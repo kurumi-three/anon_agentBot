@@ -14,7 +14,7 @@ import json
 import os
 import time
 from dataclasses import dataclass
-from typing import Iterable, Literal, Optional
+from typing import Iterable, Optional
 
 import httpx
 
@@ -24,7 +24,8 @@ from .log import get_logger
 
 _log = get_logger("provider_client")
 
-Mode = Literal["work", "companion", "default"]
+# 旧 API 的参数类型别名；调用值不再参与 Provider 选择。
+Mode = str
 
 # 重试策略:只对「请求确定没送达服务器」的错误重试——连接建立、连接池等待阶段
 # 失败时补全绝不会产生。ReadTimeout/ReadError/RemoteProtocolError 等发生时请求
@@ -144,6 +145,7 @@ def _get_active_provider(
 
 def _resolve_id_from_files(mode: Mode) -> Optional[str]:
     """读取统一默认 providerId。mode 参数保留用于旧调用兼容。"""
+    _ = mode
     app = _read_json("app-config.json", {})
     if isinstance(app, dict):
         return app.get("selectedProviderId")
@@ -154,6 +156,7 @@ def _resolve_id_from_files(mode: Mode) -> Optional[str]:
 
 def _from_env(mode: Mode) -> ModelConfig:
     """从统一环境变量解析；mode 参数保留用于旧调用兼容。"""
+    _ = mode
     keys = {
         "baseUrl": ("AI_BASE_URL",),
         "apiKey": ("AI_API_KEY",),
@@ -184,7 +187,7 @@ def _from_env(mode: Mode) -> ModelConfig:
 
 
 def resolve_model_config(mode: Mode = "default") -> ModelConfig:
-    """解析当前生效配置：先 saved providers，失败回退 env。"""
+    """解析统一默认配置；mode 仅为旧调用兼容，不参与选择。"""
     try:
         providers = load_providers()
         if providers:
@@ -238,6 +241,112 @@ def _post_with_retry(
     raise AssertionError("unreachable")  # 循环要么 return 要么 raise
 
 
+def _parse_tool_calls(message: dict) -> list:
+    """Extract OpenAI-style tool_calls from an assistant message."""
+    from .tools.types import ToolCall
+
+    raw_calls = message.get("tool_calls")
+    if not isinstance(raw_calls, list):
+        return []
+    out: list = []
+    for item in raw_calls:
+        if not isinstance(item, dict):
+            continue
+        fn = item.get("function") if isinstance(item.get("function"), dict) else {}
+        name = str((fn or {}).get("name") or item.get("name") or "").strip()
+        if not name:
+            continue
+        call_id = str(item.get("id") or "").strip()
+        args_raw = (fn or {}).get("arguments")
+        if args_raw is None:
+            args_raw = item.get("arguments")
+        if isinstance(args_raw, dict):
+            args = args_raw
+            args_raw_str = json.dumps(args_raw, ensure_ascii=False)
+        else:
+            args_raw_str = str(args_raw or "").strip() or "{}"
+            try:
+                parsed = json.loads(args_raw_str)
+                args = parsed if isinstance(parsed, dict) else {}
+            except json.JSONDecodeError:
+                args = {}
+        out.append(
+            ToolCall(
+                id=call_id or f"call_{len(out)+1}",
+                name=name,
+                arguments=args,
+                arguments_raw=args_raw_str,
+            )
+        )
+    return out
+
+
+def complete_chat_result(
+    messages: list[dict],
+    mode: Mode = "default",
+    *,
+    config: Optional[ModelConfig] = None,
+    max_tokens: Optional[int] = None,
+    timeout: float = 30.0,
+    retries: int = _DEFAULT_RETRIES,
+    should_stop=None,
+    tools: Optional[list] = None,
+    tool_choice: Optional[str | dict] = None,
+):
+    """非流式补全，返回 ChatCompletionResult（可含 tool_calls）。
+
+    tools / tool_choice 为 OpenAI function calling 字段；不支持的端点会 4xx，
+    由上层 tool loop 降级为无工具调用。
+    """
+    from .tools.types import ChatCompletionResult
+
+    cfg = config or resolve_model_config(mode)
+    url = cfg.base_url.rstrip("/") + "/chat/completions"
+    payload: dict = {
+        "model": cfg.model,
+        "messages": messages,
+        "temperature": cfg.temperature,
+        "stream": False,
+    }
+    if max_tokens is not None and max_tokens > 0:
+        payload["max_tokens"] = int(max_tokens)
+    if tools:
+        payload["tools"] = tools
+        if tool_choice is not None:
+            payload["tool_choice"] = tool_choice
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {cfg.api_key}",
+    }
+    resp = _post_with_retry(url, headers, payload, timeout, retries, should_stop)
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Provider request failed: {resp.status_code} {resp.text}")
+    body = resp.text
+    # 个别兼容端点会无视 stream:false 返回 SSE，做一次兜底（通常无 tool_calls）
+    if body.lstrip().startswith("data:"):
+        text = _parse_sse(body)
+        return ChatCompletionResult(content=text, finish_reason="stop")
+    data = resp.json()
+    choice = (data.get("choices") or [{}])[0]
+    message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+    content = message.get("content")
+    if content is None:
+        content = ""
+    if not isinstance(content, str):
+        content = str(content)
+    tool_calls = _parse_tool_calls(message)
+    finish_reason = str(choice.get("finish_reason") or "")
+    # tool_calls 时 content 可为空，这是合法的
+    if not tool_calls and not content.strip():
+        raise RuntimeError("Provider response did not include assistant content.")
+    return ChatCompletionResult(
+        content=content,
+        tool_calls=tool_calls,
+        finish_reason=finish_reason,
+        raw_message=message,
+    )
+
+
 def complete_chat(
     messages: list[dict],
     mode: Mode = "default",
@@ -247,37 +356,33 @@ def complete_chat(
     timeout: float = 30.0,
     retries: int = _DEFAULT_RETRIES,
     should_stop=None,
+    tools: Optional[list] = None,
+    tool_choice: Optional[str | dict] = None,
 ) -> str:
     """非流式聊天补全。返回助手回复文本。
 
-    config 显式给定时用它（多帮手协作里每个帮手挂各自模型）；否则按 mode 解析。
+    config 显式给定时用它（多帮手协作里每个帮手挂各自模型）；否则用统一默认配置。
     retries：仅对连接阶段失败重试(见 _RETRIABLE_ERRORS)；0 表示只试一次。
     should_stop：给定时,退避期间被取消就放弃重试并抛出连接错误。
+    tools：可选 function calling schemas；若模型返回 tool_calls 且无文本，
+    返回空串（调用方应改用 complete_chat_result）。
     """
-    cfg = config or resolve_model_config(mode)
-    url = cfg.base_url.rstrip("/") + "/chat/completions"
-    payload = {
-        "model": cfg.model,
-        "messages": messages,
-        "temperature": cfg.temperature,
-        "stream": False,
-    }
-    if max_tokens is not None and max_tokens > 0:
-        payload["max_tokens"] = int(max_tokens)
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {cfg.api_key}",
-    }
-    resp = _post_with_retry(url, headers, payload, timeout, retries, should_stop)
-    if resp.status_code >= 400:
-        raise RuntimeError(f"Provider request failed: {resp.status_code} {resp.text}")
-    body = resp.text
-    # 个别兼容端点会无视 stream:false 返回 SSE，做一次兜底
-    if body.lstrip().startswith("data:"):
-        return _parse_sse(body)
-    data = resp.json()
-    content = data["choices"][0]["message"]["content"]
-    if not isinstance(content, str) or not content:
+    result = complete_chat_result(
+        messages,
+        mode,
+        config=config,
+        max_tokens=max_tokens,
+        timeout=timeout,
+        retries=retries,
+        should_stop=should_stop,
+        tools=tools,
+        tool_choice=tool_choice,
+    )
+    if result.tool_calls and not (result.content or "").strip():
+        # 兼容旧调用方：有 tool 无文本时不抛，返回空串
+        return result.content or ""
+    content = result.content or ""
+    if not content.strip() and not result.tool_calls:
         raise RuntimeError("Provider response did not include assistant content.")
     return content
 
@@ -352,7 +457,7 @@ def stream_chat(
 ) -> str:
     """流式聊天补全：每个文本片段回调 on_delta(text)，返回完整文本。
 
-    config 显式给定时用它（多帮手协作里每个帮手挂各自模型）；否则按 mode 解析。
+    config 显式给定时用它（多帮手协作里每个帮手挂各自模型）；否则用统一默认配置。
     retries：仅在「连接阶段失败且还没吐出任何内容」时退避重试——一旦开始产出
     就不重试(否则会重复回调 on_delta,且服务端已在生成非幂等补全)。
     """
