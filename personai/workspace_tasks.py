@@ -1,19 +1,19 @@
-"""桌面委托卡/委托小屋卡存储。
+"""桌宠空间委托存储。
 
-委托是工作区里的一等实体,既可以作为桌面委托卡出现,也可以在委托小屋里出现。
-这里只管持久化；卡片 UI 和编排分别在 task_card.py、meeting_panel.py、
-workspace_manager.py。
+委托是桌宠空间里的一等实体。这里只管持久化；运行编排由
+workspace_manager.py 负责，界面由 React 桌宠空间消费。
 
 存储:`.personai/workspace-tasks.json`
-  {"tasks": [{"id", "title", "desc", "status", "result", "pos", "lodgePos", "createdAt", "updatedAt"}]}
+  {"tasks": [{"id", "title", "desc", "status", "result", "memberIds", ...}]}
 
 状态机:pending → running → done/error。**running 永不落盘**——进程中断后
 「进行中」无意义,加载时一律归一化回 pending,update_task 也拒写 running。
-连到任务上的宠不持久化(宠本身就是会话级的)。
+能力帮手绑定通过 memberIds 持久化；它们是能力配置，不是独立桌面宠物。
 """
 from __future__ import annotations
 
 import json
+import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,7 +25,16 @@ from .config import atomic_write_json, get_personai_dir
 _PERSISTED_STATUSES = {"pending", "done", "error"}
 _DEFAULT_POS = [200, 200]
 # 编辑白名单:update_task 只接受这些字段
-_EDITABLE_FIELDS = {"title", "desc", "status", "result", "pos", "lodgePos"}
+_EDITABLE_FIELDS = {
+    "title",
+    "desc",
+    "status",
+    "result",
+    "memberIds",
+    "pos",
+    "lodgePos",
+}
+_store_lock = threading.RLock()
 
 
 def _store_path() -> Path:
@@ -53,6 +62,17 @@ def _coerce_optional_pos(value) -> Optional[list[int]]:
     return _coerce_pos(value)
 
 
+def _coerce_member_ids(value) -> list[str]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    out: list[str] = []
+    for item in value:
+        member_id = str(item or "").strip()
+        if member_id and member_id not in out:
+            out.append(member_id)
+    return out
+
+
 def _normalize(task) -> Optional[dict]:
     """把一条读到的任务修整到当前结构;没有 id 的条目丢弃。"""
     if not isinstance(task, dict) or not task.get("id"):
@@ -66,6 +86,7 @@ def _normalize(task) -> Optional[dict]:
         "desc": str(task.get("desc") or ""),
         "status": status,
         "result": str(task.get("result") or ""),
+        "memberIds": _coerce_member_ids(task.get("memberIds")),
         "pos": _coerce_pos(task.get("pos")),
         "lodgePos": _coerce_optional_pos(task.get("lodgePos")),
         "createdAt": str(task.get("createdAt") or _now_iso()),
@@ -95,7 +116,8 @@ def _save(tasks: list[dict]) -> None:
 
 def list_tasks() -> list[dict]:
     """全部任务(已归一化;遗留 running 已回 pending)。"""
-    return _load()
+    with _store_lock:
+        return _load()
 
 
 def add_task(title: str = "", desc: str = "", pos: Optional[list] = None) -> dict:
@@ -107,14 +129,16 @@ def add_task(title: str = "", desc: str = "", pos: Optional[list] = None) -> dic
         "desc": (desc or "").strip(),
         "status": "pending",
         "result": "",
+        "memberIds": [],
         "pos": _coerce_pos(pos),
         "lodgePos": None,
         "createdAt": now,
         "updatedAt": now,
     }
-    tasks = _load()
-    tasks.append(entry)
-    _save(tasks)
+    with _store_lock:
+        tasks = _load()
+        tasks.append(entry)
+        _save(tasks)
     return entry
 
 
@@ -123,32 +147,36 @@ def update_task(task_id: str, **fields) -> Optional[dict]:
 
     status="running" 会被静默丢弃(运行态不落盘),其余字段照常更新。
     """
-    tasks = _load()
-    for task in tasks:
-        if task["id"] != task_id:
-            continue
-        changed = False
-        for key, value in fields.items():
-            if key not in _EDITABLE_FIELDS:
+    with _store_lock:
+        tasks = _load()
+        for task in tasks:
+            if task["id"] != task_id:
                 continue
-            if key == "status" and value not in _PERSISTED_STATUSES:
-                continue
-            if key == "pos":
-                value = _coerce_pos(value)
-            if key == "lodgePos":
-                value = _coerce_optional_pos(value)
-            task[key] = value
-            changed = True
-        if changed:
-            task["updatedAt"] = _now_iso()
-            _save(tasks)
-        return dict(task)
+            changed = False
+            for key, value in fields.items():
+                if key not in _EDITABLE_FIELDS:
+                    continue
+                if key == "status" and value not in _PERSISTED_STATUSES:
+                    continue
+                if key == "pos":
+                    value = _coerce_pos(value)
+                if key == "lodgePos":
+                    value = _coerce_optional_pos(value)
+                if key == "memberIds":
+                    value = _coerce_member_ids(value)
+                task[key] = value
+                changed = True
+            if changed:
+                task["updatedAt"] = _now_iso()
+                _save(tasks)
+            return dict(task)
     return None
 
 
 def remove_task(task_id: str) -> None:
     """删除任务;id 不存在时静默(幂等)。"""
-    tasks = _load()
-    remaining = [t for t in tasks if t["id"] != task_id]
-    if len(remaining) != len(tasks):
-        _save(remaining)
+    with _store_lock:
+        tasks = _load()
+        remaining = [t for t in tasks if t["id"] != task_id]
+        if len(remaining) != len(tasks):
+            _save(remaining)

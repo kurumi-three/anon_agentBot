@@ -1,0 +1,597 @@
+"""Builtin read-only tools for PersonAI agents."""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any, Optional
+
+from .. import context_provider, decision_cards, knowledge_loader
+from ..log import get_logger
+from .policy import (
+    PathSandboxError,
+    ToolsConfig,
+    load_tools_config,
+    resolve_in_workspace,
+)
+from .registry import ToolRegistry
+from .types import ToolResult, ToolSpec
+
+_log = get_logger("tools.builtin")
+
+_SKIP_DIR_NAMES = {
+    ".git",
+    "node_modules",
+    "venv",
+    ".venv",
+    "__pycache__",
+    "dist",
+    ".personai",
+    "cdp-shots",
+    "cdp-art-shots",
+}
+
+
+def _cfg(config: Optional[ToolsConfig] = None) -> ToolsConfig:
+    return config or load_tools_config()
+
+
+def _ok(text: str) -> ToolResult:
+    return ToolResult(ok=True, content=text)
+
+
+def _err(text: str) -> ToolResult:
+    return ToolResult(ok=False, content="", error=text)
+
+
+def tool_get_screen_summary(_args: dict[str, Any]) -> ToolResult:
+    try:
+        vis = context_provider.read_vision_context()
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"read vision context failed: {exc}")
+    if not vis:
+        return _ok(
+            "暂无新鲜屏幕摘要。可能原因：屏幕感知未开启、vision 模型调用失败、"
+            "或摘要已超过新鲜度窗口（默认 5 分钟）。"
+        )
+    summary = str(vis.get("summary") or "").strip()
+    age = vis.get("_ageSeconds")
+    age_txt = ""
+    try:
+        age_txt = f"（约 {max(0, int(float(age)))} 秒前）"
+    except (TypeError, ValueError):
+        pass
+    if not summary:
+        return _ok(f"屏幕摘要为空{age_txt}。")
+    return _ok(f"当前屏幕概况{age_txt}：{summary}")
+
+
+def tool_get_code_context(_args: dict[str, Any]) -> ToolResult:
+    try:
+        ctx = context_provider.read_code_context()
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"read code context failed: {exc}")
+    if not ctx:
+        return _ok(
+            "暂无新鲜代码上下文。可能原因：代码监听未开启，或最近改动已超过新鲜度窗口。"
+        )
+    text = context_provider.format_code_context_for_prompt(ctx)
+    return _ok(text or "代码上下文存在但无可渲染的改动列表。")
+
+
+def tool_list_files(args: dict[str, Any], *, config: Optional[ToolsConfig] = None) -> ToolResult:
+    cfg = _cfg(config)
+    path = str(args.get("path") or ".").strip() or "."
+    glob_pat = str(args.get("glob") or "*").strip() or "*"
+    try:
+        root = resolve_in_workspace(path, cfg, must_exist=True)
+    except PathSandboxError as exc:
+        return _err(str(exc))
+    if not root.is_dir():
+        return _err(f"not a directory: {path}")
+
+    entries: list[str] = []
+    try:
+        # Non-recursive by default; support ** for recursive.
+        if "**" in glob_pat:
+            pattern = glob_pat
+            # pathlib rglob wants pattern relative to root without **/
+            leaf = glob_pat.split("**/")[-1] or "*"
+            iterator = root.rglob(leaf)
+        else:
+            iterator = root.glob(glob_pat)
+        for item in sorted(iterator, key=lambda p: p.as_posix()):
+            # skip heavy trees
+            parts = set(item.parts)
+            if parts & _SKIP_DIR_NAMES:
+                continue
+            try:
+                rel = item.resolve().relative_to(cfg.workspace_root.resolve()).as_posix()
+            except Exception:  # noqa: BLE001
+                continue
+            # re-check allow/deny via resolve (best-effort)
+            try:
+                resolve_in_workspace(rel, cfg)
+            except PathSandboxError:
+                continue
+            kind = "dir" if item.is_dir() else "file"
+            entries.append(f"{kind}\t{rel}")
+            if len(entries) >= cfg.max_list_entries:
+                entries.append(f"… truncated at {cfg.max_list_entries}")
+                break
+    except OSError as exc:
+        return _err(f"list failed: {exc}")
+
+    if not entries:
+        return _ok(f"(empty) path={path} glob={glob_pat}")
+    return _ok("\n".join(entries))
+
+
+def tool_read_file(args: dict[str, Any], *, config: Optional[ToolsConfig] = None) -> ToolResult:
+    cfg = _cfg(config)
+    path = str(args.get("path") or "").strip()
+    if not path:
+        return _err("path is required")
+    start_line = int(args.get("start_line") or 1)
+    max_lines = int(args.get("max_lines") or 200)
+    start_line = max(1, start_line)
+    max_lines = max(1, min(max_lines, 400))
+
+    try:
+        file_path = resolve_in_workspace(path, cfg, must_exist=True)
+    except PathSandboxError as exc:
+        return _err(str(exc))
+    if not file_path.is_file():
+        return _err(f"not a file: {path}")
+
+    try:
+        size = file_path.stat().st_size
+    except OSError as exc:
+        return _err(f"stat failed: {exc}")
+    if size > cfg.max_file_bytes:
+        return _err(
+            f"file too large ({size} bytes > maxFileBytes {cfg.max_file_bytes}); "
+            "read a smaller file or raise the limit carefully"
+        )
+
+    try:
+        # utf-8 with replacement — tools are for code/text, not binaries
+        text = file_path.read_text("utf-8", errors="replace")
+    except OSError as exc:
+        return _err(f"read failed: {exc}")
+
+    lines = text.splitlines()
+    end = min(len(lines), start_line - 1 + max_lines)
+    chunk = lines[start_line - 1 : end]
+    numbered = [f"{start_line + i:>5}|{line}" for i, line in enumerate(chunk)]
+    header = (
+        f"file={path} lines={start_line}-{end} of {len(lines)} "
+        f"bytes={size}"
+    )
+    body = "\n".join(numbered) if numbered else "(empty range)"
+    return _ok(header + "\n" + body)
+
+
+def tool_search_workspace(
+    args: dict[str, Any],
+    *,
+    config: Optional[ToolsConfig] = None,
+) -> ToolResult:
+    cfg = _cfg(config)
+    query = str(args.get("query") or "").strip()
+    if not query:
+        return _err("query is required")
+    path = str(args.get("path") or ".").strip() or "."
+    max_hits = int(args.get("max_hits") or cfg.max_search_hits)
+    max_hits = max(1, min(max_hits, cfg.max_search_hits))
+
+    try:
+        root = resolve_in_workspace(path, cfg, must_exist=True)
+    except PathSandboxError as exc:
+        return _err(str(exc))
+    if root.is_file():
+        roots = [root]
+    else:
+        roots = []
+        try:
+            for item in root.rglob("*"):
+                if not item.is_file():
+                    continue
+                if set(item.parts) & _SKIP_DIR_NAMES:
+                    continue
+                if item.suffix.lower() in {
+                    ".png",
+                    ".jpg",
+                    ".jpeg",
+                    ".gif",
+                    ".webp",
+                    ".ico",
+                    ".pdf",
+                    ".zip",
+                    ".exe",
+                    ".dll",
+                    ".pyd",
+                    ".so",
+                    ".dylib",
+                    ".bin",
+                    ".vrm",
+                    ".obj",
+                    ".mtl",
+                    ".fbx",
+                    ".wasm",
+                }:
+                    continue
+                roots.append(item)
+        except OSError as exc:
+            return _err(f"walk failed: {exc}")
+
+    hits: list[str] = []
+    q_lower = query.lower()
+    for file_path in roots:
+        try:
+            rel = file_path.resolve().relative_to(cfg.workspace_root.resolve()).as_posix()
+        except Exception:  # noqa: BLE001
+            continue
+        try:
+            resolve_in_workspace(rel, cfg)
+        except PathSandboxError:
+            continue
+        try:
+            if file_path.stat().st_size > cfg.max_file_bytes:
+                continue
+            text = file_path.read_text("utf-8", errors="replace")
+        except OSError:
+            continue
+        for i, line in enumerate(text.splitlines(), start=1):
+            if q_lower in line.lower():
+                snippet = line.strip()
+                if len(snippet) > 200:
+                    snippet = snippet[:200] + "…"
+                hits.append(f"{rel}:{i}: {snippet}")
+                if len(hits) >= max_hits:
+                    return _ok("\n".join(hits))
+    if not hits:
+        return _ok(f"no matches for {query!r} under {path}")
+    return _ok("\n".join(hits))
+
+
+def tool_search_knowledge(args: dict[str, Any]) -> ToolResult:
+    query = str(args.get("query") or "").strip()
+    if not query:
+        return _err("query is required")
+    limit = int(args.get("limit") or 5)
+    limit = max(1, min(limit, 10))
+
+    parts: list[str] = []
+
+    try:
+        docs = knowledge_loader.select_relevant_docs(
+            knowledge_loader.load_knowledge_docs(),
+            query,
+            max_docs=limit,
+        )
+        if docs:
+            parts.append("## knowledge/")
+            for doc in docs:
+                body = doc.content.strip()
+                if len(body) > 800:
+                    body = body[:800] + "…"
+                parts.append(f"### {doc.title} ({doc.relative_path})\n{body}")
+    except Exception as exc:  # noqa: BLE001
+        parts.append(f"knowledge search error: {exc}")
+
+    try:
+        cards = decision_cards.find_relevant(query, limit=limit)
+        if cards:
+            parts.append("## decision cards")
+            for card in cards:
+                title = str(card.get("title") or card.get("topic") or card.get("id") or "")
+                conclusion = str(card.get("conclusion") or "").strip()
+                if len(conclusion) > 400:
+                    conclusion = conclusion[:400] + "…"
+                parts.append(f"- {title}: {conclusion}")
+    except Exception as exc:  # noqa: BLE001
+        parts.append(f"decision card search error: {exc}")
+
+    if not parts:
+        return _ok(f"no knowledge hits for {query!r}")
+    return _ok("\n\n".join(parts))
+
+
+# ── UI automation read-only tools ──
+
+
+def _resolve_game_window(title_pattern: str):
+    """按标题找窗口；没给标题就用前台窗口。返回 (window, error_text)。"""
+    from ..automation import window_control
+
+    if not window_control.available():
+        return None, "UI 自动化不可用：当前平台没有 win32gui（仅 Windows 支持）。"
+
+    pattern = str(title_pattern or "").strip()
+    if pattern:
+        window = window_control.find_window_by_title(pattern)
+        if window is None:
+            return None, f"没有找到标题匹配 {pattern!r} 的可见窗口。"
+        return window, ""
+
+    window = window_control.get_foreground_window()
+    if window is None:
+        return None, "无法获取前台窗口。"
+    return window, ""
+
+
+def tool_detect_game_state(args: dict[str, Any]) -> ToolResult:
+    """截取游戏窗口 → OCR → 启发式判定状态（对话/选项/CG/菜单）。"""
+    from ..automation import galgame_detector
+    from ..automation.ocr_service import get_ocr_service
+    from ..automation.screen_capture import capture_window
+
+    window, error = _resolve_game_window(args.get("window_title", ""))
+    if window is None:
+        return _err(error)
+
+    image = capture_window(window)
+    if image is None:
+        return _err(f"截取窗口失败：{window.title!r}（{window.width}x{window.height}）")
+
+    ocr_results = get_ocr_service().extract_text(image)
+    vision_summary = ""
+    try:
+        vis = context_provider.read_vision_context()
+        if vis:
+            vision_summary = str(vis.get("summary") or "")
+    except Exception:  # noqa: BLE001
+        pass  # vision 只是辅助信号，拿不到就纯靠 OCR
+
+    state, metadata = galgame_detector.detect_game_state(
+        vision_summary,
+        ocr_results,
+        frame_width=image.width,
+        frame_height=image.height,
+    )
+    metadata = galgame_detector.scale_targets_to_window(
+        metadata,
+        image_size=(image.width, image.height),
+        window_size=(window.width, window.height),
+    )
+
+    lines = [
+        f"窗口：{window.title!r}（{window.process}，{window.width}x{window.height}）",
+        f"状态：{state}",
+        f"OCR 文本块：{len(ocr_results)}",
+    ]
+    if not ocr_results:
+        lines.append(
+            "（OCR 没有识别到文字：可能 PaddleOCR 未装好、模型未下载，或画面确实无文字）"
+        )
+
+    choices = metadata.get("choices") or []
+    if choices:
+        lines.append("候选选项（窗口相对坐标，可直接用于点击）：")
+        for idx, (text, target) in enumerate(choices):
+            lines.append(f"  [{idx}] {text}  → ({target.x}, {target.y})")
+
+    button = metadata.get("continue_button")
+    if button is not None:
+        lines.append(f"继续按钮：({button.x}, {button.y}) — {button.description}")
+
+    if vision_summary:
+        lines.append(f"屏幕摘要（辅助）：{vision_summary[:200]}")
+
+    return _ok("\n".join(lines))
+
+
+def tool_ocr_extract_text(args: dict[str, Any]) -> ToolResult:
+    """OCR 提取窗口（或其中一块区域）的文字，坐标以窗口左上角为原点。"""
+    from ..automation.ocr_service import get_ocr_service
+    from ..automation.screen_capture import capture_window, region_offset
+
+    window, error = _resolve_game_window(args.get("window_title", ""))
+    if window is None:
+        return _err(error)
+
+    region = args.get("region") if isinstance(args.get("region"), dict) else None
+    image = capture_window(window, region=region)
+    if image is None:
+        return _err(f"截取窗口失败：{window.title!r}")
+
+    results = get_ocr_service().extract_text(image)
+    if not results:
+        return _ok(
+            f"窗口 {window.title!r} 未识别到文字。"
+            "（可能画面无文字，或 PaddleOCR 模型不可用——见日志 automation.ocr_service）"
+        )
+
+    off_x, off_y = region_offset(region)
+    lines = [f"窗口 {window.title!r} 识别到 {len(results)} 段文字（坐标相对窗口左上角）："]
+    for item in results:
+        x, y, w, h = item.bbox
+        lines.append(
+            f"- {item.text!r} conf={item.confidence:.2f} "
+            f"bbox=({x + off_x}, {y + off_y}, {w}, {h})"
+        )
+    return _ok("\n".join(lines))
+
+
+def register_builtin_tools(
+    registry: ToolRegistry,
+    *,
+    config: Optional[ToolsConfig] = None,
+) -> ToolRegistry:
+    """Register the default read-only tool set."""
+    cfg = _cfg(config)
+
+    registry.register(
+        ToolSpec(
+            name="get_screen_summary",
+            description=(
+                "读取本地屏幕感知的最新摘要（vision-context）。"
+                "用于回答用户「我在干什么/屏幕上是什么」。只读，不截新图。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+            handler=tool_get_screen_summary,
+        ),
+        replace=True,
+    )
+    registry.register(
+        ToolSpec(
+            name="get_code_context",
+            description=(
+                "读取本地代码监听的最近改动摘要（code-context）。"
+                "用于了解用户正在编辑的项目与文件。只读。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+            handler=tool_get_code_context,
+        ),
+        replace=True,
+    )
+    registry.register(
+        ToolSpec(
+            name="list_files",
+            description="列出工作区内目录内容（受 allowedPaths/deniedPaths 沙箱限制）。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "相对工作区根的目录，默认 '.'",
+                    },
+                    "glob": {
+                        "type": "string",
+                        "description": "文件名 glob，默认 '*'",
+                    },
+                },
+                "additionalProperties": False,
+            },
+            handler=lambda args: tool_list_files(args, config=cfg),
+        ),
+        replace=True,
+    )
+    registry.register(
+        ToolSpec(
+            name="read_file",
+            description=(
+                "读取工作区内文本文件的一段行（带行号）。"
+                "禁止读取密钥与 .personai 敏感文件。单文件有大小上限。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "相对工作区根的文件路径"},
+                    "start_line": {
+                        "type": "integer",
+                        "description": "起始行（1-based），默认 1",
+                    },
+                    "max_lines": {
+                        "type": "integer",
+                        "description": "最多返回行数，默认 200，最大 400",
+                    },
+                },
+                "required": ["path"],
+                "additionalProperties": False,
+            },
+            handler=lambda args: tool_read_file(args, config=cfg),
+        ),
+        replace=True,
+    )
+    registry.register(
+        ToolSpec(
+            name="search_workspace",
+            description="在工作区文本文件中搜索子串（大小写不敏感），返回 path:line: snippet。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "搜索文本"},
+                    "path": {
+                        "type": "string",
+                        "description": "搜索根目录，默认工作区根",
+                    },
+                    "max_hits": {"type": "integer", "description": "最多命中条数"},
+                },
+                "required": ["query"],
+                "additionalProperties": False,
+            },
+            handler=lambda args: tool_search_workspace(args, config=cfg),
+        ),
+        replace=True,
+    )
+    registry.register(
+        ToolSpec(
+            name="search_knowledge",
+            description="搜索用户 knowledge/ 笔记与决策卡（讨论收敛沉淀）。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "主题或关键词"},
+                    "limit": {"type": "integer", "description": "最多返回条数"},
+                },
+                "required": ["query"],
+                "additionalProperties": False,
+            },
+            handler=tool_search_knowledge,
+        ),
+        replace=True,
+    )
+    # ── UI Automation 只读工具（游戏自动游玩等场景）──
+    registry.register(
+        ToolSpec(
+            name="detect_game_state",
+            description=(
+                "识别当前游戏窗口的状态（对话/选项/CG/菜单/卡死）。"
+                "结合 vision 摘要和 OCR 文字识别，返回状态类型和元数据（如选项列表）。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "window_title": {
+                        "type": "string",
+                        "description": "窗口标题正则（如 'DDLC'），省略时使用前台窗口",
+                    },
+                },
+                "additionalProperties": False,
+            },
+            handler=tool_detect_game_state,
+        ),
+        replace=True,
+    )
+    registry.register(
+        ToolSpec(
+            name="ocr_extract_text",
+            description=(
+                "OCR 提取屏幕区域的文字（返回文本+置信度+边界框）。"
+                "用于识别游戏选项、按钮文字等。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "window_title": {
+                        "type": "string",
+                        "description": "窗口标题正则，省略时截取前台窗口",
+                    },
+                    "region": {
+                        "type": "object",
+                        "description": "截取区域 {x, y, width, height}（相对窗口），省略时全窗口",
+                        "properties": {
+                            "x": {"type": "integer"},
+                            "y": {"type": "integer"},
+                            "width": {"type": "integer"},
+                            "height": {"type": "integer"},
+                        },
+                    },
+                },
+                "additionalProperties": False,
+            },
+            handler=tool_ocr_extract_text,
+        ),
+        replace=True,
+    )
+    return registry

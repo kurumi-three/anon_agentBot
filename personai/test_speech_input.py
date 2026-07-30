@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +11,9 @@ import numpy as np
 from .provider_client import Provider
 from .speech_input import (
     SpeechConfig,
+    _kws_model_files,
+    _wake_word_to_kws_line,
+    build_kws_keywords_file,
     extract_wake_command,
     pcm_to_mono16,
     pcm_rms,
@@ -105,3 +109,120 @@ class WakeWordTests(unittest.TestCase):
             extract_wake_command("帮我看看屏幕", ["小喵"], required=False),
             "帮我看看屏幕",
         )
+
+    # ── 拼音模糊:ASR 同音/近音字兜底 ──
+
+    def test_fuzzy_wakes_on_homophones(self) -> None:
+        # 语言模型偏向常用词,「小喵」常被转成 小猫/小苗/小妙
+        self.assertEqual(
+            extract_wake_command("小猫，帮我看看屏幕", ["小喵", "悠小喵"]),
+            "帮我看看屏幕",
+        )
+        self.assertEqual(
+            extract_wake_command("小苗帮我记一下", ["小喵"]), "帮我记一下"
+        )
+        self.assertEqual(
+            extract_wake_command("你好小妙今天怎么样", ["小喵"]), "你好今天怎么样"
+        )
+
+    def test_fuzzy_wake_word_only_becomes_check_in(self) -> None:
+        self.assertEqual(extract_wake_command("小猫", ["小喵"]), "你在吗？")
+
+    def test_fuzzy_rejects_distant_words(self) -> None:
+        # 小明(xiaoming)与小喵(xiaomiao)差 2 个编辑,不该误唤醒
+        self.assertIsNone(extract_wake_command("小明在吗", ["小喵"]))
+        self.assertIsNone(extract_wake_command("今天天气真好啊", ["小喵"]))
+
+    def test_fuzzy_matches_longer_wake_word(self) -> None:
+        self.assertEqual(
+            extract_wake_command("悠小猫，放首歌", ["小喵", "悠小喵"]), "放首歌"
+        )
+
+
+class KwsKeywordTests(unittest.TestCase):
+    def test_wake_word_to_kws_line(self) -> None:
+        valid = {"x", "iǎo", "m", "iāo"}
+        self.assertEqual(
+            _wake_word_to_kws_line("小喵", valid), "x iǎo m iāo @小喵"
+        )
+
+    def test_word_with_unknown_token_is_dropped(self) -> None:
+        self.assertIsNone(_wake_word_to_kws_line("小喵", {"x", "iǎo"}))
+
+    def test_build_keywords_file_keeps_only_encodable_words(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            model_dir = Path(tmp) / "model"
+            model_dir.mkdir()
+            (model_dir / "tokens.txt").write_text(
+                "x 1\niǎo 2\nm 3\niāo 4\n", encoding="utf-8"
+            )
+            old = os.environ.get("PERSONAI_DATA_DIR")
+            os.environ["PERSONAI_DATA_DIR"] = tmp
+            try:
+                out = build_kws_keywords_file(["小喵", "你好"], model_dir)
+                self.assertIsNotNone(out)
+                content = out.read_text("utf-8")
+                self.assertIn("x iǎo m iāo @小喵", content)
+                # 你(n ǐ)的 token 不在表里 → 该词跳过,不写坏 keywords 文件
+                self.assertNotIn("@你好", content)
+            finally:
+                if old is None:
+                    os.environ.pop("PERSONAI_DATA_DIR", None)
+                else:
+                    os.environ["PERSONAI_DATA_DIR"] = old
+
+    def test_build_returns_none_when_no_word_encodable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            model_dir = Path(tmp) / "model"
+            model_dir.mkdir()
+            (model_dir / "tokens.txt").write_text("a 1\n", encoding="utf-8")
+            old = os.environ.get("PERSONAI_DATA_DIR")
+            os.environ["PERSONAI_DATA_DIR"] = tmp
+            try:
+                self.assertIsNone(build_kws_keywords_file(["小喵"], model_dir))
+            finally:
+                if old is None:
+                    os.environ.pop("PERSONAI_DATA_DIR", None)
+                else:
+                    os.environ["PERSONAI_DATA_DIR"] = old
+
+
+_REAL_KWS_DIR = (
+    Path(__file__).resolve().parent.parent
+    / ".personai"
+    / "speech-models"
+    / "sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01"
+)
+
+
+@unittest.skipUnless(_REAL_KWS_DIR.is_dir(), "KWS 模型未下载,跳过冒烟测试")
+class KwsSmokeTests(unittest.TestCase):
+    """真模型冒烟:默认唤醒词能编译出关键词文件并成功构建 KeywordSpotter。"""
+
+    def test_spotter_builds_with_default_wake_words(self) -> None:
+        import sherpa_onnx
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old = os.environ.get("PERSONAI_DATA_DIR")
+            os.environ["PERSONAI_DATA_DIR"] = tmp
+            try:
+                keywords = build_kws_keywords_file(["小喵", "悠小喵"], _REAL_KWS_DIR)
+                self.assertIsNotNone(keywords)
+                self.assertIn("@小喵", keywords.read_text("utf-8"))
+                files = _kws_model_files(_REAL_KWS_DIR)
+                self.assertIsNotNone(files)
+                spotter = sherpa_onnx.KeywordSpotter(
+                    tokens=str(_REAL_KWS_DIR / "tokens.txt"),
+                    encoder=str(files[0]),
+                    decoder=str(files[1]),
+                    joiner=str(files[2]),
+                    keywords_file=str(keywords),
+                    num_threads=1,
+                )
+                stream = spotter.create_stream()
+                self.assertIsNotNone(stream)
+            finally:
+                if old is None:
+                    os.environ.pop("PERSONAI_DATA_DIR", None)
+                else:
+                    os.environ["PERSONAI_DATA_DIR"] = old

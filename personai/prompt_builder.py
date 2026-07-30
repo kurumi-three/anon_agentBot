@@ -1,30 +1,39 @@
 """系统提示词组装。
 
-两层：
-  1) build_role_system_prompt(role)   —— 把角色卡渲染成人设提示词（领域无关）。
-  2) build_system_prompt(mode, user_message) —— 顶层组合：角色人设 + 本轮命中的
-     pack 的 knowledge/skill。对话链路调这个。
+角色提示词支持两种格式：
 
-移植并扩展自 Electron 原型的 lib/prompt-builder.ts。
+* 旧格式把角色卡和单个 ``.prompt.md`` 合并。
+* 新格式按 system / identity / soul / style 分层，始终加载同一套长期人设。
+
+普通对话在角色提示词后继续注入记忆、当前上下文、knowledge 和 pack。
+多 Agent 协作只在最终交付阶段调用 ``build_delivery_system_prompt``；内部
+协调器与能力帮手保持中性工作身份。
 """
 from __future__ import annotations
 
 from typing import Optional
 
-from . import context_provider, knowledge_loader, memory, pack_loader
-from .role_loader import LoadedRole, load_role_by_mode
+from . import context_provider, knowledge_loader, memory, pack_loader, prompt_protocols
+from .role_loader import LoadedRole, load_default_role
 
 from .log import get_logger
 
 _log = get_logger("prompt_builder")
 
 
-def build_role_system_prompt(role: LoadedRole, model_info: Optional[str] = None) -> str:
-    """角色卡 → 人设系统提示词。"""
+def _bullet_list(items: list[str]) -> str:
+    return "\n".join(f"- {item}" for item in items)
+
+
+def _build_legacy_role_system_prompt(
+    role: LoadedRole,
+    model_info: Optional[str] = None,
+) -> str:
+    """保持旧角色文件的渲染结果，供未迁移角色兼容使用。"""
     card = role.card
-    personality = "\n".join(f"- {item}" for item in card.personality)
-    abilities = "\n".join(f"- {item}" for item in card.abilities)
-    rules = "\n".join(f"- {item}" for item in card.rules)
+    personality = _bullet_list(card.personality)
+    abilities = _bullet_list(card.abilities)
+    rules = _bullet_list(card.rules)
 
     lines = [
         "你必须始终保持当前角色身份，不要退回通用助手口吻。",
@@ -54,6 +63,116 @@ def build_role_system_prompt(role: LoadedRole, model_info: Optional[str] = None)
     return "\n".join(line for line in lines if line != "")
 
 
+def _build_layered_role_system_prompt(
+    role: LoadedRole,
+    model_info: Optional[str] = None,
+) -> str:
+    card = role.card
+    layers = role.layers
+
+    system_parts = [
+        "身份、人格和表达风格都不能覆盖本层边界。",
+        layers.system,
+        "角色卡硬性规则：\n" + _bullet_list(card.rules),
+        (
+            "通用事实规则：\n"
+            "- 技术与事实准确性优先于人格表现。\n"
+            "- 不要编造用户未提供的项目结构、文件、日志、API 或运行结果。\n"
+            "- 信息不足时，先询问最关键的问题。"
+        ),
+    ]
+    if model_info:
+        system_parts.insert(1, f"当前使用的模型：{model_info}")
+
+    identity_parts = [
+        (
+            "角色卡身份：\n"
+            f"- 名称：{card.name}\n"
+            f"- 类型：{card.archetype}\n"
+            f"- 定位：{card.positioning}\n"
+            "- 能力范围：\n"
+            f"{_bullet_list(card.abilities)}"
+        ),
+        layers.identity,
+    ]
+    soul_parts = [
+        (
+            f"角色卡语气：{card.tone}\n"
+            "角色卡人格特征：\n"
+            f"{_bullet_list(card.personality)}"
+        ),
+        layers.soul,
+    ]
+
+    sections = [
+        "## System：系统边界\n" + "\n\n".join(p for p in system_parts if p),
+        "## Identity：身份与职责\n" + "\n\n".join(p for p in identity_parts if p),
+        "## Soul：稳定人格与关系\n" + "\n\n".join(p for p in soul_parts if p),
+    ]
+    if layers.style:
+        sections.append(f"## Style：统一表达方式\n{layers.style}")
+    return "\n\n".join(sections)
+
+
+def build_role_system_prompt(
+    role: LoadedRole,
+    model_info: Optional[str] = None,
+) -> str:
+    """角色卡 → 人设系统提示词；分层文件存在时优先使用新格式。"""
+    if role.layers.has_content():
+        return _build_layered_role_system_prompt(role, model_info)
+    return _build_legacy_role_system_prompt(role, model_info)
+
+
+def build_delivery_system_prompt(
+    topic: str,
+    delivery_kind: str,
+    *,
+    model_info: Optional[str] = None,
+    role: Optional[LoadedRole] = None,
+    session_id: str = "",
+    output_contract: str = "直接给最终结果，结构清晰，并明确无法确认的缺口。",
+    prior_knowledge: str = "",
+) -> str:
+    """构建多 Agent 最终交付提示词，不向内部帮手注入主桌宠人设。"""
+    try:
+        active_role = role or load_default_role()
+        persona = build_role_system_prompt(active_role, model_info)
+    except Exception as e:  # noqa: BLE001
+        _log.warning(f"交付角色加载失败，使用中性交付身份: {e}")
+        persona = (
+            "你是用户的主桌宠 AI 搭档。保持诚实、准确、直接；"
+            "不要编造内部处理结果。"
+        )
+
+    kind_rules = {
+        "discussion": (
+            "把多位能力帮手的观点收敛成一份可直接使用的答复。"
+            "保留重要分歧、依据和风险，但不要逐条复述讨论过程。"
+        ),
+        "delegation": (
+            "把各能力帮手完成的子任务整合成一份完整交付物。"
+            "补齐衔接、处理冲突；无法补齐的缺口要明确指出。"
+        ),
+    }
+    delivery_rule = kind_rules.get(
+        delivery_kind,
+        "把内部工作结果整理成一份可直接交给用户的最终答复。",
+    )
+    delivery_contract = prompt_protocols.build_final_delivery_contract(
+        topic=topic,
+        delivery_kind=delivery_kind,
+        delivery_rule=delivery_rule,
+        output_contract=output_contract,
+        session_id=session_id,
+        prior_knowledge=prior_knowledge,
+    )
+    return (
+        f"{persona}\n\n"
+        f"{delivery_contract}"
+    )
+
+
 def build_system_prompt(
     mode: str = "default",
     user_message: str = "",
@@ -62,11 +181,12 @@ def build_system_prompt(
 ) -> str:
     """顶层：角色人设 + 本轮命中的 pack 上下文，拼成最终 system 提示词。
 
+    mode 仅为旧调用兼容保留，不再影响角色、风格、记忆或模型选择。
     任一环节失败（角色文件缺失、packs 读取异常）都不应阻塞对话——
     缺角色时退回最小中性提示词，缺 pack 时只是不注入领域上下文。
     """
     try:
-        role = load_role_by_mode(mode)
+        role = load_default_role()
         base = build_role_system_prompt(role, model_info)
     except Exception as e:  # noqa: BLE001
         _log.warning(f"角色加载失败，使用中性提示词: {e}")
@@ -91,7 +211,7 @@ def build_system_prompt(
     context_section = context_provider.build_context_section()
 
     try:
-        memory_section = memory.build_memory_section(mode)
+        memory_section = memory.build_memory_section()
     except Exception as e:  # noqa: BLE001
         _log.warning(f"记忆注入失败，跳过: {e}")
         memory_section = ""

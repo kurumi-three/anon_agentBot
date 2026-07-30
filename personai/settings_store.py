@@ -15,10 +15,7 @@ from .config import atomic_write_json, ensure_personai_dir
 class ProviderSettings:
     providers: list[dict[str, Any]]
     selected_provider_id: str | None
-    work_provider_id: str | None
-    companion_provider_id: str | None
     app_config: dict[str, Any]
-    mode_state: dict[str, Any]
 
 
 VISION_DEFAULTS = {
@@ -66,17 +63,10 @@ def load_provider_settings() -> ProviderSettings:
     if not isinstance(app_config, dict):
         app_config = {}
 
-    mode_state = _read_json("mode-state.json", {})
-    if not isinstance(mode_state, dict):
-        mode_state = {}
-
     return ProviderSettings(
         providers=[p for p in providers if isinstance(p, dict)],
         selected_provider_id=app_config.get("selectedProviderId"),
-        work_provider_id=mode_state.get("workProviderId"),
-        companion_provider_id=mode_state.get("companionProviderId"),
         app_config=app_config,
-        mode_state=mode_state,
     )
 
 
@@ -90,12 +80,9 @@ def save_provider_settings(settings: ProviderSettings) -> None:
             target.pop(key, None)
 
     set_or_remove(settings.app_config, "selectedProviderId", settings.selected_provider_id)
-    set_or_remove(settings.mode_state, "workProviderId", settings.work_provider_id)
-    set_or_remove(settings.mode_state, "companionProviderId", settings.companion_provider_id)
 
     _write_json("model-providers.json", settings.providers)
     _write_json("app-config.json", settings.app_config)
-    _write_json("mode-state.json", settings.mode_state)
 
 
 def save_app_config(app_config: dict[str, Any]) -> None:

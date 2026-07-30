@@ -83,10 +83,15 @@ class _MemberDragItem(QWidget):
         text_col.setSpacing(2)
         name = QLabel(member.get("name", ""))
         name.setStyleSheet("color:#eef4ff; font-size:12.5px; font-weight:800; border:none; background:transparent;")
-        persona = QLabel(self._clip(member.get("persona") or "可以处理委托的帮手", 38))
-        persona.setStyleSheet("color:#b0a6b8; font-size:10.5px; border:none; background:transparent;")
+        description = QLabel(
+            self._clip(
+                member.get("description") or member.get("persona") or "可以处理委托的帮手",
+                38,
+            )
+        )
+        description.setStyleSheet("color:#b0a6b8; font-size:10.5px; border:none; background:transparent;")
         text_col.addWidget(name)
-        text_col.addWidget(persona)
+        text_col.addWidget(description)
         root.addLayout(text_col, 1)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802

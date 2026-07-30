@@ -228,14 +228,14 @@ class ParseExtractionTest(unittest.TestCase):
 class ExtractFromConversationTest(MemoryTestBase):
     def test_short_message_skips_llm(self) -> None:
         with patch("personai.memory.complete_chat") as mock_chat:
-            self.assertEqual(extract_from_conversation("短", "回复", "work"), 0)
+            self.assertEqual(extract_from_conversation("短", "回复"), 0)
             mock_chat.assert_not_called()
 
     def test_disabled_auto_memory_skips_llm(self) -> None:
         set_auto_memory_enabled(False)
         with patch("personai.memory.complete_chat") as mock_chat:
             self.assertEqual(
-                extract_from_conversation("我主要用 Unity 2022.3 开发游戏", "好的", "work"), 0
+                extract_from_conversation("我主要用 Unity 2022.3 开发游戏", "好的"), 0
             )
             mock_chat.assert_not_called()
 
@@ -249,7 +249,7 @@ class ExtractFromConversationTest(MemoryTestBase):
             }
         )
         with patch("personai.memory.complete_chat", return_value=raw):
-            written = extract_from_conversation("我主要用 Unity 2022.3 开发游戏", "了解", "work")
+            written = extract_from_conversation("我主要用 Unity 2022.3 开发游戏", "了解")
         self.assertEqual(written, 2)
         mem = load_memory()
         self.assertEqual(mem["userPreferences"]["primary_tool"]["value"], "Unity")
@@ -265,7 +265,7 @@ class ExtractFromConversationTest(MemoryTestBase):
     def test_llm_failure_swallowed_returns_zero(self) -> None:
         with patch("personai.memory.complete_chat", side_effect=RuntimeError("boom")):
             self.assertEqual(
-                extract_from_conversation("我主要用 Unity 2022.3 开发游戏", "了解", "work"), 0
+                extract_from_conversation("我主要用 Unity 2022.3 开发游戏", "了解"), 0
             )
 
 
@@ -281,38 +281,24 @@ class BuildMemorySectionTest(MemoryTestBase):
         save_memory(mem)
 
     def test_empty_memory_renders_empty_string(self) -> None:
-        self.assertEqual(build_memory_section("work"), "")
+        self.assertEqual(build_memory_section(), "")
 
-    def test_work_mode_injects_work_buckets_only(self) -> None:
+    def test_unified_memory_section_injects_all_buckets(self) -> None:
         self._seed()
-        section = build_memory_section("work")
+        section = build_memory_section()
         self.assertIn("[关于用户的长期记忆]", section)
         self.assertIn("用户偏好", section)
         self.assertIn("项目上下文", section)
         self.assertIn("过往技术沉淀", section)
-        self.assertNotIn("生活习惯", section)
-        self.assertNotIn("最近情绪", section)
-        self.assertNotIn("重要日期", section)
-
-    def test_companion_mode_injects_companion_buckets_only(self) -> None:
-        self._seed()
-        section = build_memory_section("companion")
-        self.assertIn("用户偏好", section)
         self.assertIn("生活习惯", section)
         self.assertIn("最近情绪", section)
         self.assertIn("重要日期：\n- deadline：2026-08-01（交付）", section)
-        self.assertNotIn("项目上下文", section)
-        self.assertNotIn("过往技术沉淀", section)
 
-    def test_default_mode_injects_all_buckets(self) -> None:
+    def test_legacy_mode_argument_does_not_filter_memory(self) -> None:
         self._seed()
-        section = build_memory_section("default")
-        self.assertIn("用户偏好", section)
-        self.assertIn("项目上下文", section)
-        self.assertIn("过往技术沉淀", section)
-        self.assertIn("生活习惯", section)
-        self.assertIn("最近情绪", section)
-        self.assertIn("重要日期", section)
+        expected = build_memory_section()
+        self.assertEqual(build_memory_section("legacy-a"), expected)
+        self.assertEqual(build_memory_section("legacy-b"), expected)
 
 
 class ProjectScopeTest(MemoryTestBase):
@@ -403,7 +389,7 @@ class ProjectScopeTest(MemoryTestBase):
             "personai.workspaces.list_workspaces",
             return_value=[{"id": "proj-a", "name": "Alpha"}],
         ):
-            section = build_memory_section("work")
+            section = build_memory_section()
         self.assertIn("Unity", section)
         self.assertIn("C# 9", section)  # 项目覆盖全局
         self.assertNotIn("Godot", section)

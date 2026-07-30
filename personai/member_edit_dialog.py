@@ -1,12 +1,13 @@
-"""帮手编辑对话框:新增/编辑一个能力帮手。
+"""帮手工作配置对话框：新增或配置一个能力帮手。
 
-由帮手抽屉(member_drawer)使用;每个帮手可挂不同的已配置
-模型、自定义形象(图片/GIF/动作表)与主题色。
+主桌宠的人设由 roles/ 管理；这里仅配置帮手的职责、工作方式、
+介入条件、模型和形象。
 """
 from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QColorDialog,
@@ -21,10 +22,14 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
+    QTabWidget,
+    QToolButton,
     QVBoxLayout,
+    QWidget,
 )
 
 from . import members as members_store
+from . import member_profiles
 from .config import get_app_root
 from .member_avatar import MemberAvatar
 from .provider_client import load_providers
@@ -50,14 +55,19 @@ class MemberEditDialog(QDialog):
     def __init__(self, parent=None, member: dict | None = None) -> None:
         super().__init__(parent)
         self._member = member
+        self._loading_profile = False
+        self._active_preset_id = ""
         # 表单内的形象草稿（保存前不落盘），默认占位。
         self._avatar = dict((member or {}).get("avatar") or {"kind": "placeholder", "path": ""})
         self._tint = (member or {}).get("tint", "") or "#8cb4ff"
-        self.setWindowTitle("编辑帮手" if member else "新增帮手")
-        self.setMinimumWidth(460)
+        self.setWindowTitle("配置帮手" if member else "新增帮手")
+        self.setMinimumWidth(520)
+        self.resize(560, 640)
         self._build_ui()
         if member:
             self._load(member)
+        else:
+            self._apply_profile_preset("general")
         self._refresh_avatar_preview()
 
     def _build_ui(self) -> None:
@@ -65,30 +75,89 @@ class MemberEditDialog(QDialog):
         root.setContentsMargins(16, 16, 16, 16)
         root.setSpacing(10)
 
-        root.addWidget(QLabel("名字"))
+        tabs = QTabWidget()
+        profile_tab = QWidget()
+        profile_layout = QVBoxLayout(profile_tab)
+        profile_layout.setContentsMargins(12, 12, 12, 12)
+        profile_layout.setSpacing(8)
+
+        note = QLabel("选择职责预设即可使用，系统会自动生成内部工作配置，无需编写提示词。")
+        note.setWordWrap(True)
+        note.setStyleSheet("color:#6f7783; font-size:12px;")
+        profile_layout.addWidget(note)
+
+        profile_layout.addWidget(QLabel("名字"))
         self.name_input = QLineEdit()
         self.name_input.setPlaceholderText("例如：通用帮手 / 资料帮手 / 执行帮手")
         self.name_input.textChanged.connect(lambda _t: self._refresh_avatar_preview())
-        root.addWidget(self.name_input)
+        profile_layout.addWidget(self.name_input)
 
-        root.addWidget(QLabel("擅长什么（这个帮手负责的能力/视角）"))
-        self.persona_input = QPlainTextEdit()
-        self.persona_input.setPlaceholderText(
-            "例如：把委托拆成可执行步骤，输出清晰方案，并标出必要假设……"
+        profile_layout.addWidget(QLabel("职责预设"))
+        self.preset_combo = QComboBox()
+        for preset in member_profiles.list_profile_presets():
+            self.preset_combo.addItem(preset["label"], preset["id"])
+        self.preset_combo.currentIndexChanged.connect(self._on_preset_changed)
+        profile_layout.addWidget(self.preset_combo)
+
+        self.advanced_toggle = QToolButton()
+        self.advanced_toggle.setText("高级设置")
+        self.advanced_toggle.setCheckable(True)
+        self.advanced_toggle.setChecked(False)
+        self.advanced_toggle.setArrowType(Qt.ArrowType.RightArrow)
+        self.advanced_toggle.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
         )
-        self.persona_input.setMinimumHeight(110)
-        root.addWidget(self.persona_input)
+        self.advanced_toggle.setAccessibleName("展开高级工作配置")
+        self.advanced_toggle.toggled.connect(self._set_advanced_visible)
+        profile_layout.addWidget(self.advanced_toggle)
 
-        root.addWidget(QLabel("使用的模型（留空=用默认模型）"))
+        self.advanced_panel = QWidget()
+        advanced_layout = QVBoxLayout(self.advanced_panel)
+        advanced_layout.setContentsMargins(18, 0, 0, 0)
+        advanced_layout.setSpacing(8)
+
+        advanced_layout.addWidget(QLabel("职责简介"))
+        self.description_input = QPlainTextEdit()
+        self.description_input.setPlaceholderText("描述这个帮手的职责与适用场景。")
+        self.description_input.setMinimumHeight(70)
+        self.description_input.setMaximumHeight(100)
+        self.description_input.textChanged.connect(self._mark_profile_custom)
+        advanced_layout.addWidget(self.description_input)
+
+        advanced_layout.addWidget(QLabel("工作方式"))
+        self.instructions_input = QPlainTextEdit()
+        self.instructions_input.setPlaceholderText("描述这个帮手应该如何开展工作、如何验证结果。")
+        self.instructions_input.setMinimumHeight(92)
+        self.instructions_input.textChanged.connect(self._mark_profile_custom)
+        advanced_layout.addWidget(self.instructions_input)
+
+        advanced_layout.addWidget(QLabel("介入条件（每行一项）"))
+        self.conditions_input = QPlainTextEdit()
+        self.conditions_input.setPlaceholderText("例如：发布决策前调用\n架构风险较高时调用")
+        self.conditions_input.setMinimumHeight(74)
+        self.conditions_input.setMaximumHeight(110)
+        self.conditions_input.textChanged.connect(self._mark_profile_custom)
+        advanced_layout.addWidget(self.conditions_input)
+        self.advanced_panel.setVisible(False)
+        profile_layout.addWidget(self.advanced_panel)
+        profile_layout.addStretch(1)
+        tabs.addTab(profile_tab, "工作配置")
+
+        appearance_tab = QWidget()
+        appearance_layout = QVBoxLayout(appearance_tab)
+        appearance_layout.setContentsMargins(12, 12, 12, 12)
+        appearance_layout.setSpacing(10)
+
+        appearance_layout.addWidget(QLabel("使用的模型（留空=用默认模型）"))
         self.provider_combo = QComboBox()
         self.provider_combo.addItem("（默认模型）", "")
         for p in load_providers():
             label = f"{p.name} ({p.model})" if p.model else p.name
             self.provider_combo.addItem(label, p.id)
-        root.addWidget(self.provider_combo)
+        appearance_layout.addWidget(self.provider_combo)
 
         # —— 形象 ——
-        root.addWidget(QLabel("形象（用户自定义；留空用染色占位头像）"))
+        appearance_layout.addWidget(QLabel("形象（留空用染色占位头像）"))
         avatar_row = QHBoxLayout()
         avatar_row.setSpacing(10)
         self.avatar_preview = MemberAvatar(self._preview_member(), size=72)
@@ -114,7 +183,7 @@ class MemberEditDialog(QDialog):
         avatar_btns.addWidget(self.pick_sheet_btn)
         avatar_btns.addLayout(clear_color_row)
         avatar_row.addLayout(avatar_btns, 1)
-        root.addLayout(avatar_row)
+        appearance_layout.addLayout(avatar_row)
 
         sheet_grid_row = QHBoxLayout()
         sheet_grid_row.setSpacing(8)
@@ -134,12 +203,16 @@ class MemberEditDialog(QDialog):
         sheet_grid_row.addWidget(self.sheet_cols_spin)
         sheet_grid_row.addWidget(self.sheet_rows_spin)
         sheet_grid_row.addStretch(1)
-        root.addLayout(sheet_grid_row)
+        appearance_layout.addLayout(sheet_grid_row)
 
         self.avatar_hint = QLabel("")
         self.avatar_hint.setStyleSheet("color:#888; font-size:11px;")
         self.avatar_hint.setWordWrap(True)
-        root.addWidget(self.avatar_hint)
+        appearance_layout.addWidget(self.avatar_hint)
+        appearance_layout.addStretch(1)
+        tabs.addTab(appearance_tab, "模型与形象")
+
+        root.addWidget(tabs, 1)
 
         btns = QHBoxLayout()
         btns.addStretch(1)
@@ -150,6 +223,64 @@ class MemberEditDialog(QDialog):
         btns.addWidget(cancel)
         btns.addWidget(ok)
         root.addLayout(btns)
+
+    def _set_advanced_visible(self, visible: bool) -> None:
+        self.advanced_panel.setVisible(bool(visible))
+        self.advanced_toggle.setArrowType(
+            Qt.ArrowType.DownArrow if visible else Qt.ArrowType.RightArrow
+        )
+        self.advanced_toggle.setAccessibleName(
+            "收起高级工作配置" if visible else "展开高级工作配置"
+        )
+
+    def _on_preset_changed(self, *_args) -> None:
+        if self._loading_profile:
+            return
+        preset_id = str(self.preset_combo.currentData() or "")
+        self._apply_profile_preset(preset_id)
+
+    def _apply_profile_preset(self, preset_id: str) -> None:
+        preset = member_profiles.get_profile_preset(preset_id)
+        if preset is None:
+            return
+        previous = member_profiles.get_profile_preset(self._active_preset_id)
+        current_name = self.name_input.text().strip()
+        should_update_name = not current_name or (
+            previous is not None
+            and previous["id"] != member_profiles.CUSTOM_PRESET_ID
+            and current_name == previous["name"]
+        )
+
+        self._loading_profile = True
+        try:
+            idx = self.preset_combo.findData(preset["id"])
+            if idx >= 0 and idx != self.preset_combo.currentIndex():
+                self.preset_combo.setCurrentIndex(idx)
+            if preset["id"] != member_profiles.CUSTOM_PRESET_ID:
+                if should_update_name and preset["name"]:
+                    self.name_input.setText(preset["name"])
+                self.description_input.setPlainText(preset["description"])
+                self.instructions_input.setPlainText(preset["instructions"])
+                self.conditions_input.setPlainText("\n".join(preset["callConditions"]))
+        finally:
+            self._loading_profile = False
+        self._active_preset_id = str(preset["id"])
+
+    def _mark_profile_custom(self) -> None:
+        if self._loading_profile:
+            return
+        custom_id = member_profiles.CUSTOM_PRESET_ID
+        if self.preset_combo.currentData() == custom_id:
+            self._active_preset_id = custom_id
+            return
+        idx = self.preset_combo.findData(custom_id)
+        self._loading_profile = True
+        try:
+            if idx >= 0:
+                self.preset_combo.setCurrentIndex(idx)
+        finally:
+            self._loading_profile = False
+        self._active_preset_id = custom_id
 
     def _preview_member(self) -> dict:
         return {
@@ -260,27 +391,65 @@ class MemberEditDialog(QDialog):
         self._refresh_avatar_preview()
 
     def _load(self, member: dict) -> None:
-        self.name_input.setText(member.get("name", ""))
-        self.persona_input.setPlainText(member.get("persona", ""))
-        idx = self.provider_combo.findData(member.get("providerId", ""))
-        self.provider_combo.setCurrentIndex(max(idx, 0))
+        profile = member_profiles.normalized_member_profile(member)
+        preset_id = profile["profilePresetId"]
+        self._loading_profile = True
+        try:
+            self.name_input.setText(member.get("name", ""))
+            idx = self.preset_combo.findData(preset_id)
+            if idx < 0:
+                idx = self.preset_combo.findData(member_profiles.CUSTOM_PRESET_ID)
+                preset_id = member_profiles.CUSTOM_PRESET_ID
+            self.preset_combo.setCurrentIndex(max(idx, 0))
+            self.description_input.setPlainText(profile["description"])
+            self.instructions_input.setPlainText(profile["instructions"])
+            self.conditions_input.setPlainText("\n".join(profile["callConditions"]))
+            provider_idx = self.provider_combo.findData(member.get("providerId", ""))
+            self.provider_combo.setCurrentIndex(max(provider_idx, 0))
+        finally:
+            self._loading_profile = False
+        self._active_preset_id = str(preset_id)
 
     def _on_ok(self) -> None:
         name = self.name_input.text().strip()
         if not name:
             QMessageBox.warning(self, "缺少信息", "请填写帮手名字。")
             return
-        persona = self.persona_input.toPlainText().strip()
+        description = self.description_input.toPlainText().strip()
+        if not description:
+            QMessageBox.warning(self, "缺少信息", "请填写这个帮手的职责简介。")
+            return
+        instructions = self.instructions_input.toPlainText().strip()
+        call_conditions = member_profiles.normalize_call_conditions(
+            self.conditions_input.toPlainText()
+        )
+        preset_id = str(
+            self.preset_combo.currentData() or member_profiles.CUSTOM_PRESET_ID
+        )
         provider_id = self.provider_combo.currentData() or ""
         try:
             if self._member:
                 members_store.update_member(
-                    self._member["id"], name=name, persona=persona,
-                    provider_id=provider_id, tint=self._tint, avatar=self._avatar,
+                    self._member["id"],
+                    name=name,
+                    description=description,
+                    instructions=instructions,
+                    call_conditions=call_conditions,
+                    profile_preset_id=preset_id,
+                    provider_id=provider_id,
+                    tint=self._tint,
+                    avatar=self._avatar,
                 )
             else:
                 members_store.add_member(
-                    name, persona, provider_id, tint=self._tint, avatar=self._avatar,
+                    name,
+                    provider_id=provider_id,
+                    description=description,
+                    instructions=instructions,
+                    call_conditions=call_conditions,
+                    profile_preset_id=preset_id,
+                    tint=self._tint,
+                    avatar=self._avatar,
                 )
         except ValueError as e:
             QMessageBox.warning(self, "无法保存", str(e))

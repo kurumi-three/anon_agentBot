@@ -23,8 +23,10 @@ from PySide6.QtWidgets import (
 )
 
 from . import discussion as discussion_engine
+from . import member_profiles
 from . import members as members_store
 from . import memory
+from . import prompt_protocols
 from . import workspace_tasks
 from .provider_client import resolve_model_config_by_id, stream_chat
 from .meeting_room_widgets import (
@@ -577,12 +579,22 @@ class MeetingPanel(QWidget):
         self._handles[task_id] = _StopHandle(stop)
         cfg = resolve_model_config_by_id(member.get("providerId"))
         name = member.get("name", "")
-        persona = (member.get("persona") or "").strip()
-        system = (
-            f"你是被主桌宠调用的能力帮手「{name}」。\n"
-            + (f"你的擅长方向：{persona}\n" if persona else "")
-            + "用户给了主桌宠一张委托卡。请从你的能力角度处理委托，直接给出可交付结果。"
-            "不要扮演独立人格，不要寒暄；必要时列出假设、风险和下一步。控制在 900 字以内。"
+        work_profile = member_profiles.member_work_prompt(
+            member,
+            fallback="按目标和约束处理委托",
+        )
+        system = prompt_protocols.build_worker_prompt(
+            session_kind="legacy-task",
+            session_id=f"legacy-task:{task_id}",
+            agent_name=str(name or "能力帮手"),
+            work_profile=work_profile,
+            objective=task_text,
+            peers="（单 Agent 执行）",
+            assignment="独立处理当前委托卡，并返回可直接交付的结果。",
+            output_contract=(
+                "直接给出可交付结果，不寒暄；必要时列出假设、风险和下一步。"
+                "控制在 900 字以内。"
+            ),
         )
 
         def worker() -> None:

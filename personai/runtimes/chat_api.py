@@ -1,0 +1,329 @@
+"""One-turn OpenAI-compatible chat completion runtime (optional tool loop)."""
+from __future__ import annotations
+
+import threading
+import uuid
+from typing import Any, Callable, Optional
+
+from ..agent_runtime import (
+    RuntimeBusyError,
+    RuntimeEvents,
+    RuntimeHandle,
+    RuntimeRequest,
+)
+from ..provider_client import (
+    complete_chat_result,
+    resolve_model_config,
+    resolve_model_config_by_id,
+    stream_chat,
+)
+
+
+def _safe_emit(callback: Optional[Callable[..., Any]], *args: Any) -> None:
+    if not callable(callback):
+        return
+    try:
+        callback(*args)
+    except Exception:
+        # UI/network callbacks are observers and must not break provider work.
+        return
+
+
+class ChatApiRuntimeHandle:
+    """Cancelable background execution for a single durable Agent turn."""
+
+    def __init__(
+        self,
+        request: RuntimeRequest,
+        events: RuntimeEvents,
+        *,
+        stream_fn: Callable[..., str],
+        resolve_by_id: Callable[[Optional[str]], Any],
+        resolve_default: Callable[[str], Any],
+        complete_fn: Optional[Callable[..., Any]] = None,
+        tools_enabled: Optional[bool] = None,
+    ) -> None:
+        self.request = request
+        self.events = events
+        self.provider_session_id = (
+            str(request.provider_session_id or "").strip()
+            or f"chat-api-session-{uuid.uuid4().hex}"
+        )
+        self._stream_fn = stream_fn
+        self._resolve_by_id = resolve_by_id
+        self._resolve_default = resolve_default
+        self._complete_fn = complete_fn or complete_chat_result
+        self._tools_enabled_override = tools_enabled
+        self._stop = threading.Event()
+        self._lock = threading.RLock()
+        self._interaction_condition = threading.Condition(threading.RLock())
+        self._pending_interactions: dict[str, Optional[dict[str, str]]] = {}
+        self._thread: Optional[threading.Thread] = None
+        self._started = False
+
+    def start(self) -> None:
+        with self._lock:
+            if self._started:
+                raise RuntimeError("runtime handle already started")
+            self._started = True
+            self._thread = threading.Thread(
+                target=self._run,
+                name=f"chat-api-{self.request.turn_id}",
+                daemon=True,
+            )
+            thread = self._thread
+        thread.start()
+
+    def cancel(self) -> None:
+        self._stop.set()
+        with self._interaction_condition:
+            self._interaction_condition.notify_all()
+
+    def respond_interaction(
+        self,
+        interaction_id: str,
+        decision: str,
+        content: str = "",
+    ) -> dict[str, Any]:
+        normalized_id = str(interaction_id or "").strip()
+        normalized_decision = str(decision or "").strip().lower()
+        if normalized_decision not in {"approve", "reject", "revise"}:
+            return {"ok": False, "reason": "invalid_decision"}
+        with self._interaction_condition:
+            if normalized_id not in self._pending_interactions:
+                return {"ok": False, "reason": "interaction_not_found"}
+            if self._pending_interactions[normalized_id] is not None:
+                return {"ok": False, "reason": "interaction_stale"}
+            self._pending_interactions[normalized_id] = {
+                "decision": normalized_decision,
+                "content": str(content or "").strip(),
+            }
+            self._interaction_condition.notify_all()
+        return {"ok": True, "reason": "accepted"}
+
+    def is_alive(self) -> bool:
+        with self._lock:
+            thread = self._thread
+        return bool(thread and thread.is_alive())
+
+    def wait(self, timeout: Optional[float] = None) -> bool:
+        with self._lock:
+            thread = self._thread
+        if thread is None:
+            return True
+        thread.join(timeout)
+        return not thread.is_alive()
+
+    def _config(self) -> Any:
+        provider_id = str(self.request.target.get("providerId") or "").strip()
+        if provider_id:
+            config = self._resolve_by_id(provider_id)
+            if config is None:
+                raise RuntimeError(
+                    f"provider configuration unavailable: {provider_id}"
+                )
+            return config
+        return self._resolve_default(self.request.mode)
+
+    def _use_tools(self) -> bool:
+        if self._tools_enabled_override is not None:
+            return bool(self._tools_enabled_override)
+        try:
+            from ..tools.policy import is_tools_enabled_for_target, load_tools_config
+
+            return is_tools_enabled_for_target(self.request.target, load_tools_config())
+        except Exception:
+            return False
+
+    def _run(self) -> None:
+        _safe_emit(self.events.on_started)
+        if self._stop.is_set():
+            _safe_emit(self.events.on_finished, "cancelled")
+            return
+
+        def on_delta(text: str) -> None:
+            if not self._stop.is_set():
+                _safe_emit(self.events.on_delta, text)
+
+        try:
+            config = self._config()
+            if self._use_tools():
+                try:
+                    full = self._run_with_tools(config, on_delta)
+                except Exception as tool_exc:  # noqa: BLE001
+                    # Provider/tool loop hard-fail → plain stream (keep turn alive)
+                    from ..log import get_logger
+
+                    get_logger("chat_api").warning(
+                        "tool loop failed, fallback to plain stream: %s", tool_exc
+                    )
+                    full = self._stream_fn(
+                        self.request.messages,
+                        mode=self.request.mode,
+                        config=config,
+                        on_delta=on_delta,
+                        should_stop=self._stop.is_set,
+                        max_tokens=self.request.max_tokens,
+                        timeout=self.request.timeout,
+                    )
+            else:
+                full = self._stream_fn(
+                    self.request.messages,
+                    mode=self.request.mode,
+                    config=config,
+                    on_delta=on_delta,
+                    should_stop=self._stop.is_set,
+                    max_tokens=self.request.max_tokens,
+                    timeout=self.request.timeout,
+                )
+            if self._stop.is_set():
+                _safe_emit(self.events.on_finished, "cancelled")
+                return
+            if not isinstance(full, str) or not full:
+                raise RuntimeError("provider returned an empty assistant message")
+            _safe_emit(self.events.on_message, full)
+        except Exception as exc:  # noqa: BLE001
+            if self._stop.is_set():
+                _safe_emit(self.events.on_finished, "cancelled")
+                return
+            _safe_emit(self.events.on_error, str(exc))
+            _safe_emit(self.events.on_finished, "failed")
+            return
+        _safe_emit(self.events.on_finished, "completed")
+
+    def _run_with_tools(self, config: Any, on_delta: Callable[[str], None]) -> str:
+        from ..tools.loop import run_tool_loop
+        from ..tools.policy import load_tools_config
+        from ..tools.registry import get_default_registry
+
+        tools_cfg = load_tools_config()
+        registry = get_default_registry()
+
+        def complete_fn(messages, **kwargs):
+            # Strip loop-only keys that provider may not understand if mis-forwarded
+            tools = kwargs.pop("tools", None)
+            tool_choice = kwargs.pop("tool_choice", None)
+            return self._complete_fn(
+                messages,
+                mode=self.request.mode,
+                config=config,
+                max_tokens=self.request.max_tokens,
+                timeout=self.request.timeout,
+                should_stop=self._stop.is_set,
+                tools=tools,
+                tool_choice=tool_choice,
+            )
+
+        def stream_fn(messages, **kwargs):
+            return self._stream_fn(
+                messages,
+                mode=self.request.mode,
+                config=config,
+                on_delta=kwargs.get("on_delta"),
+                should_stop=kwargs.get("should_stop") or self._stop.is_set,
+                max_tokens=self.request.max_tokens,
+                timeout=self.request.timeout,
+            )
+
+        def on_tool_event(event: dict) -> None:
+            _safe_emit(self.events.on_interaction, event)
+
+        def request_approval(interaction: dict[str, Any]) -> dict[str, Any]:
+            interaction_id = str(interaction.get("interactionId") or "").strip()
+            if not interaction_id:
+                return {"decision": "reject", "content": "missing interaction id"}
+            with self._interaction_condition:
+                self._pending_interactions[interaction_id] = None
+            _safe_emit(self.events.on_interaction, interaction)
+            with self._interaction_condition:
+                while (
+                    not self._stop.is_set()
+                    and self._pending_interactions.get(interaction_id) is None
+                ):
+                    self._interaction_condition.wait(0.25)
+                response = self._pending_interactions.pop(interaction_id, None)
+            if self._stop.is_set():
+                return {"decision": "cancel", "content": "runtime cancelled"}
+            if not isinstance(response, dict):
+                return {"decision": "reject", "content": "response unavailable"}
+            return response
+
+        return run_tool_loop(
+            list(self.request.messages),
+            registry=registry,
+            complete_fn=complete_fn,
+            stream_fn=stream_fn,
+            max_rounds=tools_cfg.max_rounds,
+            on_delta=on_delta,
+            on_tool_event=on_tool_event,
+            request_approval=request_approval,
+            should_stop=self._stop.is_set,
+        )
+
+
+class ChatApiRuntimeAdapter:
+    """Adapter around provider_client.stream_chat() with optional tool loop.
+
+    Handles are returned unstarted. AgentHost first installs the generation
+    binding, then calls start(), so even a very fast provider cannot race ahead
+    of durable turn ownership.
+    """
+
+    runtime_kind = "chat_api"
+
+    def __init__(
+        self,
+        *,
+        stream_fn: Callable[..., str] = stream_chat,
+        resolve_by_id: Callable[[Optional[str]], Any] = resolve_model_config_by_id,
+        resolve_default: Callable[[str], Any] = resolve_model_config,
+        complete_fn: Optional[Callable[..., Any]] = None,
+        tools_enabled: Optional[bool] = None,
+    ) -> None:
+        self._stream_fn = stream_fn
+        self._resolve_by_id = resolve_by_id
+        self._resolve_default = resolve_default
+        self._complete_fn = complete_fn
+        self._tools_enabled = tools_enabled
+
+    def _handle(
+        self,
+        request: RuntimeRequest,
+        events: RuntimeEvents,
+    ) -> ChatApiRuntimeHandle:
+        return ChatApiRuntimeHandle(
+            request,
+            events,
+            stream_fn=self._stream_fn,
+            resolve_by_id=self._resolve_by_id,
+            resolve_default=self._resolve_default,
+            complete_fn=self._complete_fn,
+            tools_enabled=self._tools_enabled,
+        )
+
+    def create(
+        self,
+        request: RuntimeRequest,
+        events: RuntimeEvents,
+    ) -> ChatApiRuntimeHandle:
+        return self._handle(request, events)
+
+    def resume(
+        self,
+        request: RuntimeRequest,
+        events: RuntimeEvents,
+    ) -> ChatApiRuntimeHandle:
+        return self._handle(request, events)
+
+    def send_input(
+        self,
+        previous: Optional[RuntimeHandle],
+        request: RuntimeRequest,
+        events: RuntimeEvents,
+    ) -> ChatApiRuntimeHandle:
+        if previous is not None and previous.is_alive():
+            raise RuntimeBusyError("chat_api runtime already has an active turn")
+        return self._handle(request, events)
+
+    def cancel(self, handle: RuntimeHandle) -> None:
+        handle.cancel()

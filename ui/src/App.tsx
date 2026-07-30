@@ -1,169 +1,90 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useState } from 'react';
 import { connectTaskBridge, TaskBridgeClient } from './bridge';
-import type { Helper, LinkedMember, Selection, Snapshot, Task } from './types';
-import { setupPhaser, OfficeScene } from './game/office-scene';
-import type Phaser from 'phaser';
+import type {
+  AgentPendingInteraction,
+  AgentSessionCard,
+  AgentSessionDetail,
+  InteractionDecision,
+  Selection,
+  Snapshot,
+} from './types';
+import {
+  clientSubmitId,
+  deriveStage,
+  discussionControlMessage,
+  friendlySessionError,
+  emptyLiveRuns,
+  runtimeEventReducer,
+  sessionActionMessage,
+  sessionIsActive,
+} from './lib/derive';
+import { buildChatItems } from './lib/chat';
+import { mergeSessionUpdates } from './lib/session-sync';
+import {
+  initializeSessionReadState,
+  loadSessionReadState,
+  markSessionSeen,
+  saveSessionReadState,
+  sessionUnreadCount,
+} from './lib/session-read-state';
+import { SessionList } from './components/SessionList';
+import { ChatView } from './components/ChatView';
+import { Composer, type ComposerMode } from './components/Composer';
+import { MemberRail } from './components/MemberRail';
+import { TaskComposerDialog } from './components/TaskComposerDialog';
 
-type TimelineItem = {
-  title: string;
-  detail: string;
-  tone?: 'idle' | 'active' | 'done' | 'error';
+const emptySnapshot: Snapshot = {
+  helpers: [],
+  tasks: [],
+  agentSessions: {
+    counts: {
+      total: 0,
+      running: 0,
+      completed: 0,
+      failed: 0,
+      cancelled: 0,
+      byStatus: {},
+      byKind: {},
+    },
+    sessions: [],
+  },
 };
 
-const emptySnapshot: Snapshot = { helpers: [], tasks: [] };
-
-function compact(text: string | undefined, limit: number): string {
-  const value = (text || '').replace(/\s+/g, ' ').trim();
-  if (value.length <= limit) return value;
-  return value.slice(0, Math.max(0, limit - 3)) + '...';
-}
-
-function initial(name: string | undefined): string {
-  const value = Array.from((name || '桌宠').trim());
-  return (value[0] || '宠').toUpperCase();
-}
-
-
-function taskIsRunning(task: Task): boolean {
-  return Boolean(task.running || task.status === 'running');
-}
-
-function taskLabel(task: Task): string {
-  if (taskIsRunning(task)) return '处理中';
-  if (task.status === 'done') return '完成';
-  if (task.status === 'error') return '异常';
-  return '待处理';
-}
-
-function taskTone(task: Task): 'pending' | 'running' | 'done' | 'error' {
-  if (taskIsRunning(task)) return 'running';
-  if (task.status === 'done') return 'done';
-  if (task.status === 'error') return 'error';
-  return 'pending';
-}
-
-function taskPhase(task: Task): string {
-  const linked = task.linkedMembers?.length || 0;
-  if (!linked) return '等待桌宠靠近';
-  if (taskIsRunning(task)) return linked > 1 ? '协作处理中' : '单独处理中';
-  if (task.status === 'done') return '等待查看结果';
-  if (task.status === 'error') return '需要重新处理';
-  return linked > 1 ? '可协作处理' : '可开始处理';
-}
-
-function linkedNames(task: Task): string {
-  const linked = task.linkedMembers || [];
-  if (!linked.length) return '还没有桌宠接手';
-  return linked.map((member) => member.name).join('、');
-}
-
-const pixelPetSprites = [
-  './room-assets/pixel-pets/char_0.png',
-  './room-assets/pixel-pets/char_1.png',
-  './room-assets/pixel-pets/char_2.png',
-  './room-assets/pixel-pets/char_3.png',
-  './room-assets/pixel-pets/char_4.png',
-  './room-assets/pixel-pets/char_5.png',
-];
-
-function pixelPetForHelper(helper: Helper, allHelpers: Helper[]): string {
-  const index = allHelpers.findIndex((h) => h.id === helper.id);
-  return pixelPetSprites[(index >= 0 ? index : 0) % pixelPetSprites.length];
-}
-
-function helperAvatar(helper: Helper, sizeClass = '', allHelpers: Helper[] = []) {
-  const style = { '--pet-color': helper.tint || '#7aa7ff' } as CSSProperties;
-  if (helper.avatarUrl) {
-    return (
-      <span className={`pet-avatar with-image ${sizeClass}`} style={style}>
-        <img src={helper.avatarUrl} alt="" />
-      </span>
-    );
-  }
-  const sprite = pixelPetForHelper(helper, allHelpers);
-  return (
-    <span className={`pet-avatar pixel-sprite ${sizeClass}`} style={style}>
-      <span className="pixel-sprite-frame" style={{ backgroundImage: `url(${sprite})` }} />
-    </span>
-  );
-}
-
-function timelineForTask(task: Task): TimelineItem[] {
-  const linked = task.linkedMembers || [];
-  const items: TimelineItem[] = [
-    {
-      title: '目标已放入房间',
-      detail: task.desc ? compact(task.desc, 86) : '等待补充目标、边界和期望结果。',
-      tone: 'done',
-    },
-  ];
-
-  if (linked.length) {
-    items.push({
-      title: linked.length > 1 ? '桌宠已在同一目标旁协作' : '桌宠已接手',
-      detail: linkedNames(task),
-      tone: 'done',
-    });
-  } else {
-    items.push({
-      title: '等待桌宠接手',
-      detail: '先让桌宠进入房间，再选中桌宠和目标进行链接。',
-      tone: 'idle',
-    });
-  }
-
-  if (taskIsRunning(task)) {
-    items.push({
-      title: '正在处理',
-      detail: linked.length > 1 ? '多个桌宠正在围绕同一个目标推进。' : '桌宠正在处理当前目标。',
-      tone: 'active',
-    });
-  } else if (task.status === 'done') {
-    items.push({
-      title: '结果已生成',
-      detail: task.result ? compact(task.result, 110) : '目标完成，但还没有结果摘要。',
-      tone: 'done',
-    });
-  } else if (task.status === 'error') {
-    items.push({
-      title: '处理异常',
-      detail: task.result ? compact(task.result, 110) : '目标处理失败，等待重新处理。',
-      tone: 'error',
-    });
-  } else {
-    items.push({
-      title: '等待开始',
-      detail: linked.length ? '点击开始后，桌宠会在房间里围绕这个目标工作。' : '先让至少一个桌宠接手这个目标。',
-      tone: 'idle',
-    });
-  }
-
-  return items;
-}
-
-function linkedMemberChip(member: LinkedMember) {
-  const style = { '--pet-color': member.tint || '#7aa7ff' } as CSSProperties;
-  return (
-    <span key={member.id} className="linked-chip" style={style}>
-      <span className="linked-dot" />
-      {compact(member.name, 10)}
-    </span>
-  );
-}
-
 export function App() {
-  const phaserHostRef = useRef<HTMLDivElement | null>(null);
-  const gameRef = useRef<Phaser.Game | null>(null);
-  const sceneRef = useRef<OfficeScene | null>(null);
   const [bridge, setBridge] = useState<TaskBridgeClient | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot>(emptySnapshot);
   const [selection, setSelection] = useState<Selection>(null);
-  const [selectedHelperId, setSelectedHelperId] = useState<string | null>(null);
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
-  const [draftTitle, setDraftTitle] = useState('');
-  const [draftDesc, setDraftDesc] = useState('');
-  const [message, setMessage] = useState('连接中...');
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const [pinnedSessionId, setPinnedSessionId] = useState<string | null>(null);
+  const [followLatest, setFollowLatest] = useState(true);
+  const [autoFocusId, setAutoFocusId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<AgentSessionDetail | null>(null);
+  const [detailRevision, setDetailRevision] = useState(0);
+  const [liveRuns, dispatchLiveRun] = useReducer(runtimeEventReducer, emptyLiveRuns);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [message, setMessage] = useState('连接中…');
+  const [query, setQuery] = useState('');
+  const [archiveCatalog, setArchiveCatalog] = useState<AgentSessionCard[]>([]);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiveLoading, setArchiveLoading] = useState(false);
+  const [archiveRequestRevision, setArchiveRequestRevision] = useState(0);
+  const [archiveQuery, setArchiveQuery] = useState('');
+  const [archiveStatus, setArchiveStatus] = useState('all');
+  const [archiveKind, setArchiveKind] = useState('all');
+  const [continueDraft, setContinueDraft] = useState('');
+  const [continueBusy, setContinueBusy] = useState(false);
+  const [discussionDraft, setDiscussionDraft] = useState('');
+  const [discussionTarget, setDiscussionTarget] = useState('coordinator');
+  const [controlBusy, setControlBusy] = useState<string | null>(null);
+  const [cancelBusyId, setCancelBusyId] = useState<string | null>(null);
+  const [retryBusyId, setRetryBusyId] = useState<string | null>(null);
+  const [openKnowledgeId, setOpenKnowledgeId] = useState<string | null>(null);
+  const [knowledgeBusyId, setKnowledgeBusyId] = useState<string | null>(null);
+  const [taskDialogOpen, setTaskDialogOpen] = useState(false);
+  const [taskDialogBusy, setTaskDialogBusy] = useState(false);
+  const [taskDialogInitialMemberIds, setTaskDialogInitialMemberIds] = useState<string[]>([]);
+  const [readState, setReadState] = useState(loadSessionReadState);
+  const [interactionBusy, setInteractionBusy] = useState<InteractionDecision | null>(null);
 
   const applySnapshot = useCallback((next: Snapshot) => {
     setSnapshot(next);
@@ -179,150 +100,488 @@ export function App() {
     [applySnapshot],
   );
 
-  const refresh = useCallback(async () => {
-    if (!bridge) return;
-    const next = await bridge.snapshot();
-    applySnapshot(next);
-    setMessage('房间状态已刷新');
-  }, [applySnapshot, bridge]);
-
+  // 连接 bridge
   useEffect(() => {
     let disposed = false;
+    let unsubscribe: () => void = () => undefined;
     connectTaskBridge().then(async (client) => {
       if (disposed) return;
       setBridge(client);
       setMessage(client.native ? '已连接 Python' : '浏览器预览模式');
+      unsubscribe = client.subscribe((next) => {
+        if (!disposed) applySnapshot(next);
+      });
       const next = await client.snapshot();
       if (!disposed) applySnapshot(next);
     });
     return () => {
       disposed = true;
+      unsubscribe();
     };
   }, [applySnapshot]);
 
+  // runtime 事件负责即时动画；新增持久消息走 version 增量，其它结构事件重拉 detail。
   useEffect(() => {
-    if (!bridge || !snapshot.tasks.some((task) => taskIsRunning(task))) return;
-    const timer = window.setInterval(() => {
-      void bridge.snapshot().then((next) => applySnapshot(next));
-    }, 1500);
-    return () => window.clearInterval(timer);
-  }, [applySnapshot, bridge, snapshot.tasks]);
+    if (!bridge) return;
+    return bridge.subscribeAgentEvents((event) => {
+      if (event.type.startsWith('agent.runtime.')) dispatchLiveRun(event);
+      const controlMessages: Record<string, string> = {
+        'discussion.paused': '协作已在安全检查点暂停',
+        'discussion.resumed': '协作已继续',
+        'discussion.instruction.applied': '新要求已进入当前协作',
+        'discussion.agent.retrying': '正在让指定能力帮手补充一轮',
+        'discussion.reconverging': '主桌宠正在重新整理交付',
+      };
+      if (controlMessages[event.type]) setMessage(controlMessages[event.type]);
+      if (
+        event.type !== 'agent.runtime.delta' &&
+        event.type !== 'agent.message.created'
+      ) {
+        setDetailRevision((value) => value + 1);
+      }
+    });
+  }, [bridge]);
+
+  const sessions = useMemo(() => {
+    const merged = new Map<string, AgentSessionCard>();
+    for (const session of archiveCatalog) merged.set(session.id, session);
+    for (const session of snapshot.agentSessions.sessions) merged.set(session.id, session);
+    return Array.from(merged.values()).sort((a, b) =>
+      b.updated_at.localeCompare(a.updated_at),
+    );
+  }, [archiveCatalog, snapshot.agentSessions.sessions]);
+  useEffect(() => {
+    setReadState((current) => initializeSessionReadState(current, sessions));
+  }, [sessions]);
+  useEffect(() => {
+    saveSessionReadState(readState);
+  }, [readState]);
+  const unreadBySession = useMemo(
+    () =>
+      Object.fromEntries(
+        sessions.map((session) => [
+          session.id,
+          sessionUnreadCount(readState, session),
+        ]),
+      ),
+    [readState, sessions],
+  );
+  const agentTargets = useMemo(
+    () => snapshot.agentTargets || [],
+    [snapshot.agentTargets],
+  );
+  const runningSessions = useMemo(
+    () => sessions.filter((s) => sessionIsActive(s.status)),
+    [sessions],
+  );
+  const archivedSessions = useMemo(
+    () => sessions.filter((s) => !sessionIsActive(s.status)),
+    [sessions],
+  );
+  const filteredArchivedSessions = useMemo(() => {
+    const q = archiveQuery.trim().toLowerCase();
+    const globalQuery = query.trim().toLowerCase();
+    return archivedSessions.filter((session) => {
+      if (archiveStatus !== 'all' && session.status !== archiveStatus) return false;
+      if (archiveKind !== 'all' && session.kind !== archiveKind) return false;
+      if (
+        globalQuery &&
+        ![
+          session.title,
+          session.topic,
+          ...session.participants.map((participant) => participant.name),
+        ].some((value) => (value || '').toLowerCase().includes(globalQuery))
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return [
+        session.title,
+        session.topic,
+        session.kind,
+        ...session.participants.map((participant) => participant.name),
+      ].some((value) => (value || '').toLowerCase().includes(q));
+    });
+  }, [archiveKind, archiveQuery, archiveStatus, archivedSessions, query]);
+  const visibleArchivedSessions = archiveOpen
+    ? filteredArchivedSessions
+    : filteredArchivedSessions.slice(0, 5);
+  const waitingSessionIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const session of sessions) {
+      if (Number(session.pendingInteractionCount || 0) > 0) ids.add(session.id);
+    }
+    for (const run of Object.values(liveRuns.bySession)) {
+      if (run.status !== 'waiting') continue;
+      for (const id of [run.sessionId, run.parentSessionId, run.rootSessionId]) {
+        if (id) ids.add(id);
+      }
+    }
+    return ids;
+  }, [liveRuns.bySession, sessions]);
+  const waitingAttentionSession = useMemo(
+    () =>
+      sessions.find(
+        (session) => {
+          if (!sessionIsActive(session.status)) return false;
+          const multiAgent = ['discussion', 'delegation'].includes(session.kind);
+          return (
+            waitingSessionIds.has(session.id) ||
+            session.cancellable === false ||
+            (multiAgent && session.controllable === false)
+          );
+        },
+      ) || null,
+    [sessions, waitingSessionIds],
+  );
+  const attentionSessions = useMemo(
+    () =>
+      sessions.filter(
+        (session) => {
+          const multiAgent = ['discussion', 'delegation'].includes(session.kind);
+          return (
+            session.status === 'failed' ||
+            waitingSessionIds.has(session.id) ||
+            (sessionIsActive(session.status) &&
+              (session.cancellable === false ||
+                (multiAgent && session.controllable === false)))
+          );
+        },
+      ),
+    [sessions, waitingSessionIds],
+  );
+
+  // 有进行中的会话时，自动把焦点切到最新一场；结束后保留当前记录。
+  useEffect(() => {
+    if (!followLatest) return;
+    const newestRunning = runningSessions[0]?.id;
+    if (newestRunning && newestRunning !== autoFocusId) {
+      setAutoFocusId(newestRunning);
+    }
+  }, [runningSessions, autoFocusId, followLatest]);
+
+  const focusedSessionId = useMemo(() => {
+    if (
+      !followLatest &&
+      pinnedSessionId &&
+      sessions.some((s) => s.id === pinnedSessionId)
+    ) {
+      return pinnedSessionId;
+    }
+    if (autoFocusId && sessions.some((s) => s.id === autoFocusId)) {
+      return autoFocusId;
+    }
+    return sessions[0]?.id || null;
+  }, [pinnedSessionId, autoFocusId, followLatest, sessions]);
+
+  const focusedCard = useMemo(
+    () => sessions.find((s) => s.id === focusedSessionId) || null,
+    [focusedSessionId, sessions],
+  );
+
+  useEffect(() => {
+    setSelectedSessionId(focusedSessionId);
+    setContinueDraft('');
+    setDiscussionDraft('');
+    setDiscussionTarget('coordinator');
+  }, [focusedSessionId]);
+
+  // 档案柜按需全量拉取
+  useEffect(() => {
+    if (!bridge || archiveRequestRevision === 0) return;
+    let disposed = false;
+    setArchiveLoading(true);
+    void bridge
+      .listSessions('', '', false, 200)
+      .then((items) => {
+        if (!disposed) setArchiveCatalog(items);
+      })
+      .catch(() => {
+        if (!disposed) setMessage('档案柜读取失败，请稍后重试');
+      })
+      .finally(() => {
+        if (!disposed) setArchiveLoading(false);
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [archiveRequestRevision, bridge]);
+
+  // 首次进入、状态或会话树变化时重拉完整详情。
+  useEffect(() => {
+    if (!bridge || !selectedSessionId) {
+      setDetail(null);
+      setDetailLoading(false);
+      return;
+    }
+    let disposed = false;
+    setDetailLoading(true);
+    void bridge
+      .sessionDetail(selectedSessionId)
+      .then((d) => {
+        if (disposed) return;
+        setDetail(d);
+        setDetailLoading(false);
+      })
+      .catch(() => {
+        if (disposed) return;
+        setDetail(null);
+        setDetailLoading(false);
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [
+    bridge,
+    selectedSessionId,
+    focusedCard?.status,
+    focusedCard?.childCount,
+    focusedCard?.activeChildCount,
+    focusedCard?.agentRunCount,
+    focusedCard?.activeAgentCount,
+    focusedCard?.handoffCount,
+    focusedCard?.activeHandoffCount,
+    focusedCard?.resourceCount,
+    focusedCard?.commandCount,
+    focusedCard?.pendingCommandCount,
+    focusedCard?.pendingInteractionCount,
+    focusedCard?.controllable,
+    detailRevision,
+  ]);
+
+  // 普通新增消息按 version 增量读取，避免每条发言都重拉整场记录。
+  useEffect(() => {
+    if (!bridge || !focusedCard || !detail) return;
+    if (detail.session.id !== focusedCard.id) return;
+    const sessionId = focusedCard.id;
+    const wantedVersion = Number(focusedCard.latestVersion || 0);
+    const startingVersion = Number(detail.paging.nextVersion || 0);
+    if (wantedVersion <= startingVersion) return;
+
+    let disposed = false;
+    void (async () => {
+      let cursor = startingVersion;
+      while (!disposed && cursor < wantedVersion) {
+        const updates = await bridge.sessionUpdates(sessionId, cursor, 200);
+        if (disposed || !updates) return;
+        setDetail((current) =>
+          current && current.session.id === sessionId
+            ? mergeSessionUpdates(current, updates)
+            : current,
+        );
+        if (updates.nextVersion <= cursor) break;
+        cursor = updates.nextVersion;
+        if (!updates.hasMore) break;
+      }
+    })().catch(() => {
+      if (!disposed) setDetailRevision((value) => value + 1);
+    });
+
+    return () => {
+      disposed = true;
+    };
+  }, [
+    bridge,
+    detail?.paging.nextVersion,
+    detail?.session.id,
+    focusedCard?.id,
+    focusedCard?.latestVersion,
+  ]);
+
+  // ── 派生视图数据 ──
+  const stageState = useMemo(
+    () => deriveStage(detail, focusedCard, agentTargets, liveRuns),
+    [agentTargets, detail, focusedCard, liveRuns],
+  );
+
+  const chatItems = useMemo(
+    () =>
+      buildChatItems({
+        detail,
+        card: focusedCard,
+        liveRuns,
+        agentTargets,
+        helpers: snapshot.helpers,
+      }),
+    [agentTargets, detail, focusedCard, liveRuns, snapshot.helpers],
+  );
+
+  // 参与能力：聚焦会话参与者 + 会话树里被引用到的帮手。
+  const members = useMemo(() => {
+    const list: Array<{ id: string; name: string; tint?: string }> = [];
+    const seen = new Set<string>();
+    const push = (id: string, name: string, tint?: string) => {
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      list.push({ id, name, tint });
+    };
+    if (focusedCard) {
+      for (const p of focusedCard.participants) {
+        const helper = snapshot.helpers.find((h) => h.id === p.id);
+        push(p.id, p.name || p.id, helper?.tint);
+      }
+      if (detail?.session.id === focusedCard.id) {
+        const referencedTargetIds = new Set([
+          detail.session.agent_target_id,
+          ...(detail.relatedSessions || []).map((session) => session.agent_target_id),
+          ...(detail.children || []).map((session) => session.agent_target_id),
+          ...(detail.handoffs || []).map((handoff) => handoff.target_id),
+        ]);
+        for (const targetId of referencedTargetIds) {
+          const target = agentTargets.find((item) => item.id === targetId);
+          if (!target?.memberId) continue;
+          const helper = snapshot.helpers.find((item) => item.id === target.memberId);
+          push(
+            target.memberId,
+            helper?.name || target.name || target.memberId,
+            helper?.tint || target.tint,
+          );
+        }
+      }
+    }
+    return list;
+  }, [agentTargets, detail, focusedCard, snapshot.helpers]);
 
   const selectedHelper = useMemo(
-    () => snapshot.helpers.find((helper) => helper.id === selectedHelperId) || null,
-    [selectedHelperId, snapshot.helpers],
+    () => (selection?.type === 'helper' ? snapshot.helpers.find((h) => h.id === selection.id) || null : null),
+    [selection, snapshot.helpers],
   );
-
-  const selectedTask = useMemo(
-    () => snapshot.tasks.find((task) => task.id === selectedTaskId) || null,
-    [selectedTaskId, snapshot.tasks],
+  const selectedHelperSessions = useMemo(
+    () =>
+      selectedHelper
+        ? sessions.filter((session) =>
+            session.participants.some((participant) => participant.id === selectedHelper.id),
+          )
+        : [],
+    [selectedHelper, sessions],
   );
-
-  const activeTask =
-    selectedTask || snapshot.tasks.find((task) => taskIsRunning(task)) || snapshot.tasks[0] || null;
-  const placedHelpers = snapshot.helpers.filter((helper) => helper.canvasPos).length;
-  const runningTasks = snapshot.tasks.filter((task) => taskIsRunning(task)).length;
-  const linkedTotal = snapshot.tasks.reduce((total, task) => total + (task.linkedMembers?.length || 0), 0);
-
-  const selectHelper = useCallback((id: string) => {
-    setSelectedHelperId(id);
-    setSelection({ type: 'helper', id });
-  }, []);
-
-  const selectTask = useCallback((id: string) => {
-    setSelectedTaskId(id);
-    setSelection({ type: 'task', id });
-  }, []);
-
-  const ensureHelperInRoom = useCallback(
-    async (id: string) => {
-      if (!bridge) return null;
-      const helper = snapshot.helpers.find((item) => item.id === id);
-      if (!helper) return null;
-      if (helper.canvasPos) return snapshot;
-      const index = snapshot.helpers.findIndex((item) => item.id === id);
-      const next = await bridge.saveNodePosition(`helper:${id}`, 20 + index * 8, 52);
-      applySnapshot(next);
-      return next;
-    },
-    [applySnapshot, bridge, snapshot],
+  const latestErrorMessage = useMemo(
+    () =>
+      detail
+        ? friendlySessionError(
+            [...detail.messages].reverse().find((item) => item.kind === 'error')?.content,
+          )
+        : '',
+    [detail],
   );
-
-  const placeHelperInRoom = useCallback(
-    async (id: string) => {
-      await ensureHelperInRoom(id);
-      selectHelper(id);
-      setMessage('桌宠已进入房间');
-    },
-    [ensureHelperInRoom, selectHelper],
-  );
-
-  const removeHelperFromRoom = useCallback(
-    async (id: string) => {
-      if (!bridge) return;
-      await runAction(() => bridge.removeNodePosition(`helper:${id}`));
-      if (selectedHelperId === id) {
-        setSelectedHelperId(null);
-        setSelection(null);
-      }
-      setMessage('桌宠已离开房间，已有目标关系仍保留');
-    },
-    [bridge, runAction, selectedHelperId],
-  );
-
-  const attachHelperToTask = useCallback(
-    async (helperId: string, taskId: string) => {
-      if (!bridge) return;
-      await ensureHelperInRoom(helperId);
-      const next = await bridge.attachHelperToTask(helperId, taskId);
-      applySnapshot(next);
-      setSelectedHelperId(helperId);
-      setSelectedTaskId(taskId);
-      setSelection({ type: 'task', id: taskId });
-      setMessage('桌宠已接手目标');
-    },
-    [applySnapshot, bridge, ensureHelperInRoom],
-  );
-
-  const attachSelected = useCallback(async () => {
-    if (!selectedHelperId || !selectedTaskId) {
-      setMessage('需要先选择一个桌宠和一个目标');
-      return;
+  const waitingInteraction = useMemo<AgentPendingInteraction | null>(() => {
+    if (!focusedCard || !sessionIsActive(focusedCard.status)) return null;
+    const rootSessionId = focusedCard.root_session_id || focusedCard.id;
+    const live = Object.values(liveRuns.bySession)
+      .filter(
+        (run) =>
+          run.status === 'waiting' &&
+          Boolean(run.interactionId) &&
+          (run.sessionId === focusedCard.id ||
+            run.parentSessionId === focusedCard.id ||
+            run.rootSessionId === rootSessionId),
+      )
+      .sort((a, b) => b.revision - a.revision)[0];
+    if (live) {
+      return {
+        interactionId: live.interactionId,
+        sessionId: live.sessionId,
+        turnId: live.turnId,
+        targetId: live.targetId,
+        parentSessionId: live.parentSessionId,
+        rootSessionId: live.rootSessionId || rootSessionId,
+        type: 'confirmation',
+        status: 'waiting',
+        title: live.interactionTitle || '需要你的确认',
+        message: live.interactionText || '当前操作需要确认后才能继续。',
+        risk: live.interactionRisk || 'medium',
+        action: live.interactionAction,
+        createdAt: '',
+      };
     }
-    await attachHelperToTask(selectedHelperId, selectedTaskId);
-  }, [attachHelperToTask, selectedHelperId, selectedTaskId]);
+    if (!detail || detail.session.id !== focusedCard.id) return null;
+    return (
+      [...(detail.pendingInteractions || [])]
+        .filter((item) => item.status === 'waiting')
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] || null
+    );
+  }, [detail, focusedCard, liveRuns.bySession]);
 
-  const createTask = useCallback(async () => {
+  const canContinueFocusedSession = Boolean(
+    focusedCard &&
+      !sessionIsActive(focusedCard.status) &&
+      focusedCard.agent_target_id &&
+      ['agent', 'task'].includes(focusedCard.kind),
+  );
+  const focusedMultiAgentActive = Boolean(
+    focusedCard &&
+      sessionIsActive(focusedCard.status) &&
+      ['discussion', 'delegation'].includes(focusedCard.kind),
+  );
+  const focusedDetail =
+    detail && detail.session.id === focusedCard?.id ? detail : null;
+  const focusedControllerAvailable = Boolean(
+    focusedMultiAgentActive &&
+      focusedCard?.controllable !== false &&
+      focusedDetail?.controllable !== false,
+  );
+  const pendingControlCount =
+    focusedCard?.pendingCommandCount ??
+    (focusedDetail
+      ? focusedDetail.commands.filter((command) =>
+          ['pending', 'processing'].includes(command.status),
+        ).length
+      : 0);
+
+  const composerMode: ComposerMode = useMemo(() => {
+    if (!focusedCard) return 'none';
+    if (focusedMultiAgentActive) {
+      return focusedControllerAvailable ? 'discussion' : 'blocked';
+    }
+    if (
+      focusedCard.status === 'running' &&
+      ['agent', 'task'].includes(focusedCard.kind)
+    ) {
+      return 'agent-live';
+    }
+    if (canContinueFocusedSession) return 'continue';
+    if (!sessionIsActive(focusedCard.status)) return 'archived';
+    return 'none';
+  }, [
+    canContinueFocusedSession,
+    focusedCard,
+    focusedControllerAvailable,
+    focusedMultiAgentActive,
+  ]);
+
+  // ── 动作 ──
+  const addHelper = useCallback(async () => {
     if (!bridge) return;
-    const title = draftTitle.trim();
-    const desc = draftDesc.trim();
-    if (!title && !desc) {
-      setMessage('先写一个目标');
-      return;
-    }
-    const oldIds = new Set(snapshot.tasks.map((task) => task.id));
-    const next = await bridge.createTask(title, desc);
-    applySnapshot(next);
-    const created = next.tasks.find((task) => !oldIds.has(task.id)) || next.tasks[next.tasks.length - 1];
-    if (created) {
-      setSelectedTaskId(created.id);
-      setSelection({ type: 'task', id: created.id });
-    }
-    setDraftTitle('');
-    setDraftDesc('');
-    setMessage('目标已放入房间');
-  }, [applySnapshot, bridge, draftDesc, draftTitle, snapshot.tasks]);
+    await runAction(() => bridge.addHelper());
+    setMessage('帮手名单已更新');
+  }, [bridge, runAction]);
+
+  const editHelper = useCallback(
+    async (id: string) => {
+      if (!bridge) return;
+      await runAction(() => bridge.editHelper(id));
+      setMessage('帮手配置已更新');
+    },
+    [bridge, runAction],
+  );
 
   const startTask = useCallback(
     async (taskId: string) => {
       if (!bridge) return;
-      const task = snapshot.tasks.find((item) => item.id === taskId);
+      const task = snapshot.tasks.find((t) => t.id === taskId);
       if (!task?.linkedMembers?.length) {
-        setMessage('先让至少一个桌宠接手这个目标');
+        setMessage('先选择至少一个能力帮手处理这个委托');
         return;
       }
       await runAction(() => bridge.startTask(taskId));
-      setMessage('目标开始处理');
+      setFollowLatest(true);
+      setPinnedSessionId(null); // 回到自动锁定，聚焦新会话。
+      setSelection(null);
+      setMessage(
+        task.linkedMembers.length === 1
+          ? '委托已开始执行'
+          : '多 Agent 协作已开始',
+      );
     },
     [bridge, runAction, snapshot.tasks],
   );
@@ -331,311 +590,522 @@ export function App() {
     async (taskId: string) => {
       if (!bridge) return;
       await runAction(() => bridge.stopTask(taskId));
-      setMessage('已请求暂停处理');
+      setMessage('已请求停止');
     },
     [bridge, runAction],
   );
 
-  const editHelper = useCallback(
-    async (id: string) => {
+  const removeKnowledgeCard = useCallback(
+    async (cardId: string) => {
       if (!bridge) return;
-      await runAction(() => bridge.editHelper(id));
-      setMessage('桌宠配置已更新');
+      setKnowledgeBusyId(cardId);
+      try {
+        await runAction(() => bridge.removeKnowledge(cardId));
+        setOpenKnowledgeId((current) => (current === cardId ? null : current));
+        setMessage('已删除该决策卡');
+      } finally {
+        setKnowledgeBusyId(null);
+      }
     },
     [bridge, runAction],
   );
 
-  const addHelper = useCallback(async () => {
-    if (!bridge) return;
-    await runAction(() => bridge.addHelper());
-    setMessage('桌宠列表已更新');
-  }, [bridge, runAction]);
+  const cancelSession = useCallback(
+    async (sessionId: string) => {
+      if (!bridge || cancelBusyId) return;
+      setCancelBusyId(sessionId);
+      try {
+        const response = await bridge.cancelSession(sessionId);
+        applySnapshot(response.snapshot);
+        const target = sessions.find((session) => session.id === sessionId);
+        const singleAgent = Boolean(
+          target && ['agent', 'task'].includes(target.kind),
+        );
+        const reasons: Record<string, string> = {
+          cancel_requested: singleAgent
+            ? '已请求停止这次执行'
+            : '已请求停止这场协作',
+          not_running: '这场会话已经结束',
+          controller_unavailable: '会话仍在运行，但实时控制器已经不可用',
+          cancel_failed: '停止失败，请检查模型运行状态',
+        };
+        setMessage(
+          response.result.ok
+            ? reasons.cancel_requested
+            : reasons[response.result.reason] || '无法停止这场会话',
+        );
+      } catch {
+        setMessage('停止请求失败，请稍后重试');
+      } finally {
+        setCancelBusyId(null);
+      }
+    },
+    [applySnapshot, bridge, cancelBusyId, sessions],
+  );
 
-  const placedHelperList = snapshot.helpers.filter((helper) => helper.canvasPos);
-
-  // —— Phaser 办公室:挂载一次,snapshot 变化时把状态喂给场景 ——
-  const selectHelperRef = useRef(selectHelper);
-  selectHelperRef.current = selectHelper;
-
-  useEffect(() => {
-    const host = phaserHostRef.current;
-    if (!host || gameRef.current) return;
-    const { game, scene } = setupPhaser(host, {
-      onAgentSelect: (helperId) => {
-        if (helperId) {
-          selectHelperRef.current(helperId);
-        } else {
-          setSelection(null);
-          setSelectedHelperId(null);
-        }
-      },
-    });
-    gameRef.current = game;
-    sceneRef.current = scene;
-    return () => {
-      game.destroy(true);
-      gameRef.current = null;
-      sceneRef.current = null;
-    };
+  const pinSession = useCallback((id: string) => {
+    setFollowLatest(false);
+    setPinnedSessionId(id);
+    setSelectedSessionId(id);
+    setSelection(null);
   }, []);
 
-  useEffect(() => {
-    const placed = snapshot.helpers.filter((helper) => helper.canvasPos);
-    sceneRef.current?.syncAgents(placed, snapshot.tasks);
-  }, [snapshot]);
+  const toggleFollowLatest = useCallback(() => {
+    setFollowLatest((current) => {
+      const next = !current;
+      setPinnedSessionId(next ? null : focusedSessionId);
+      return next;
+    });
+  }, [focusedSessionId]);
+
+  const markFocusedSessionSeen = useCallback(
+    (readThroughVersion: number) => {
+      if (!focusedSessionId) return;
+      setReadState((current) =>
+        markSessionSeen(current, focusedSessionId, readThroughVersion),
+      );
+    },
+    [focusedSessionId],
+  );
+
+  const toggleArchive = useCallback(() => {
+    setArchiveOpen((open) => {
+      if (!open) setArchiveRequestRevision((value) => value + 1);
+      return !open;
+    });
+  }, []);
+
+  const refreshArchive = useCallback(() => {
+    setArchiveRequestRevision((value) => value + 1);
+  }, []);
+
+  const openAttention = useCallback(() => {
+    if (waitingAttentionSession) {
+      setFollowLatest(false);
+      setPinnedSessionId(waitingAttentionSession.id);
+      setSelectedSessionId(waitingAttentionSession.id);
+      setSelection(null);
+      setMessage(
+        waitingSessionIds.has(waitingAttentionSession.id)
+          ? '已打开等待你确认的会话'
+          : '已打开实时控制不可用的会话',
+      );
+      return;
+    }
+    setArchiveOpen(true);
+    setArchiveRequestRevision((value) => value + 1);
+    setArchiveStatus('failed');
+    setMessage('已按「失败」筛选档案柜');
+  }, [waitingAttentionSession, waitingSessionIds]);
+
+  const respondInteraction = useCallback(
+    async (decision: InteractionDecision, content: string) => {
+      if (!bridge || !waitingInteraction || interactionBusy) return;
+      setInteractionBusy(decision);
+      try {
+        const response = await bridge.respondInteraction(
+          waitingInteraction.sessionId,
+          waitingInteraction.interactionId,
+          decision,
+          content,
+          clientSubmitId(),
+        );
+        applySnapshot(response.snapshot);
+        const labels: Record<string, string> = {
+          accepted:
+            decision === 'approve'
+              ? '已允许 Agent 继续执行'
+              : decision === 'reject'
+                ? '已拒绝这次操作'
+                : '已要求 Agent 修改方案后重新确认',
+          duplicate: '这项确认已经处理过了',
+          interaction_not_found: '这项确认已经失效或被其他操作处理',
+          interaction_stale: '这项确认已经不是当前等待项',
+          runtime_unavailable: 'Agent 运行环境已断开，无法提交确认',
+          invalid_decision: '确认选项无效，请重新选择',
+        };
+        setMessage(labels[response.result.reason] || '确认没有成功，请稍后重试');
+        if (response.result.ok) setDetailRevision((value) => value + 1);
+      } catch {
+        setMessage('确认提交失败，请稍后重试');
+      } finally {
+        setInteractionBusy(null);
+      }
+    },
+    [applySnapshot, bridge, interactionBusy, waitingInteraction],
+  );
+
+  const continueSession = useCallback(async () => {
+    if (!bridge || !focusedCard || continueBusy) return;
+    const content = continueDraft.trim();
+    if (!content) {
+      setMessage('先写下要追加给这位能力帮手的要求');
+      return;
+    }
+    setContinueBusy(true);
+    try {
+      const response = await bridge.continueSession(
+        focusedCard.id,
+        content,
+        clientSubmitId(),
+      );
+      applySnapshot(response.snapshot);
+      setMessage(sessionActionMessage(response.result.reason));
+      if (response.result.ok) {
+        setContinueDraft('');
+        setPinnedSessionId(focusedCard.id);
+        setDetailRevision((value) => value + 1);
+      }
+    } catch {
+      setMessage('续问失败，请稍后重试');
+    } finally {
+      setContinueBusy(false);
+    }
+  }, [applySnapshot, bridge, continueBusy, continueDraft, focusedCard]);
+
+  const appendDiscussionInstruction = useCallback(async () => {
+    if (!bridge || !focusedCard || controlBusy) return;
+    const content = discussionDraft.trim();
+    if (!content) {
+      setMessage('先写下要追加到当前协作中的要求');
+      return;
+    }
+    setControlBusy('append');
+    try {
+      const response = await bridge.appendDiscussionInstruction(
+        focusedCard.id,
+        content,
+        discussionTarget,
+        clientSubmitId(),
+      );
+      applySnapshot(response.snapshot);
+      setMessage(discussionControlMessage(response.result.reason));
+      if (response.result.ok) {
+        setDiscussionDraft('');
+        setPinnedSessionId(focusedCard.id);
+        setDetailRevision((value) => value + 1);
+      }
+    } catch {
+      setMessage('追加协作要求失败，请稍后重试');
+    } finally {
+      setControlBusy(null);
+    }
+  }, [
+    applySnapshot,
+    bridge,
+    controlBusy,
+    discussionDraft,
+    discussionTarget,
+    focusedCard,
+  ]);
+
+  const toggleDiscussionPause = useCallback(async () => {
+    if (!bridge || !focusedCard || controlBusy) return;
+    const resume = ['pausing', 'paused'].includes(focusedCard.status);
+    setControlBusy(resume ? 'resume' : 'pause');
+    try {
+      const response = resume
+        ? await bridge.resumeDiscussion(focusedCard.id, clientSubmitId())
+        : await bridge.pauseDiscussion(focusedCard.id, clientSubmitId());
+      applySnapshot(response.snapshot);
+      setMessage(discussionControlMessage(response.result.reason));
+      if (response.result.ok) {
+        setPinnedSessionId(focusedCard.id);
+        setDetailRevision((value) => value + 1);
+      }
+    } catch {
+      setMessage(resume ? '继续协作失败，请稍后重试' : '暂停协作失败，请稍后重试');
+    } finally {
+      setControlBusy(null);
+    }
+  }, [applySnapshot, bridge, controlBusy, focusedCard]);
+
+  const retryDiscussionAgent = useCallback(
+    async (agentId: string) => {
+      if (!bridge || !focusedCard || controlBusy) return;
+      setControlBusy(`retry:${agentId}`);
+      try {
+        const response = await bridge.retryDiscussionAgent(
+          focusedCard.id,
+          agentId,
+          clientSubmitId(),
+        );
+        applySnapshot(response.snapshot);
+        setMessage(discussionControlMessage(response.result.reason));
+        if (response.result.ok) {
+          setPinnedSessionId(focusedCard.id);
+          setDetailRevision((value) => value + 1);
+        }
+      } catch {
+        setMessage('安排能力帮手补充失败，请稍后重试');
+      } finally {
+        setControlBusy(null);
+      }
+    },
+    [applySnapshot, bridge, controlBusy, focusedCard],
+  );
+
+  const reconvergeDiscussion = useCallback(async () => {
+    if (!bridge || !focusedCard || controlBusy) return;
+    setControlBusy('reconverge');
+    try {
+      const response = await bridge.reconvergeDiscussion(
+        focusedCard.id,
+        clientSubmitId(),
+      );
+      applySnapshot(response.snapshot);
+      setMessage(discussionControlMessage(response.result.reason));
+      if (response.result.ok) {
+        setPinnedSessionId(focusedCard.id);
+        setDetailRevision((value) => value + 1);
+      }
+    } catch {
+      setMessage('重新整理交付请求失败，请稍后重试');
+    } finally {
+      setControlBusy(null);
+    }
+  }, [applySnapshot, bridge, controlBusy, focusedCard]);
+
+  const retryAsTask = useCallback(async () => {
+    if (!bridge || !focusedCard || retryBusyId) return;
+    setRetryBusyId(focusedCard.id);
+    try {
+      const before = new Set(snapshot.tasks.map((task) => task.id));
+      let next = await bridge.createTask(
+        `重试：${(focusedCard.title || focusedCard.topic || '未命名讨论').replace(/^重试：/, '')}`,
+        focusedCard.topic || '基于历史讨论重新执行，并优先处理上次失败或取消的位置。',
+      );
+      const created = next.tasks.find((task) => !before.has(task.id));
+      if (!created) {
+        setMessage('没有找到新建的重试委托，请稍后重试');
+        return;
+      }
+      for (const participant of focusedCard.participants) {
+        if (!snapshot.helpers.some((helper) => helper.id === participant.id)) continue;
+        next = await bridge.attachHelperToTask(participant.id, created.id);
+      }
+      applySnapshot(next);
+      setMessage('已把这场记录放回委托箱，确认后即可重新开始');
+    } catch {
+      setMessage('重新创建委托失败，请稍后重试');
+    } finally {
+      setRetryBusyId(null);
+    }
+  }, [applySnapshot, bridge, focusedCard, retryBusyId, snapshot.helpers, snapshot.tasks]);
+
+  // 发起委托:createTask → attach×n → startTask(顺序复用现有 bridge)
+  const submitTaskDialog = useCallback(
+    async (title: string, desc: string, memberIds: string[]) => {
+      if (!bridge || taskDialogBusy) return;
+      setTaskDialogBusy(true);
+      try {
+        const before = new Set(snapshot.tasks.map((task) => task.id));
+        let next = await bridge.createTask(title, desc);
+        const created = next.tasks.find((task) => !before.has(task.id));
+        if (!created) {
+          applySnapshot(next);
+          setMessage('委托创建失败，请稍后重试');
+          return;
+        }
+        for (const memberId of memberIds) {
+          next = await bridge.attachHelperToTask(memberId, created.id);
+        }
+        next = await bridge.startTask(created.id);
+        applySnapshot(next);
+        setTaskDialogOpen(false);
+        setTaskDialogInitialMemberIds([]);
+        setFollowLatest(true);
+        setPinnedSessionId(null); // 聚焦新会话。
+        setSelection(null);
+        setMessage(
+          memberIds.length === 1
+            ? '委托已下达，能力帮手开始执行'
+            : '委托已下达，多 Agent 协作开始',
+        );
+      } catch {
+        setMessage('发起委托失败，请稍后重试');
+      } finally {
+        setTaskDialogBusy(false);
+      }
+    },
+    [applySnapshot, bridge, snapshot.tasks, taskDialogBusy],
+  );
+
+  const pickHelper = useCallback((id: string) => {
+    setSelection((current) =>
+      current?.type === 'helper' && current.id === id ? null : { type: 'helper', id },
+    );
+  }, []);
+
+  const openTaskDialog = useCallback((memberIds: string[] = []) => {
+    setTaskDialogInitialMemberIds(memberIds);
+    setTaskDialogOpen(true);
+  }, []);
+
+  const focusedActive = Boolean(focusedCard && sessionIsActive(focusedCard.status));
+  const canStop = Boolean(
+    focusedCard && focusedActive && focusedCard.cancellable !== false,
+  );
 
   return (
     <div className="app-shell">
       <header className="topbar">
-        <div>
-          <div className="brand">桌宠房间</div>
-          <div className="brand-sub">把桌宠放进场景，再给它们一个目标</div>
+        <div className="brand-block">
+          <div className="brand">桌宠空间</div>
+          <div className="brand-sub">一位主桌宠 · 多能力协作</div>
         </div>
-        <div className="summary">
-          {message} · {placedHelpers} 个桌宠在房间 · {snapshot.tasks.length} 个目标
-        </div>
+        <div className="summary">{message}</div>
         <div className="topbar-spacer" />
-        <button className="toolbar-btn" onClick={refresh} disabled={!bridge}>
-          刷新
-        </button>
+        <span className="topbar-stat">{runningSessions.length} 场进行中</span>
+        {attentionSessions.length > 0 && (
+          <button className="topbar-stat attention" onClick={openAttention}>
+            ⚠ {attentionSessions.length} 场需处理
+          </button>
+        )}
         <button className="toolbar-btn" onClick={addHelper} disabled={!bridge}>
-          新增桌宠
+          新增帮手
+        </button>
+        <button
+          className="toolbar-btn primary"
+          onClick={() => openTaskDialog()}
+          disabled={!bridge}
+        >
+          ＋ 发起委托
         </button>
       </header>
 
-      <aside className="left-panel">
-        <section className="panel-section hero-section">
-          <div className="room-label">Agent Office</div>
-          <h1>像素办公室,桌宠按状态走位。</h1>
-          <p>接手任务的桌宠会走到工位开工,多人任务进会议室讨论,空闲的在咖啡区晃悠。滚轮缩放,WASD/方向键平移,点小人跟随。</p>
-        </section>
+      <div className="im-layout">
+        <SessionList
+          bridgeReady={Boolean(bridge)}
+          query={query}
+          onQuery={setQuery}
+          runningSessions={runningSessions}
+          visibleArchivedSessions={visibleArchivedSessions}
+          archivedTotal={archivedSessions.length}
+          filteredTotal={filteredArchivedSessions.length}
+          focusedSessionId={focusedSessionId}
+          unreadBySession={unreadBySession}
+          onPickSession={pinSession}
+          archiveOpen={archiveOpen}
+          onToggleArchive={toggleArchive}
+          archiveQuery={archiveQuery}
+          onArchiveQuery={setArchiveQuery}
+          archiveStatus={archiveStatus}
+          onArchiveStatus={setArchiveStatus}
+          archiveKind={archiveKind}
+          onArchiveKind={setArchiveKind}
+          archiveLoading={archiveLoading}
+          onRefreshArchive={refreshArchive}
+          tasks={snapshot.tasks}
+          onStartTask={(id) => void startTask(id)}
+          onStopTask={(id) => void stopTask(id)}
+          helpers={snapshot.helpers}
+          selection={selection}
+          onPickHelper={pickHelper}
+          onOpenComposer={() => openTaskDialog()}
+        />
 
-        <section className="panel-section">
-          <div className="section-head">
-            <span>桌宠入口</span>
-            <span className="section-count">{snapshot.helpers.length}</span>
-          </div>
-          <div className="helper-list">
-            {snapshot.helpers.map((helper) => (
-              <div
-                key={helper.id}
-                className={`helper-row ${selectedHelperId === helper.id ? 'active' : ''}`}
-                onClick={() => selectHelper(helper.id)}
-              >
-                {helperAvatar(helper, '', snapshot.helpers)}
-                <span className="helper-text">
-                  <span className="helper-name">{compact(helper.name, 20)}</span>
-                  <span className="helper-sub">{compact(helper.persona || '通用任务助手', 32)}</span>
-                </span>
-                <button
-                  className="row-action"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    void placeHelperInRoom(helper.id);
-                  }}
-                >
-                  入房间
-                </button>
-              </div>
-            ))}
-            {!snapshot.helpers.length && <div className="empty-copy">还没有桌宠。先新增一个桌宠能力。</div>}
-          </div>
-        </section>
-
-        <section className="panel-section">
-          <div className="section-head">下达目标</div>
-          <div className="task-form">
-            <input
-              value={draftTitle}
-              onChange={(event) => setDraftTitle(event.target.value)}
-              placeholder="目标标题，例如：整理本地模型接入方案"
-            />
-            <textarea
-              value={draftDesc}
-              onChange={(event) => setDraftDesc(event.target.value)}
-              placeholder="目标、边界、期望结果。这里写给桌宠看。"
-            />
-            <button className="toolbar-btn primary full" onClick={createTask} disabled={!bridge}>
-              放进房间
-            </button>
-          </div>
-        </section>
-
-        <section className="panel-section">
-          <div className="section-head">
-            <span>目标列表</span>
-            <span className="section-count">{snapshot.tasks.length}</span>
-          </div>
-          <div className="task-list">
-            {snapshot.tasks.map((task) => (
-              <div
-                key={task.id}
-                className={`task-row ${selectedTaskId === task.id ? 'active' : ''}`}
-                onClick={() => selectTask(task.id)}
-              >
-                <span className={`state-pill ${taskTone(task)}`}>{taskLabel(task)}</span>
-                <span className="task-row-text">
-                  <span className="task-row-title">{compact(task.title || '未命名目标', 18)}</span>
-                  <span className="task-row-sub">{linkedNames(task)}</span>
-                </span>
-              </div>
-            ))}
-            {!snapshot.tasks.length && <div className="empty-copy">还没有目标。在上面写一个。</div>}
-          </div>
-        </section>
-
-        <section className="panel-section">
-          <div className="section-head">接手方式</div>
-          <button
-            className="toolbar-btn primary full"
-            onClick={attachSelected}
-            disabled={!bridge || !selectedHelperId || !selectedTaskId}
-          >
-            让选中桌宠接手目标
-          </button>
-          <div className="hint">先选一只桌宠和一个目标,让它接手;开始处理后它会走到工位开工,多人任务会进会议室。</div>
-        </section>
-      </aside>
-
-      <main className="room-panel">
-        <div className="scene-toolbar">
-          <span>办公室</span>
-          <strong>
-            {runningTasks
-              ? `${runningTasks} 个目标处理中`
-              : placedHelperList.length
-                ? `${placedHelperList.length} 只桌宠在办公室`
-                : '等待桌宠入驻'}
-          </strong>
+        <div className="chat-column">
+          <ChatView
+            card={focusedCard}
+            items={chatItems}
+            stage={stageState}
+            helpers={snapshot.helpers}
+            detailLoading={detailLoading}
+            pinned={!followLatest && Boolean(pinnedSessionId)}
+            followLatest={followLatest}
+            onToggleFollow={toggleFollowLatest}
+            hasRunningElsewhere={runningSessions.some((s) => s.id !== focusedSessionId)}
+            onBackToLive={() => {
+              setFollowLatest(true);
+              setPinnedSessionId(null);
+            }}
+            onStop={() => focusedCard && void cancelSession(focusedCard.id)}
+            stopBusy={cancelBusyId === focusedCard?.id}
+            cancellable={canStop}
+            onRetryAsTask={() => void retryAsTask()}
+            retryBusy={retryBusyId === focusedCard?.id}
+            onOpenComposer={() => openTaskDialog()}
+            onAddHelper={() => void addHelper()}
+            bridgeReady={Boolean(bridge)}
+            unreadCount={
+              focusedSessionId ? Number(unreadBySession[focusedSessionId] || 0) : 0
+            }
+            readThroughVersion={Number(focusedDetail?.paging.nextVersion || 0)}
+            onMarkSeen={markFocusedSessionSeen}
+          />
+          <Composer
+            mode={composerMode}
+            card={focusedCard}
+            discussionDraft={discussionDraft}
+            onDiscussionDraft={setDiscussionDraft}
+            discussionTarget={discussionTarget}
+            onDiscussionTarget={setDiscussionTarget}
+            onSendInstruction={() => void appendDiscussionInstruction()}
+            onTogglePause={() => void toggleDiscussionPause()}
+            onReconverge={() => void reconvergeDiscussion()}
+            controlBusy={controlBusy}
+            pendingControlCount={pendingControlCount}
+            continueDraft={continueDraft}
+            onContinueDraft={setContinueDraft}
+            onContinue={() => void continueSession()}
+            continueBusy={continueBusy}
+            onRetryAsTask={() => void retryAsTask()}
+            retryBusy={retryBusyId === focusedCard?.id}
+          />
         </div>
-        <div className="office-phaser" ref={phaserHostRef} />
-      </main>
 
-      <aside className="right-panel">
-        <section className="panel-section">
-          <div className="section-head">观察台</div>
-          {!selection && (
-            <div className="empty-copy">选中房间里的桌宠或目标提示，右侧会显示当前状态。</div>
-          )}
+        <MemberRail
+          card={focusedCard}
+          stage={stageState}
+          coordinator={{
+            id: '__coordinator__',
+            name: '主桌宠',
+            tint: '#d9a94b',
+            isCoordinator: true,
+          }}
+          members={members}
+          helpers={snapshot.helpers}
+          agentTargets={agentTargets}
+          resources={focusedDetail?.resources || []}
+          knowledge={snapshot.knowledge ?? []}
+          openKnowledgeId={openKnowledgeId}
+          onToggleKnowledge={(id) =>
+            setOpenKnowledgeId((current) => (current === id ? null : id))
+          }
+          onRemoveKnowledge={(id) => void removeKnowledgeCard(id)}
+          knowledgeBusyId={knowledgeBusyId}
+          latestErrorMessage={latestErrorMessage}
+          controllerUnavailable={Boolean(focusedMultiAgentActive && !focusedControllerAvailable)}
+          waitingInteraction={waitingInteraction}
+          interactionBusy={interactionBusy}
+          onRespondInteraction={(decision, content) =>
+            void respondInteraction(decision, content)
+          }
+          onRetryAsTask={() => void retryAsTask()}
+          retryBusy={retryBusyId === focusedCard?.id}
+          canControl={focusedControllerAvailable}
+          controlBusy={controlBusy}
+          onRetryAgent={(agentId) => void retryDiscussionAgent(agentId)}
+          onPickMember={pickHelper}
+          profileHelper={selectedHelper}
+          profileSessions={selectedHelperSessions}
+          onEditHelper={(id) => void editHelper(id)}
+          onStartSoloTask={(id) => openTaskDialog([id])}
+          onCloseProfile={() => setSelection(null)}
+          onPickSession={pinSession}
+          bridgeReady={Boolean(bridge)}
+        />
+      </div>
 
-          {selection?.type === 'helper' && selectedHelper && (
-            <div className="inspect">
-              <div className="inspect-pet-head">
-                {helperAvatar(selectedHelper, 'large', snapshot.helpers)}
-                <div>
-                  <div className="inspect-title">{selectedHelper.name}</div>
-                  <div className="inspect-sub">桌宠能力</div>
-                </div>
-              </div>
-              <div className="inspect-body">{selectedHelper.persona || '通用任务助手'}</div>
-              <div className="inspect-actions">
-                <button className="toolbar-btn" onClick={() => void placeHelperInRoom(selectedHelper.id)}>
-                  入房间
-                </button>
-                <button
-                  className="toolbar-btn primary"
-                  onClick={() => selectedTaskId && void attachHelperToTask(selectedHelper.id, selectedTaskId)}
-                  disabled={!selectedTaskId}
-                >
-                  接手选中目标
-                </button>
-                <button className="toolbar-btn" onClick={() => void editHelper(selectedHelper.id)}>
-                  编辑
-                </button>
-                <button className="toolbar-btn" onClick={() => void removeHelperFromRoom(selectedHelper.id)}>
-                  离开房间
-                </button>
-              </div>
-            </div>
-          )}
-
-          {selection?.type === 'task' && selectedTask && (
-            <div className="inspect">
-              <div className="task-inspect-head">
-                <span className={`state-pill ${taskTone(selectedTask)}`}>{taskLabel(selectedTask)}</span>
-                <span>{taskPhase(selectedTask)}</span>
-              </div>
-              <div className="inspect-title">{selectedTask.title || '未命名目标'}</div>
-              <div className="inspect-body">{selectedTask.desc || selectedTask.result || '还没有目标说明。'}</div>
-              <div className="linked-strip inspector-linked">
-                {(selectedTask.linkedMembers || []).length ? (
-                  selectedTask.linkedMembers!.map((member) => linkedMemberChip(member))
-                ) : (
-                  <span className="empty-chip">未接手</span>
-                )}
-              </div>
-              <div className="inspect-actions">
-                <button
-                  className="toolbar-btn primary"
-                  onClick={() =>
-                    selectedTask.running || selectedTask.status === 'running'
-                      ? void stopTask(selectedTask.id)
-                      : void startTask(selectedTask.id)
-                  }
-                >
-                  {taskIsRunning(selectedTask) ? '暂停处理' : '开始处理'}
-                </button>
-                <button
-                  className="toolbar-btn"
-                  onClick={() => selectedHelperId && void attachHelperToTask(selectedHelperId, selectedTask.id)}
-                  disabled={!selectedHelperId}
-                >
-                  让选中桌宠接手
-                </button>
-              </div>
-            </div>
-          )}
-        </section>
-
-        <section className="panel-section">
-          <div className="section-head">执行记录</div>
-          {activeTask ? (
-            <div className="timeline">
-              {timelineForTask(activeTask).map((item, index) => (
-                <div key={`${item.title}-${index}`} className={`timeline-item ${item.tone || 'idle'}`}>
-                  <span className="timeline-dot" />
-                  <div>
-                    <div className="timeline-title">{item.title}</div>
-                    <div className="timeline-detail">{item.detail}</div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="empty-copy">下达目标后，这里显示执行过程，不把内容堆成聊天记录。</div>
-          )}
-        </section>
-
-        <section className="panel-section">
-          <div className="section-head">结果</div>
-          {activeTask?.result ? (
-            <div className={`artifact-card ${activeTask.status === 'error' ? 'error' : ''}`}>
-              <div className="artifact-title">{activeTask.status === 'error' ? '异常信息' : '最终结果'}</div>
-              <div className="artifact-body">{compact(activeTask.result, 320)}</div>
-            </div>
-          ) : (
-            <div className="empty-copy">目标完成后，结果会显示在这里。</div>
-          )}
-        </section>
-
-        <section className="panel-section">
-          <div className="section-head">房间状态</div>
-          <div className="metrics">
-            <div>
-              <span className="metric-value">{runningTasks}</span>
-              <span className="metric-label">处理中</span>
-            </div>
-            <div>
-              <span className="metric-value">{linkedTotal}</span>
-              <span className="metric-label">接手</span>
-            </div>
-            <div>
-              <span className="metric-value">{snapshot.tasks.filter((task) => task.status === 'done').length}</span>
-              <span className="metric-label">完成</span>
-            </div>
-          </div>
-        </section>
-      </aside>
+      <TaskComposerDialog
+        open={taskDialogOpen}
+        helpers={snapshot.helpers}
+        initialMemberIds={taskDialogInitialMemberIds}
+        busy={taskDialogBusy}
+        onClose={() => setTaskDialogOpen(false)}
+        onSubmit={(title, desc, memberIds) => void submitTaskDialog(title, desc, memberIds)}
+      />
     </div>
   );
 }

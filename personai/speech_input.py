@@ -21,6 +21,13 @@ from .provider_client import Provider, load_providers
 
 _log = get_logger("speech_input")
 
+try:
+    from pypinyin import lazy_pinyin
+
+    _HAS_PINYIN = True
+except ImportError:  # pypinyin 缺失时退化为精确匹配,不拦启动
+    _HAS_PINYIN = False
+
 DEFAULT_SPEECH_MODEL = "whisper-1"
 DEFAULT_LANGUAGE = "zh"
 MAX_RECORDING_MS = 30_000
@@ -31,23 +38,200 @@ DEFAULT_SILENCE_SECONDS = 1.0
 DEFAULT_SILENCE_THRESHOLD = 0.018
 NO_SPEECH_TIMEOUT_SECONDS = 8.0
 
+_WAKE_EDGE_PUNCT = r"^[\s,，。.!！?？、:：]+|[\s,，。.!！?？、:：]+$"
+
+
+def _toneless_pinyin(text: str) -> str:
+    """中文→无声调拼音串(非中文字符原样保留,小写)。"""
+    return "".join(lazy_pinyin(text)).lower()
+
+
+def _edit_distance_capped(a: str, b: str, cap: int) -> int:
+    """编辑距离,超过 cap 时提前返回 cap+1。唤醒词拼音很短,DP 开销可忽略。"""
+    if abs(len(a) - len(b)) > cap:
+        return cap + 1
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        best = i
+        for j, cb in enumerate(b, 1):
+            cost = 0 if ca == cb else 1
+            v = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            cur.append(v)
+            if v < best:
+                best = v
+        if best > cap:
+            return cap + 1
+        prev = cur
+    return prev[-1]
+
+
+def _strip_wake(value: str, start: int, length: int) -> str:
+    command = value[:start] + value[start + length:]
+    command = re.sub(_WAKE_EDGE_PUNCT, "", command)
+    return command or "你在吗？"
+
+
+def _find_fuzzy_wake(value: str, word: str) -> Optional[tuple[int, int]]:
+    """按无声调拼音在文本里找唤醒词的近似出现,返回 (起点, 字数)。
+
+    ASR 常把「小喵」写成 小猫/小苗/小妙:声学近音 + 语言模型偏向常用词。
+    容忍度按拼音长度给:短词 1 个编辑,长词 2 个——小明(xiaoming)距
+    小喵(xiaomiao)为 2,不会误唤醒;小猫(xiaomao)为 1,能唤醒。
+    """
+    wp = _toneless_pinyin(word)
+    if not wp:
+        return None
+    cap = 1 if len(wp) <= 8 else 2
+    n = len(word)
+    for i in range(0, len(value) - n + 1):
+        window = value[i : i + n]
+        if _edit_distance_capped(_toneless_pinyin(window), wp, cap) <= cap:
+            return i, n
+    return None
+
 
 def extract_wake_command(
     text: str, wake_words: list[str], *, required: bool = True
 ) -> Optional[str]:
-    """从识别文本中移除唤醒词；未命中且 required 时返回 None。"""
+    """从识别文本中移除唤醒词；未命中且 required 时返回 None。
+
+    先精确子串,再拼音模糊(同音/近音字兜底);都不中才算未唤醒。
+    """
     value = " ".join((text or "").split()).strip()
     if not value:
         return None
     if not required:
         return value
-    for word in sorted((w.strip() for w in wake_words if w.strip()), key=len, reverse=True):
-        if word not in value:
-            continue
-        command = value.replace(word, "", 1)
-        command = re.sub(r"^[\s,，。.!！?？、:：]+|[\s,，。.!！?？、:：]+$", "", command)
-        return command or "你在吗？"
+    words = sorted((w.strip() for w in wake_words if w.strip()), key=len, reverse=True)
+    for word in words:
+        idx = value.find(word)
+        if idx >= 0:
+            return _strip_wake(value, idx, len(word))
+    if _HAS_PINYIN:
+        for word in words:
+            hit = _find_fuzzy_wake(value, word)
+            if hit is not None:
+                return _strip_wake(value, hit[0], hit[1])
     return None
+
+
+# ── KWS 声学唤醒(sherpa-onnx KeywordSpotter) ──
+# 常驻监听的结构升级:环境音持续喂给 3.3M 的中文 KWS 模型,命中唤醒词才开始
+# 录命令句、才跑完整 ASR。唤醒词以拼音在运行时指定,改词不用重训模型。
+# 模型缺失/编译关键词失败时静默回退旧链路(全量 ASR + 文本匹配)。
+
+DEFAULT_KWS_MODEL = "sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01"
+
+_kws_cache: dict[tuple[str, str], object] = {}
+
+
+def _kws_model_files(path: Path) -> Optional[tuple[Path, Path, Path]]:
+    """按文件名前缀找 encoder/decoder/joiner(优先 int8 量化版)。"""
+
+    def pick(prefix: str) -> Optional[Path]:
+        int8 = sorted(path.glob(f"{prefix}*.int8.onnx"))
+        full = [
+            p
+            for p in sorted(path.glob(f"{prefix}*.onnx"))
+            if not p.name.endswith(".int8.onnx")
+        ]
+        candidates = int8 or full
+        return candidates[0] if candidates else None
+
+    encoder, decoder, joiner = pick("encoder"), pick("decoder"), pick("joiner")
+    if encoder and decoder and joiner:
+        return encoder, decoder, joiner
+    return None
+
+
+def resolve_kws_model_dir() -> Optional[Path]:
+    """KWS 模型目录;未启用/缺文件时返回 None(回退全量 ASR + 文本匹配)。"""
+    cfg = load_app_config()
+    if not bool(cfg.get("speechKwsEnabled", True)):
+        return None
+    configured = cfg.get("speechKwsModelPath")
+    if isinstance(configured, str) and configured.strip():
+        path = Path(configured)
+    else:
+        path = get_personai_dir() / "speech-models" / DEFAULT_KWS_MODEL
+    if not (path / "tokens.txt").is_file():
+        return None
+    if _kws_model_files(path) is None:
+        return None
+    return path
+
+
+def _wake_word_to_kws_line(word: str, valid_tokens: set[str]) -> Optional[str]:
+    """「小喵」→ "x iǎo m iāo @小喵";含模型不认识的音节则放弃该词。"""
+    if not _HAS_PINYIN:
+        return None
+    from pypinyin import Style, pinyin
+
+    initials = pinyin(word, style=Style.INITIALS, strict=False)
+    finals = pinyin(word, style=Style.FINALS_TONE, strict=False)
+    parts: list[str] = []
+    for ini, fin in zip(initials, finals):
+        for token in (ini[0], fin[0]):
+            token = (token or "").strip()
+            if token:
+                parts.append(token)
+    if not parts or any(t not in valid_tokens for t in parts):
+        return None
+    return " ".join(parts) + f" @{word}"
+
+
+def build_kws_keywords_file(wake_words: list[str], model_dir: Path) -> Optional[Path]:
+    """把唤醒词编译成 sherpa-onnx keywords 文件;一个都编不出来则返回 None。"""
+    try:
+        tokens = {
+            line.split()[0]
+            for line in (model_dir / "tokens.txt").read_text("utf-8").splitlines()
+            if line.strip()
+        }
+    except OSError:
+        return None
+    lines: list[str] = []
+    for word in wake_words:
+        word = str(word or "").strip()
+        if not word:
+            continue
+        line = _wake_word_to_kws_line(word, tokens)
+        if line:
+            lines.append(line)
+        else:
+            _log.warning("唤醒词「%s」无法编成 KWS 关键词,已跳过", word)
+    if not lines:
+        return None
+    out = get_personai_dir() / "speech-cache" / "kws-keywords.txt"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return out
+
+
+def _load_kws_spotter(model_dir: Path, keywords_file: Path):
+    """构建/复用 KeywordSpotter。同配置复用;配置变了重建并丢旧的。"""
+    import sherpa_onnx
+
+    key = (str(model_dir), keywords_file.read_text("utf-8"))
+    spotter = _kws_cache.get(key)
+    if spotter is None:
+        files = _kws_model_files(model_dir)
+        if files is None:
+            raise FileNotFoundError(f"KWS 模型文件不完整: {model_dir}")
+        threshold = float(load_app_config().get("speechKwsThreshold", 0.25) or 0.25)
+        spotter = sherpa_onnx.KeywordSpotter(
+            tokens=str(model_dir / "tokens.txt"),
+            encoder=str(files[0]),
+            decoder=str(files[1]),
+            joiner=str(files[2]),
+            keywords_file=str(keywords_file),
+            num_threads=2,
+            keywords_threshold=max(0.05, min(threshold, 0.9)),
+        )
+        _kws_cache.clear()
+        _kws_cache[key] = spotter
+    return spotter
 
 
 @dataclass(frozen=True)
@@ -279,6 +463,11 @@ class SpeechInput(QObject):
         self._voice_started_at = 0.0
         self._silence_seconds = DEFAULT_SILENCE_SECONDS
         self._silence_threshold = DEFAULT_SILENCE_THRESHOLD
+        self._kws_spotter = None
+        self._kws_stream = None
+        self._kws_fired = False
+        # 上一轮常驻循环是否由 KWS 声学确认唤醒(chat_panel 读它决定跳过文本门槛)
+        self.last_cycle_wake_confirmed = False
         self._max_timer = QTimer(self)
         self._max_timer.setSingleShot(True)
         self._max_timer.timeout.connect(self.stop_and_transcribe)
@@ -336,6 +525,12 @@ class SpeechInput(QObject):
             0.001,
             float(cfg.get("speechSilenceThreshold", DEFAULT_SILENCE_THRESHOLD)),
         )
+        self._kws_spotter = None
+        self._kws_stream = None
+        self._kws_fired = False
+        self.last_cycle_wake_confirmed = False
+        if self._wait_forever:
+            self._arm_kws(cfg)
         self._recording = True
         stream.readyRead.connect(self._read_available)
         if not self._wait_forever:
@@ -345,11 +540,81 @@ class SpeechInput(QObject):
         self.recording_changed.emit(True)
         return True
 
+    def _arm_kws(self, cfg: dict) -> None:
+        """常驻监听时优先用 KWS 声学唤醒;任何一步不满足都静默回退文本匹配。"""
+        if not bool(cfg.get("speechWakeWordRequired", True)):
+            return  # 不要求唤醒词 → 沿用「听到声音就识别」
+        model_dir = resolve_kws_model_dir()
+        if model_dir is None:
+            return
+        words = cfg.get("speechWakeWords") or ["小喵", "悠小喵"]
+        if isinstance(words, str):
+            words = [x.strip() for x in words.replace("，", ",").split(",")]
+        keywords = build_kws_keywords_file([str(x) for x in words], model_dir)
+        if keywords is None:
+            return
+        try:
+            self._kws_spotter = _load_kws_spotter(model_dir, keywords)
+            self._kws_stream = self._kws_spotter.create_stream()
+            _log.info("KWS 声学唤醒已启用(%s)", model_dir.name)
+        except Exception as e:  # noqa: BLE001 — 模型损坏等,回退旧链路
+            _log.warning("KWS 初始化失败,回退文本匹配: %s", e)
+            self._kws_spotter = None
+            self._kws_stream = None
+
+    def _feed_kws(self, chunk: bytes) -> None:
+        """把音频喂给 KWS;命中唤醒词后切换到命令录音状态。
+
+        3.3M int8 模型每 chunk 解码只要几毫秒,可以留在 Qt 线程内联跑。
+        唤醒前不积累 _raw:唤醒词音频不进 ASR,环境音也不进 ASR。
+        """
+        if self._format is None or self._kws_stream is None or self._kws_spotter is None:
+            return
+        try:
+            pcm = pcm_to_mono16(
+                chunk,
+                _qt_sample_format_name(self._format),
+                self._format.channelCount(),
+                self._format.sampleRate(),
+            )
+            if not pcm:
+                return
+            samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+            self._kws_stream.accept_waveform(16_000, samples)
+            fired = ""
+            while self._kws_spotter.is_ready(self._kws_stream):
+                self._kws_spotter.decode_stream(self._kws_stream)
+                result = self._kws_spotter.get_result(self._kws_stream)
+                if result:
+                    fired = result
+                    self._kws_spotter.reset_stream(self._kws_stream)
+                    break
+        except Exception as e:  # noqa: BLE001 — KWS 崩了退回旧链路,别断监听
+            _log.warning("KWS 解码失败,本轮回退文本匹配: %s", e)
+            self._kws_spotter = None
+            self._kws_stream = None
+            return
+        if not fired:
+            return
+        now = time.monotonic()
+        self._kws_fired = True
+        self.last_cycle_wake_confirmed = True
+        self._heard_voice = True
+        self._voice_started_at = now
+        self._last_voice_at = now
+        self._max_timer.start(MAX_RECORDING_MS)
+        _log.info("KWS 命中唤醒词:%s", fired.strip())
+        self.voice_detected.emit()
+
     def _read_available(self) -> None:
         if self._device_io is None:
             return
         chunk = bytes(self._device_io.readAll())
         if not chunk:
+            return
+        # KWS armed 且未命中 → 只喂唤醒检测,不积累音频
+        if self._kws_stream is not None and not self._kws_fired:
+            self._feed_kws(chunk)
             return
         level = 0.0
         if self._format is not None:
@@ -419,8 +684,10 @@ class SpeechInput(QObject):
         self._device_io = None
         self._format = None
         self._raw.clear()
+        self._kws_stream = None
+        self._kws_spotter = None
         if duration < MIN_RECORDING_SECONDS or not raw or fmt is None:
-            self.failed.emit("录音太短，请重新说一次。")
+            self._fail_or_checkin("录音太短，请重新说一次。")
             return
 
         try:
@@ -434,7 +701,7 @@ class SpeechInput(QObject):
             self.failed.emit(f"录音转换失败：{e}")
             return
         if not pcm:
-            self.failed.emit("没有录到有效声音。")
+            self._fail_or_checkin("没有录到有效声音。")
             return
         samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
         _log.info(
@@ -485,6 +752,13 @@ class SpeechInput(QObject):
             return
         self._worker_done.emit(text, seq)
 
+    def _fail_or_checkin(self, message: str) -> None:
+        """KWS 已确认唤醒但没听到有效命令 → 视作打招呼,不当失败。"""
+        if self.last_cycle_wake_confirmed:
+            self.transcribed.emit("你在吗？")
+            return
+        self.failed.emit(message)
+
     def _on_worker_done(self, text: str, seq: int) -> None:
         if seq != self._seq:
             return
@@ -497,6 +771,10 @@ class SpeechInput(QObject):
             return
         self._recognizing = False
         self.recognizing_changed.emit(False)
+        if self.last_cycle_wake_confirmed and "没有识别到" in error:
+            # 只说了唤醒词、后面是安静 → 打招呼;真实错误(模型缺失等)照常上报
+            self.transcribed.emit("你在吗？")
+            return
         self.failed.emit(error)
 
     def cancel(self) -> None:
@@ -511,6 +789,10 @@ class SpeechInput(QObject):
         self._device_io = None
         self._format = None
         self._raw.clear()
+        self._kws_spotter = None
+        self._kws_stream = None
+        self._kws_fired = False
+        self.last_cycle_wake_confirmed = False
         self._recording = False
         self._recognizing = False
         self._wait_forever = False

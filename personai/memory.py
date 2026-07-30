@@ -17,10 +17,8 @@
 抽取：每轮对话结束后用轻量 LLM（complete_chat 非流式）从「用户消息+助手回复」里
 抽结构化事实，静默失败、绝不阻塞对话。规则化抽取作为兜底并存。
 
-注入：按模式分流渲染相关记忆桶成 system 提示词段，叠进 build_system_prompt。
-  - work：偏好 + **当前活跃项目**上下文(+_global) + 技术沉淀
-  - companion：偏好 + 生活习惯 + 最近情绪 + 重要日期
-  - default / 其它：全部桶（项目上下文仍只展开当前活跃项目）
+注入：统一渲染所有相关记忆桶成 system 提示词段，叠进 build_system_prompt。
+项目上下文仍只展开全局与当前活跃项目，避免不同工作区互相串扰。
 
 移植并精简自原型 lib/memory-system.ts（去掉了重要性评分/时间衰减检索那套，
 先把「记 + 取 + 注入」跑通；后续要做自动遗忘再加）。
@@ -294,7 +292,7 @@ def _similar_question(q1: str, q2: str) -> bool:
 
 # ---------- LLM 抽取 ----------
 
-def _extraction_system_prompt(mode: str) -> str:
+def _extraction_system_prompt() -> str:
     allowed = (
         '"user_preference" | "project_context" | "knowledge" | '
         '"life_habit" | "important_date" | "emotion_state"'
@@ -381,17 +379,23 @@ def _parse_extraction(raw: str) -> list[dict]:
     return out
 
 
-def extract_from_conversation(user_message: str, assistant_response: str, mode: str) -> int:
+def extract_from_conversation(
+    user_message: str,
+    assistant_response: str,
+    mode: str = "default",
+) -> int:
     """从一轮对话抽取记忆并持久化。返回写入条数。任何异常都吞掉返回 0。
 
     设计为在对话完成后的后台线程里调用——不阻塞 UI，失败也不影响对话。
+    mode 仅为旧调用兼容保留，不改变抽取范围或模型选择。
     """
+    _ = mode
     try:
         if not is_auto_memory_enabled():
             return 0
         if len((user_message or "").strip()) < MIN_EXTRACT_LEN:
             return 0
-        system = _extraction_system_prompt(mode)
+        system = _extraction_system_prompt()
         user = (
             "用户最新消息：\n" + user_message + "\n\n"
             "助手回复：\n" + (assistant_response or "") + "\n\n"
@@ -401,7 +405,6 @@ def extract_from_conversation(user_message: str, assistant_response: str, mode: 
         # 实际仍复用同一份 provider 配置。
         raw = complete_chat(
             [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            mode="default",
             timeout=20.0,
         )
     except Exception as e:  # noqa: BLE001
@@ -430,77 +433,64 @@ def extract_from_conversation(user_message: str, assistant_response: str, mode: 
 def build_memory_section(mode: str = "default") -> str:
     """渲染长期记忆为 system 提示词段。无记忆时返回空串。
 
-    按模式分流，避免 work/companion 互相串味、浪费 token：
-      - work：偏好 + 项目上下文 + 技术沉淀
-      - companion：偏好 + 生活习惯 + 最近情绪 + 重要日期
-      - default / 其它：全部桶
+    始终包含偏好、当前项目、技术沉淀、生活习惯、最近情绪和重要日期。
+    mode 仅为旧调用兼容保留，传入任何值都得到同一套长期关系背景。
     """
+    _ = mode
     try:
         mem = load_memory()
     except Exception as e:  # noqa: BLE001
         _log.warning(f"读取失败，跳过注入: {e}")
         return ""
 
-    mode_key = (mode or "default").strip().lower()
-    if mode_key == "work":
-        include_work, include_companion = True, False
-    elif mode_key == "companion":
-        include_work, include_companion = False, True
-    else:
-        # default 及未知 mode：全部桶（兼容旧调用）
-        include_work = include_companion = True
-
     parts: list[str] = []
 
-    # 用户偏好：两种模式都注入
     pref_lines = _kv_lines(mem.get("userPreferences", {}))
     if pref_lines:
         parts.append("用户偏好：\n" + "\n".join(pref_lines))
 
-    if include_work:
-        proj_lines = _kv_lines(_project_facts_for_inject(mem))
-        if proj_lines:
-            scope = _active_project_scope()
-            scope_note = (
-                f"（当前项目：{_workspace_label(scope)}）"
-                if scope != GLOBAL_PROJECT_SCOPE
-                else "（无活跃项目时为全局）"
-            )
-            parts.append(f"项目上下文{scope_note}：\n" + "\n".join(proj_lines))
+    proj_lines = _kv_lines(_project_facts_for_inject(mem))
+    if proj_lines:
+        scope = _active_project_scope()
+        scope_note = (
+            f"（当前项目：{_workspace_label(scope)}）"
+            if scope != GLOBAL_PROJECT_SCOPE
+            else "（无活跃项目时为全局）"
+        )
+        parts.append(f"项目上下文{scope_note}：\n" + "\n".join(proj_lines))
 
-        kb = mem.get("knowledgeBase", [])
-        kb_lines = [
-            f"- {item.get('question', '')}：{item.get('solution', '')}"
-            for item in kb[:MAX_INJECT_PER_BUCKET]
-            if item.get("question")
+    kb = mem.get("knowledgeBase", [])
+    kb_lines = [
+        f"- {item.get('question', '')}：{item.get('solution', '')}"
+        for item in kb[:MAX_INJECT_PER_BUCKET]
+        if item.get("question")
+    ]
+    if kb_lines:
+        parts.append("过往技术沉淀：\n" + "\n".join(kb_lines))
+
+    habit_lines = _kv_lines(mem.get("lifeHabits", {}))
+    if habit_lines:
+        parts.append("生活习惯：\n" + "\n".join(habit_lines))
+
+    states = mem.get("emotionStates", [])
+    if states:
+        recent = states[-3:]
+        emo_lines = [
+            f"- {s.get('state', '')}（{str(s.get('timestamp', ''))[:10]}）"
+            for s in recent
+            if s.get("state")
         ]
-        if kb_lines:
-            parts.append("过往技术沉淀：\n" + "\n".join(kb_lines))
+        if emo_lines:
+            parts.append("最近情绪：\n" + "\n".join(emo_lines))
 
-    if include_companion:
-        habit_lines = _kv_lines(mem.get("lifeHabits", {}))
-        if habit_lines:
-            parts.append("生活习惯：\n" + "\n".join(habit_lines))
-
-        states = mem.get("emotionStates", [])
-        if states:
-            recent = states[-3:]
-            emo_lines = [
-                f"- {s.get('state', '')}（{str(s.get('timestamp', ''))[:10]}）"
-                for s in recent
-                if s.get("state")
-            ]
-            if emo_lines:
-                parts.append("最近情绪：\n" + "\n".join(emo_lines))
-
-        dates = mem.get("importantDates", {})
-        date_lines = []
-        for k, v in list(dates.items())[:MAX_INJECT_PER_BUCKET]:
-            if isinstance(v, dict) and v.get("date"):
-                note = f"（{v['note']}）" if v.get("note") else ""
-                date_lines.append(f"- {k}：{v['date']}{note}")
-        if date_lines:
-            parts.append("重要日期：\n" + "\n".join(date_lines))
+    dates = mem.get("importantDates", {})
+    date_lines = []
+    for k, v in list(dates.items())[:MAX_INJECT_PER_BUCKET]:
+        if isinstance(v, dict) and v.get("date"):
+            note = f"（{v['note']}）" if v.get("note") else ""
+            date_lines.append(f"- {k}：{v['date']}{note}")
+    if date_lines:
+        parts.append("重要日期：\n" + "\n".join(date_lines))
 
     if not parts:
         return ""

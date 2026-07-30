@@ -22,6 +22,17 @@ logs/
 ui/node_modules/
 ui/dist/
 ui/*.tsbuildinfo
+ui/cdp-art-shots/
+ui/cdp-shots/
+ui/cdp-verify.mjs
+ui/src/_backup_pre_im/
+ui/*-concept.html
+ui/*-concept.png
+ui/*-concepts.html
+ui/*-concepts.png
+
+# 本地设计与代理工作状态
+.superpowers/
 
 # 大体量家具库（Kenney 等，开发时可本地解压；不进版本库）
 personai/assets/room_library/

@@ -1,0 +1,203 @@
+"""Headless task-event tests for the web canvas bridge."""
+
+from __future__ import annotations
+
+import json
+import unittest
+from unittest.mock import patch
+
+from PySide6.QtCore import QObject, Signal
+
+from personai import agent_discussion_control_service, agent_session_service
+from personai.event_bus import get_event_bus
+from personai.task_canvas_window import _TASK_EVENT_TYPES, _TaskCanvasBridge
+
+
+class _FakeWindow(QObject):
+    finished = Signal(int)
+
+
+class _FakeManager:
+    pass
+
+
+class TaskCanvasBridgeTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.bus = get_event_bus()
+        self.bus.clear_history()
+
+    def tearDown(self) -> None:
+        self.bus.clear_history()
+
+    def test_task_events_refresh_snapshot_only_and_cleanup_is_idempotent(self) -> None:
+        baseline = self.bus.subscriber_count
+        window = _FakeWindow()
+        snapshots: list[str] = []
+        agent_events: list[str] = []
+
+        with patch.object(
+            _TaskCanvasBridge,
+            "snapshot",
+            return_value='{"snapshot":true}',
+        ):
+            bridge = _TaskCanvasBridge(_FakeManager(), window)
+            bridge.snapshotChanged.connect(snapshots.append)
+            bridge.agentEvent.connect(agent_events.append)
+            self.addCleanup(bridge._cleanup)
+
+            # sessions + tasks + knowledge 三路总线订阅
+            self.assertEqual(self.bus.subscriber_count, baseline + 3)
+            for event_type in sorted(_TASK_EVENT_TYPES):
+                self.bus.publish(event_type, {"taskId": "task-test"}, source="test")
+
+            self.assertEqual(len(snapshots), len(_TASK_EVENT_TYPES))
+            self.assertEqual(agent_events, [])
+
+            # 知识库变化也走快照通道刷新
+            self.bus.publish("knowledge.updated", {"count": 1}, source="test")
+            self.assertEqual(len(snapshots), len(_TASK_EVENT_TYPES) + 1)
+
+            self.bus.publish("unrelated.event", {}, source="test")
+            self.assertEqual(len(snapshots), len(_TASK_EVENT_TYPES) + 1)
+
+            window.finished.emit(0)
+            bridge._cleanup()
+            self.assertEqual(self.bus.subscriber_count, baseline)
+
+            self.bus.publish("task.updated", {"taskId": "task-test"}, source="test")
+            self.assertEqual(len(snapshots), len(_TASK_EVENT_TYPES) + 1)
+            self.assertEqual(agent_events, [])
+
+    def test_continue_session_forwards_input_and_returns_snapshot(self) -> None:
+        window = _FakeWindow()
+        result = {
+            "ok": True,
+            "reason": "accepted",
+            "sessionId": "session-1",
+            "execution": {"turnId": "turn-2"},
+        }
+        snapshot = {"schemaVersion": 2, "agentSessions": {"sessions": []}}
+
+        with (
+            patch.object(
+                agent_session_service,
+                "send_session_input",
+                return_value=result,
+            ) as send_session_input,
+            patch.object(_TaskCanvasBridge, "_snapshot", return_value=snapshot),
+        ):
+            bridge = _TaskCanvasBridge(_FakeManager(), window)
+            self.addCleanup(bridge._cleanup)
+
+            response = json.loads(
+                bridge.continueSession(
+                    "session-1",
+                    "继续要求",
+                    "submit-1",
+                )
+            )
+
+        send_session_input.assert_called_once_with(
+            "session-1",
+            "继续要求",
+            client_submit_id="submit-1",
+        )
+        self.assertEqual(response, {"result": result, "snapshot": snapshot})
+
+    def test_discussion_control_slots_forward_arguments_and_snapshot(self) -> None:
+        window = _FakeWindow()
+        snapshot = {"schemaVersion": 2, "agentSessions": {"sessions": []}}
+        results = {
+            "append": {"ok": True, "reason": "instruction_queued"},
+            "pause": {"ok": True, "reason": "pause_requested"},
+            "resume": {"ok": True, "reason": "resume_requested"},
+            "retry": {"ok": True, "reason": "retry_queued"},
+            "reconverge": {"ok": True, "reason": "reconverge_queued"},
+        }
+
+        with (
+            patch.object(
+                agent_discussion_control_service,
+                "append_instruction",
+                return_value=results["append"],
+            ) as append_instruction,
+            patch.object(
+                agent_discussion_control_service,
+                "pause_session",
+                return_value=results["pause"],
+            ) as pause_session,
+            patch.object(
+                agent_discussion_control_service,
+                "resume_session",
+                return_value=results["resume"],
+            ) as resume_session,
+            patch.object(
+                agent_discussion_control_service,
+                "retry_agent",
+                return_value=results["retry"],
+            ) as retry_agent,
+            patch.object(
+                agent_discussion_control_service,
+                "reconverge_session",
+                return_value=results["reconverge"],
+            ) as reconverge_session,
+            patch.object(_TaskCanvasBridge, "_snapshot", return_value=snapshot),
+        ):
+            bridge = _TaskCanvasBridge(_FakeManager(), window)
+            self.addCleanup(bridge._cleanup)
+
+            responses = {
+                "append": json.loads(
+                    bridge.appendDiscussionInstruction(
+                        "session-1",
+                        "补充安全边界",
+                        "agent-1",
+                        "append-1",
+                    )
+                ),
+                "pause": json.loads(bridge.pauseDiscussion("session-1", "pause-1")),
+                "resume": json.loads(bridge.resumeDiscussion("session-1", "resume-1")),
+                "retry": json.loads(
+                    bridge.retryDiscussionAgent(
+                        "session-1",
+                        "agent-1",
+                        "retry-1",
+                    )
+                ),
+                "reconverge": json.loads(
+                    bridge.reconvergeDiscussion("session-1", "reconverge-1")
+                ),
+            }
+
+        append_instruction.assert_called_once_with(
+            "session-1",
+            "补充安全边界",
+            target="agent-1",
+            client_submit_id="append-1",
+        )
+        pause_session.assert_called_once_with(
+            "session-1",
+            client_submit_id="pause-1",
+        )
+        resume_session.assert_called_once_with(
+            "session-1",
+            client_submit_id="resume-1",
+        )
+        retry_agent.assert_called_once_with(
+            "session-1",
+            "agent-1",
+            client_submit_id="retry-1",
+        )
+        reconverge_session.assert_called_once_with(
+            "session-1",
+            client_submit_id="reconverge-1",
+        )
+        for name, response in responses.items():
+            self.assertEqual(
+                response,
+                {"result": results[name], "snapshot": snapshot},
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
