@@ -29,6 +29,10 @@ _log = get_logger("vision_watcher_service")
 class VisionWatcherService:
     def __init__(self) -> None:
         self._thread: Optional[threading.Thread] = None
+        # 属于「当前一代」线程的停止旗;每次 start 都换新对象。
+        # 不能复用:stop() 只等 2s 就放手,而 HTTP 调用最长 ~30s——若复用并
+        # clear,阻塞中的旧线程醒来会看到「未停止」而复活,与新线程并行截图。
+        # 换新后旧线程手里攥着的仍是那只已 set 的旧旗,醒来必然退出。
         self._stop_event = threading.Event()
         self._paused = threading.Event()  # set = 暂停（反作弊时）
 
@@ -68,9 +72,13 @@ class VisionWatcherService:
             )
             return
 
-        self._stop_event.clear()
+        stop_event = threading.Event()
+        self._stop_event = stop_event
         self._thread = threading.Thread(
-            target=self._run, args=(cfg,), name="vision-watcher", daemon=True
+            target=self._run,
+            args=(cfg, stop_event),
+            name="vision-watcher",
+            daemon=True,
         )
         self._thread.start()
         self._write_status(
@@ -107,7 +115,7 @@ class VisionWatcherService:
 
     # ---- 工作线程 ----
 
-    def _run(self, cfg: dict) -> None:
+    def _run(self, cfg: dict, stop_event: threading.Event) -> None:
         from sidecar.vision_watcher.capture import ScreenCapture
         from sidecar.vision_watcher.summarize import (
             find_vision_provider,
@@ -129,11 +137,11 @@ class VisionWatcherService:
             self._write_status(running=False, lastError=msg)
             return
 
-        while not self._stop_event.is_set():
+        while not stop_event.is_set():
             try:
                 if self._paused.is_set():
                     # 暂停期间不截图、不分析，轻量轮询直到恢复或停止。
-                    self._stop_event.wait(1.0)
+                    stop_event.wait(1.0)
                     continue
 
                 # provider 每轮重新解析：用户改了模型设置后无需重启就能生效。
@@ -144,26 +152,34 @@ class VisionWatcherService:
                     msg = f"模型未就绪: {e}"
                     _log.info(f"{msg}，跳过本轮")
                     self._write_status(lastError=msg)
-                    self._stop_event.wait(interval)
+                    stop_event.wait(interval)
                     continue
 
                 base64_image, has_change = capturer.capture_and_encode(
                     max_size=max_size, threshold=threshold
                 )
                 if not has_change:
-                    self._stop_event.wait(interval)
+                    stop_event.wait(interval)
                     continue
 
                 summary = generate_summary(base64_image, provider)
+                if stop_event.is_set():
+                    # 停止指令在 HTTP 期间到达:丢弃本轮结果,
+                    # 别和 restart 后的新线程抢写 context/status。
+                    break
                 self._write_context(summary)
                 self._write_status(lastError=None, lastSummaryAt=now_iso())
             except Exception as e:  # noqa: BLE001
                 # 单轮失败（API 超时、网络抖动等）不该杀死整个循环。
                 _log.warning(f"本轮分析失败: {e}")
-                self._write_status(lastError=str(e))
+                if not stop_event.is_set():
+                    self._write_status(lastError=str(e))
 
-            self._stop_event.wait(interval)
-        self._write_status(running=False)
+            stop_event.wait(interval)
+        # 只有仍是「当前一代」的线程才有资格宣告 running=False,
+        # 否则 restart 后迟到退出的旧线程会把新线程的状态改成假。
+        if self._stop_event is stop_event:
+            self._write_status(running=False)
 
     @staticmethod
     def _write_context(summary: str, confidence: float = 0.8) -> None:
