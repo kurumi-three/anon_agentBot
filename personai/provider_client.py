@@ -219,6 +219,35 @@ def resolve_model_config_by_id(provider_id: Optional[str]) -> Optional[ModelConf
     return None
 
 
+def resolve_vision_model_config() -> Optional[ModelConfig]:
+    """解析「视觉模型」——与对话主模型分开配置（借鉴 HanaAgent 的模型分工）。
+
+    需要发图片（image_url）的调用走这里：主模型往往不支持多模态，
+    混用会直接 400。优先级：
+      1. app-config 的 visionProviderId（显式指定给全 app 用）
+      2. 屏幕感知（sidecar vision_watcher）里已选的 vision_provider_id
+         —— 用户在设置里配过屏幕感知模型时直接复用，不必配两遍
+    都没配返回 None，调用方应降级为纯文本而不是硬发图。
+    """
+    try:
+        from .config import load_app_config
+
+        pid = load_app_config().get("visionProviderId")
+        cfg = resolve_model_config_by_id(pid if isinstance(pid, str) else None)
+        if cfg is not None:
+            return cfg
+    except Exception as e:  # noqa: BLE001
+        _log.warning(f"读 visionProviderId 失败: {e}")
+    try:
+        from .settings_store import load_vision_settings
+
+        pid = load_vision_settings().get("vision_provider_id")
+        return resolve_model_config_by_id(pid if isinstance(pid, str) else None)
+    except Exception as e:  # noqa: BLE001
+        _log.warning(f"读屏幕感知视觉模型失败: {e}")
+        return None
+
+
 # ---------- 聊天补全 ----------
 
 def _post_with_retry(

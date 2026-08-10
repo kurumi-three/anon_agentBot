@@ -39,6 +39,18 @@ def run() -> int:
 
     # 桌宠空间的能力协作运行管理；主桌宠仍然只有上面的 PetWindow 一个。
     workspace_manager = WorkspaceManager()
+    # 书桌笺巡检：往 .personai/desk/ 丢便签 = 派活（自动建任务卡并开工）。
+    from .services.desk_watcher_service import DeskWatcherService
+
+    desk_watcher = DeskWatcherService(workspace_manager)
+    # 桌宠互聊：空闲时两个帮手自发闲聊几句（像素办公室里演出，不落决策卡）。
+    from .services.pet_chat_service import PetChatService
+
+    pet_chat = PetChatService(workspace_manager)
+    # 定时任务：到点发通知 / 写日记 / 建任务卡（触发与动作解耦）。
+    from .services.scheduler_service import SchedulerService
+
+    scheduler = SchedulerService(workspace_manager, pet=pet)
     # 可选的本机/局域网 Agent API 与桌宠共用同一个进程内 AgentHost。
     # 默认关闭；启用后由独立 daemon 线程运行 Uvicorn，不占用 Qt 主线程。
     agent_api = get_agent_api_service()
@@ -55,8 +67,16 @@ def run() -> int:
     tray.quit_requested.connect(agent_api.stop)
     app.aboutToQuit.connect(tray.shutdown)
 
+    # 系统通知走托盘气泡：登记后 notification_service.notify() 全局可用。
+    from .services import notification_service
+
+    notification_service.register_tray(tray)
+
     code_watcher.start()
     vision_watcher.start()
+    desk_watcher.start()
+    pet_chat.start()
+    scheduler.start()
     try:
         agent_api.start()
     except Exception as exc:  # noqa: BLE001
@@ -64,13 +84,29 @@ def run() -> int:
         _log.error("Agent API start skipped (%s)", type(exc).__name__)
     app.aboutToQuit.connect(code_watcher.stop)
     app.aboutToQuit.connect(vision_watcher.stop)
+    app.aboutToQuit.connect(desk_watcher.stop)
+    app.aboutToQuit.connect(pet_chat.stop)
+    app.aboutToQuit.connect(scheduler.stop)
     app.aboutToQuit.connect(workspace_manager.shutdown)
     app.aboutToQuit.connect(agent_api.stop)
 
-    # 反作弊：命中内核级反作弊游戏时隐藏桌宠（封号防护），解除时恢复。
-    # 主桌宠 + 所有帮手桌宠都一起躲。
+    # 反作弊：命中内核级反作弊游戏（仅进程级命中，标题命中已在服务层过滤）时
+    # 暂停截图（防止游戏画面被送去 AI，隐私 + 封号双保险）。
+    # 隐藏桌宠默认不再做——桌宠是 overlay，不注入不读内存，不会触发封号；
+    # 想要进游戏自动躲的用户在 app-config 里开 antiCheatAutoHidePet。
+    hidden_by_anti_cheat = {"value": False}
+
     def on_anti_cheat(active: bool, match) -> None:
         if active and match is not None:
+            vision_watcher.set_paused(True)
+            from .config import load_app_config
+
+            if not bool(load_app_config().get("antiCheatAutoHidePet", False)):
+                _log.info(
+                    f"反作弊命中 {match.game} ({match.engine})：已暂停截图；"
+                    "antiCheatAutoHidePet 未开启，桌宠保持显示"
+                )
+                return
             # 用户刚点过「显示桌宠」时尊重强制可见，避免连点后以为修好了又被藏掉
             if getattr(pet, "_force_visible", False):
                 _log.info(
@@ -81,16 +117,17 @@ def run() -> int:
                 _log.info(f"反作弊命中 {match.game} ({match.engine})，隐藏桌宠")
                 pet.hide()
                 workspace_manager.hide_all()
-            # 反作弊期间暂停截图：既防误判截到游戏画面被封号，也是隐私门。
-            vision_watcher.set_paused(True)
+                hidden_by_anti_cheat["value"] = True
         else:
-            _log.info("反作弊解除，恢复桌宠")
-            # 解除后清掉强制标志，下次进游戏仍可正常躲
-            if hasattr(pet, "_force_visible"):
-                pet._force_visible = False
-            pet.show()
-            workspace_manager.show_all()
+            _log.info("反作弊解除，恢复截图")
             vision_watcher.set_paused(False)
+            # 只把「被反作弊藏起来的」恢复；用户自己隐藏的不要擅自弹出来
+            if hidden_by_anti_cheat["value"]:
+                hidden_by_anti_cheat["value"] = False
+                if hasattr(pet, "_force_visible"):
+                    pet._force_visible = False
+                pet.show()
+                workspace_manager.show_all()
 
     env = EnvAwarenessService(on_anti_cheat=on_anti_cheat)
     env.start()

@@ -256,6 +256,48 @@ def list_session_cards(
     return [_card(session) for session in sessions]
 
 
+def search_sessions(
+    query: str,
+    *,
+    limit: int = 30,
+    include_archived: bool = False,
+) -> list[dict]:
+    """搜会话（标题优先、必要时翻正文），返回与列表同构的卡片。"""
+    sessions = agent_sessions.search_sessions(
+        str(query or ""),
+        limit=_limit(limit),
+        include_archived=include_archived,
+    )
+    cards: list[dict] = []
+    for session in sessions:
+        card = _card(session)
+        card["matchedIn"] = str(session.get("matchedIn") or "title")
+        cards.append(card)
+    return cards
+
+
+def archive_session(session_id: str) -> Optional[dict]:
+    session = agent_sessions.set_session_archived(session_id, True)
+    return _card(session) if session else None
+
+
+def restore_session(session_id: str) -> Optional[dict]:
+    session = agent_sessions.set_session_archived(session_id, False)
+    return _card(session) if session else None
+
+
+def list_archived(*, limit: int = 50) -> list[dict]:
+    return [
+        _card(session)
+        for session in agent_sessions.list_archived_sessions(limit=_limit(limit))
+    ]
+
+
+def delete_session(session_id: str) -> bool:
+    """永久删除，不可恢复。调用方须先确认。"""
+    return agent_sessions.delete_session(session_id)
+
+
 def get_session_detail(
     session_id: str,
     *,

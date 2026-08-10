@@ -57,7 +57,8 @@ def _connect() -> sqlite3.Connection:
             status TEXT NOT NULL,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
-            completed_at TEXT
+            completed_at TEXT,
+            archived_at TEXT NOT NULL DEFAULT ''
         );
 
         CREATE TABLE IF NOT EXISTS agent_session_participants (
@@ -179,6 +180,7 @@ def _connect() -> sqlite3.Connection:
         "parent_turn_id",
         "root_session_id",
         "handoff_id",
+        "archived_at",  # 归档时间戳；空串 = 未归档
     ):
         if column in session_columns:
             continue
@@ -348,6 +350,7 @@ def list_sessions(
     kind: Optional[str] = None,
     root_only: bool = False,
     limit: int = 100,
+    include_archived: bool = False,
 ) -> list[dict]:
     clauses: list[str] = []
     values: list[Any] = []
@@ -359,6 +362,9 @@ def list_sessions(
         values.append(kind)
     if root_only:
         clauses.append("parent_session_id = ''")
+    if not include_archived:
+        # 归档的会话默认从列表里隐去（数据仍在，可从设置入口恢复）
+        clauses.append("archived_at = ''")
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     values.append(max(1, min(int(limit), 500)))
     with _connect() as conn:
@@ -369,6 +375,107 @@ def list_sessions(
             values,
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+def search_sessions(
+    query: str,
+    *,
+    limit: int = 30,
+    include_archived: bool = False,
+    search_content: bool = True,
+) -> list[dict]:
+    """按关键词搜会话：标题/主题命中优先，不够再翻消息正文。
+
+    借鉴 HanaAgent 的两段式检索——标题命中最可能是用户想找的那场，
+    正文命中作为补充（同一场会话只出现一次，标题命中不会被正文挤掉）。
+    """
+    keyword = str(query or "").strip()
+    if not keyword:
+        return []
+    capped = max(1, min(int(limit), 200))
+    like = f"%{keyword}%"
+    archived_clause = "" if include_archived else " AND archived_at = ''"
+
+    with _connect() as conn:
+        title_rows = conn.execute(
+            "SELECT * FROM agent_sessions"
+            " WHERE (title LIKE ? OR topic LIKE ?)" + archived_clause
+            + " ORDER BY updated_at DESC LIMIT ?",
+            (like, like, capped),
+        ).fetchall()
+        results = [dict(row) for row in title_rows]
+        seen = {str(item.get("id") or "") for item in results}
+
+        if search_content and len(results) < capped:
+            content_rows = conn.execute(
+                "SELECT s.* FROM agent_sessions s"
+                " JOIN agent_messages m ON m.session_id = s.id"
+                " WHERE m.content LIKE ?" + archived_clause.replace("archived_at", "s.archived_at")
+                + " GROUP BY s.id"
+                " ORDER BY s.updated_at DESC LIMIT ?",
+                (like, capped),
+            ).fetchall()
+            for row in content_rows:
+                item = dict(row)
+                session_id = str(item.get("id") or "")
+                if session_id in seen:
+                    continue
+                item["matchedIn"] = "content"
+                results.append(item)
+                seen.add(session_id)
+                if len(results) >= capped:
+                    break
+
+    for item in results:
+        item.setdefault("matchedIn", "title")
+    return results[:capped]
+
+
+def set_session_archived(session_id: str, archived: bool) -> Optional[dict]:
+    """归档 / 取消归档一场会话。归档只是打标，数据仍在，可随时恢复。"""
+    target = str(session_id or "").strip()
+    if not target:
+        return None
+    stamp = _now_iso() if archived else ""
+    with _connect() as conn:
+        cursor = conn.execute(
+            "UPDATE agent_sessions SET archived_at = ? WHERE id = ?",
+            (stamp, target),
+        )
+        if cursor.rowcount == 0:
+            return None
+    return get_session(target)
+
+
+def list_archived_sessions(*, limit: int = 100) -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM agent_sessions WHERE archived_at != ''"
+            " ORDER BY archived_at DESC LIMIT ?",
+            (max(1, min(int(limit), 500)),),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def delete_session(session_id: str) -> bool:
+    """永久删除一场会话及其消息/轮次（外键 CASCADE）。不可恢复。"""
+    target = str(session_id or "").strip()
+    if not target:
+        return False
+    with _connect() as conn:
+        conn.execute("PRAGMA foreign_keys = ON")
+        # 子会话先摘除父指针，避免留下悬空引用
+        conn.execute(
+            "UPDATE agent_sessions SET parent_session_id = '' WHERE parent_session_id = ?",
+            (target,),
+        )
+        conn.execute("DELETE FROM agent_messages WHERE session_id = ?", (target,))
+        conn.execute("DELETE FROM agent_turns WHERE session_id = ?", (target,))
+        conn.execute(
+            "DELETE FROM agent_session_participants WHERE session_id = ?", (target,)
+        )
+        cursor = conn.execute("DELETE FROM agent_sessions WHERE id = ?", (target,))
+    return cursor.rowcount > 0
 
 
 def list_child_sessions(

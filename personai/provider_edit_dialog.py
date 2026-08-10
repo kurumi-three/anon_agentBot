@@ -23,7 +23,6 @@ from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
     ComboBox,
-    DoubleSpinBox,
     InfoBar,
     InfoBarPosition,
     LineEdit,
@@ -123,11 +122,8 @@ class ProviderEditDialog(QDialog):
         self.api_key_input.setPlaceholderText("云端填写 API Key，本地可留空")
         self.model_input = LineEdit()
         self.model_input.setPlaceholderText("例如：gpt-4o-mini")
-        self.temperature_input = DoubleSpinBox()
-        self.temperature_input.setRange(0.0, 2.0)
-        self.temperature_input.setSingleStep(0.1)
-        self.temperature_input.setDecimals(2)
-        self.temperature_input.setValue(0.7)
+        # 温度不再暴露在 UI:普通用户不理解也用不上,存量配置的值原样保留
+        self._loaded_temperature = 0.7
         self.enabled_input = QCheckBox("启用此模型")
         self.enabled_input.setChecked(True)
 
@@ -136,7 +132,6 @@ class ProviderEditDialog(QDialog):
         form.addRow(BodyLabel("Base URL"), self.base_url_input)
         form.addRow(BodyLabel("API Key"), self.api_key_input)
         form.addRow(BodyLabel("模型"), self.model_input)
-        form.addRow(BodyLabel("温度"), self.temperature_input)
         form.addRow("", self.enabled_input)
         form_layout.addLayout(form)
         root.addWidget(form_host)
@@ -171,9 +166,9 @@ class ProviderEditDialog(QDialog):
         self.api_key_input.setText(str(provider.get("apiKey") or ""))
         self.model_input.setText(str(provider.get("model") or ""))
         try:
-            self.temperature_input.setValue(float(provider.get("temperature", 0.7)))
+            self._loaded_temperature = float(provider.get("temperature", 0.7))
         except (TypeError, ValueError):
-            self.temperature_input.setValue(0.7)
+            self._loaded_temperature = 0.7
         self.enabled_input.setChecked(bool(provider.get("enabled", True)))
 
     def _apply_type_defaults(self) -> None:
@@ -208,7 +203,7 @@ class ProviderEditDialog(QDialog):
             "baseUrl": base_url,
             "apiKey": self.api_key_input.text().strip(),
             "model": model,
-            "temperature": self.temperature_input.value(),
+            "temperature": self._loaded_temperature,
             "enabled": self.enabled_input.isChecked(),
         }
 
@@ -229,7 +224,7 @@ class ProviderEditDialog(QDialog):
             base_url=base_url,
             api_key=self.api_key_input.text().strip(),
             model=model,
-            temperature=self.temperature_input.value(),
+            temperature=self._loaded_temperature,
         )
         self.test_btn.setEnabled(False)
         self.test_btn.setText("测试中…")

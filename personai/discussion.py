@@ -910,11 +910,13 @@ def run_discussion(
     mode: str = "default",
     moderator_provider_id: Optional[str] = None,
     workspace_id: str = "",
+    kind: str = "discussion",
 ) -> Discussion:
     """启动一场多帮手协作，立即返回 Discussion 句柄（可 cancel）；编排在后台线程跑。
 
     moderator_provider_id 显式给定则用它当协调器模型；为 None 时读取保存的偏好
     （app-config.json 的 moderatorProviderId）；空字符串表示用默认模型。
+    kind="casual"（桌宠自发闲聊）时会话正常入库演出，但收敛不落决策卡。
     """
     mod_id = moderator_provider_id if moderator_provider_id is not None else get_moderator_provider_id()
     from .discussion_sessions import create_persisted_events
@@ -923,7 +925,7 @@ def run_discussion(
         topic=topic,
         participants=participants,
         events=events,
-        kind="discussion",
+        kind=kind,
         workspace_id=workspace_id,
     )
     # 知识闭环:开场前检索历史决策卡,注入协调器/帮手/总结的 system prompt。

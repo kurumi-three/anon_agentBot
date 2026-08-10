@@ -553,5 +553,53 @@ class TestConnectionTest(ProviderTestBase):
         self.assertIn("pong 第二行", msg)
 
 
+
+class ResolveVisionModelConfigTest(unittest.TestCase):
+    """视觉模型解析:app-config 优先,回退屏幕感知配置,都没配返回 None。"""
+
+    def _patch_all(self, app_pid=None, watcher_pid=None, resolve_map=None):
+        from personai import provider_client as pc
+        from unittest.mock import patch as _patch
+
+        resolve_map = resolve_map or {}
+
+        def fake_resolve(pid):
+            return resolve_map.get(pid)
+
+        return (
+            _patch("personai.config.load_app_config",
+                   return_value={"visionProviderId": app_pid} if app_pid else {}),
+            _patch("personai.settings_store.load_vision_settings",
+                   return_value={"vision_provider_id": watcher_pid}),
+            _patch.object(pc, "resolve_model_config_by_id", side_effect=fake_resolve),
+        )
+
+    def test_app_config_takes_priority(self) -> None:
+        from personai.provider_client import ModelConfig, resolve_vision_model_config
+        cfg_a = ModelConfig("http://a", "k", "vision-a", 0.7)
+        cfg_b = ModelConfig("http://b", "k", "vision-b", 0.7)
+        p1, p2, p3 = self._patch_all(
+            app_pid="pa", watcher_pid="pb",
+            resolve_map={"pa": cfg_a, "pb": cfg_b},
+        )
+        with p1, p2, p3:
+            got = resolve_vision_model_config()
+        self.assertIs(got, cfg_a)
+
+    def test_falls_back_to_vision_watcher(self) -> None:
+        from personai.provider_client import ModelConfig, resolve_vision_model_config
+        cfg_b = ModelConfig("http://b", "k", "vision-b", 0.7)
+        p1, p2, p3 = self._patch_all(watcher_pid="pb", resolve_map={"pb": cfg_b})
+        with p1, p2, p3:
+            got = resolve_vision_model_config()
+        self.assertIs(got, cfg_b)
+
+    def test_none_when_unconfigured(self) -> None:
+        from personai.provider_client import resolve_vision_model_config
+        p1, p2, p3 = self._patch_all()
+        with p1, p2, p3:
+            self.assertIsNone(resolve_vision_model_config())
+
+
 if __name__ == "__main__":
     unittest.main()

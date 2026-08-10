@@ -217,6 +217,10 @@ class WorkspaceManager(QObject):
         self._task_links[task["id"]] = []
         return task
 
+    def has_running_tasks(self) -> bool:
+        """有任务桥在跑（供互聊等后台行为判断「是否空闲」）。"""
+        return bool(self._task_bridges)
+
     def task_overview(self) -> list[dict]:
         out: list[dict] = []
         for task in task_service.list_tasks():
