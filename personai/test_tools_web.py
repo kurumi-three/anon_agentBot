@@ -125,7 +125,7 @@ class WebFetchTest(unittest.TestCase):
     def test_fetches_and_extracts(self) -> None:
         html = "<html><body><p>这是一段正文内容。</p></body></html>"
         with patch.object(web, "load_webaccess_config", return_value=_cfg()), patch.object(
-            web, "_fetch_once", return_value=("http://8.8.8.8/a", "text/html", html)
+            web, "_fetch_once", return_value=("http://8.8.8.8/a", "text/html", html, False)
         ):
             result = tool_web_fetch({"url": "http://8.8.8.8/a"})
         self.assertTrue(result.ok, result.error)
@@ -134,7 +134,7 @@ class WebFetchTest(unittest.TestCase):
 
     def test_plain_text_passthrough(self) -> None:
         with patch.object(web, "load_webaccess_config", return_value=_cfg()), patch.object(
-            web, "_fetch_once", return_value=("http://8.8.8.8/t", "text/plain", "纯文本内容")
+            web, "_fetch_once", return_value=("http://8.8.8.8/t", "text/plain", "纯文本内容", False)
         ):
             result = tool_web_fetch({"url": "http://8.8.8.8/t"})
         self.assertTrue(result.ok)
@@ -155,6 +155,84 @@ class WebFetchTest(unittest.TestCase):
             result = tool_web_fetch({"url": "http://8.8.8.8/slow"})
         self.assertFalse(result.ok)
         self.assertIn("TimeoutError", result.error)
+
+
+class _FakeStreamResp:
+    """替身流式响应：记录被消费的 chunk 数，供「到上限即停」断言。"""
+
+    def __init__(self, chunks: list[bytes], status: int = 200) -> None:
+        self._chunks = chunks
+        self.consumed = 0
+        self.status_code = status
+        self.is_redirect = 300 <= status < 400
+        self.headers = {"content-type": "text/plain; charset=utf-8"}
+        self.encoding = "utf-8"
+
+    def iter_bytes(self):
+        for c in self._chunks:
+            self.consumed += 1
+            yield c
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _fake_httpx(resp: _FakeStreamResp) -> types.ModuleType:
+    mod = types.ModuleType("httpx")
+
+    class _Client:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def stream(self, method, url):
+            return resp
+
+    mod.Client = _Client
+    return mod
+
+
+class FetchStreamingTest(unittest.TestCase):
+    """_fetch_once 必须按 max_page_bytes 流式截断，不整页下载。"""
+
+    def _run(self, resp: _FakeStreamResp, **cfg_kw):
+        with patch.dict(sys.modules, {"httpx": _fake_httpx(resp)}), patch.object(
+            web, "check_url", return_value=(True, "")
+        ):
+            return web._fetch_once("http://8.8.8.8/big", _cfg(**cfg_kw))
+
+    def test_stops_reading_at_byte_limit(self) -> None:
+        # 10 个 1000 字节块,上限 2500 → 只该消费约 3 块,而不是全部下载
+        resp = _FakeStreamResp([b"a" * 1000] * 10)
+        _url, _ct, text, truncated = self._run(resp, max_page_bytes=2500)
+        self.assertEqual(len(text), 2500)
+        self.assertTrue(truncated)
+        self.assertLessEqual(resp.consumed, 4, "超限后仍在继续下载")
+
+    def test_exact_limit_is_not_truncated(self) -> None:
+        resp = _FakeStreamResp([b"x" * 500, b"y" * 500])
+        _url, _ct, text, truncated = self._run(resp, max_page_bytes=1000)
+        self.assertEqual(len(text), 1000)
+        self.assertFalse(truncated, "整页恰好等于上限不算截断")
+
+    def test_small_page_reads_fully(self) -> None:
+        resp = _FakeStreamResp([b"hello ", b"world"])
+        _url, _ct, text, truncated = self._run(resp, max_page_bytes=120_000)
+        self.assertEqual(text, "hello world")
+        self.assertFalse(truncated)
+        self.assertEqual(resp.consumed, 2)
+
+    def test_http_error_raises(self) -> None:
+        with self.assertRaises(RuntimeError):
+            self._run(_FakeStreamResp([b""], status=500))
 
 
 class _FakeDDGS:

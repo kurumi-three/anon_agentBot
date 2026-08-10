@@ -75,7 +75,7 @@ def _fetch_url_content(url: str) -> tuple[str, str]:
     if not ok:
         return "", f"网址被拒绝：{why}"
     try:
-        final_url, content_type, raw = _fetch_once(url, web_cfg)
+        final_url, content_type, raw, _truncated = _fetch_once(url, web_cfg)
     except Exception as exc:  # noqa: BLE001
         return "", f"抓取失败：{type(exc).__name__}: {exc}"
     if content_type.startswith("text/html") or "xml" in content_type:
