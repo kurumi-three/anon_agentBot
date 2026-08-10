@@ -98,6 +98,11 @@ def main() -> int:
         action="store_true",
         help="遇到选项时在终端问你选哪个（默认自动选第一个）",
     )
+    parser.add_argument(
+        "--commentary",
+        action="store_true",
+        help="接入桌宠 LLM：基于画面选选项 + 偶尔吐一句槽（用默认模型配置）",
+    )
     args = parser.parse_args()
 
     if args.list:
@@ -201,11 +206,29 @@ def _run_live(args) -> int:
         return 2
 
     choose_fn = _choose_interactive if args.interactive else None
+
+    commentary = None
+    on_comment = None
+    if args.commentary:
+        from personai.automation.gal_commentary_agent import (
+            GalCommentaryAgent,
+            GalCommentaryConfig,
+        )
+
+        commentary = GalCommentaryAgent(
+            config=GalCommentaryConfig(enabled=True, provider_mode="default")
+        )
+
+        def on_comment(text: str) -> None:
+            print(_safe(f"\n[桌宠] {text}\n"))
+
     player = GalgamePlayer(
         args.title,
         choose_fn=choose_fn,
         interval_seconds=args.interval,
         max_rounds=args.rounds,
+        commentary_agent=commentary,
+        on_comment=on_comment,
     )
 
     print(f"\n开始自动游玩（最多 {args.rounds} 轮，Ctrl+C 停止）\n")

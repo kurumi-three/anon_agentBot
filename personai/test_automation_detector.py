@@ -83,6 +83,24 @@ class DialogueDetectionTest(unittest.TestCase):
             detect_dialogue_box("", blocks, frame_width=2048, frame_height=1152)
         )
 
+    def test_short_quoted_line_is_dialogue(self) -> None:
+        # 实机 OCR（《次元错位恋人》2560x1440）：短台词「……是吗？」只有 7 字，
+        # 名牌「樱」在 y≈0.74（没到 NAMEPLATE_TOP_RATIO=0.88）且只 1 字。
+        # 旧的 DIALOGUE_TEXT_MIN=8 把这种停顿/疑问短句挡掉 → 判 unknown，
+        # 自动游玩就停在这里推不动。短引号句在 galgame 里非常常见，必须认。
+        blocks = [
+            _block("REC", 579, 1074, 39, 24),
+            _block("VOICE", 655, 1071, 56, 29),
+            _block("MENU", 2443, 1393, 89, 36),
+            _block("樱", 698, 1069, 85, 66),
+            _block("「……是吗？」", 570, 1160, 347, 87),
+        ]
+        state, meta = detect_game_state(
+            "", blocks, frame_width=2560, frame_height=1440
+        )
+        self.assertEqual(state, "dialogue")
+        self.assertIn("continue_button", meta)
+
 
 class ChoiceDetectionTest(unittest.TestCase):
     def test_evenly_spaced_options(self) -> None:
@@ -150,6 +168,23 @@ class ChoiceDetectionTest(unittest.TestCase):
         )
         self.assertEqual(state, "choice")
         self.assertEqual(len(meta["choices"]), 2)
+
+    def test_short_dialogue_7chars_is_dialogue(self) -> None:
+        """短台词（7字：「……是吗？」）+ 名牌 + UI 噪音 → dialogue，不是 unknown。
+        实机 case：round 2 点击后，游戏推进到短台词帧，旧阈值（8字）漏判。
+        """
+        blocks = [
+            _block("REC", 579, 1074, 39, 24),
+            _block("VOICE", 655, 1071, 56, 29),
+            _block("樱", 698, 1069, 85, 66),  # 名牌 1字
+            _block("「……是吗？」", 570, 1160, 347, 87),  # 台词 7字
+            _block("MENU", 2443, 1393, 89, 36),
+        ]
+        state, meta = detect_game_state(
+            "", blocks, frame_width=2048, frame_height=1152
+        )
+        self.assertEqual(state, "dialogue")
+        self.assertIn("continue_button", meta)
 
 
 class GameStateTest(unittest.TestCase):

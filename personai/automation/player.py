@@ -18,6 +18,7 @@
 """
 from __future__ import annotations
 
+import io
 import threading
 import time
 from dataclasses import dataclass, field
@@ -150,12 +151,17 @@ class GalgamePlayer:
         interval_seconds: float = DEFAULT_INTERVAL_SECONDS,
         max_rounds: int = DEFAULT_MAX_ROUNDS,
         guard=None,
+        commentary_agent=None,
+        on_comment=None,
     ) -> None:
         self.window_title = str(window_title or "").strip()
         self.choose_fn = choose_fn
         self.interval_seconds = max(0.5, float(interval_seconds))
         self.max_rounds = max(1, int(max_rounds))
         self._guard = guard
+        self._commentary = commentary_agent
+        self._on_comment = on_comment
+        self._last_frame_jpeg = None
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.stats = PlayerStats()
@@ -225,11 +231,31 @@ class GalgamePlayer:
             state, metadata = observation
             self.stats.state_history.append(state)
 
+            # 桌宠反馈：在该轮对状态机的客观动作做决策（选分支），
+            # 顺带看要不要吐一句槽。只有"值得打扰桌宠"的帧才会调 LLM。
+            commentary_choice = None
+            comment = None
+            if self._commentary is not None and self._commentary.enabled:
+                frame_jpeg = self._last_frame_jpeg  # _observe 里缓存的本帧
+                decision = self._commentary.maybe_decide(
+                    state=state,
+                    ocr_results=metadata.get("_ocr", []),
+                    frame_jpeg_bytes=frame_jpeg,
+                    choices=metadata.get("choices"),
+                )
+                if decision is not None:
+                    commentary_choice = decision.choice
+                    if decision.comment and self._on_comment is not None:
+                        comment = decision.comment
+                        self._on_comment(decision.comment)
+            if comment and self._on_comment is not None:
+                self._on_comment(comment)
+
             action = decide_action(
                 state,
                 metadata,
                 state_history=self.stats.state_history,
-                choose_fn=self.choose_fn,
+                choose_fn=(self._choice_fn(commentary_choice) if commentary_choice is not None else self.choose_fn),
             )
             _log.info(
                 "round=%s state=%s action=%s reason=%s",
@@ -288,6 +314,13 @@ class GalgamePlayer:
 
     # ── 内部 ──
 
+    def _choice_fn(self, fixed_index: int):
+        """当桌宠已给出选定下标时，忽略原始 choose_fn，直接固定返回该下标。"""
+        def _fixed(_texts):
+            return fixed_index
+
+        return _fixed
+
     def _observe(self, window) -> Optional[tuple[GameState, dict]]:
         """截图 + OCR + 状态判定；任一步失败返回 None。"""
         from .ocr_service import get_ocr_service
@@ -321,7 +354,32 @@ class GalgamePlayer:
             image_size=(image.width, image.height),
             window_size=(window.width, window.height),
         )
+        # 缓存本帧 JPEG，供桌宠反馈层做 vision；OCR 全文一并传给桌宠
+        self._last_frame_jpeg = self._encode_jpeg(image)
+        metadata["_ocr"] = ocr_results
         return state, metadata
+
+    @staticmethod
+    def _encode_jpeg(image, max_side: int = 1024) -> Optional[bytes]:
+        """把 PIL Image 缩放到 max_side 内并编码为 JPEG 字节。视屏图本层用。"""
+        try:
+            from PIL import Image
+
+            img = image
+            if max_side > 0:
+                w, h = img.size
+                scale = min(1.0, max_side / max(w, h))
+                if scale < 1.0:
+                    img = img.resize(
+                        (max(1, int(w * scale)), max(1, int(h * scale))),
+                        Image.LANCZOS,
+                    )
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=80)
+            return buf.getvalue()
+        except Exception as exc:  # noqa: BLE001
+            _log.debug("编码 JPEG 失败: %s", exc)
+            return None
 
     def _sleep(self, seconds: float) -> None:
         """可被 stop() 立即打断的等待。"""

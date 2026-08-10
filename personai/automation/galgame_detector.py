@@ -119,7 +119,17 @@ CHOICE_MIN_COUNT = 2           # 至少 2 条才算选项界面
 CHOICE_MAX_COUNT = 6           # 超过 6 条更像正文段落而非选项
 CHOICE_TEXT_MIN = 2            # 选项文字最短（「はい」这类）
 CHOICE_TEXT_MAX = 40           # 选项文字最长
-DIALOGUE_TEXT_MIN = 8          # 判定为对话正文的最短长度
+# 判定为对话正文的最短长度。6 而不是 8：实机《次元错位恋人》大量短台词是
+# 「……是吗？」这类 7 字带引号停顿/疑问句，8 字门槛会把它们判成 unknown，
+# 自动游玩直接卡死推不动。也不能降到 5——UI 装饰字 VOICE 正好 5 字符且落在
+# 对话带内，会误触发。
+DIALOGUE_TEXT_MIN = 6
+# 「这条文本长到绝不可能是选项标签」的门槛，与 DIALOGUE_TEXT_MIN 刻意分开：
+# - DIALOGUE_TEXT_MIN 回答「多长算台词」，可以放宽（漏判＝卡住不动，代价小）
+# - 这个回答「多长就绝不是选项」，必须保守（误杀＝选项少一条，会点错分支）
+# 实机选项常见 6 字（「先去天台看看」），故取 10：既能挡住底部长台词混入候选，
+# 又不会吃掉正常长度的选项。
+CHOICE_EXCLUDE_TEXT_MIN = 10
 # 名牌特征：底部短词（角色名），比正文短，但出现在极靠下的位置。
 # 实测《次元错位恋人》这类画面：台词可能尚未打出 / OCR 读不到艺术字，
 # 但底部名牌「索菲亚」+ REC/VOICE 能稳定识别 → 仍应判对话，点继续推进。
@@ -259,7 +269,7 @@ def detect_choices(
         # 从而把对话误判成选项、点到台词上。真选项是短语，不会又是 8 字以上
         # 又在下半屏流式铺开。
         and not (
-            len(r.text) >= DIALOGUE_TEXT_MIN
+            len(r.text) >= CHOICE_EXCLUDE_TEXT_MIN
             and _in_band(r.bbox[1], frame_height, DIALOGUE_TOP_RATIO)
         )
     ]
