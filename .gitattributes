@@ -1,0 +1,25 @@
+# 行尾统一:入库一律 LF,检出按平台。终结 CRLF/LF 混杂告警。
+* text=auto
+
+*.py text
+*.md text
+*.json text
+*.txt text
+*.toml text
+*.yml text
+*.yaml text
+*.ts text
+*.tsx text
+*.css text
+*.html text
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.onnx binary
+*.wav binary
+*.mp3 binary
+*.zip binary
+*.moc3 binary
