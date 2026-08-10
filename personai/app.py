@@ -118,46 +118,14 @@ def run() -> int:
     app.aboutToQuit.connect(workspace_manager.shutdown)
     app.aboutToQuit.connect(agent_api.stop)
 
-    # 反作弊：命中内核级反作弊游戏（仅进程级命中，标题命中已在服务层过滤）时
-    # 暂停截图（防止游戏画面被送去 AI，隐私 + 封号双保险）。
-    # 隐藏桌宠默认不再做——桌宠是 overlay，不注入不读内存，不会触发封号；
-    # 想要进游戏自动躲的用户在 app-config 里开 antiCheatAutoHidePet。
-    hidden_by_anti_cheat = {"value": False}
+    # 反作弊：命中内核级反作弊游戏时暂停截图、按配置隐藏桌宠。
+    # 决策逻辑在 AntiCheatCoordinator(可单测),这里只做接线。
+    from .anti_cheat_coordinator import AntiCheatCoordinator
 
-    def on_anti_cheat(active: bool, match) -> None:
-        if active and match is not None:
-            vision_watcher.set_paused(True)
-            from .config import load_app_config
-
-            if not bool(load_app_config().get("antiCheatAutoHidePet", False)):
-                _log.info(
-                    f"反作弊命中 {match.game} ({match.engine})：已暂停截图；"
-                    "antiCheatAutoHidePet 未开启，桌宠保持显示"
-                )
-                return
-            # 用户刚点过「显示桌宠」时尊重强制可见，避免连点后以为修好了又被藏掉
-            if getattr(pet, "_force_visible", False):
-                _log.info(
-                    f"反作弊命中 {match.game} ({match.engine})，"
-                    "但用户强制显示桌宠，本次不自动隐藏"
-                )
-            else:
-                _log.info(f"反作弊命中 {match.game} ({match.engine})，隐藏桌宠")
-                pet.hide()
-                workspace_manager.hide_all()
-                hidden_by_anti_cheat["value"] = True
-        else:
-            _log.info("反作弊解除，恢复截图")
-            vision_watcher.set_paused(False)
-            # 只把「被反作弊藏起来的」恢复；用户自己隐藏的不要擅自弹出来
-            if hidden_by_anti_cheat["value"]:
-                hidden_by_anti_cheat["value"] = False
-                if hasattr(pet, "_force_visible"):
-                    pet._force_visible = False
-                pet.show()
-                workspace_manager.show_all()
-
-    env = EnvAwarenessService(on_anti_cheat=on_anti_cheat)
+    anti_cheat = AntiCheatCoordinator(
+        pet=pet, vision_watcher=vision_watcher, workspace_manager=workspace_manager
+    )
+    env = EnvAwarenessService(on_anti_cheat=anti_cheat.on_anti_cheat)
     env.start()
     app.aboutToQuit.connect(env.stop)
 
