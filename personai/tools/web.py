@@ -226,11 +226,12 @@ def _crude_strip_tags(html: str) -> str:
     return text.strip()
 
 
-def _fetch_once(url: str, cfg: WebAccessConfig) -> tuple[str, str, str]:
-    """拉一个 URL，逐跳校验重定向。返回 (最终URL, content_type, 正文HTML/文本)。
+def _fetch_once(url: str, cfg: WebAccessConfig) -> tuple[str, str, str, bool]:
+    """拉一个 URL，逐跳校验重定向。返回 (最终URL, content_type, 正文, 是否截断)。
 
     不用 httpx 的 follow_redirects=True：那样中间跳到内网我们无从拦截。
-    自己跟跳，每跳都过一次 check_url。
+    自己跟跳，每跳都过一次 check_url。正文按 max_page_bytes 流式读取,
+    到上限立即断开连接——不整页下载,防超大文件/慢速滴流把内存吃穿。
     """
     import httpx
 
@@ -245,29 +246,47 @@ def _fetch_once(url: str, cfg: WebAccessConfig) -> tuple[str, str, str]:
             if not ok:
                 raise PermissionError(f"第 {hop + 1} 跳被拒绝：{why}")
 
-            resp = client.get(current)
+            with client.stream("GET", current) as resp:
+                if resp.is_redirect:
+                    location = resp.headers.get("location") or ""
+                    if not location:
+                        raise RuntimeError(
+                            f"{resp.status_code} 重定向但没有 Location 头"
+                        )
+                    # 相对跳转补全成绝对
+                    current = str(httpx.URL(current).join(location))
+                    continue
 
-            if resp.is_redirect:
-                location = resp.headers.get("location") or ""
-                if not location:
-                    raise RuntimeError(f"{resp.status_code} 重定向但没有 Location 头")
-                # 相对跳转补全成绝对
-                current = str(httpx.URL(current).join(location))
-                continue
+                if resp.status_code >= 400:
+                    raise RuntimeError(f"HTTP {resp.status_code}")
 
-            if resp.status_code >= 400:
-                raise RuntimeError(f"HTTP {resp.status_code}")
+                content_type = (
+                    (resp.headers.get("content-type") or "").split(";")[0].strip()
+                )
 
-            content_type = (resp.headers.get("content-type") or "").split(";")[0].strip()
-
-            # 按字节上限截断：先看 content-length，再按实际内容裁
-            body = resp.content[: cfg.max_page_bytes]
-            encoding = resp.encoding or "utf-8"
-            try:
-                text = body.decode(encoding, errors="replace")
-            except (LookupError, UnicodeDecodeError):
-                text = body.decode("utf-8", errors="replace")
-            return current, content_type, text
+                limit = max(1, int(cfg.max_page_bytes))
+                chunks: list[bytes] = []
+                got = 0
+                truncated = False
+                for chunk in resp.iter_bytes():
+                    if not chunk:
+                        continue
+                    if got >= limit:
+                        truncated = True  # 上限已满、数据还在来 → 确认截断
+                        break
+                    take = min(len(chunk), limit - got)
+                    chunks.append(chunk[:take])
+                    got += take
+                    if take < len(chunk):
+                        truncated = True
+                        break
+                body = b"".join(chunks)
+                encoding = resp.encoding or "utf-8"
+                try:
+                    text = body.decode(encoding, errors="replace")
+                except (LookupError, UnicodeDecodeError):
+                    text = body.decode("utf-8", errors="replace")
+                return current, content_type, text, truncated
 
     raise RuntimeError(f"重定向超过 {_MAX_REDIRECTS} 跳")
 
@@ -289,7 +308,7 @@ def tool_web_fetch(args: dict[str, Any]) -> ToolResult:
         return _err("缺少 httpx，无法联网")
 
     try:
-        final_url, content_type, raw = _fetch_once(url, cfg)
+        final_url, content_type, raw, truncated = _fetch_once(url, cfg)
     except PermissionError as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
@@ -303,7 +322,6 @@ def tool_web_fetch(args: dict[str, Any]) -> ToolResult:
     if not text:
         return _ok(f"{final_url}\n（页面没有可提取的正文，content-type={content_type}）")
 
-    truncated = len(raw) >= cfg.max_page_bytes
     header = f"来源：{final_url}"
     if final_url != url:
         header += f"（原始请求 {url}，经过重定向）"
