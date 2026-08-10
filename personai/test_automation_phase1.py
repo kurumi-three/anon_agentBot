@@ -47,7 +47,8 @@ class UIAutomationConfigTest(unittest.TestCase):
     def test_defaults_disabled(self) -> None:
         cfg = load_uiautomation_config({})
         self.assertFalse(cfg.enabled)
-        self.assertTrue(cfg.deny_anti_cheat)
+        # 反作弊默认不阻断：桌宠是 overlay/GUI 自动化，不触发内核级反作弊
+        self.assertFalse(cfg.deny_anti_cheat)
         self.assertEqual(cfg.allowed_processes, [])
         self.assertEqual(cfg.max_consecutive_failures, 3)
 
@@ -88,11 +89,13 @@ class SafetyGuardTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("未开启", err)
 
-    def test_anti_cheat_rejected(self) -> None:
+    def test_anti_cheat_rejected_only_when_opted_in(self) -> None:
+        # 默认（denyAntiCheat=False）只告警不阻断；显式打开才拒绝
         window = _win(
             title="三角洲行动",
             process="DeltaForceClient-Win64-Shipping.exe",
         )
+        self.guard.config = UIAutomationConfig(enabled=True, deny_anti_cheat=True)
         with patch("personai.automation.window_control.available", return_value=True):
             ok, err = self.guard.check(window, client_x=100, client_y=100)
         self.assertFalse(ok)

@@ -78,14 +78,25 @@ class SafetyGuard:
                         f"进程 {window.process!r} 不在白名单 {self.config.allowed_processes}",
                     )
 
-            # 反作弊（默认拒绝）
-            if self.config.deny_anti_cheat:
-                match = detect_anti_cheat(window=window.title, process=window.process)
-                if match:
+            # 反作弊警示（默认仅日志警告，不阻断。桌宠是 overlay /
+            # GUI 自动化，不会触发内核级反作弊封号——ACE/Vanguard 检测的是
+            # 进程注入和内存修改，不是桌面覆盖层发 PostMessage/SendInput。
+            # 若用户自己要求提高戒备，可将 denyAntiCheat 设为 true 硬拦截。
+            ac_match = detect_anti_cheat(
+                window=window.title, process=window.process
+            )
+            if ac_match is not None:
+                if self.config.deny_anti_cheat:
                     return (
                         False,
-                        f"拒绝操作反作弊游戏: {match.game} ({match.engine}) — 有封号风险",
+                        f"拒绝操作反作弊游戏: {ac_match.game} ({ac_match.engine}) — "
+                        "denyAntiCheat=true，当前配置已拦截",
                     )
+                _log.warning(
+                    "检测到反作弊游戏 %s (%s) 但仍放行——denyAntiCheat=false，"
+                    "桌宠 GUI 自动化不会触发封号",
+                    ac_match.game, ac_match.engine,
+                )
 
             # 句柄 + 坐标（反作弊已在上面按配置处理，这里不再重复检）
             if client_x is not None and client_y is not None:
