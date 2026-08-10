@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import os
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import numpy as np
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from .provider_client import Provider
 from .speech_input import (
@@ -260,3 +264,142 @@ class KwsSmokeTests(unittest.TestCase):
                     os.environ.pop("PERSONAI_DATA_DIR", None)
                 else:
                     os.environ["PERSONAI_DATA_DIR"] = old
+
+
+class _FakeSpotter:
+    def create_stream(self):
+        return object()
+
+
+class KwsAsyncArmTests(unittest.TestCase):
+    """KWS 异步装门:冷构建不冻主线程、迟到结果作废、缓存命中同步装。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        app = QApplication.instance()
+        cls._app = app if isinstance(app, QApplication) else QApplication([])
+
+    def setUp(self) -> None:
+        from personai import speech_input as si_mod
+
+        self._mod = si_mod
+        si_mod._kws_cache.clear()
+        self._tmp = tempfile.TemporaryDirectory()
+        self.model_dir = Path(self._tmp.name) / "model"
+        self.model_dir.mkdir()
+        self.keywords = Path(self._tmp.name) / "kws-keywords.txt"
+        self.keywords.write_text("x iǎo m iāo @小喵\n", encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self._mod._kws_cache.clear()
+        self._tmp.cleanup()
+
+    def _make_input(self):
+        from personai.speech_input import SpeechInput
+
+        si = SpeechInput()
+        # 模拟 start_recording 进行到装门那一步的状态
+        si._recording = True
+        si._wait_forever = True
+        return si
+
+    def _spin_until(self, cond, timeout: float = 2.0) -> None:
+        from PySide6.QtCore import QCoreApplication
+
+        deadline = time.monotonic() + timeout
+        while not cond() and time.monotonic() < deadline:
+            QCoreApplication.processEvents()
+            time.sleep(0.005)
+
+    _CFG = {"speechWakeWordRequired": True, "speechWakeWords": ["小喵"]}
+
+    def test_cold_build_installs_async_without_blocking(self) -> None:
+        release = threading.Event()
+
+        def slow_loader(model_dir, keywords):
+            release.wait(5.0)
+            return _FakeSpotter()
+
+        si = self._make_input()
+        with patch.object(
+            self._mod, "resolve_kws_model_dir", return_value=self.model_dir
+        ), patch.object(
+            self._mod, "build_kws_keywords_file", return_value=self.keywords
+        ), patch.object(self._mod, "_load_kws_spotter", side_effect=slow_loader):
+            t0 = time.monotonic()
+            si._arm_kws(dict(self._CFG))
+            # 构建在后台:调用立即返回,门处于 pending
+            self.assertLess(time.monotonic() - t0, 0.5)
+            self.assertTrue(si._kws_pending)
+            self.assertTrue(si.kws_armed, "pending 期间也算带门")
+            self.assertIsNone(si._kws_stream)
+
+            release.set()
+            self._spin_until(lambda: si._kws_stream is not None)
+        self.assertIsNotNone(si._kws_stream, "构建完成后应装门")
+        self.assertFalse(si._kws_pending)
+
+    def test_cancel_discards_late_build(self) -> None:
+        release = threading.Event()
+
+        def slow_loader(model_dir, keywords):
+            release.wait(5.0)
+            return _FakeSpotter()
+
+        si = self._make_input()
+        with patch.object(
+            self._mod, "resolve_kws_model_dir", return_value=self.model_dir
+        ), patch.object(
+            self._mod, "build_kws_keywords_file", return_value=self.keywords
+        ), patch.object(self._mod, "_load_kws_spotter", side_effect=slow_loader):
+            si._arm_kws(dict(self._CFG))
+            self.assertTrue(si._kws_pending)
+            si.cancel()  # 构建期间用户停了监听
+            self.assertFalse(si._kws_pending)
+            release.set()
+            self._spin_until(lambda: False, timeout=0.3)  # 给迟到信号机会送达
+        self.assertIsNone(si._kws_stream, "cancel 后迟到的构建结果必须作废")
+
+    def test_build_failure_falls_back_silently(self) -> None:
+        si = self._make_input()
+        with patch.object(
+            self._mod, "resolve_kws_model_dir", return_value=self.model_dir
+        ), patch.object(
+            self._mod, "build_kws_keywords_file", return_value=self.keywords
+        ), patch.object(
+            self._mod, "_load_kws_spotter", side_effect=RuntimeError("模型损坏")
+        ):
+            si._arm_kws(dict(self._CFG))
+            self._spin_until(lambda: not si._kws_pending)
+        self.assertFalse(si._kws_pending)
+        self.assertIsNone(si._kws_stream)
+        self.assertFalse(si.kws_armed, "失败后回退无门(文本匹配)链路")
+
+    def test_warm_cache_installs_synchronously(self) -> None:
+        key = (str(self.model_dir), self.keywords.read_text("utf-8"))
+        self._mod._kws_cache[key] = _FakeSpotter()
+        si = self._make_input()
+        with patch.object(
+            self._mod, "resolve_kws_model_dir", return_value=self.model_dir
+        ), patch.object(
+            self._mod, "build_kws_keywords_file", return_value=self.keywords
+        ):
+            si._arm_kws(dict(self._CFG))
+        self.assertIsNotNone(si._kws_stream, "缓存命中应同步装门,零 pending 窗口")
+        self.assertFalse(si._kws_pending)
+
+    def test_audio_dropped_while_pending(self) -> None:
+        si = self._make_input()
+        si._kws_pending = True
+
+        class _IO:
+            def readAll(self):
+                return b"\x01\x02" * 100
+
+        si._device_io = _IO()
+        si._read_available()
+        self.assertEqual(len(si._raw), 0, "门未就绪时音频不许积累进 ASR 缓冲")
+        self.assertFalse(si._heard_voice)
+
