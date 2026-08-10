@@ -62,6 +62,9 @@ def _make_icon() -> QIcon:
 
 class TrayController(QObject):
     quit_requested = Signal()
+    # 通知回弹:show_message 可能被 scheduler 等后台线程调用,而
+    # QSystemTrayIcon 只能在主线程碰 —— 统一经信号排队回主线程。
+    _message_requested = Signal(str, str)
 
     def __init__(
         self,
@@ -112,15 +115,22 @@ class TrayController(QObject):
         menu.aboutToShow.connect(self._refresh_menu_status)
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(self._on_activated)
+        self._message_requested.connect(self._show_message_main)
         self.tray.show()
 
     def show_message(self, title: str, body: str = "") -> None:
-        """系统通知（notification_service 通过它发；托盘不可用时静默）。"""
+        """系统通知（notification_service 通过它发；托盘不可用时静默）。
+
+        线程安全:任意线程可调,实际的 showMessage 经信号回主线程执行。
+        """
+        self._message_requested.emit(str(title or ""), str(body or ""))
+
+    def _show_message_main(self, title: str, body: str) -> None:
         if not QSystemTrayIcon.supportsMessages():
             return
         self.tray.showMessage(
-            str(title or "PersonAI"),
-            str(body or ""),
+            title or "PersonAI",
+            body or "",
             QSystemTrayIcon.MessageIcon.Information,
             6000,
         )
