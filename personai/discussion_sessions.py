@@ -32,6 +32,8 @@ class PersistedDiscussionEvents:
     # 收敛沉淀用的上下文:话题与参与帮手名(决策卡要写进去)。
     topic: str = ""
     participant_names: list[str] = field(default_factory=list)
+    # 会话种类:casual(桌宠自发闲聊)不落决策卡——闲聊不是知识,进知识库是污染
+    kind: str = "discussion"
     _active_turns: dict[str, str] = field(default_factory=dict)
     _closed: bool = False
     _lock: threading.RLock = field(default_factory=threading.RLock)
@@ -116,12 +118,14 @@ class PersistedDiscussionEvents:
         self._close("completed")
         # 收敛沉淀:落一张决策卡供后续委托检索注入(Assay 式知识闭环)。
         # 与 _persist 同哲学:沉淀失败绝不影响一场健康的收敛。
-        try:
-            decision_cards.add_card_from_summary(
-                self.session_id, self.topic, text, self.participant_names
-            )
-        except Exception as exc:  # noqa: BLE001
-            _log.warning(f"决策卡沉淀失败: {exc}")
+        # 闲聊(casual)不沉淀——桌宠自发聊天的收尾不是可复用的决策。
+        if self.kind != "casual":
+            try:
+                decision_cards.add_card_from_summary(
+                    self.session_id, self.topic, text, self.participant_names
+                )
+            except Exception as exc:  # noqa: BLE001
+                _log.warning(f"决策卡沉淀失败: {exc}")
         self._forward("on_summary", text)
 
     def on_error(self, text: str) -> None:
@@ -178,6 +182,7 @@ def create_persisted_events(
                 host=host,
                 topic=(topic or "").strip(),
                 participant_names=[str(p.get("name") or "") for p in participants if p.get("name")],
+                kind=str(kind or "discussion"),
             ),
             session_id,
         )

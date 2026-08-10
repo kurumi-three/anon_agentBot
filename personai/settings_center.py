@@ -22,6 +22,7 @@ from qfluentwidgets import (
 )
 
 from .settings_dialog import ModelSettingsPage
+from .capabilities_page import CapabilitiesPage
 from .workspaces_dialog import WorkspacesPage
 from .packs_dialog import PacksPage
 from .memory_dialog import MemoryPage
@@ -68,6 +69,7 @@ class SettingsCenter(FluentWindow):
         self.setMinimumSize(780, 520)
 
         self.model_page = ModelSettingsPage(self)
+        self.capabilities_page = CapabilitiesPage(self)
         self.workspaces_page = WorkspacesPage(self)
         self.packs_page = PacksPage(self)
         self.memory_page = MemoryPage(self)
@@ -76,6 +78,11 @@ class SettingsCenter(FluentWindow):
 
         # 模型页自带内部滚动，直接挂；其它页包一层竖向滚动
         self.addSubInterface(self.model_page, FIF.ROBOT, "模型与能力")
+        self.addSubInterface(
+            self._wrap_scroll(self.capabilities_page, "capabilitiesScroll"),
+            FIF.DEVELOPER_TOOLS,
+            "能力开关",
+        )
         self.addSubInterface(
             self._wrap_scroll(self.workspaces_page, "workspacesScroll"),
             FIF.FOLDER,

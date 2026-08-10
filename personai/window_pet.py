@@ -46,6 +46,19 @@ _MIN_VISIBLE_PX = 120  # 往屏幕底外拖时窗口至少留这么多像素可�
 PANEL_BG = "#14141c"
 
 
+def _safe_comment(text: str) -> str:
+    """清洗旁白文本：剥代码块/markdown/URL，截到可接受长度。"""
+    import re
+
+    t = re.sub(r"```.*?```", "(略)", str(text or ""), flags=re.S)
+    t = re.sub(r"`[^`]*`", "", t)
+    t = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", t)
+    t = re.sub(r"https?://\S+", "", t)
+    t = re.sub(r"[*#>|_~\-]{2,}|^[-*+]\s+", "", t, flags=re.M)
+    t = re.sub(r"\s+", " ", t).strip()
+    return t[:200]
+
+
 class _ResizeHandle(QWidget):
     """对话框底部拖拽手柄：上下拖动改变对话区高度。"""
 
@@ -295,6 +308,8 @@ class PetWindow(QWidget):
         self.chat.emotion_detected.connect(self._on_chat_emotion)
         self.chat.reply_finished.connect(self._on_reply_finished)
         self.chat.voice_recording_started.connect(self._on_voice_recording_started)
+        # 工具确认问题走 pet_comment：force=True 保证 voiceEnabled 关着也念得出来
+        self.chat.confirm_speech_requested.connect(self.pet_comment)
         panel_layout.addWidget(self.chat, 1)
 
         # 底部拖拽手柄
@@ -337,11 +352,13 @@ class PetWindow(QWidget):
                 mouth = getattr(self.sprite, "set_mouth_level", None)
                 if callable(mouth):
                     self._voice.mouth_level.connect(mouth)
+                # 朗读开始/结束交给 chat 决定监听策略:KWS 可用时保持带门
+                # 监听(喊唤醒词可打断朗读),不可用时退回暂停麦克风
                 self._voice.started.connect(
-                    lambda: self.chat.set_speech_suspended(True)
+                    lambda: self.chat.on_tts_state(True)
                 )
                 self._voice.finished.connect(
-                    lambda: self.chat.set_speech_suspended(False)
+                    lambda: self.chat.on_tts_state(False)
                 )
                 self._voice.request_started.connect(
                     self._on_tts_preview_started
@@ -362,6 +379,19 @@ class PetWindow(QWidget):
         voice = self._ensure_voice_player()
         if voice:
             voice.speak(text)
+
+    def pet_comment(self, text: str) -> None:
+        """旁白式念一句（桌宠自动游玩时的吐槽/选项旁白）。
+
+        不走聊天气泡、不触发模型往返——桌宠本来就会说话，直接 TTS 念出来
+        配口型即可。带图/长文本在此前已被 GalCommentaryAgent 截短。
+        """
+        value = (_safe_comment(text) or "").strip()
+        if not value:
+            return
+        voice = self._ensure_voice_player()
+        if voice:
+            voice.speak(value, force=True)
 
     def preview_voice(
         self,

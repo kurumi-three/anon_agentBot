@@ -44,6 +44,10 @@ class EnvAwarenessService:
         if win is None:
             return
         match = detect_anti_cheat(window=win.title, process=win.process)
+        # 标题命中是弱信号:看攻略网页/直播/视频的标题里就带游戏名,
+        # 据此翻转状态会让桌宠莫名消失。只认「游戏进程真的在跑」。
+        if match is not None and match.matched_by != "process":
+            match = None
         active = match is not None
         if active == self._last_active:
             return
