@@ -475,6 +475,9 @@ class SpeechInput(QObject):
     failed = Signal(str)
     _worker_done = Signal(str, int)
     _worker_failed = Signal(str, int)
+    # KWS 异步装门:构建线程 → 主线程安装(spotter, 代数)
+    _kws_built = Signal(object, int)
+    _kws_build_failed = Signal(str, int)
 
     def __init__(self, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
@@ -500,6 +503,10 @@ class SpeechInput(QObject):
         self._kws_spotter = None
         self._kws_stream = None
         self._kws_fired = False
+        # KWS 门正在后台构建(首次/配置变更时约 0.5s):期间丢弃音频保持门语义
+        self._kws_pending = False
+        # 装门代数:cancel/stop 后迟到的构建结果按代数丢弃
+        self._arm_gen = 0
         # 上一轮常驻循环是否由 KWS 声学确认唤醒(chat_panel 读它决定跳过文本门槛)
         self.last_cycle_wake_confirmed = False
         self._max_timer = QTimer(self)
@@ -510,6 +517,8 @@ class SpeechInput(QObject):
         self._endpoint_timer.timeout.connect(self._check_endpoint)
         self._worker_done.connect(self._on_worker_done)
         self._worker_failed.connect(self._on_worker_failed)
+        self._kws_built.connect(self._install_kws)
+        self._kws_build_failed.connect(self._on_kws_build_failed)
 
     @property
     def is_recording(self) -> bool:
@@ -521,8 +530,11 @@ class SpeechInput(QObject):
 
     @property
     def kws_armed(self) -> bool:
-        """当前循环是否带 KWS 声学门（音频在命中唤醒词前不进 ASR）。"""
-        return self._kws_stream is not None
+        """当前循环是否带 KWS 声学门（音频在命中唤醒词前不进 ASR）。
+
+        门正在后台构建时也算带门:期间音频同样不进 ASR。
+        """
+        return self._kws_stream is not None or self._kws_pending
 
     @property
     def is_capturing(self) -> bool:
@@ -576,6 +588,8 @@ class SpeechInput(QObject):
         self._kws_spotter = None
         self._kws_stream = None
         self._kws_fired = False
+        self._kws_pending = False
+        self._arm_gen += 1  # 使上一轮迟到的异步装门结果作废
         self.last_cycle_wake_confirmed = False
         self.last_cycle_checkin = False
         # skip_wake_gate:免唤醒续聊窗口内不架 KWS 门,任何人声直接进 ASR
@@ -591,7 +605,12 @@ class SpeechInput(QObject):
         return True
 
     def _arm_kws(self, cfg: dict) -> None:
-        """常驻监听时优先用 KWS 声学唤醒;任何一步不满足都静默回退文本匹配。"""
+        """常驻监听时优先用 KWS 声学唤醒;任何一步不满足都静默回退文本匹配。
+
+        spotter 已热(同配置构建过)时同步装门;冷启动/配置变更时构建要
+        ~0.5s,放到后台线程,期间 _kws_pending 丢弃音频保持门语义——
+        原先内联构建会把 Qt 主线程冻住半秒。
+        """
         if not bool(cfg.get("speechWakeWordRequired", True)):
             return  # 不要求唤醒词 → 沿用「听到声音就识别」
         model_dir = resolve_kws_model_dir()
@@ -604,13 +623,60 @@ class SpeechInput(QObject):
         if keywords is None:
             return
         try:
-            self._kws_spotter = _load_kws_spotter(model_dir, keywords)
-            self._kws_stream = self._kws_spotter.create_stream()
-            _log.info("KWS 声学唤醒已启用(%s)", model_dir.name)
-        except Exception as e:  # noqa: BLE001 — 模型损坏等,回退旧链路
-            _log.warning("KWS 初始化失败,回退文本匹配: %s", e)
+            cache_key = (str(model_dir), keywords.read_text("utf-8"))
+        except OSError:
+            return
+        if cache_key in _kws_cache:
+            # 已热:构建是字典取值,同步装门零等待
+            try:
+                self._kws_spotter = _load_kws_spotter(model_dir, keywords)
+                self._kws_stream = self._kws_spotter.create_stream()
+                _log.info("KWS 声学唤醒已启用(%s)", model_dir.name)
+            except Exception as e:  # noqa: BLE001 — 模型损坏等,回退旧链路
+                _log.warning("KWS 初始化失败,回退文本匹配: %s", e)
+                self._kws_spotter = None
+                self._kws_stream = None
+            return
+
+        # 冷:后台构建。期间门处于「未就绪」而非「没有」——音频丢弃。
+        self._kws_pending = True
+        gen = self._arm_gen
+        threading.Thread(
+            target=self._build_kws_worker,
+            args=(model_dir, keywords, gen),
+            name="kws-builder",
+            daemon=True,
+        ).start()
+
+    def _build_kws_worker(self, model_dir: Path, keywords: Path, gen: int) -> None:
+        try:
+            spotter = _load_kws_spotter(model_dir, keywords)
+        except Exception as e:  # noqa: BLE001
+            self._kws_build_failed.emit(str(e), gen)
+            return
+        self._kws_built.emit(spotter, gen)
+
+    def _install_kws(self, spotter: object, gen: int) -> None:
+        """主线程:后台构建完成,若本轮监听仍有效则装门。"""
+        if gen != self._arm_gen or not self._kws_pending:
+            return  # 期间被 cancel/stop/重启过,这个 spotter 留在缓存里下次用
+        self._kws_pending = False
+        if not (self._recording and self._wait_forever):
+            return
+        try:
+            self._kws_spotter = spotter
+            self._kws_stream = spotter.create_stream()
+            _log.info("KWS 声学唤醒已启用(后台构建完成)")
+        except Exception as e:  # noqa: BLE001
+            _log.warning("KWS 装门失败,回退文本匹配: %s", e)
             self._kws_spotter = None
             self._kws_stream = None
+
+    def _on_kws_build_failed(self, error: str, gen: int) -> None:
+        if gen != self._arm_gen:
+            return
+        self._kws_pending = False
+        _log.warning("KWS 初始化失败,回退文本匹配: %s", error)
 
     def _feed_kws(self, chunk: bytes) -> None:
         """把音频喂给 KWS;命中唤醒词后切换到命令录音状态。
@@ -661,6 +727,9 @@ class SpeechInput(QObject):
             return
         chunk = bytes(self._device_io.readAll())
         if not chunk:
+            return
+        # KWS 门后台构建中 → 门未就绪不等于没门:音频照丢,保持唤醒语义
+        if self._kws_pending:
             return
         # KWS armed 且未命中 → 只喂唤醒检测,不积累音频
         if self._kws_stream is not None and not self._kws_fired:
@@ -769,6 +838,8 @@ class SpeechInput(QObject):
         self._raw.clear()
         self._kws_stream = None
         self._kws_spotter = None
+        self._kws_pending = False
+        self._arm_gen += 1
         if duration < MIN_RECORDING_SECONDS or not raw or fmt is None:
             self._fail_or_checkin("录音太短，请重新说一次。")
             return
@@ -877,6 +948,8 @@ class SpeechInput(QObject):
         self._kws_spotter = None
         self._kws_stream = None
         self._kws_fired = False
+        self._kws_pending = False
+        self._arm_gen += 1
         self.last_cycle_wake_confirmed = False
         self.last_cycle_checkin = False
         self._noise_floor = 0.0

@@ -40,6 +40,31 @@ INPUT_BG = "#14141c"
 _SENT_END = "，。！？、,.!?;；:：…"
 # 续说合并的总封顶:一直断断续续说也不能无限攒下去,到点先发出去
 MERGE_MAX_HOLD_SECONDS = 12.0
+# 上发历史的默认条数上限:桌宠常驻跑几天,_messages 只增不减,全量上发会让
+# token 成本与首字延迟随聊天时长线性涨。UI 气泡与本地列表不受此限。
+DEFAULT_HISTORY_MAX_MESSAGES = 60
+
+
+def _tail_history(messages: list[dict]) -> list[dict]:
+    """取最近 N 条上发(app-config `chatHistoryMaxMessages`,0/负数 = 不限)。
+
+    从头部丢弃时保证不以 assistant 开头(有些 provider 对
+    user/assistant 交替有要求,且孤零零的回答没上文也没意义)。
+    """
+    try:
+        limit = int(
+            load_app_config().get(
+                "chatHistoryMaxMessages", DEFAULT_HISTORY_MAX_MESSAGES
+            )
+        )
+    except (TypeError, ValueError):
+        limit = DEFAULT_HISTORY_MAX_MESSAGES
+    if limit <= 0 or len(messages) <= limit:
+        return list(messages)
+    tail = messages[-limit:]
+    while tail and tail[0].get("role") == "assistant":
+        tail = tail[1:]
+    return tail
 
 
 def join_speech_fragments(prev: str, nxt: str) -> str:
@@ -864,7 +889,10 @@ class ChatPanel(QWidget):
                     + "\n\n你可以使用只读工具了解屏幕、代码改动、工作区文件与本地知识。"
                     "需要事实时先调用工具，不要编造看不到的内容。"
                 )
-            api_messages = [{"role": "system", "content": system}, *self._messages]
+            api_messages = [
+                {"role": "system", "content": system},
+                *_tail_history(self._messages),
+            ]
 
             full = ""
             if tools_on:
