@@ -114,6 +114,17 @@ class TrayController(QObject):
         self.tray.activated.connect(self._on_activated)
         self.tray.show()
 
+    def show_message(self, title: str, body: str = "") -> None:
+        """系统通知（notification_service 通过它发；托盘不可用时静默）。"""
+        if not QSystemTrayIcon.supportsMessages():
+            return
+        self.tray.showMessage(
+            str(title or "PersonAI"),
+            str(body or ""),
+            QSystemTrayIcon.MessageIcon.Information,
+            6000,
+        )
+
     def _refresh_menu_status(self) -> None:
         active = workspaces.get_active()
         if active is None:
