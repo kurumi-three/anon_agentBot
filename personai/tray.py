@@ -265,7 +265,13 @@ class TrayController(QObject):
         """打开桌宠空间。"""
         if self._workspace_manager is None:
             return
-        if self._task_canvas is None:
+        canvas = self._task_canvas
+        # 关闭过的画布在 closeEvent 里拆掉了 WebEngine(view=None),
+        # 复用只会弹出一个空壳窗——丢弃重建,让前端完整重新加载。
+        if canvas is not None and getattr(canvas, "view", None) is None:
+            canvas.deleteLater()
+            self._task_canvas = canvas = None
+        if canvas is None:
             from .task_canvas_window import TaskCanvasWindow
 
             self._task_canvas = TaskCanvasWindow(self._workspace_manager, None)

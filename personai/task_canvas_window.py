@@ -411,7 +411,15 @@ class TaskCanvasWindow(QDialog):
             )
 
     def reject(self) -> None:
-        self.close()
+        """Esc/关闭统一走拆除。
+
+        不要写成 self.close():QDialog::closeEvent 内部会再调 reject(),
+        而嵌套 close() 撞上 QWidget 的重入保护变 no-op,closeEvent 看到
+        窗口仍可见会 ignore 掉关闭——窗口进入「芯已拆、窗没关」的中间态。
+        super().reject() 走 done(Rejected):正规隐藏 + 发 finished。
+        """
+        self._teardown_web()
+        super().reject()
 
     def _teardown_web(self) -> None:
         """同步拆掉 WebEngine：停掉加载、断开 channel，再删 page/view。
