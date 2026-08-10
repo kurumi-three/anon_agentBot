@@ -31,7 +31,7 @@ import threading
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from .config import atomic_write_json, get_personai_dir
+from .config import atomic_write_json, get_personai_dir, load_json_guarded
 from .provider_client import complete_chat
 
 from .log import get_logger
@@ -163,13 +163,13 @@ def _normalize(data: Any) -> dict:
 
 
 def load_memory() -> dict:
-    """读 long-term.json；缺失/损坏都返回空结构。"""
-    path = _memory_path()
-    try:
-        raw = path.read_text("utf-8")
-        return _normalize(json.loads(raw))
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
-        return _empty_memory()
+    """读 long-term.json；缺失返回空结构,损坏隔离现场后返回空结构。
+
+    长期记忆是不可再生数据:损坏文件留在原地会被每次读取静默清零、
+    下次抽取直接覆盖——隔离成 .corrupt-* 至少给用户留了救回的机会。
+    """
+    data = load_json_guarded(_memory_path(), None)
+    return _normalize(data) if data is not None else _empty_memory()
 
 
 def save_memory(mem: dict) -> None:
