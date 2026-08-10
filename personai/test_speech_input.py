@@ -10,6 +10,8 @@ import numpy as np
 
 from .provider_client import Provider
 from .speech_input import (
+    DEFAULT_SILENCE_THRESHOLD,
+    VAD_ONSET_OVER_NOISE,
     SpeechConfig,
     _kws_model_files,
     _wake_word_to_kws_line,
@@ -19,6 +21,7 @@ from .speech_input import (
     pcm_rms,
     resolve_speech_config,
     transcribe_wav,
+    vad_thresholds,
 )
 
 
@@ -52,6 +55,37 @@ class PcmConversionTests(unittest.TestCase):
         voice = np.full(1600, 8000, dtype="<i2").tobytes()
         self.assertEqual(pcm_rms(silence, "int16", 1, 16_000), 0.0)
         self.assertGreater(pcm_rms(voice, "int16", 1, 16_000), 0.2)
+
+
+class VadThresholdTests(unittest.TestCase):
+    """滞回门限:句尾轻声不该被当成静音,嘈杂环境又要能自动抬高。"""
+
+    def test_release_is_below_onset_in_quiet_room(self) -> None:
+        onset, release = vad_thresholds(DEFAULT_SILENCE_THRESHOLD, 0.0)
+        # 安静环境沿用配置灵敏度
+        self.assertAlmostEqual(onset, DEFAULT_SILENCE_THRESHOLD)
+        self.assertLess(release, onset)
+        self.assertGreater(release, 0.0)
+
+    def test_noisy_room_raises_onset(self) -> None:
+        # 底噪 0.02 高于默认门限 → 起说门必须抬起来,否则风扇声就能触发
+        onset, release = vad_thresholds(DEFAULT_SILENCE_THRESHOLD, 0.02)
+        self.assertAlmostEqual(onset, 0.02 * VAD_ONSET_OVER_NOISE)
+        self.assertLess(release, onset)
+        self.assertGreater(release, 0.02)
+
+    def test_release_never_reaches_onset(self) -> None:
+        # 极端底噪下 release 仍须严格低于 onset,否则滞回退化成单阈值
+        for floor in (0.0, 0.001, 0.05, 0.5, 5.0):
+            onset, release = vad_thresholds(DEFAULT_SILENCE_THRESHOLD, floor)
+            self.assertLess(release, onset, f"floor={floor}")
+
+    def test_tail_consonant_level_still_counts_as_voice(self) -> None:
+        # 「…吧」这种句尾轻声的 RMS 会掉到起说门下面,但不该判成静音
+        onset, release = vad_thresholds(DEFAULT_SILENCE_THRESHOLD, 0.0)
+        tail = onset * 0.7
+        self.assertLess(tail, onset)
+        self.assertGreaterEqual(tail, release)
 
 
 class SpeechProviderTests(unittest.TestCase):

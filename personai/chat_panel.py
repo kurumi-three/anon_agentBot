@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import threading
+import time
 
 from PySide6.QtCore import Qt, Signal, QObject, QTimer
 from PySide6.QtWidgets import (
@@ -36,11 +37,38 @@ USER_GRAD = "qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #667eea, stop:1 #764ba2
 ASSISTANT_BG = "#34343f"
 INPUT_BG = "#14141c"
 
+_SENT_END = "，。！？、,.!?;；:：…"
+# 续说合并的总封顶:一直断断续续说也不能无限攒下去,到点先发出去
+MERGE_MAX_HOLD_SECONDS = 12.0
+
+
+def join_speech_fragments(prev: str, nxt: str) -> str:
+    """把同一句话被切开的两段语音拼回去。
+
+    Paraformer 一般不带标点、Whisper 带,所以两种都要照顾:前段已有结尾标点就
+    直接接;两侧都是中日韩字符时补一个逗号(保留停顿感,又不臆造句末语气);
+    其余情况(英文/数字混说)用空格。
+    """
+    a = (prev or "").strip()
+    b = (nxt or "").strip()
+    if not a:
+        return b
+    if not b:
+        return a
+    if a[-1] in _SENT_END:
+        return a + b
+    if "一" <= a[-1] <= "鿿" and "一" <= b[0] <= "鿿":
+        return a + "，" + b
+    return a + " " + b
+
 
 class _Signals(QObject):
     delta = Signal(str)
     done = Signal(str, bool)
     failed = Signal(str)
+    # 工具确认请求：worker 线程 → UI 线程。(interaction, box, evt)
+    # UI 侧把结果写进 box 再 evt.set()，worker 阻塞等待。
+    confirm = Signal(object, object, object)
 
 
 class _Composer(QPlainTextEdit):
@@ -95,6 +123,7 @@ class ChatPanel(QWidget):
     emotion_detected = Signal(str)  # LLM 回复开头的 [情绪] 标记 → Live2D 表情
     reply_finished = Signal(str)  # 完整回复文本(已剥情绪标记),用于 TTS 朗读
     voice_recording_started = Signal()  # 通知外层停止 TTS，避免录到桌宠自己的声音
+    confirm_speech_requested = Signal(str)  # 桌宠用语音把确认问题念出来(window_pet 接 TTS)
 
     def __init__(self, mode: str = "default") -> None:
         super().__init__()
@@ -111,6 +140,20 @@ class ChatPanel(QWidget):
         self._speech_recognizing = False
         self._speech_always_cycle = False
         self._speech_suspended = False
+        # 唤醒后续窗口:叫过一次唤醒词/桌宠刚说完话后的一段时间内,
+        # 常驻监听不再要求唤醒词,可以直接连续对话
+        self._followup_until = 0.0
+        # 续说合并:识别出一段后先攒住不发,窗口内用户又说了就拼成一句。
+        # 端点检测再宽也只能等固定时长,超时仍会切段;这层保证切段不等于发两条。
+        self._merge_pending = ""
+        self._merge_started_at = 0.0
+        self._merge_force_flush = False
+        self._merge_checkin_only = False
+        self._merge_timer = QTimer(self)
+        self._merge_timer.setSingleShot(True)
+        self._merge_timer.timeout.connect(self._flush_merge)
+        # 桌宠正在朗读:此时监听切到「KWS 门」模式,喊唤醒词可打断它说话
+        self._tts_speaking = False
         self._speech_restart_timer = QTimer(self)
         self._speech_restart_timer.setSingleShot(True)
         self._speech_restart_timer.timeout.connect(self._start_always_listening)
@@ -118,10 +161,16 @@ class ChatPanel(QWidget):
         self._emotion_enabled = False
         self._emo_pending = False
         self._emo_buf = ""
+        # 语音确认：worker 发来的待确认工具调用。{"box":…, "evt":…, "reprompted":bool}
+        self._pending_confirm: dict | None = None
+        self._confirm_timer = QTimer(self)
+        self._confirm_timer.setInterval(400)
+        self._confirm_timer.timeout.connect(self._tick_confirm)
         self._signals = _Signals()
         self._signals.delta.connect(self._append_delta)
         self._signals.done.connect(self._on_done)
         self._signals.failed.connect(self._on_failed)
+        self._signals.confirm.connect(self._on_confirm_request)
         self._build_ui()
         self._schedule_always_listening(1200)
 
@@ -228,11 +277,105 @@ class ChatPanel(QWidget):
     def submit_text(self, text: str) -> bool:
         """供麦克风等外部输入直接发送。忙碌/空文本时返回 False。"""
         value = (text or "").strip()
+        # 有待语音确认的工具调用时，这句话是「可以/不行」的回答，不是新消息
+        if value and self._try_resolve_confirm(value):
+            return True
         blocking_recording = self._speech_recording and not self._speech_always_cycle
         if self._busy or blocking_recording or self._speech_recognizing or not value:
             return False
         self._send_text(value, render_user=True)
         return True
+
+    # —— 语音确认（工具调用需要用户点头时，桌宠口头问、用户口头/打字答）——
+
+    def _on_confirm_request(self, interaction: object, box: dict, evt: threading.Event) -> None:
+        """UI 线程：收到 worker 的确认请求 → 念出问题并开始听回答。"""
+        from .tools.voice_confirm import build_confirm_question
+
+        question = build_confirm_question(
+            interaction if isinstance(interaction, dict) else {}
+        )
+        self._pending_confirm = {"box": box, "evt": evt, "reprompted": False}
+        self._add_bubble(question, "assistant")
+        self._scroll_to_bottom()
+        self._set_status("等待你回答：可以 / 不行（说出来或打字都行）")
+        self._sync_input_enabled()
+        self.confirm_speech_requested.emit(question)
+        self._confirm_timer.start()
+
+    def _tick_confirm(self) -> None:
+        """轮询：TTS 念完且没在录音时，开一段直录来听回答；worker 超时则收尾。
+
+        不依赖「TTS 结束」信号：TTS 失败/被关时它不会来，轮询两种情况都覆盖。
+        """
+        pending = self._pending_confirm
+        if pending is None:
+            self._confirm_timer.stop()
+            return
+        if pending["box"].get("expired"):
+            # worker 已按超时拒绝并继续了，这边只收尾
+            self._clear_pending_confirm()
+            self._set_status("确认超时，已按拒绝处理")
+            return
+        if (
+            self._speech_suspended  # 桌宠还在念问题（无 barge-in 的暂停路径）
+            or self._tts_speaking  # barge-in 路径:同样等它念完再听
+            or self._speech_recognizing
+        ):
+            return
+        if not load_app_config().get("speechInputEnabled", True):
+            return  # 语音输入关着：等打字回答或超时
+        speech = self._ensure_speech_input()
+        if speech is None:
+            return
+        if speech.is_recording:
+            # 带 KWS 门的空转监听听不到「可以」——换成免门直录;
+            # 已在录用户说话时别打断
+            if getattr(speech, "kws_armed", False) and not getattr(
+                speech, "is_capturing", False
+            ):
+                self._speech_always_cycle = False
+                speech.cancel()
+                speech.start_recording()
+            return
+        speech.start_recording()
+
+    def _try_resolve_confirm(self, text: str) -> bool:
+        """把一句回答交给待确认项。返回 True 表示这句话已被确认流程消费。"""
+        pending = self._pending_confirm
+        if pending is None:
+            return False
+        from .tools.voice_confirm import approval_from_reply
+
+        if pending["box"].get("expired"):
+            self._clear_pending_confirm()
+            self._set_status("刚才的确认已超时，这句话没有生效")
+            return True
+        approval = approval_from_reply(text)
+        if approval is None:
+            # 听不清/反问：安全默认不放行；只补问一次，之后继续听直到超时
+            if not pending["reprompted"]:
+                pending["reprompted"] = True
+                self.confirm_speech_requested.emit("没听清，回答可以，或者不行，就好。")
+            self._set_status("没听清…请回答 可以 / 不行")
+            return True
+        pending["box"]["approval"] = approval
+        pending["evt"].set()
+        self._clear_pending_confirm()
+        self._add_bubble(text, "user")
+        self._scroll_to_bottom()
+        approved = approval.get("decision") == "approve"
+        self._set_status("好，这就去开" if approved else "好，不动它")
+        return True
+
+    def _clear_pending_confirm(self) -> None:
+        self._pending_confirm = None
+        self._confirm_timer.stop()
+        if self._speech_input is not None and (
+            self._speech_input.is_recording or self._speech_input.is_recognizing
+        ):
+            self._speech_input.cancel()
+        self._sync_input_enabled()
 
     def _ensure_speech_input(self):
         if self._speech_input is not None:
@@ -277,9 +420,83 @@ class ChatPanel(QWidget):
         if speech is None:
             return
         self._speech_always_cycle = True
-        if not speech.start_recording(wait_forever=True):
+        # 免唤醒窗口内摘掉 KWS 门直接听;但桌宠正在朗读时必须带门,
+        # 否则扬声器里它自己的声音会被当成用户说话。
+        # 正攒着半句话时同样摘门:用户接的下半句不该再要唤醒词
+        # (免唤醒窗口被关掉时,这是合并唯一能续上的路径)
+        skip_gate = (self._in_followup() or bool(self._merge_pending)) and not self._tts_speaking
+        if not speech.start_recording(wait_forever=True, skip_wake_gate=skip_gate):
             self._speech_always_cycle = False
             self._schedule_always_listening(1500)
+
+    def on_tts_state(self, speaking: bool) -> None:
+        """桌宠开口/闭嘴时由 window_pet 调用。
+
+        说话期间不再一刀切静音麦克风:KWS 模型可用时保持带门监听,
+        用户喊「小喵」就能打断朗读直接说下一句(voice_detected →
+        voice_recording_started → window_pet 停 TTS,命令继续录完转写)。
+        KWS 不可用时退回旧的暂停策略——没有声学门,扬声器里桌宠自己的
+        声音会触发人声检测,把自己打断。
+        """
+        if speaking:
+            if self._barge_in_available():
+                self._tts_speaking = True
+                self._restart_listening_for_barge_in()
+            else:
+                self.set_speech_suspended(True)
+            return
+        self._tts_speaking = False
+        if self._speech_suspended:
+            self.set_speech_suspended(False)
+            return
+        # barge-in 路径正常收尾:开免唤醒窗口;若监听还空转在 KWS 门后,
+        # 重启成免门模式让用户可以直接接话。正在录用户命令时绝不动它。
+        self._arm_followup()
+        speech = self._speech_input
+        if (
+            speech is not None
+            and speech.is_recording
+            and getattr(speech, "kws_armed", False)
+            and not getattr(speech, "is_capturing", False)
+            and self._in_followup()
+        ):
+            self._speech_always_cycle = False
+            speech.cancel()
+        self._schedule_always_listening(250)
+
+    def _barge_in_available(self) -> bool:
+        """朗读期间继续监听是否安全:必须有 KWS 声学门,否则会自我打断。"""
+        cfg = load_app_config()
+        if not bool(cfg.get("speechBargeInEnabled", True)):
+            return False
+        if not (
+            cfg.get("speechInputEnabled", True)
+            and cfg.get("speechAlwaysListeningEnabled", False)
+        ):
+            return False
+        if not bool(cfg.get("speechWakeWordRequired", True)):
+            return False
+        try:
+            from .speech_input import resolve_kws_model_dir
+
+            return resolve_kws_model_dir() is not None
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _restart_listening_for_barge_in(self) -> None:
+        """朗读开始:确保监听在跑且带 KWS 门(免唤醒的裸监听要重启加门)。"""
+        speech = self._ensure_speech_input()
+        if speech is None or speech.is_recognizing:
+            return
+        if speech.is_recording:
+            if getattr(speech, "kws_armed", False):
+                return  # 已经是带门监听,正合适
+            self._speech_always_cycle = False
+            speech.cancel()
+        self._speech_restart_timer.stop()
+        self._speech_always_cycle = True
+        if not speech.start_recording(wait_forever=True, skip_wake_gate=False):
+            self._speech_always_cycle = False
 
     def set_speech_suspended(self, suspended: bool) -> None:
         """桌宠朗读期间暂停常驻监听，结束后自动恢复。"""
@@ -290,7 +507,66 @@ class ChatPanel(QWidget):
             if self._speech_input is not None:
                 self._speech_input.cancel()
         else:
+            # 桌宠刚说完话 → 用户很可能要接话,开一段免唤醒窗口
+            self._arm_followup()
             self._schedule_always_listening(300)
+
+    # —— 唤醒后续窗口 ——
+
+    def _followup_seconds(self) -> float:
+        """免唤醒窗口时长(秒)。0 = 关闭,回到每句都要唤醒词。"""
+        try:
+            return max(0.0, float(load_app_config().get("speechFollowupSeconds", 30)))
+        except (TypeError, ValueError):
+            return 30.0
+
+    def _arm_followup(self) -> None:
+        seconds = self._followup_seconds()
+        if seconds > 0:
+            self._followup_until = time.monotonic() + seconds
+
+    def _in_followup(self) -> bool:
+        return time.monotonic() < self._followup_until
+
+    # —— 续说合并 ——
+
+    def _merge_window_seconds(self) -> float:
+        """识别完成后再等多久确认用户说完。0 = 关闭,识别完立刻发。"""
+        try:
+            value = float(load_app_config().get("speechMergeWindowSeconds", 0.9))
+        except (TypeError, ValueError):
+            return 0.9
+        return max(0.0, min(value, 5.0))
+
+    def _flush_merge(self) -> None:
+        """把攒住的语音片段作为一条消息发出去。"""
+        speech = self._speech_input
+        if speech is not None and (
+            speech.is_recognizing or getattr(speech, "is_capturing", False)
+        ):
+            # 用户的续说正在录音/转写,等它落地拼上再发,否则上半句先跑了
+            self._merge_timer.start(200)
+            return
+        self._merge_timer.stop()
+        text = self._merge_pending.strip()
+        self._merge_pending = ""
+        self._merge_started_at = 0.0
+        self._merge_force_flush = False
+        self._merge_checkin_only = False
+        if not text:
+            return
+        self._set_status(f"听到：{self._compact_label(text, 28)}")
+        if not self.submit_text(text):
+            self.input.setPlainText(text)
+            self._schedule_always_listening()
+
+    def _cancel_merge(self) -> None:
+        """丢弃攒住的片段(用户改用打字/清空对话等)。"""
+        self._merge_timer.stop()
+        self._merge_pending = ""
+        self._merge_started_at = 0.0
+        self._merge_force_flush = False
+        self._merge_checkin_only = False
 
     def _toggle_speech_input(self) -> None:
         if self._busy or self._speech_recognizing:
@@ -303,7 +579,9 @@ class ChatPanel(QWidget):
             return
         if speech.is_recording:
             # 用户主动点按钮时按普通听写处理，不要求唤醒词。
+            # 手动收尾是「我说完了」的明确信号,识别出来直接发,不进合并窗口。
             self._speech_always_cycle = False
+            self._merge_force_flush = True
             speech.stop_and_transcribe()
             return
         self._speech_always_cycle = False
@@ -347,7 +625,8 @@ class ChatPanel(QWidget):
             words = cfg.get("speechWakeWords") or ["小喵", "悠小喵"]
             if isinstance(words, str):
                 words = [x.strip() for x in words.replace("，", ",").split(",")]
-            # KWS 声学唤醒已确认时不再做文本门槛:唤醒词音频没进 ASR,文本里通常没有它
+            # KWS 声学唤醒已确认、或还在免唤醒窗口内时,不再做文本门槛:
+            # 用户叫过一次之后的连续对话不需要每句都带「小喵」
             wake_confirmed = bool(
                 self._speech_input is not None
                 and getattr(self._speech_input, "last_cycle_wake_confirmed", False)
@@ -356,19 +635,56 @@ class ChatPanel(QWidget):
                 text,
                 [str(x) for x in words],
                 required=bool(cfg.get("speechWakeWordRequired", True))
-                and not wake_confirmed,
+                and not wake_confirmed
+                and not self._in_followup()
+                # 正攒着上半句 → 这一段是同一句话的续说,不该再要唤醒词
+                and not self._merge_pending,
             )
             if command is None:
                 _log.info("常驻语音未命中唤醒词，忽略")
                 self._set_status("常驻监听中 · 说“小喵”唤醒")
                 self._schedule_always_listening(250)
                 return
+            # 命中一句有效对话 → 窗口续期,后面还可以继续直接说
+            self._arm_followup()
             text = command
-        self._set_status(f"听到：{self._compact_label(text, 28)}")
-        # recognizing_changed(False) 已先到达，因此这里可以直接发送。
-        if not self.submit_text(text):
-            self.input.setPlainText(text)
-            self._schedule_always_listening()
+
+        # 只说了唤醒词的合成招呼:后面真说了内容就替换掉它,别拼成「你在吗？，…」
+        was_checkin = bool(
+            self._speech_input is not None
+            and getattr(self._speech_input, "last_cycle_checkin", False)
+        )
+        window = self._merge_window_seconds()
+        force = self._merge_force_flush
+        self._merge_force_flush = False
+        # 手动听写(非常驻循环)结束后麦克风已停,攒着只会白等;
+        # 待确认的「可以/不行」也要立刻生效,不能攒
+        if window <= 0 or force or not was_always or self._pending_confirm is not None:
+            self._merge_pending = (
+                text
+                if was_checkin or not self._merge_pending
+                else join_speech_fragments(self._merge_pending, text)
+            )
+            self._flush_merge()
+            return
+
+        if not self._merge_pending or self._merge_checkin_only:
+            self._merge_pending = text
+        elif was_checkin:
+            pass  # 攒着真内容时又来个合成招呼 → 忽略
+        else:
+            self._merge_pending = join_speech_fragments(self._merge_pending, text)
+        self._merge_checkin_only = was_checkin
+        if not self._merge_started_at:
+            self._merge_started_at = time.monotonic()
+        self._set_status(f"听到：{self._compact_label(self._merge_pending, 24)}…还在听")
+        # 合并窗口最长封顶,避免用户一直断续说导致永远不发
+        if time.monotonic() - self._merge_started_at >= MERGE_MAX_HOLD_SECONDS:
+            self._flush_merge()
+            return
+        self._merge_timer.start(int(window * 1000))
+        # 立刻把麦克风拉起来,否则用户接的话会掉在重启监听的空档里
+        self._schedule_always_listening(120)
 
     def _on_speech_failed(self, error: str) -> None:
         was_always = self._speech_always_cycle
@@ -420,6 +736,7 @@ class ChatPanel(QWidget):
     def _clear_messages(self) -> None:
         if self._busy:
             return
+        self._cancel_merge()
         self._messages.clear()
         self._last_failed_user = None
         self._remove_error_action()
@@ -433,15 +750,21 @@ class ChatPanel(QWidget):
         self._set_status("就绪")
 
     def _send(self) -> None:
+        text = self.input.toPlainText().strip()
+        # 待确认时优先当回答处理（此时按钮/Enter 不该触发「停止」）
+        if text and self._try_resolve_confirm(text):
+            self.input.clear()
+            return
         if self._busy:
             self._stop_current()
             return
-        text = self.input.toPlainText().strip()
         if not text:
             return
         self._send_text(text, render_user=True)
 
     def _send_text(self, text: str, *, render_user: bool) -> None:
+        # 已经在发了,攒住的语音片段作废(_flush_merge 走到这里时缓冲已清空)
+        self._cancel_merge()
         # 用户手动输入时停掉后台监听，避免思考期间仍占用麦克风。
         if self._speech_input is not None and self._speech_input.is_recording:
             self._speech_always_cycle = False
@@ -573,6 +896,50 @@ class ChatPanel(QWidget):
                             should_stop=kwargs.get("should_stop") or cancel_event.is_set,
                         )
 
+                    def request_approval(interaction):
+                        """worker 线程：把确认请求交给 UI 线程（桌宠语音问），阻塞等回答。
+
+                        set_capability 有免打扰快速通道（降权/已开启/已授权过），
+                        其余情况超时（默认 25s）或用户点停止 → 拒绝/取消。
+                        expired 标记让 UI 侧知道不用再等。
+                        """
+                        from .tools.policy import load_selfconfig_config
+                        from .tools.self_config import (
+                            precheck_capability_confirmation,
+                            remember_approval_if_capability,
+                        )
+                        from .tools.voice_confirm import rejected
+
+                        payload = interaction if isinstance(interaction, dict) else {}
+                        fast = precheck_capability_confirmation(payload)
+                        if fast is not None:
+                            return fast
+
+                        try:
+                            timeout_s = load_selfconfig_config().confirm_timeout_seconds
+                        except Exception:  # noqa: BLE001
+                            timeout_s = 25.0
+                        box: dict = {}
+                        evt = threading.Event()
+                        self._signals.confirm.emit(interaction, box, evt)
+                        deadline = time.monotonic() + timeout_s
+                        while not evt.wait(0.1):
+                            if cancel_event.is_set():
+                                box["expired"] = True
+                                return {"decision": "cancel", "content": "用户停止了本轮回复"}
+                            if time.monotonic() >= deadline:
+                                box["expired"] = True
+                                return rejected(
+                                    f"等了 {int(timeout_s)} 秒没有听到明确回答，按拒绝处理"
+                                )
+                        approval = box.get("approval")
+                        if not isinstance(approval, dict):
+                            return rejected("语音确认失败")
+                        if approval.get("decision") == "approve":
+                            # 用户要求同一能力只问一次:同意后记住,之后不再打扰
+                            remember_approval_if_capability(payload)
+                        return approval
+
                     full = run_tool_loop(
                         api_messages,
                         registry=get_default_registry(),
@@ -580,6 +947,7 @@ class ChatPanel(QWidget):
                         stream_fn=stream_fn,
                         max_rounds=tools_cfg.max_rounds,
                         on_delta=self._signals.delta.emit,
+                        request_approval=request_approval,
                         should_stop=cancel_event.is_set,
                     )
                 except Exception as tool_exc:  # noqa: BLE001
@@ -633,6 +1001,7 @@ class ChatPanel(QWidget):
         self._scroll_to_bottom()
 
     def _on_done(self, full: str, canceled: bool = False) -> None:
+        self._clear_pending_confirm()  # worker 已结束，残留的待确认一律作废
         text = full or self._cur_text
         # 短回复可能整条都停在缓冲里;完成时统一兜底剥一次标记
         if text:
@@ -649,7 +1018,15 @@ class ChatPanel(QWidget):
         self._cur_bubble = None
         self._cancel_event = None
         self._set_busy(False)
-        self._set_status("已停止" if canceled else "已回复")
+        if canceled:
+            self._set_status("已停止")
+        else:
+            self._arm_followup()
+            hint = " · 可直接接着说" if self._in_followup() else ""
+            self._set_status("已回复" + hint)
+        # 兜底恢复常驻监听:TTS 开着时 on_tts_state 会接管门控,
+        # TTS 关着时没有别人会把监听拉起来
+        self._schedule_always_listening(600)
         self.animation_requested.emit("serious" if canceled else "cheerful")
         if text and not canceled:
             self.reply_finished.emit(text)
@@ -673,6 +1050,7 @@ class ChatPanel(QWidget):
         threading.Thread(target=work, daemon=True).start()
 
     def _on_failed(self, err: str) -> None:
+        self._clear_pending_confirm()
         if self._cancel_event is not None and self._cancel_event.is_set():
             self._on_done(self._cur_text, True)
             return
@@ -709,6 +1087,9 @@ class ChatPanel(QWidget):
             and not self._speech_recognizing
             and (not self._speech_recording or background_recording)
         )
+        # 等待确认期间输入框保持可用：用户可以打字回答「可以/不行」
+        if self._pending_confirm is not None:
+            available = True
         self.input.setEnabled(available)
         self.clear_btn.setEnabled(available)
         self.mic_btn.setEnabled((not self._busy) and (not self._speech_recognizing))

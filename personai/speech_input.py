@@ -34,9 +34,22 @@ MAX_RECORDING_MS = 30_000
 MIN_RECORDING_SECONDS = 0.25
 DEFAULT_LOCAL_MODEL = "sherpa-onnx-paraformer-zh-2023-09-14"
 FALLBACK_LOCAL_MODEL = "sherpa-onnx-streaming-zipformer-zh-14M-2023-02-23"
-DEFAULT_SILENCE_SECONDS = 1.0
+DEFAULT_SILENCE_SECONDS = 1.6
 DEFAULT_SILENCE_THRESHOLD = 0.018
 NO_SPEECH_TIMEOUT_SECONDS = 8.0
+
+# ── 端点检测灵敏度 ──
+# 说话时的句间停顿(想词、换气、「嗯…」)常有 1s 以上,静音窗口太短会把一句话
+# 切成好几段送去识别。默认给 1.6s,并对刚开口的短句再加宽限。
+MIN_VOICED_SECONDS = 0.6  # 开口不足这么久不允许判定结束
+SHORT_UTTERANCE_SECONDS = 1.5  # 短于此视为「话还没说开」
+SHORT_UTTERANCE_GRACE = 0.5  # 短句额外多等这么久
+# 滞回:起说要越过 onset(高门),判定停说要掉到 release(低门)以下。
+# 单阈值会让句尾轻声/清辅音(「…的」「…吧」「s/sh」)掉到门下被当成静音。
+VAD_RELEASE_RATIO = 0.55  # release = onset 基准 × 此比例
+VAD_ONSET_OVER_NOISE = 2.0  # onset 至少为噪声底的这么多倍
+VAD_RELEASE_OVER_NOISE = 1.25  # release 至少为噪声底的这么多倍(须 < onset 倍数)
+VAD_NOISE_EMA_ALPHA = 0.05  # 噪声底 EMA 系数,只在非语音帧更新
 
 _WAKE_EDGE_PUNCT = r"^[\s,，。.!！?？、:：]+|[\s,，。.!！?？、:：]+$"
 
@@ -423,6 +436,22 @@ def pcm_rms(
     return float(np.sqrt(np.mean(samples * samples)))
 
 
+def vad_thresholds(base: float, noise_floor: float) -> tuple[float, float]:
+    """按配置阈值与实测噪声底算 (起说门, 停说门)。纯函数,便于测试。
+
+    起说门取「配置值」与「噪声底×2」的较大者:安静房间沿用配置的灵敏度,
+    嘈杂环境自动抬高避免风扇/键盘误触发。停说门明显低于起说门(滞回),
+    这样句尾轻声不会被误判成静音,但仍要求高于噪声底,否则环境噪声会让
+    端点永远不触发。
+    """
+    base = max(0.001, float(base))
+    floor = max(0.0, float(noise_floor))
+    onset = max(base, floor * VAD_ONSET_OVER_NOISE)
+    release = max(base * VAD_RELEASE_RATIO, floor * VAD_RELEASE_OVER_NOISE)
+    # 数值上兜底:release 必须严格低于 onset,否则滞回退化成单阈值
+    return onset, min(release, onset * 0.95)
+
+
 def _qt_sample_format_name(fmt: QAudioFormat) -> str:
     mapping = {
         QAudioFormat.SampleFormat.UInt8: "uint8",
@@ -463,6 +492,11 @@ class SpeechInput(QObject):
         self._voice_started_at = 0.0
         self._silence_seconds = DEFAULT_SILENCE_SECONDS
         self._silence_threshold = DEFAULT_SILENCE_THRESHOLD
+        self._adaptive_vad = True
+        self._noise_floor = 0.0
+        # 本轮是否只听到唤醒词、命令是合成的「你在吗？」(chat_panel 据此决定
+        # 后续片段是拼接还是替换)
+        self.last_cycle_checkin = False
         self._kws_spotter = None
         self._kws_stream = None
         self._kws_fired = False
@@ -485,7 +519,19 @@ class SpeechInput(QObject):
     def is_recognizing(self) -> bool:
         return self._recognizing
 
-    def start_recording(self, *, wait_forever: bool = False) -> bool:
+    @property
+    def kws_armed(self) -> bool:
+        """当前循环是否带 KWS 声学门（音频在命中唤醒词前不进 ASR）。"""
+        return self._kws_stream is not None
+
+    @property
+    def is_capturing(self) -> bool:
+        """已经听到有效人声、正在积累命令音频（打断它会丢掉用户这句话）。"""
+        return self._recording and self._heard_voice
+
+    def start_recording(
+        self, *, wait_forever: bool = False, skip_wake_gate: bool = False
+    ) -> bool:
         if self._recording or self._recognizing:
             return False
         device = QMediaDevices.defaultAudioInput()
@@ -525,11 +571,15 @@ class SpeechInput(QObject):
             0.001,
             float(cfg.get("speechSilenceThreshold", DEFAULT_SILENCE_THRESHOLD)),
         )
+        self._adaptive_vad = bool(cfg.get("speechAdaptiveVad", True))
+        self._noise_floor = 0.0
         self._kws_spotter = None
         self._kws_stream = None
         self._kws_fired = False
         self.last_cycle_wake_confirmed = False
-        if self._wait_forever:
+        self.last_cycle_checkin = False
+        # skip_wake_gate:免唤醒续聊窗口内不架 KWS 门,任何人声直接进 ASR
+        if self._wait_forever and not skip_wake_gate:
             self._arm_kws(cfg)
         self._recording = True
         stream.readyRead.connect(self._read_available)
@@ -628,9 +678,11 @@ class SpeechInput(QObject):
             except Exception:  # noqa: BLE001
                 pass
 
+        onset, release = self._current_thresholds()
+
         now = time.monotonic()
         if not self._heard_voice:
-            if level >= self._silence_threshold:
+            if level >= onset:
                 self._heard_voice = True
                 self._voice_started_at = now
                 self._last_voice_at = now
@@ -638,34 +690,65 @@ class SpeechInput(QObject):
                 # 常驻等待期间不设时限；真正听到声音后才限制单句话最长 30 秒。
                 if self._wait_forever:
                     self._max_timer.start(MAX_RECORDING_MS)
-                _log.info("检测到用户开始说话")
+                _log.info("检测到用户开始说话（门限 %.4f）", onset)
                 self.voice_detected.emit()
-            elif not self._wait_forever:
-                self._raw.extend(chunk)
+            else:
+                self._update_noise_floor(level)
+                if not self._wait_forever:
+                    self._raw.extend(chunk)
             return
 
         self._raw.extend(chunk)
-        if level >= self._silence_threshold:
+        # 滞回:已经在说话时用更低的 release 门,句尾轻声不算静音
+        if level >= release:
             self._last_voice_at = now
+
+    def _current_thresholds(self) -> tuple[float, float]:
+        if not self._adaptive_vad:
+            return self._silence_threshold, self._silence_threshold
+        return vad_thresholds(self._silence_threshold, self._noise_floor)
+
+    def _update_noise_floor(self, level: float) -> None:
+        """静音帧用 EMA 跟踪环境噪声底(开口后不再更新,免得被人声抬高)。"""
+        if not self._adaptive_vad:
+            return
+        a = VAD_NOISE_EMA_ALPHA
+        self._noise_floor = (1.0 - a) * self._noise_floor + a * max(0.0, level)
+
+    def _required_silence(self) -> float:
+        """判定说完所需的静音时长;刚开口的短句多给一点宽限。
+
+        用户常见节奏是「先说三五个字 → 顿一下想词 → 接着说」,短句后立刻切断
+        最容易切在半句上,所以短句额外多等 SHORT_UTTERANCE_GRACE。
+        """
+        voiced = self._last_voice_at - (self._voice_started_at or self._last_voice_at)
+        if voiced < SHORT_UTTERANCE_SECONDS:
+            return self._silence_seconds + SHORT_UTTERANCE_GRACE
+        return self._silence_seconds
 
     def _check_endpoint(self) -> None:
         if not self._recording:
             return
         now = time.monotonic()
-        elapsed = now - self._started_at
         if not self._heard_voice:
             if self._wait_forever:
                 return
-            if elapsed >= NO_SPEECH_TIMEOUT_SECONDS:
+            if now - self._started_at >= NO_SPEECH_TIMEOUT_SECONDS:
                 self.cancel()
                 self.failed.emit("没有听到说话，请靠近麦克风再试。")
             return
-        if elapsed >= 0.6 and now - self._last_voice_at >= self._silence_seconds:
+        # 从「开口」而不是「开麦」起算:常驻监听可能已空转了几分钟,
+        # 用开麦时间会让这道最短保护形同虚设
+        voiced_elapsed = now - (self._voice_started_at or self._started_at)
+        if voiced_elapsed < MIN_VOICED_SECONDS:
+            return
+        if now - self._last_voice_at >= self._required_silence():
             self.stop_and_transcribe()
 
     def stop_and_transcribe(self) -> None:
         if not self._recording:
             return
+        self.last_cycle_checkin = False
         self._read_available()
         self._max_timer.stop()
         self._endpoint_timer.stop()
@@ -755,6 +838,7 @@ class SpeechInput(QObject):
     def _fail_or_checkin(self, message: str) -> None:
         """KWS 已确认唤醒但没听到有效命令 → 视作打招呼,不当失败。"""
         if self.last_cycle_wake_confirmed:
+            self.last_cycle_checkin = True
             self.transcribed.emit("你在吗？")
             return
         self.failed.emit(message)
@@ -773,6 +857,7 @@ class SpeechInput(QObject):
         self.recognizing_changed.emit(False)
         if self.last_cycle_wake_confirmed and "没有识别到" in error:
             # 只说了唤醒词、后面是安静 → 打招呼;真实错误(模型缺失等)照常上报
+            self.last_cycle_checkin = True
             self.transcribed.emit("你在吗？")
             return
         self.failed.emit(error)
@@ -793,6 +878,8 @@ class SpeechInput(QObject):
         self._kws_stream = None
         self._kws_fired = False
         self.last_cycle_wake_confirmed = False
+        self.last_cycle_checkin = False
+        self._noise_floor = 0.0
         self._recording = False
         self._recognizing = False
         self._wait_forever = False

@@ -46,6 +46,20 @@ from qfluentwidgets import (
 )
 from qfluentwidgets import FluentIcon as FIF
 
+# 语音端点检测默认值,与 speech_input.DEFAULT_* 一致。
+# 不直接 import speech_input:设置页无须拉起 QtMultimedia/numpy。
+_SPEECH_SILENCE_DEFAULT = 1.6
+_SPEECH_MERGE_DEFAULT = 0.9
+_SPEECH_THRESHOLD_DEFAULT = 0.018
+
+
+def _cfg_float(value: object, fallback: float) -> float:
+    """配置值转 float;缺失/类型不对回退默认。"""
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return float(fallback)
+
 from .provider_edit_dialog import PROVIDER_TYPES, ProviderEditDialog
 from .settings_store import (
     load_provider_settings,
@@ -96,6 +110,16 @@ class ModelSettingsPage(QWidget):
             ),
             "wake_required": bool(app_cfg.get("speechWakeWordRequired", False)),
             "wake_words": app_cfg.get("speechWakeWords") or ["小喵", "悠小喵"],
+            "silence_seconds": _cfg_float(
+                app_cfg.get("speechSilenceSeconds"), _SPEECH_SILENCE_DEFAULT
+            ),
+            "merge_window_seconds": _cfg_float(
+                app_cfg.get("speechMergeWindowSeconds"), _SPEECH_MERGE_DEFAULT
+            ),
+            "silence_threshold": _cfg_float(
+                app_cfg.get("speechSilenceThreshold"), _SPEECH_THRESHOLD_DEFAULT
+            ),
+            "adaptive_vad": bool(app_cfg.get("speechAdaptiveVad", True)),
             "provider_id": app_cfg.get("speechProviderId"),
             "model": app_cfg.get("speechModel") or "whisper-1",
             "language": app_cfg.get("speechLanguage") or "zh",
@@ -305,8 +329,55 @@ class ModelSettingsPage(QWidget):
         self.speech_wake_words_input.setPlaceholderText("小喵, 悠小喵")
         wake_card.hBoxLayout.addWidget(self.speech_wake_words_input)
         wake_card.hBoxLayout.addSpacing(16)
+        silence_card = SettingCard(
+            FIF.STOP_WATCH,
+            "停顿判定时长",
+            "说完停顿多久算一句结束。说话爱想词、爱换气就调大，1.6~2.5 秒较稳",
+        )
+        self.speech_silence_input = DoubleSpinBox()
+        self.speech_silence_input.setRange(0.4, 5.0)
+        self.speech_silence_input.setSingleStep(0.1)
+        self.speech_silence_input.setDecimals(1)
+        self.speech_silence_input.setSuffix(" 秒")
+        self.speech_silence_input.setMinimumWidth(140)
+        silence_card.hBoxLayout.addWidget(self.speech_silence_input)
+        silence_card.hBoxLayout.addSpacing(16)
+
+        merge_card = SettingCard(
+            FIF.EDIT,
+            "续说合并窗口",
+            "识别完再等一会儿；期间接着说会拼成同一句发出。0 = 关闭，识别完立即发送",
+        )
+        self.speech_merge_input = DoubleSpinBox()
+        self.speech_merge_input.setRange(0.0, 5.0)
+        self.speech_merge_input.setSingleStep(0.1)
+        self.speech_merge_input.setDecimals(1)
+        self.speech_merge_input.setSuffix(" 秒")
+        self.speech_merge_input.setMinimumWidth(140)
+        merge_card.hBoxLayout.addWidget(self.speech_merge_input)
+        merge_card.hBoxLayout.addSpacing(16)
+
+        threshold_card = SettingCard(
+            FIF.VOLUME,
+            "人声音量门限",
+            "低于此音量算环境噪声。误触发多就调大，说话总识别不到就调小",
+        )
+        self.speech_threshold_input = DoubleSpinBox()
+        self.speech_threshold_input.setRange(0.001, 0.200)
+        self.speech_threshold_input.setSingleStep(0.002)
+        self.speech_threshold_input.setDecimals(3)
+        self.speech_threshold_input.setMinimumWidth(140)
+        threshold_card.hBoxLayout.addWidget(self.speech_threshold_input)
+        threshold_card.hBoxLayout.addSpacing(16)
+
+        self.speech_adaptive_vad_card = SwitchSettingCard(
+            FIF.VOLUME,
+            "自动适应环境噪声",
+            "按实测底噪自动抬高门限，并对句尾轻声放宽，避免半句被切断",
+        )
+
         backend_card = SettingCard(
-            FIF.MICROPHONE, "识别方式", "本地模式不上传录音；说完停顿约 1 秒自动发送"
+            FIF.MICROPHONE, "识别方式", "本地模式不上传录音；说完停顿后自动发送"
         )
         self.speech_backend_combo = ComboBox()
         self.speech_backend_combo.addItem("本地 sherpa-onnx（推荐）", userData="sherpa-onnx")
@@ -335,6 +406,10 @@ class ModelSettingsPage(QWidget):
         group.addSettingCard(self.speech_always_switch_card)
         group.addSettingCard(self.speech_wake_required_card)
         group.addSettingCard(wake_card)
+        group.addSettingCard(silence_card)
+        group.addSettingCard(merge_card)
+        group.addSettingCard(threshold_card)
+        group.addSettingCard(self.speech_adaptive_vad_card)
         group.addSettingCard(backend_card)
         group.addSettingCard(provider_card)
         group.addSettingCard(model_card)
@@ -668,6 +743,18 @@ class ModelSettingsPage(QWidget):
         else:
             wake_text = ", ".join(str(x) for x in wake_words)
         self.speech_wake_words_input.setText(wake_text)
+        self.speech_silence_input.setValue(
+            float(self._speech.get("silence_seconds", _SPEECH_SILENCE_DEFAULT))
+        )
+        self.speech_merge_input.setValue(
+            float(self._speech.get("merge_window_seconds", _SPEECH_MERGE_DEFAULT))
+        )
+        self.speech_threshold_input.setValue(
+            float(self._speech.get("silence_threshold", _SPEECH_THRESHOLD_DEFAULT))
+        )
+        self.speech_adaptive_vad_card.setChecked(
+            bool(self._speech.get("adaptive_vad", True))
+        )
         idx = self.speech_backend_combo.findData(
             self._speech.get("backend") or "sherpa-onnx"
         )
@@ -706,6 +793,10 @@ class ModelSettingsPage(QWidget):
             "always_listening": self.speech_always_switch_card.isChecked(),
             "wake_required": self.speech_wake_required_card.isChecked(),
             "wake_words": wake_words or ["小喵", "悠小喵"],
+            "silence_seconds": round(self.speech_silence_input.value(), 2),
+            "merge_window_seconds": round(self.speech_merge_input.value(), 2),
+            "silence_threshold": round(self.speech_threshold_input.value(), 4),
+            "adaptive_vad": self.speech_adaptive_vad_card.isChecked(),
             "backend": self.speech_backend_combo.currentData() or "sherpa-onnx",
             "provider_id": (
                 provider if isinstance(provider, str) and provider else None
@@ -1269,6 +1360,16 @@ class ModelSettingsPage(QWidget):
             self._settings.app_config["speechWakeWordRequired"] = new_speech[
                 "wake_required"
             ]
+            self._settings.app_config["speechSilenceSeconds"] = new_speech[
+                "silence_seconds"
+            ]
+            self._settings.app_config["speechMergeWindowSeconds"] = new_speech[
+                "merge_window_seconds"
+            ]
+            self._settings.app_config["speechSilenceThreshold"] = new_speech[
+                "silence_threshold"
+            ]
+            self._settings.app_config["speechAdaptiveVad"] = new_speech["adaptive_vad"]
             self._settings.app_config["speechBackend"] = new_speech["backend"]
             self._settings.app_config["speechProviderId"] = new_speech["provider_id"]
             self._settings.app_config["speechModel"] = new_speech["model"]
