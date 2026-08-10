@@ -6,9 +6,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+# 用 stdlib logger 而非 .log:config 是最底层模块,不能反向依赖日志模块
+_log = logging.getLogger("personai.config")
 
 
 def get_app_root() -> Path:
@@ -52,13 +57,47 @@ def atomic_write_json(
     tmp.replace(path)
 
 
-def load_app_config() -> dict:
-    """读 app-config.json;缺失/损坏返回空 dict,绝不抛。"""
-    cfg_path = get_personai_dir() / "app-config.json"
+def quarantine_corrupt_file(path: Path | str, reason: str = "") -> Path | None:
+    """把损坏的数据文件改名保留现场,返回隔离后的路径(失败返回 None)。
+
+    改名为 `<原名>.corrupt-<UTC时间戳>`。损坏文件留在原位的话,每次读取都
+    静默清零、下次保存才覆盖——用户既不知道数据坏了,也没机会救回来。
+    挪走后:读取按「文件不存在」走默认值,现场留给人工恢复。
+    改名失败(文件被占用等)不抛,保持旧行为。
+    """
+    path = Path(path)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+    target = path.with_name(f"{path.name}.corrupt-{stamp}")
     try:
-        cfg = json.loads(cfg_path.read_text("utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
-        return {}
+        path.replace(target)
+    except OSError as e:
+        _log.warning("隔离损坏文件失败 %s: %s", path, e)
+        return None
+    _log.warning("数据文件损坏已隔离: %s → %s (%s)", path.name, target.name, reason)
+    return target
+
+
+def load_json_guarded(path: Path | str, fallback: Any) -> Any:
+    """读 JSON:缺失返回 fallback;内容损坏则隔离现场后返回 fallback;绝不抛。
+
+    只有 JSONDecodeError(内容确认坏了)才隔离;读取本身失败(OSError,
+    可能是暂时性占用)不动文件,下次再试。
+    """
+    path = Path(path)
+    try:
+        raw = path.read_text("utf-8")
+    except (FileNotFoundError, OSError):
+        return fallback
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as e:
+        quarantine_corrupt_file(path, reason=str(e))
+        return fallback
+
+
+def load_app_config() -> dict:
+    """读 app-config.json;缺失返回空 dict,损坏隔离现场后返回空 dict,绝不抛。"""
+    cfg = load_json_guarded(get_personai_dir() / "app-config.json", {})
     return cfg if isinstance(cfg, dict) else {}
 
 

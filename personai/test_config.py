@@ -8,7 +8,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from personai.config import atomic_write_json, get_companion_live2d_path
+from personai.config import (
+    atomic_write_json,
+    get_companion_live2d_path,
+    load_app_config,
+    load_json_guarded,
+    quarantine_corrupt_file,
+)
 
 
 class AtomicWriteJsonTest(unittest.TestCase):
@@ -100,6 +106,76 @@ class CompanionLive2DPathTest(unittest.TestCase):
         self.write_app_config({"companionLive2D": str(model_path)})
 
         self.assertIsNone(get_companion_live2d_path())
+
+
+class CorruptQuarantineTest(unittest.TestCase):
+    """坏 JSON 不许静默清零:隔离现场,给用户留救回的机会。"""
+
+    def setUp(self) -> None:
+        self._old_data_dir = os.environ.get("PERSONAI_DATA_DIR")
+        self._tmp = tempfile.TemporaryDirectory()
+        os.environ["PERSONAI_DATA_DIR"] = self._tmp.name
+        self.data_dir = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        if self._old_data_dir is None:
+            os.environ.pop("PERSONAI_DATA_DIR", None)
+        else:
+            os.environ["PERSONAI_DATA_DIR"] = self._old_data_dir
+        self._tmp.cleanup()
+
+    def test_valid_json_loads_without_quarantine(self) -> None:
+        path = self.data_dir / "x.json"
+        path.write_text('{"a": 1}', encoding="utf-8")
+        self.assertEqual(load_json_guarded(path, {}), {"a": 1})
+        self.assertTrue(path.exists())
+
+    def test_missing_file_returns_fallback(self) -> None:
+        self.assertEqual(load_json_guarded(self.data_dir / "nope.json", 42), 42)
+
+    def test_corrupt_file_is_quarantined_and_fallback_returned(self) -> None:
+        path = self.data_dir / "broken.json"
+        path.write_text('{"half": ', encoding="utf-8")
+        self.assertEqual(load_json_guarded(path, {"d": True}), {"d": True})
+        # 原文件被挪走,现场保留在 .corrupt-* 里
+        self.assertFalse(path.exists())
+        quarantined = list(self.data_dir.glob("broken.json.corrupt-*"))
+        self.assertEqual(len(quarantined), 1)
+        self.assertEqual(quarantined[0].read_text("utf-8"), '{"half": ')
+
+    def test_load_app_config_quarantines_corrupt(self) -> None:
+        cfg_path = self.data_dir / "app-config.json"
+        cfg_path.write_text("{not json", encoding="utf-8")
+        self.assertEqual(load_app_config(), {})
+        self.assertFalse(cfg_path.exists())
+        self.assertEqual(
+            len(list(self.data_dir.glob("app-config.json.corrupt-*"))), 1
+        )
+        # 隔离后再读:按「文件不存在」走,不再重复隔离
+        self.assertEqual(load_app_config(), {})
+
+    def test_load_memory_quarantines_corrupt(self) -> None:
+        from personai.memory import load_memory
+
+        mem_dir = self.data_dir / "memory"
+        mem_dir.mkdir(parents=True)
+        target = None
+        for candidate in (mem_dir / "long-term.json",):
+            candidate.write_text("]]]", encoding="utf-8")
+            target = candidate
+        mem = load_memory()
+        self.assertIsInstance(mem, dict)
+        self.assertIn("knowledgeBase", mem)
+        self.assertFalse(target.exists())
+        self.assertEqual(len(list(mem_dir.glob("long-term.json.corrupt-*"))), 1)
+
+    def test_quarantine_returns_target_path(self) -> None:
+        path = self.data_dir / "y.json"
+        path.write_text("junk", encoding="utf-8")
+        moved = quarantine_corrupt_file(path, reason="test")
+        self.assertIsNotNone(moved)
+        self.assertTrue(moved.exists())
+        self.assertFalse(path.exists())
 
 
 if __name__ == "__main__":

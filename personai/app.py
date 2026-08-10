@@ -23,10 +23,38 @@ def _on_code_changes(changes) -> None:
     _log.info(f"{len(changes)} changed: {paths}")
 
 
+def acquire_instance_lock(data_dir):
+    """拿单实例锁;成功返回锁对象(调用方须保持其存活),被占用返回 None。
+
+    双开的两个实例会互写同一批 JSON:整读整写互相覆盖对方更新、固定名
+    .tmp 原子写互踩。QLockFile 在持锁进程死亡后自动识别陈旧锁,崩溃不留死锁。
+    """
+    from PySide6.QtCore import QLockFile
+
+    lock = QLockFile(str(data_dir / "instance.lock"))
+    # 只按持锁进程是否存活判定陈旧,不按时间——桌宠一跑就是几天
+    lock.setStaleLockTime(0)
+    if not lock.tryLock(0):
+        return None
+    return lock
+
+
 def run() -> int:
     app = QApplication([])
     app.setQuitOnLastWindowClosed(False)  # 有托盘，关窗不退出
-    ensure_personai_dir()
+    data_dir = ensure_personai_dir()
+
+    instance_lock = acquire_instance_lock(data_dir)
+    if instance_lock is None:
+        _log.info("已有实例在运行,本实例退出")
+        from PySide6.QtWidgets import QMessageBox
+
+        QMessageBox.information(
+            None,
+            "PersonAI",
+            "PersonAI 已经在运行了——在系统托盘里找它吧。",
+        )
+        return 0
 
     pet = PetWindow()
     pet.show()
