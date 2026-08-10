@@ -91,10 +91,43 @@ def get_default_registry() -> ToolRegistry:
             maybe_register_uiautomation_tools(reg)
         except Exception:  # noqa: BLE001
             _log.warning("uiAutomation 工具注册失败", exc_info=True)
+        try:
+            from .web import maybe_register_web_tools
+
+            maybe_register_web_tools(reg)
+        except Exception:  # noqa: BLE001
+            _log.warning("webAccess 工具注册失败", exc_info=True)
+        try:
+            from .self_config import maybe_register_self_config_tool
+
+            maybe_register_self_config_tool(reg)
+        except Exception:  # noqa: BLE001
+            _log.warning("selfConfig 工具注册失败", exc_info=True)
+        try:
+            from .learn_skill import maybe_register_learn_skill_tool
+
+            maybe_register_learn_skill_tool(reg)
+        except Exception:  # noqa: BLE001
+            _log.warning("learnSkill 工具注册失败", exc_info=True)
+        try:
+            from .schedule import maybe_register_schedule_tools
+
+            maybe_register_schedule_tools(reg)
+        except Exception:  # noqa: BLE001
+            _log.warning("schedule 工具注册失败", exc_info=True)
         _default_registry = reg
     return _default_registry
 
 
-def reset_default_registry_for_tests() -> None:
+def invalidate_default_registry() -> None:
+    """丢弃进程级工具表，下次 get_default_registry() 按最新配置重建。
+
+    各 maybe_register_* 只在构建时读配置，所以改完 app-config 必须调它，
+    刚开启的工具才会在下一轮对话里出现（反之刚关闭的立即消失）。
+    """
     global _default_registry
     _default_registry = None
+
+
+def reset_default_registry_for_tests() -> None:
+    invalidate_default_registry()
