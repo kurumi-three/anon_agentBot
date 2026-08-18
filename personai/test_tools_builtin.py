@@ -65,3 +65,83 @@ class BuiltinToolsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SystemStatusToolTest(unittest.TestCase):
+    """get_system_status:桌宠「今天几号/电脑什么状态」的数据源。"""
+
+    def test_returns_today_and_weekday(self) -> None:
+        from datetime import datetime
+
+        from personai.tools.builtin import tool_get_system_status
+
+        result = tool_get_system_status({})
+        self.assertTrue(result.ok, result.error)
+        self.assertIn(datetime.now().strftime("%Y-%m-%d"), result.content)
+        self.assertIn("星期", result.content)
+        self.assertIn("系统：", result.content)
+
+    def test_degrades_without_psutil(self) -> None:
+        import sys
+        from unittest.mock import patch
+
+        from personai.tools.builtin import tool_get_system_status
+
+        with patch.dict(sys.modules, {"psutil": None}):
+            result = tool_get_system_status({})
+        self.assertTrue(result.ok)
+        self.assertIn("当前时间", result.content)
+        self.assertIn("psutil 未安装", result.content)
+
+    def test_registered_in_default_registry(self) -> None:
+        from personai.tools.registry import (
+            get_default_registry,
+            reset_default_registry_for_tests,
+        )
+
+        reset_default_registry_for_tests()
+        try:
+            names = {spec.name for spec in get_default_registry().list_specs()}
+        finally:
+            reset_default_registry_for_tests()
+        self.assertIn("get_system_status", names)
+
+    def test_no_process_list_in_output(self) -> None:
+        # 隐私约束:进程列表不进 LLM 上下文
+        from personai.tools.builtin import tool_get_system_status
+
+        result = tool_get_system_status({})
+        self.assertNotIn("pid", result.content.lower())
+        self.assertNotIn("进程", result.content)
+
+
+class CurrentTimeSectionTest(unittest.TestCase):
+    """system 提示词常驻注入当前时间——「今天几号」不必调工具。"""
+
+    def test_contains_today(self) -> None:
+        from datetime import datetime
+
+        from personai.prompt_builder import current_time_section
+
+        text = current_time_section()
+        self.assertIn("[当前时间]", text)
+        self.assertIn(datetime.now().strftime("%Y-%m-%d"), text)
+        self.assertIn("星期", text)
+
+    def test_injected_into_system_prompt(self) -> None:
+        import os
+        from datetime import datetime
+
+        from personai.prompt_builder import build_system_prompt
+
+        old = os.environ.get("PERSONAI_DATA_DIR")
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["PERSONAI_DATA_DIR"] = tmp
+            try:
+                prompt = build_system_prompt("default", "今天几号")
+            finally:
+                if old is None:
+                    os.environ.pop("PERSONAI_DATA_DIR", None)
+                else:
+                    os.environ["PERSONAI_DATA_DIR"] = old
+        self.assertIn(datetime.now().strftime("%Y-%m-%d"), prompt)

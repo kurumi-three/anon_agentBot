@@ -414,6 +414,61 @@ def tool_ocr_extract_text(args: dict[str, Any]) -> ToolResult:
     return _ok("\n".join(lines))
 
 
+def tool_get_system_status(_args: dict[str, Any]) -> ToolResult:
+    """本机系统状态:时间/时区/系统版本/开机时长/CPU/内存/磁盘/电量。
+
+    psutil 是可选依赖:缺失时降级为仅时间与系统版本,不报错。
+    有意不含进程列表——那会把用户开着什么软件送进 LLM 上下文,
+    隐私敏感;屏幕感知已有独立开关管这类信息。
+    """
+    import platform
+    from datetime import datetime
+
+    now = datetime.now().astimezone()
+    weekdays = "一二三四五六日"
+    lines = [
+        f"当前时间：{now.strftime('%Y-%m-%d %H:%M:%S')} 星期{weekdays[now.weekday()]}"
+        f"（UTC{now.strftime('%z')}）",
+        f"系统：{platform.system()} {platform.release()}",
+    ]
+    try:
+        import psutil
+    except ImportError:
+        lines.append("（psutil 未安装：CPU/内存/电量等动态指标不可用）")
+        return _ok("\n".join(lines))
+
+    try:
+        boot = datetime.fromtimestamp(psutil.boot_time()).astimezone()
+        total_min = max(0, int((now - boot).total_seconds()) // 60)
+        lines.append(f"开机时长：{total_min // 60} 小时 {total_min % 60} 分钟")
+    except Exception:  # noqa: BLE001 — 单项失败只是少一行
+        pass
+    try:
+        # interval=None 取上次采样以来的均值,不阻塞工具环
+        lines.append(f"CPU 占用：{psutil.cpu_percent(interval=None):.0f}%")
+        mem = psutil.virtual_memory()
+        lines.append(
+            f"内存：已用 {mem.percent:.0f}%（共 {mem.total / 1024**3:.1f} GB）"
+        )
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        disk = psutil.disk_usage(str(Path.home().anchor or "/"))
+        lines.append(
+            f"系统盘：已用 {disk.percent:.0f}%（剩余 {disk.free / 1024**3:.1f} GB）"
+        )
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        batt = psutil.sensors_battery()
+        if batt is not None:
+            state = "充电中" if batt.power_plugged else "使用电池"
+            lines.append(f"电量：{batt.percent:.0f}%（{state}）")
+    except Exception:  # noqa: BLE001
+        pass
+    return _ok("\n".join(lines))
+
+
 def register_builtin_tools(
     registry: ToolRegistry,
     *,
@@ -422,6 +477,23 @@ def register_builtin_tools(
     """Register the default read-only tool set."""
     cfg = _cfg(config)
 
+    registry.register(
+        ToolSpec(
+            name="get_system_status",
+            description=(
+                "读取本机系统状态：当前日期时间与星期、时区、系统版本、开机时长、"
+                "CPU/内存/磁盘占用、电池电量。"
+                "用于回答「今天几号/现在几点/电脑现在什么状态」。只读，不含进程列表。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+            handler=tool_get_system_status,
+        ),
+        replace=True,
+    )
     registry.register(
         ToolSpec(
             name="get_screen_summary",

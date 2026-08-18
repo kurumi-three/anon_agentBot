@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Optional
 
 from . import context_provider, knowledge_loader, memory, pack_loader, prompt_protocols
@@ -173,6 +174,23 @@ def build_delivery_system_prompt(
     )
 
 
+def current_time_section() -> str:
+    """当前本机时间的提示词段——常驻注入。
+
+    没有它,模型的时间知识停在训练截止日,「今天几号/星期几」只能拒答或
+    编造。放 system 提示词而非工具:这类问题高频且答案零成本,不值得
+    一次工具环往返。动态指标(CPU/电量等)才走 get_system_status 工具。
+    """
+    now = datetime.now().astimezone()
+    weekdays = "一二三四五六日"
+    offset = now.strftime("%z")
+    tz = f"UTC{offset[:3]}:{offset[3:]}" if offset else "本地时区"
+    return (
+        f"[当前时间] {now.strftime('%Y-%m-%d %H:%M')} 星期{weekdays[now.weekday()]}"
+        f"（{tz}，本轮对话开始时的本机时间）"
+    )
+
+
 def build_system_prompt(
     mode: str = "default",
     user_message: str = "",
@@ -216,9 +234,10 @@ def build_system_prompt(
         _log.warning(f"记忆注入失败，跳过: {e}")
         memory_section = ""
 
-    # 顺序：角色 → 记忆 → 当前上下文 → 本地 knowledge 笔记 → 命中 pack
+    # 顺序：角色 → 当前时间 → 记忆 → 当前上下文 → 本地 knowledge 笔记 → 命中 pack
     sections = [
         base,
+        current_time_section(),
         memory_section,
         context_section,
         knowledge_section,
