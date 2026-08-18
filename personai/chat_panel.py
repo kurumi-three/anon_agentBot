@@ -1069,6 +1069,11 @@ class ChatPanel(QWidget):
             return
 
         def work() -> None:
+            # 规则层先行:消息里的网址机械入库,不依赖 LLM,provider 挂了也照记
+            try:
+                memory.capture_urls_from_message(last_user)
+            except Exception as e:  # noqa: BLE001
+                _log.warning(f"网址捕获失败: {e}")
             try:
                 memory.extract_from_conversation(last_user, assistant_response, self._mode)
             except Exception as e:  # noqa: BLE001
