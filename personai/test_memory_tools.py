@@ -137,3 +137,50 @@ class InjectRecencyTests(_TempMemoryTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UrlCaptureTests(_TempMemoryTest):
+    """规则层网址捕获:用户贴网址即入库,不需要说「记住」,不依赖 LLM。"""
+
+    def test_new_url_saved_with_host_and_context(self) -> None:
+        n = memory.capture_urls_from_message(
+            "查壁纸就用这个 https://wall.acme-art.net/gallery"
+        )
+        self.assertEqual(n, 1)
+        kb = memory.load_memory()["knowledgeBase"]
+        self.assertEqual(len(kb), 1)
+        self.assertIn("wall.acme-art.net", kb[0]["question"])
+        self.assertIn("查壁纸就用这个", kb[0]["question"])
+        self.assertEqual(kb[0]["solution"], "https://wall.acme-art.net/gallery")
+
+    def test_repeat_mention_bumps_occurrences_not_duplicates(self) -> None:
+        memory.capture_urls_from_message("https://docs.foo.dev/api")
+        memory.capture_urls_from_message("再看下 https://docs.foo.dev/api")
+        kb = memory.load_memory()["knowledgeBase"]
+        self.assertEqual(len(kb), 1)
+        self.assertEqual(kb[0]["occurrences"], 2)
+
+    def test_trailing_punctuation_trimmed(self) -> None:
+        memory.capture_urls_from_message("看这个 https://a.example.net/p。")
+        kb = memory.load_memory()["knowledgeBase"]
+        self.assertEqual(kb[0]["solution"], "https://a.example.net/p")
+
+    def test_localhost_and_example_hosts_skipped(self) -> None:
+        n = memory.capture_urls_from_message(
+            "本地起在 http://localhost:8000 和 http://127.0.0.1:5173"
+        )
+        self.assertEqual(n, 0)
+        self.assertEqual(memory.load_memory()["knowledgeBase"], [])
+
+    def test_link_dump_is_skipped(self) -> None:
+        msg = " ".join(f"https://site{i}.example.net/x" for i in range(5))
+        self.assertEqual(memory.capture_urls_from_message(msg), 0)
+
+    def test_plain_text_is_noop(self) -> None:
+        self.assertEqual(memory.capture_urls_from_message("今天天气不错"), 0)
+
+    def test_captured_url_reachable_by_search(self) -> None:
+        memory.capture_urls_from_message("壁纸站 https://wall.acme-art.net/g")
+        hits = memory.search_memory("壁纸")
+        self.assertEqual(len(hits), 1)
+        self.assertIn("wall.acme-art.net", hits[0])

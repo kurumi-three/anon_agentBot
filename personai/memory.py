@@ -223,6 +223,74 @@ def search_memory(query: str, *, limit: int = 8) -> list[str]:
     return [line for _score, line in hits[:limit]]
 
 
+# ---------- 网址自动捕获(规则层,不依赖 LLM) ----------
+
+_URL_RE = re.compile(r"https?://[^\s　<>\"'（）()【】\[\],，;；]+", re.IGNORECASE)
+# 明显不值得长期记的宿主:本机/内网调试地址、占位示例域
+_SKIP_URL_HOSTS = ("localhost", "127.0.0.1", "0.0.0.0", "example.com", "example.org")
+MAX_URLS_PER_MESSAGE = 3
+_URL_TRAIL_PUNCT = "。．.!！?？、】)）〉>》'\"，,;；:："
+
+
+def _url_context(text: str, url: str) -> str:
+    """取网址前面最多 24 个字作描述(「查文档用的 → https://…」)。"""
+    idx = text.find(url)
+    if idx <= 0:
+        return ""
+    ctx = re.sub(r"\s+", " ", text[:idx]).strip().strip("：:，,。 ")
+    return ctx[-24:] if ctx else ""
+
+
+def capture_urls_from_message(text: str) -> int:
+    """从用户消息里机械捕获网址进 knowledgeBase。返回处理条数。
+
+    用户贴出网址本身就是「这是我在用的东西」的信号,不该再要求补一句
+    「记住」。规则捕获不走 LLM:provider 挂掉/抽取漏掉都不影响。
+    重要性交给注入排序去筛——同一网址再次出现 occurrences +1,常用站
+    自然浮进注入窗口,一次性链接沉底。一条消息链接过多视为粘贴
+    日志/清单,整条跳过。
+    """
+    from urllib.parse import urlparse
+
+    value = str(text or "")
+    urls: list[str] = []
+    for raw in _URL_RE.findall(value):
+        url = raw.rstrip(_URL_TRAIL_PUNCT)
+        try:
+            host = urlparse(url).hostname or ""
+        except ValueError:
+            continue
+        if not host or any(skip in host for skip in _SKIP_URL_HOSTS):
+            continue
+        if url not in urls:
+            urls.append(url)
+    if not urls or len(urls) > MAX_URLS_PER_MESSAGE:
+        return 0
+
+    saved = 0
+    with _save_lock:
+        mem = load_memory()
+        kb = mem.setdefault("knowledgeBase", [])
+        for url in urls:
+            existing = next(
+                (i for i in kb if url in str(i.get("solution", ""))), None
+            )
+            if existing is not None:
+                existing["occurrences"] = int(existing.get("occurrences", 1)) + 1
+                saved += 1
+                continue
+            host = urlparse(url).hostname or url
+            context = _url_context(value, url)
+            label = f"用户提到的网站：{host}"
+            if context:
+                label += f"（{context}）"
+            kb.append({"question": label, "solution": url, "occurrences": 1})
+            saved += 1
+        if saved:
+            atomic_write_json(_memory_path(), mem)
+    return saved
+
+
 # ---------- 写入 ----------
 
 def remember(
@@ -350,6 +418,8 @@ def _extraction_system_prompt() -> str:
         '→ { "type": "project_context", "key": "architecture", "value": "ECS", "confidence": 0.9 }\n\n'
         "用户：我喜欢 async/await 而不是回调\n"
         '→ { "type": "user_preference", "key": "coding_style", "value": "prefer async/await", "confidence": 0.9 }\n\n'
+        "用户：查 Qt 文档我一般上 doc.qt.io\n"
+        '→ { "type": "knowledge", "key": "常用文档站", "value": { "question": "用户查 Qt 文档常用的网站", "solution": "doc.qt.io" }, "confidence": 0.9 }\n\n'
         "用户：我一般晚上 9 点到凌晨 2 点工作\n"
         '→ { "type": "life_habit", "key": "work_time", "value": "晚上 9 点到凌晨 2 点", "confidence": 0.9 }\n\n'
         "用户：我下周一要交项目\n"
@@ -386,7 +456,8 @@ def _extraction_system_prompt() -> str:
         "- 这是通用助手，不要假设任何特定领域；按用户实际说的领域记。\n"
         "- important_date 的 value 必须是 { date: \"YYYY-MM-DD\" 或 \"MM-DD\", note?: string }。\n"
         f"{knowledge_rule}"
-        "- knowledge 只记可复用的通用结论，不记一次性排障过程。\n"
+        "- knowledge 只记可复用的通用结论，不记一次性排障过程；"
+        "用户提到自己在用/常用的网站、工具、服务值得记。\n"
         "- 用户明确说\"记住这个\"时，才可以突破以上限制照记。\n"
         "- confidence ≥ 0.7 才输出，低于此不要输出。\n"
         f"- 一轮最多 {MAX_EXTRACT_PER_TURN} 条。没有就返回 {{ \"memories\": [] }}。"
