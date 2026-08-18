@@ -204,3 +204,51 @@ class ToolsLoopTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BuildToolsHintTest(unittest.TestCase):
+    """工具提示按注册表动态生成:联网开着必须显式授权主动搜索。"""
+
+    @staticmethod
+    def _registry(*names: str):
+        class _Spec:
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+        class _Reg:
+            def list_specs(self):
+                return [_Spec(n) for n in names]
+
+        return _Reg()
+
+    def test_mentions_web_when_registered(self) -> None:
+        from personai.tools.loop import build_tools_hint
+
+        hint = build_tools_hint(self._registry("web_search", "web_fetch"))
+        self.assertIn("你能联网", hint)
+        self.assertIn("主动去查", hint)
+        self.assertIn("不要等用户说", hint)
+
+    def test_no_web_claim_when_web_disabled(self) -> None:
+        # 联网关着时不许暗示模型能上网,否则它会调不存在的工具
+        from personai.tools.loop import build_tools_hint
+
+        hint = build_tools_hint(self._registry("read_file", "list_files"))
+        self.assertNotIn("你能联网", hint)
+        self.assertIn("只读工具", hint)
+
+    def test_mentions_system_status_when_registered(self) -> None:
+        from personai.tools.loop import build_tools_hint
+
+        hint = build_tools_hint(self._registry("get_system_status"))
+        self.assertIn("get_system_status", hint)
+
+    def test_broken_registry_degrades_to_base_hint(self) -> None:
+        from personai.tools.loop import build_tools_hint
+
+        class _Broken:
+            def list_specs(self):
+                raise RuntimeError("boom")
+
+        hint = build_tools_hint(_Broken())
+        self.assertIn("只读工具", hint)

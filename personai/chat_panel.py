@@ -876,7 +876,7 @@ class ChatPanel(QWidget):
             system = build_system_prompt(self._mode, last_user)
             if self._emotion_enabled:
                 system = system + "\n\n" + emotion_mod.emotion_instruction()
-            # 只读工具提示：有 tools 时让模型知道可以调用，而不是瞎编屏幕/文件内容
+            # 工具提示：按实际注册的工具生成（联网开着时明确授权主动搜索）
             try:
                 from .tools.policy import load_tools_config
 
@@ -884,11 +884,10 @@ class ChatPanel(QWidget):
             except Exception:  # noqa: BLE001
                 tools_on = False
             if tools_on:
-                system = (
-                    system
-                    + "\n\n你可以使用只读工具了解屏幕、代码改动、工作区文件与本地知识。"
-                    "需要事实时先调用工具，不要编造看不到的内容。"
-                )
+                from .tools.loop import build_tools_hint
+                from .tools.registry import get_default_registry
+
+                system = system + "\n\n" + build_tools_hint(get_default_registry())
             api_messages = [
                 {"role": "system", "content": system},
                 *_tail_history(self._messages),

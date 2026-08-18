@@ -17,6 +17,36 @@ OnToolEvent = Callable[[dict[str, Any]], None]
 RequestApprovalFn = Callable[[dict[str, Any]], dict[str, Any]]
 
 
+def build_tools_hint(registry: ToolRegistry) -> str:
+    """给 system 提示词的工具使用引导,按实际注册的工具动态生成。
+
+    联网那句必须显式写:模型默认假设自己不能上网,只笼统说「可以调用
+    工具」时,它要么声称无法联网,要么干等用户说「去网上查」。工具已经
+    注册就意味着用户开了联网开关——授权模型自主决定何时查。
+    """
+    try:
+        names = {spec.name for spec in registry.list_specs()}
+    except Exception:  # noqa: BLE001
+        names = set()
+    lines = [
+        "你可以使用只读工具了解屏幕、代码改动、工作区文件与本地知识。"
+        "需要事实时先调用工具，不要编造看不到的内容。"
+    ]
+    if "web_search" in names:
+        lines.append(
+            "你能联网：web_search 搜索、web_fetch 读网页正文。凡是时效性内容"
+            "（新闻、价格、天气、版本号、赛程）、超出你知识范围的事、或需要"
+            "核实的事实，直接主动去查——不要等用户说「联网查一下」，也绝不要"
+            "说自己无法上网。引用查到的内容时给出来源链接；查不到就如实说。"
+        )
+    if "get_system_status" in names:
+        lines.append(
+            "日期时间看提示词里的 [当前时间]；电脑状态（CPU/内存/电量）"
+            "调 get_system_status。"
+        )
+    return "\n".join(lines)
+
+
 def _assistant_tool_call_message(result: ChatCompletionResult) -> dict[str, Any]:
     """Build the assistant message that carries tool_calls for the next request."""
     if result.raw_message and result.raw_message.get("tool_calls"):
