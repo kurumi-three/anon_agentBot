@@ -78,6 +78,23 @@ class CanvasReopenTests(unittest.TestCase):
         self.assertIs(self.tc._task_canvas, second)
         self.assertEqual(len(_FakeCanvas.instances), 2)
 
+    def test_destroying_old_canvas_does_not_forget_replacement(self) -> None:
+        self._open()
+        first = self.tc._task_canvas
+        first.view = None
+        self._open()
+        second = self.tc._task_canvas
+
+        self.tc._forget_task_canvas(first)
+
+        self.assertIs(self.tc._task_canvas, second)
+
+    def test_destroying_current_canvas_clears_cache(self) -> None:
+        self._open()
+        current = self.tc._task_canvas
+        self.tc._forget_task_canvas(current)
+        self.assertIsNone(self.tc._task_canvas)
+
 
 if __name__ == "__main__":
     unittest.main()

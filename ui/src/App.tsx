@@ -595,6 +595,15 @@ export function App() {
     [bridge, runAction],
   );
 
+  const removeTask = useCallback(
+    async (taskId: string) => {
+      if (!bridge) return;
+      await runAction(() => bridge.removeTask(taskId));
+      setMessage('已删除该委托');
+    },
+    [bridge, runAction],
+  );
+
   const removeKnowledgeCard = useCallback(
     async (cardId: string) => {
       if (!bridge) return;
@@ -999,6 +1008,7 @@ export function App() {
           tasks={snapshot.tasks}
           onStartTask={(id) => void startTask(id)}
           onStopTask={(id) => void stopTask(id)}
+          onRemoveTask={(id) => void removeTask(id)}
           helpers={snapshot.helpers}
           selection={selection}
           onPickHelper={pickHelper}

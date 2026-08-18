@@ -274,8 +274,25 @@ class TrayController(QObject):
         if canvas is None:
             from .task_canvas_window import TaskCanvasWindow
 
-            self._task_canvas = TaskCanvasWindow(self._workspace_manager, None)
+            canvas = TaskCanvasWindow(self._workspace_manager, None)
+            self._task_canvas = canvas
+            destroyed = getattr(canvas, "destroyed", None)
+            if destroyed is not None:
+                destroyed.connect(
+                    lambda _obj=None, owned=canvas: self._forget_task_canvas(
+                        owned
+                    )
+                )
         _present(self._task_canvas)
+
+    def _forget_task_canvas(self, canvas) -> None:
+        """Only clear the exact window that was destroyed.
+
+        An old window can finish deleteLater after a replacement was created;
+        it must not erase the new cached instance.
+        """
+        if self._task_canvas is canvas:
+            self._task_canvas = None
 
     def _open_meeting_panel(self) -> None:
         self._open_task_canvas()

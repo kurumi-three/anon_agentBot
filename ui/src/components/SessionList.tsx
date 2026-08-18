@@ -34,6 +34,7 @@ export function SessionList(props: {
   tasks: Task[];
   onStartTask: (id: string) => void;
   onStopTask: (id: string) => void;
+  onRemoveTask: (id: string) => void;
   helpers: Helper[];
   selection: Selection;
   onPickHelper: (id: string) => void;
@@ -63,6 +64,7 @@ export function SessionList(props: {
     tasks,
     onStartTask,
     onStopTask,
+    onRemoveTask,
     helpers,
     selection,
     onPickHelper,
@@ -246,6 +248,14 @@ export function SessionList(props: {
                     onClick={() => (running ? onStopTask(task.id) : onStartTask(task.id))}
                   >
                     {running ? '停止' : '开始'}
+                  </button>
+                  <button
+                    className="row-action"
+                    disabled={!bridgeReady || running}
+                    title={running ? '先停止再删除' : '删除这个委托'}
+                    onClick={() => onRemoveTask(task.id)}
+                  >
+                    ✕
                   </button>
                 </div>
               );

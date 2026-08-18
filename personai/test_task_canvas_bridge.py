@@ -201,3 +201,57 @@ class TaskCanvasBridgeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RemoveTaskBridgeTest(unittest.TestCase):
+    """removeTask 槽:运行中的先停再删,返回最新快照。"""
+
+    def test_stops_then_removes_and_returns_snapshot(self) -> None:
+        from personai import task_service
+
+        window = _FakeWindow()
+        snapshot = {"schemaVersion": 2, "tasks": []}
+        calls: list[tuple[str, str]] = []
+
+        class _Mgr:
+            def stop_canvas_task(self, task_id: str) -> None:
+                calls.append(("stop", task_id))
+
+        def _fake_remove(task_id: str, *, source: str = "") -> bool:
+            calls.append(("remove", task_id))
+            return True
+
+        with (
+            patch.object(task_service, "remove_task", side_effect=_fake_remove),
+            patch.object(_TaskCanvasBridge, "_snapshot", return_value=snapshot),
+        ):
+            bridge = _TaskCanvasBridge(_Mgr(), window)
+            self.addCleanup(bridge._cleanup)
+            response = json.loads(bridge.removeTask("task-1"))
+
+        self.assertEqual(calls, [("stop", "task-1"), ("remove", "task-1")])
+        self.assertEqual(response, snapshot)
+
+    def test_remove_survives_stop_failure(self) -> None:
+        from personai import task_service
+
+        window = _FakeWindow()
+        removed: list[str] = []
+
+        class _Mgr:
+            def stop_canvas_task(self, task_id: str) -> None:
+                raise RuntimeError("停不下来")
+
+        with (
+            patch.object(
+                task_service,
+                "remove_task",
+                side_effect=lambda tid, *, source="": removed.append(tid) or True,
+            ),
+            patch.object(_TaskCanvasBridge, "_snapshot", return_value={}),
+        ):
+            bridge = _TaskCanvasBridge(_Mgr(), window)
+            self.addCleanup(bridge._cleanup)
+            bridge.removeTask("task-2")
+
+        self.assertEqual(removed, ["task-2"])
