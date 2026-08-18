@@ -178,6 +178,51 @@ def save_memory(mem: dict) -> None:
         atomic_write_json(_memory_path(), mem)
 
 
+def remember_fact(
+    mem_type: str,
+    key: str,
+    value: Any,
+    *,
+    confidence: float = 0.95,
+    source: str = "user_stated",
+) -> bool:
+    """线程安全地写入单条记忆:整个 load→remember→save 都在锁内。
+
+    给「用户明说要记住」的路径用(save_memory 工具/UI 直写)。默认
+    confidence 0.95 + source=user_stated:用户亲口交代的事实,不该被
+    日后置信度较低的自动抽取覆盖(见 _should_overwrite)。
+    """
+    with _save_lock:
+        mem = load_memory()
+        changed = remember(
+            mem, mem_type, key, value, confidence=confidence, source=source
+        )
+        if changed:
+            atomic_write_json(_memory_path(), mem)
+    return changed
+
+
+def search_memory(query: str, *, limit: int = 8) -> list[str]:
+    """按关键词跨桶搜记忆,返回可读行。给 recall_memory 工具用。
+
+    注入只带每桶最近若干条,老记忆(半年前说过的网站/习惯)靠它找回来。
+    多词按命中数排序;宁可多召回,模型自己会挑。
+    """
+    q = str(query or "").strip().lower()
+    if not q:
+        return []
+    terms = [t for t in re.split(r"[\s,，、;；]+", q) if t] or [q]
+    hits: list[tuple[int, str]] = []
+    for row in list_entries():
+        hay = f"{row.get('title') or ''} {row.get('detail') or ''}".lower()
+        score = sum(1 for t in terms if t in hay)
+        if score:
+            head = f"{row.get('type_label', '')} · {row.get('title', '')}"
+            hits.append((score, f"- [{head}] {row.get('detail', '')}"))
+    hits.sort(key=lambda p: -p[0])
+    return [line for _score, line in hits[:limit]]
+
+
 # ---------- 写入 ----------
 
 def remember(
@@ -477,9 +522,18 @@ def build_memory_section(mode: str = "default") -> str:
         parts.append(f"项目上下文{scope_note}：\n" + "\n".join(proj_lines))
 
     kb = mem.get("knowledgeBase", [])
+    # 高频优先、同频新沉淀优先——不能按 append 顺序取前 6 条,
+    # 否则条目一多,新记的内容永远排在注入窗口之外
+    kb_ranked = [
+        item
+        for _idx, item in sorted(
+            enumerate(kb),
+            key=lambda p: (-int(p[1].get("occurrences", 1) or 1), -p[0]),
+        )
+    ]
     kb_lines = [
         f"- {item.get('question', '')}：{item.get('solution', '')}"
-        for item in kb[:MAX_INJECT_PER_BUCKET]
+        for item in kb_ranked[:MAX_INJECT_PER_BUCKET]
         if item.get("question")
     ]
     if kb_lines:
@@ -502,7 +556,8 @@ def build_memory_section(mode: str = "default") -> str:
 
     dates = mem.get("importantDates", {})
     date_lines = []
-    for k, v in list(dates.items())[:MAX_INJECT_PER_BUCKET]:
+    # 取最近记录的若干条(dict 插入序,新在后)
+    for k, v in list(dates.items())[-MAX_INJECT_PER_BUCKET:]:
         if isinstance(v, dict) and v.get("date"):
             note = f"（{v['note']}）" if v.get("note") else ""
             date_lines.append(f"- {k}：{v['date']}{note}")
@@ -520,8 +575,20 @@ def build_memory_section(mode: str = "default") -> str:
 
 
 def _kv_lines(bucket: dict) -> list[str]:
+    """按更新时间取最近若干条渲染。
+
+    不能按插入序取前 6 条:dict 桶只增不删,新记的偏好会永远排在
+    注入窗口之外——「记住了却像没记住」。
+    """
+
+    def _ts(pair: tuple) -> str:
+        v = pair[1]
+        return str(v.get("timestamp", "")) if isinstance(v, dict) else ""
+
     lines = []
-    for k, v in list(bucket.items())[:MAX_INJECT_PER_BUCKET]:
+    for k, v in sorted(bucket.items(), key=_ts, reverse=True)[
+        :MAX_INJECT_PER_BUCKET
+    ]:
         if isinstance(v, dict) and v.get("value") is not None:
             lines.append(f"- {k}：{v['value']}")
     return lines

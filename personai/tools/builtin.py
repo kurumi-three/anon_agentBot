@@ -469,6 +469,55 @@ def tool_get_system_status(_args: dict[str, Any]) -> ToolResult:
     return _ok("\n".join(lines))
 
 
+_MEMORY_KIND_MAP = {
+    "preference": "user_preference",
+    "habit": "life_habit",
+    "date": "important_date",
+    "knowledge": "knowledge",
+}
+
+
+def tool_save_memory(args: dict[str, Any]) -> ToolResult:
+    """把用户明说要记住的事写进长期记忆(跨对话持久,自动注入后续提示词)。"""
+    from .. import memory
+
+    kind = str(args.get("kind") or "").strip()
+    key = str(args.get("key") or "").strip()
+    value = str(args.get("value") or "").strip()
+    mem_type = _MEMORY_KIND_MAP.get(kind)
+    if mem_type is None:
+        return _err(f"kind 必须是 {sorted(_MEMORY_KIND_MAP)} 之一")
+    if not key or not value:
+        return _err("key 和 value 都不能为空")
+    payload: Any = value
+    if mem_type == "important_date":
+        note = str(args.get("note") or "").strip()
+        payload = {"date": value, "note": note or None}
+    try:
+        changed = memory.remember_fact(mem_type, key, payload)
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"写入记忆失败：{exc}")
+    if not changed:
+        return _ok(f"「{key}」已有相同或更可信的记录，未覆盖。")
+    return _ok(f"已记住：{key} → {value}（下次对话自动带上，无需用户重复）")
+
+
+def tool_recall_memory(args: dict[str, Any]) -> ToolResult:
+    """按关键词搜长期记忆——提示词只自动带最近几条,更早的用它找。"""
+    from .. import memory
+
+    query = str(args.get("query") or "").strip()
+    if not query:
+        return _err("query 不能为空")
+    try:
+        hits = memory.search_memory(query)
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"搜索记忆失败：{exc}")
+    if not hits:
+        return _ok(f"长期记忆里没有与「{query}」相关的内容。")
+    return _ok("找到这些相关记忆：\n" + "\n".join(hits))
+
+
 def register_builtin_tools(
     registry: ToolRegistry,
     *,
@@ -477,6 +526,65 @@ def register_builtin_tools(
     """Register the default read-only tool set."""
     cfg = _cfg(config)
 
+    registry.register(
+        ToolSpec(
+            name="save_memory",
+            description=(
+                "把用户希望长期记住的信息写进持久记忆（跨对话有效，后续自动注入）。"
+                "用户说「记住…」、给出常用网站/链接、表达称呼或回答风格偏好、"
+                "提到生日纪念日等重要日子时立即调用。"
+                "kind：preference=偏好/称呼/风格，habit=生活习惯，"
+                "date=重要日期（value 填 YYYY-MM-DD 或口语日期，可加 note），"
+                "knowledge=事实/网站/结论（key 写清楚是什么，value 放内容或 URL）。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["preference", "habit", "date", "knowledge"],
+                        "description": "记忆类别",
+                    },
+                    "key": {
+                        "type": "string",
+                        "description": "这条记忆叫什么，如「常用的 API 文档站」「对话称呼」",
+                    },
+                    "value": {
+                        "type": "string",
+                        "description": "记忆内容，如 URL、偏好描述、日期",
+                    },
+                    "note": {
+                        "type": "string",
+                        "description": "仅 kind=date 时可选的备注",
+                    },
+                },
+                "required": ["kind", "key", "value"],
+                "additionalProperties": False,
+            },
+            handler=tool_save_memory,
+        ),
+        replace=True,
+    )
+    registry.register(
+        ToolSpec(
+            name="recall_memory",
+            description=(
+                "按关键词搜索长期记忆（偏好/习惯/网站/结论/日期）。"
+                "提示词里只自动带最近几条；用户问「我之前跟你说过的那个网站/"
+                "我上次说的…」或你不确定是否记过时，先用它查。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "搜索关键词"},
+                },
+                "required": ["query"],
+                "additionalProperties": False,
+            },
+            handler=tool_recall_memory,
+        ),
+        replace=True,
+    )
     registry.register(
         ToolSpec(
             name="get_system_status",

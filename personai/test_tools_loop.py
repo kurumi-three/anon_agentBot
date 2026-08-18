@@ -252,3 +252,11 @@ class BuildToolsHintTest(unittest.TestCase):
 
         hint = build_tools_hint(_Broken())
         self.assertIn("只读工具", hint)
+
+    def test_mentions_memory_when_registered(self) -> None:
+        from personai.tools.loop import build_tools_hint
+
+        hint = build_tools_hint(self._registry("save_memory", "recall_memory"))
+        self.assertIn("save_memory", hint)
+        self.assertIn("recall_memory", hint)
+        self.assertIn("不需要用户再重复", hint)

@@ -1,0 +1,139 @@
+"""记忆直写工具链单测:save_memory/recall_memory + 注入偏新修复。
+
+场景:用户说「记住这个网站」→ 模型调 save_memory → 下轮对话注入。
+此前模型没有任何写/查记忆的工具,只能靠对话后 LLM 自动抽取碰运气。
+"""
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from personai import memory
+from personai.tools.builtin import tool_recall_memory, tool_save_memory
+
+
+class _TempMemoryTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._old = os.environ.get("PERSONAI_DATA_DIR")
+        self._tmp = tempfile.TemporaryDirectory()
+        os.environ["PERSONAI_DATA_DIR"] = self._tmp.name
+
+    def tearDown(self) -> None:
+        if self._old is None:
+            os.environ.pop("PERSONAI_DATA_DIR", None)
+        else:
+            os.environ["PERSONAI_DATA_DIR"] = self._old
+        self._tmp.cleanup()
+
+
+class RememberFactTests(_TempMemoryTest):
+    def test_roundtrip_and_user_stated_priority(self) -> None:
+        self.assertTrue(
+            memory.remember_fact("user_preference", "对话称呼", "叫我老板")
+        )
+        mem = memory.load_memory()
+        entry = mem["userPreferences"]["对话称呼"]
+        self.assertEqual(entry["value"], "叫我老板")
+        self.assertEqual(entry["source"], "user_stated")
+
+        # 低置信度的自动抽取不许覆盖用户亲口说的
+        self.assertFalse(
+            memory.remember(
+                mem, "user_preference", "对话称呼", "叫我同学", confidence=0.8
+            )
+        )
+
+    def test_website_goes_to_knowledge(self) -> None:
+        memory.remember_fact(
+            "knowledge", "常用的 Qt 文档站", "https://doc.qt.io"
+        )
+        kb = memory.load_memory()["knowledgeBase"]
+        self.assertEqual(len(kb), 1)
+        self.assertIn("doc.qt.io", kb[0]["solution"])
+
+
+class SearchMemoryTests(_TempMemoryTest):
+    def test_finds_saved_website_by_keyword(self) -> None:
+        memory.remember_fact("knowledge", "常用的 Qt 文档站", "https://doc.qt.io")
+        memory.remember_fact("user_preference", "回答风格", "尽量简短")
+        hits = memory.search_memory("文档站")
+        self.assertEqual(len(hits), 1)
+        self.assertIn("doc.qt.io", hits[0])
+
+    def test_empty_query_returns_nothing(self) -> None:
+        self.assertEqual(memory.search_memory("  "), [])
+
+
+class MemoryToolsTests(_TempMemoryTest):
+    def test_save_tool_persists_and_confirms(self) -> None:
+        result = tool_save_memory(
+            {"kind": "knowledge", "key": "常用壁纸站", "value": "https://wall.example"}
+        )
+        self.assertTrue(result.ok, result.error)
+        self.assertIn("已记住", result.content)
+        self.assertIn("wall.example", memory.search_memory("壁纸")[0])
+
+    def test_save_tool_date_with_note(self) -> None:
+        result = tool_save_memory(
+            {"kind": "date", "key": "妈妈生日", "value": "2026-09-01", "note": "提前提醒"}
+        )
+        self.assertTrue(result.ok, result.error)
+        dates = memory.load_memory()["importantDates"]
+        self.assertEqual(dates["妈妈生日"]["date"], "2026-09-01")
+        self.assertEqual(dates["妈妈生日"]["note"], "提前提醒")
+
+    def test_save_tool_rejects_bad_kind_and_empty(self) -> None:
+        self.assertFalse(tool_save_memory({"kind": "magic", "key": "a", "value": "b"}).ok)
+        self.assertFalse(
+            tool_save_memory({"kind": "preference", "key": "", "value": "b"}).ok
+        )
+
+    def test_recall_tool_round_trip(self) -> None:
+        tool_save_memory(
+            {"kind": "preference", "key": "常用编辑器", "value": "VSCode"}
+        )
+        result = tool_recall_memory({"query": "编辑器"})
+        self.assertTrue(result.ok)
+        self.assertIn("VSCode", result.content)
+
+    def test_recall_tool_reports_no_hits(self) -> None:
+        result = tool_recall_memory({"query": "不存在的关键词xyz"})
+        self.assertTrue(result.ok)
+        self.assertIn("没有", result.content)
+
+
+class InjectRecencyTests(_TempMemoryTest):
+    """注入窗口只有每桶 6 条:必须最新优先,否则「记住了却像没记住」。"""
+
+    def test_kv_lines_prefer_recent_timestamp(self) -> None:
+        bucket = {
+            f"旧偏好{i}": {"value": f"v{i}", "timestamp": f"2026-01-0{i + 1}T00:00:00"}
+            for i in range(7)
+        }
+        bucket["新偏好"] = {"value": "最新", "timestamp": "2026-08-18T00:00:00"}
+        lines = memory._kv_lines(bucket)
+        self.assertEqual(len(lines), memory.MAX_INJECT_PER_BUCKET)
+        self.assertIn("- 新偏好：最新", lines[0])
+
+    def test_knowledge_injection_prefers_frequent_then_recent(self) -> None:
+        mem = memory.load_memory()
+        for i in range(8):
+            mem["knowledgeBase"].append(
+                {"question": f"旧条目{i}", "solution": "x", "occurrences": 1}
+            )
+        mem["knowledgeBase"].append(
+            {"question": "高频条目", "solution": "y", "occurrences": 5}
+        )
+        mem["knowledgeBase"].append(
+            {"question": "最新网站", "solution": "https://new.example", "occurrences": 1}
+        )
+        memory.save_memory(mem)
+        section = memory.build_memory_section()
+        self.assertIn("高频条目", section)
+        self.assertIn("最新网站", section)
+
+
+if __name__ == "__main__":
+    unittest.main()
