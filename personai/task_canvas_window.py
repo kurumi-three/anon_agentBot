@@ -9,7 +9,7 @@ import json
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QUrl, Signal, Slot
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QDialog, QVBoxLayout
@@ -104,7 +104,8 @@ class _TaskCanvasBridge(QObject):
             lambda _event: self._taskEventReceived.emit(),
             event_types={"knowledge.updated"},
         )
-        window.finished.connect(self._cleanup)
+        # 注意:不在 finished(关窗)时退订——窗口现在只是隐藏、WebEngine 保活,
+        # 隐藏期间也要继续收更新,否则重开后是陈旧画面。退订在 _teardown_web。
 
     def _snapshot(self) -> dict:
         helpers = []
@@ -174,7 +175,10 @@ class _TaskCanvasBridge(QObject):
             unsubscribe = getattr(self, attribute, None)
             if unsubscribe is not None:
                 setattr(self, attribute, None)
-                unsubscribe()
+                try:
+                    unsubscribe()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def _full_session_detail(self, session_id: str) -> dict | None:
         detail = agent_session_service.get_session_detail(
@@ -360,6 +364,25 @@ class _TaskCanvasBridge(QObject):
                 stop_canvas_task(task_id)
         return self.snapshot()
 
+    @Slot(str, result=str)
+    def removeTask(self, task_id: str) -> str:
+        """删除一个委托:运行中的先停再删。task.removed 事件会再刷一次快照。"""
+        from . import task_service
+
+        tid = str(task_id or "")
+        try:
+            if self._manager is not None:
+                stop_canvas_task = getattr(self._manager, "stop_canvas_task", None)
+                if callable(stop_canvas_task):
+                    stop_canvas_task(tid)
+        except Exception:  # noqa: BLE001 — 停不下来也要能删
+            pass
+        try:
+            task_service.remove_task(tid, source="task_canvas")
+        except Exception:  # noqa: BLE001
+            pass
+        return self.snapshot()
+
     @Slot(str, str, result=str)
     def attachHelperToTask(self, member_id: str, task_id: str) -> str:
         member = members_store.get_member(member_id)
@@ -386,6 +409,7 @@ class TaskCanvasWindow(QDialog):
     def __init__(self, manager, parent=None) -> None:
         super().__init__(parent)
         self._manager = manager
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setWindowTitle("桌宠空间")
         self.resize(1180, 760)
         self.setMinimumSize(960, 620)
@@ -411,14 +435,17 @@ class TaskCanvasWindow(QDialog):
             )
 
     def reject(self) -> None:
-        """Esc/关闭统一走拆除。
+        """Esc/点 X 关闭 = 只隐藏窗口,WebEngine 保活,下次打开秒开。
 
-        不要写成 self.close():QDialog::closeEvent 内部会再调 reject(),
-        而嵌套 close() 撞上 QWidget 的重入保护变 no-op,closeEvent 看到
-        窗口仍可见会 ignore 掉关闭——窗口进入「芯已拆、窗没关」的中间态。
-        super().reject() 走 done(Rejected):正规隐藏 + 发 finished。
+        不能写成 self.close():QDialog::closeEvent 内部会再调 reject(),
+        嵌套 close() 撞上重入保护后关闭会被 ignore 掉。super().reject()
+        走 done(Rejected):正规隐藏 + 发 finished。
+
+        之前这里是 拆除+deleteLater(关一次重载一次 React/Phaser),打开
+        明显卡;改为保活后重开是瞬时的。真正拆 WebEngine 只在应用退出
+        (tray.shutdown → _teardown_web → destroyed 让托盘丢引用重建)。
+        隐藏期间事件订阅保持,画面不会陈旧。
         """
-        self._teardown_web()
         super().reject()
 
     def _teardown_web(self) -> None:
@@ -433,18 +460,47 @@ class TaskCanvasWindow(QDialog):
         if view is None:
             return
         self.view = None
+        bridge = getattr(self, "bridge", None)
+        channel = getattr(self, "channel", None)
+        self.bridge = None
+        self.channel = None
+        if bridge is not None:
+            try:
+                bridge._cleanup()
+            except Exception:  # noqa: BLE001
+                pass
+        if channel is not None and bridge is not None:
+            try:
+                channel.deregisterObject(bridge)
+            except Exception:  # noqa: BLE001
+                pass
         try:
             view.stop()
-            page = view.page()
-            if page is not None:
-                page.setWebChannel(None)
-            view.setParent(None)
-            view.deleteLater()
-            if page is not None:
-                page.deleteLater()
         except Exception:  # noqa: BLE001
             pass
-
-    def closeEvent(self, event) -> None:  # noqa: N802
-        self._teardown_web()
-        super().closeEvent(event)
+        try:
+            page = view.page()
+        except Exception:  # noqa: BLE001
+            page = None
+        if page is not None:
+            try:
+                page.setWebChannel(None)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            layout = self.layout()
+            if layout is not None:
+                layout.removeWidget(view)
+            view.hide()
+            view.setParent(None)
+        except Exception:  # noqa: BLE001
+            pass
+        if page is not None:
+            try:
+                page.deleteLater()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            view.deleteLater()
+        except Exception:  # noqa: BLE001
+            pass

@@ -31,6 +31,7 @@ type NativeBridge = {
   createTask(title: string, desc: string, callback: NativeCallback): void;
   startTask(taskId: string, callback: NativeCallback): void;
   stopTask(taskId: string, callback: NativeCallback): void;
+  removeTask(taskId: string, callback: NativeCallback): void;
   sessionDetail(sessionId: string, callback: NativeCallback): void;
   sessionUpdates(
     sessionId: string,
@@ -1192,6 +1193,11 @@ function createMockBridge(): NativeBridge {
       callback(snapshotStr());
       publish();
     },
+    removeTask(taskId, callback) {
+      sampleTasks = sampleTasks.filter((t) => t.id !== taskId);
+      callback(snapshotStr());
+      publish();
+    },
     sessionDetail(sessionId, callback) {
       const s = mockSessions.find((x) => x.id === sessionId);
       if (!s) {
@@ -1894,6 +1900,7 @@ export type TaskBridgeClient = {
   createTask(title: string, desc: string): Promise<Snapshot>;
   startTask(taskId: string): Promise<Snapshot>;
   stopTask(taskId: string): Promise<Snapshot>;
+  removeTask(taskId: string): Promise<Snapshot>;
   attachHelperToTask(memberId: string, taskId: string): Promise<Snapshot>;
   addHelper(): Promise<Snapshot>;
   editHelper(memberId: string): Promise<Snapshot>;
@@ -2064,6 +2071,7 @@ function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBridgeClie
     createTask: (title, desc) => call('createTask', title, desc),
     startTask: (taskId) => call('startTask', taskId),
     stopTask: (taskId) => call('stopTask', taskId),
+    removeTask: (taskId) => call('removeTask', taskId),
     attachHelperToTask: (memberId, taskId) => call('attachHelperToTask', memberId, taskId),
     addHelper: () => call('addHelper'),
     editHelper: (memberId) => call('editHelper', memberId),
