@@ -418,7 +418,7 @@ def maybe_register_web_tools(registry: Any) -> None:
             description=(
                 "联网搜索关键词，返回标题 / 链接 / 摘要列表。"
                 "适合回答需要新信息或你不确定的问题；拿到链接后可用 web_fetch 读正文。"
-                "受 tools.webAccess 门控（默认关闭、域名黑白名单、拒绝内网地址）。"
+                "此工具出现即代表用户已开启联网；受域名黑白名单限制、拒绝内网地址。"
             ),
             parameters={
                 "type": "object",
