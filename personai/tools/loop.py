@@ -39,6 +39,13 @@ def build_tools_hint(registry: ToolRegistry) -> str:
             "核实的事实，直接主动去查——不要等用户说「联网查一下」，也绝不要"
             "说自己无法上网。引用查到的内容时给出来源链接；查不到就如实说。"
         )
+    if "save_memory" in names:
+        lines.append(
+            "用户给出长期有效的信息——常用网站、称呼、回答风格偏好、生活习惯、"
+            "重要日子——或明说「记住」时，立即调 save_memory 存进长期记忆，"
+            "并简短确认已记住；这些内容之后会自动出现在你的上下文里，"
+            "不需要用户再重复。想不起来以前是否说过某事，先 recall_memory 查。"
+        )
     if "get_system_status" in names:
         lines.append(
             "日期时间看提示词里的 [当前时间]；电脑状态（CPU/内存/电量）"
