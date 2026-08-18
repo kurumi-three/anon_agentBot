@@ -26,6 +26,34 @@ from ..log import get_logger
 _log = get_logger("vision_watcher_service")
 
 
+def compose_ocr_summary(results: list, *, max_chars: int = 300) -> str:
+    """把 OCR 文本块拼成可注入提示词的屏幕摘要。
+
+    按屏幕阅读顺序(先上后左)排列而非置信度——摘要是给 LLM 当上下文读的,
+    顺序错乱的词组比没有更糟。去重、丢单字符噪声、限长。
+    """
+    def _pos(r) -> tuple[int, int]:
+        bbox = getattr(r, "bbox", None)
+        if isinstance(bbox, tuple) and len(bbox) >= 2:
+            return int(bbox[1]), int(bbox[0])
+        return (0, 0)
+
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for r in sorted(results, key=_pos):
+        text = " ".join(str(getattr(r, "text", "")).split())
+        if len(text) < 2 or text in seen:
+            continue
+        seen.add(text)
+        cleaned.append(text)
+    if not cleaned:
+        return ""
+    body = " / ".join(cleaned)
+    if len(body) > max_chars:
+        body = body[: max_chars - 1] + "…"
+    return f"[屏幕文字·OCR 摘录] {body}"
+
+
 class VisionWatcherService:
     def __init__(self) -> None:
         self._thread: Optional[threading.Thread] = None
@@ -113,6 +141,16 @@ class VisionWatcherService:
             self._paused.clear()
         self._write_status(paused=paused)
 
+    @staticmethod
+    def _resolve_ocr():
+        """本地 OCR 可用则返回服务实例;未装 paddle/加载失败返回 None。"""
+        try:
+            from ..automation.ocr_service import get_ocr_service
+        except Exception:  # noqa: BLE001
+            return None
+        service = get_ocr_service()
+        return None if service.load_failed else service
+
     # ---- 工作线程 ----
 
     def _run(self, cfg: dict, stop_event: threading.Event) -> None:
@@ -137,6 +175,7 @@ class VisionWatcherService:
             self._write_status(running=False, lastError=msg)
             return
 
+        ocr_fallback_logged = False
         while not stop_event.is_set():
             try:
                 if self._paused.is_set():
@@ -144,31 +183,60 @@ class VisionWatcherService:
                     stop_event.wait(1.0)
                     continue
 
-                # provider 每轮重新解析：用户改了模型设置后无需重启就能生效。
+                # provider 每轮重新解析：用户改了模型设置后无需重启就能生效;
+                # 中途配好 apiKey 会自动从 OCR 降级切回 vision。
+                provider = None
+                provider_error = ""
                 try:
                     providers = load_model_providers()
                     provider = find_vision_provider(providers, provider_id)
                 except Exception as e:  # noqa: BLE001
-                    msg = f"模型未就绪: {e}"
-                    _log.info(f"{msg}，跳过本轮")
-                    self._write_status(lastError=msg)
+                    provider_error = str(e)
+
+                ocr = None
+                if provider is None:
+                    ocr = self._resolve_ocr()
+                    if ocr is None:
+                        msg = f"模型未就绪: {provider_error}"
+                        _log.info(f"{msg}，跳过本轮")
+                        self._write_status(lastError=msg)
+                        stop_event.wait(interval)
+                        continue
+                    if not ocr_fallback_logged:
+                        _log.info(
+                            "vision 模型不可用(%s)，降级用本地 OCR 提取屏幕文字",
+                            provider_error,
+                        )
+                        ocr_fallback_logged = True
+
+                img = capturer.capture_primary_monitor()
+                if not capturer.has_significant_change(img, threshold):
                     stop_event.wait(interval)
                     continue
 
-                base64_image, has_change = capturer.capture_and_encode(
-                    max_size=max_size, threshold=threshold
-                )
-                if not has_change:
-                    stop_event.wait(interval)
-                    continue
+                if provider is not None:
+                    small = capturer.resize_for_api(img, max_size)
+                    base64_image = capturer.image_to_base64(small, format="JPEG")
+                    summary = generate_summary(base64_image, provider)
+                    confidence, source = 0.8, "vision"
+                else:
+                    # OCR 认小字,分辨率别压得像按像素计费的 API 那么狠
+                    small = capturer.resize_for_api(img, max(max_size, 1600))
+                    results = ocr.extract_text(small, min_confidence=0.5)
+                    summary = compose_ocr_summary(results)
+                    confidence, source = 0.5, "ocr"
+                    if not summary:
+                        stop_event.wait(interval)
+                        continue
 
-                summary = generate_summary(base64_image, provider)
                 if stop_event.is_set():
-                    # 停止指令在 HTTP 期间到达:丢弃本轮结果,
+                    # 停止指令在分析期间到达:丢弃本轮结果,
                     # 别和 restart 后的新线程抢写 context/status。
                     break
-                self._write_context(summary)
-                self._write_status(lastError=None, lastSummaryAt=now_iso())
+                self._write_context(summary, confidence=confidence)
+                self._write_status(
+                    lastError=None, lastSummaryAt=now_iso(), summarySource=source
+                )
             except Exception as e:  # noqa: BLE001
                 # 单轮失败（API 超时、网络抖动等）不该杀死整个循环。
                 _log.warning(f"本轮分析失败: {e}")

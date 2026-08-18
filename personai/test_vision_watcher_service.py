@@ -101,3 +101,74 @@ class VisionRestartTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _R:
+    def __init__(self, text: str, conf: float = 0.9, bbox=(0, 0, 10, 10)) -> None:
+        self.text = text
+        self.confidence = conf
+        self.bbox = bbox
+
+
+class ComposeOcrSummaryTests(unittest.TestCase):
+    """OCR 摘要拼装:vision 模型缺席时屏幕感知的降级输出。"""
+
+    def test_reading_order_top_then_left(self) -> None:
+        from personai.services.vision_watcher_service import compose_ocr_summary
+
+        results = [
+            _R("第三", bbox=(0, 200, 10, 10)),
+            _R("第一", bbox=(50, 10, 10, 10)),
+            _R("第二", bbox=(300, 10, 10, 10)),
+        ]
+        summary = compose_ocr_summary(results)
+        self.assertIn("第一 / 第二 / 第三", summary)
+        self.assertTrue(summary.startswith("[屏幕文字·OCR 摘录]"))
+
+    def test_dedup_and_noise_dropped(self) -> None:
+        from personai.services.vision_watcher_service import compose_ocr_summary
+
+        results = [_R("确定"), _R("确定"), _R("X"), _R("保存文件")]
+        summary = compose_ocr_summary(results)
+        self.assertEqual(summary.count("确定"), 1)
+        self.assertNotIn(" X", summary)
+        self.assertIn("保存文件", summary)
+
+    def test_truncated_to_max_chars(self) -> None:
+        from personai.services.vision_watcher_service import compose_ocr_summary
+
+        results = [_R(f"这是第{i}行文字内容", bbox=(0, i * 10, 10, 10)) for i in range(60)]
+        summary = compose_ocr_summary(results, max_chars=100)
+        self.assertLessEqual(len(summary) - len("[屏幕文字·OCR 摘录] "), 100)
+        self.assertTrue(summary.endswith("…"))
+
+    def test_empty_results_give_empty_summary(self) -> None:
+        from personai.services.vision_watcher_service import compose_ocr_summary
+
+        self.assertEqual(compose_ocr_summary([]), "")
+
+
+class ResolveOcrTests(unittest.TestCase):
+    def test_returns_service_when_loaded(self) -> None:
+        from unittest.mock import patch
+
+        from personai.automation import ocr_service as ocr_mod
+        from personai.services.vision_watcher_service import VisionWatcherService
+
+        class _Svc:
+            load_failed = False
+
+        with patch.object(ocr_mod, "get_ocr_service", return_value=_Svc()):
+            self.assertIsNotNone(VisionWatcherService._resolve_ocr())
+
+    def test_returns_none_when_load_failed(self) -> None:
+        from unittest.mock import patch
+
+        from personai.automation import ocr_service as ocr_mod
+        from personai.services.vision_watcher_service import VisionWatcherService
+
+        class _Svc:
+            load_failed = True
+
+        with patch.object(ocr_mod, "get_ocr_service", return_value=_Svc()):
+            self.assertIsNone(VisionWatcherService._resolve_ocr())
