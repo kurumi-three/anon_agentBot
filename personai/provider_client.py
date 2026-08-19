@@ -178,9 +178,17 @@ def _from_env(mode: Mode) -> ModelConfig:
     temperature = float(temp_raw or "0.7")
 
     if not base_url:
-        raise ValueError("Missing AI_BASE_URL.")
+        # 走到环境变量兜底还缺 baseUrl = 用户根本没配过模型。
+        # 这是全新用户最先撞到的错误,必须说人话并指路,不能甩英文变量名。
+        raise ValueError(
+            "还没有配置 AI 模型。请打开 设置 → 模型,添加一个 Provider"
+            "(服务地址 + API Key + 模型名)后再对话。"
+        )
     if not model:
-        raise ValueError("Missing AI_MODEL.")
+        raise ValueError(
+            "模型名未配置。请在 设置 → 模型 里为当前 Provider 填写模型名"
+            "(如 kimi-k2、gpt-4o-mini)。"
+        )
     return ModelConfig(base_url, api_key, model, temperature)
 
 
