@@ -184,3 +184,39 @@ class UrlCaptureTests(_TempMemoryTest):
         hits = memory.search_memory("壁纸")
         self.assertEqual(len(hits), 1)
         self.assertIn("wall.acme-art.net", hits[0])
+
+
+class KnowledgeCapTests(_TempMemoryTest):
+    """kb 容量闸:网址捕获只增不减的路径必须有上限。"""
+
+    def test_eviction_drops_low_frequency_oldest_first(self) -> None:
+        kb = [
+            {"question": f"q{i}", "solution": "x", "occurrences": 1}
+            for i in range(memory.MAX_KB_ENTRIES)
+        ]
+        kb[0]["occurrences"] = 9  # 最旧但高频 → 不许被淘汰
+        kb.append({"question": "新条目", "solution": "y", "occurrences": 1})
+        memory._evict_knowledge(kb)
+        self.assertEqual(len(kb), memory.MAX_KB_ENTRIES)
+        questions = {i["question"] for i in kb}
+        self.assertIn("q0", questions, "高频旧条目应保留")
+        self.assertIn("新条目", questions, "新条目应保留")
+        self.assertNotIn("q1", questions, "低频最旧的才是淘汰对象")
+
+    def test_remember_knowledge_respects_cap(self) -> None:
+        mem = memory.load_memory()
+        for i in range(memory.MAX_KB_ENTRIES + 5):
+            memory.remember(mem, "knowledge", f"独立条目编号{i}", f"内容{i}")
+        self.assertLessEqual(len(mem["knowledgeBase"]), memory.MAX_KB_ENTRIES)
+
+    def test_url_capture_respects_cap(self) -> None:
+        mem = memory.load_memory()
+        mem["knowledgeBase"] = [
+            {"question": f"q{i}", "solution": f"s{i}", "occurrences": 1}
+            for i in range(memory.MAX_KB_ENTRIES)
+        ]
+        memory.save_memory(mem)
+        memory.capture_urls_from_message("看这个 https://newsite.acme.dev/page")
+        kb = memory.load_memory()["knowledgeBase"]
+        self.assertLessEqual(len(kb), memory.MAX_KB_ENTRIES)
+        self.assertTrue(any("newsite.acme.dev" in str(i.get("solution")) for i in kb))

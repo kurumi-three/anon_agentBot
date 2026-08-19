@@ -44,6 +44,10 @@ MAX_EXTRACT_PER_TURN = 3
 MIN_EXTRACT_LEN = 10
 # 注入提示词时每类记忆最多列几条
 MAX_INJECT_PER_BUCKET = 6
+# knowledgeBase 容量上限:网址自动捕获在持续喂它,不设闸会只增不减——
+# 文件线性膨胀、相似度去重逐条扫描线性变慢。淘汰低频旧条目即可,
+# 注入排序本来就偏向高频+新,被淘汰的都是再没提过的一次性内容。
+MAX_KB_ENTRIES = 200
 
 _VALID_TYPES = {
     "user_preference",
@@ -287,11 +291,22 @@ def capture_urls_from_message(text: str) -> int:
             kb.append({"question": label, "solution": url, "occurrences": 1})
             saved += 1
         if saved:
+            _evict_knowledge(kb)
             atomic_write_json(_memory_path(), mem)
     return saved
 
 
 # ---------- 写入 ----------
+
+def _evict_knowledge(kb: list) -> None:
+    """kb 超上限时就地淘汰:出现次数最少优先,同频更旧(索引小)优先。"""
+    while len(kb) > MAX_KB_ENTRIES:
+        victim = min(
+            range(len(kb)),
+            key=lambda i: (int(kb[i].get("occurrences", 1) or 1), i),
+        )
+        kb.pop(victim)
+
 
 def remember(
     mem: dict,
@@ -350,6 +365,7 @@ def remember(
                     item["solution"] = f"{item.get('solution', '')}; {solution}".strip("; ")
                 return True
         kb.append({"question": question, "solution": solution, "occurrences": 1})
+        _evict_knowledge(kb)
         return True
 
     if mem_type == "emotion_state":

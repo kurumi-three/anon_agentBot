@@ -311,3 +311,76 @@ class AgentSessionsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PruneOldSessionsTest(unittest.TestCase):
+    """会话保留策略:只清过期终态,最近 keep_min 场与活跃会话永不碰。"""
+
+    def setUp(self) -> None:
+        import os
+        import tempfile
+
+        self._old = os.environ.get("PERSONAI_DATA_DIR")
+        self._tmp = tempfile.TemporaryDirectory()
+        os.environ["PERSONAI_DATA_DIR"] = self._tmp.name
+
+    def tearDown(self) -> None:
+        import os
+
+        if self._old is None:
+            os.environ.pop("PERSONAI_DATA_DIR", None)
+        else:
+            os.environ["PERSONAI_DATA_DIR"] = self._old
+        self._tmp.cleanup()
+
+    @staticmethod
+    def _make_session(status: str, updated_at: str) -> str:
+        from personai import agent_sessions as s
+
+        session = s.create_session(kind="task", title="t", topic="t")
+        sid = session["id"]
+        with s._connect() as conn:
+            conn.execute(
+                "UPDATE agent_sessions SET status = ?, updated_at = ? WHERE id = ?",
+                (status, updated_at, sid),
+            )
+        return sid
+
+    def test_prunes_only_expired_terminal_sessions(self) -> None:
+        from personai import agent_sessions as s
+
+        old = "2020-01-01T00:00:00.000Z"
+        fresh = "2099-01-01T00:00:00.000Z"
+        expired_done = self._make_session("completed", old)
+        expired_running = self._make_session("running", old)
+        fresh_done = self._make_session("completed", fresh)
+
+        removed = s.prune_old_sessions(keep_days=30, keep_min=1)
+
+        self.assertEqual(removed, 1)
+        remaining = {row["id"] for row in s.list_sessions(limit=50)}
+        self.assertNotIn(expired_done, remaining)
+        self.assertIn(expired_running, remaining, "运行中的永不清")
+        self.assertIn(fresh_done, remaining)
+
+    def test_keep_min_protects_recent_terminal_even_if_expired(self) -> None:
+        from personai import agent_sessions as s
+
+        old = "2020-01-01T00:00:00.000Z"
+        older = "2019-01-01T00:00:00.000Z"
+        newer_expired = self._make_session("completed", old)
+        older_expired = self._make_session("failed", older)
+
+        removed = s.prune_old_sessions(keep_days=30, keep_min=1)
+
+        self.assertEqual(removed, 1)
+        remaining = {row["id"] for row in s.list_sessions(limit=50)}
+        self.assertIn(newer_expired, remaining, "最近 1 场终态被保护")
+        self.assertNotIn(older_expired, remaining)
+
+    def test_zero_days_disables(self) -> None:
+        from personai import agent_sessions as s
+
+        self._make_session("completed", "2020-01-01T00:00:00.000Z")
+        self.assertEqual(s.prune_old_sessions(keep_days=0), 0)
+        self.assertEqual(len(s.list_sessions(limit=50)), 1)

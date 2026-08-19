@@ -114,6 +114,25 @@ def run() -> int:
     desk_watcher.start()
     pet_chat.start()
     scheduler.start()
+    # 会话保留策略:后台清一次过期终态会话(agentSessionRetentionDays,
+    # 默认 60 天,0=关闭)。放启动而非定时:桌宠每天至少启动一次,够用。
+    import threading as _threading
+
+    def _prune_sessions_once() -> None:
+        try:
+            from . import agent_sessions
+            from .config import load_app_config
+
+            days = int(load_app_config().get("agentSessionRetentionDays", 60) or 0)
+            removed = agent_sessions.prune_old_sessions(keep_days=days)
+            if removed:
+                _log.info("会话保留策略：清理了 %d 场过期终态会话", removed)
+        except Exception as exc:  # noqa: BLE001 — 清理失败绝不影响启动
+            _log.warning("会话清理跳过: %s", exc)
+
+    _threading.Thread(
+        target=_prune_sessions_once, name="session-prune", daemon=True
+    ).start()
     try:
         agent_api.start()
     except Exception as exc:  # noqa: BLE001

@@ -5,7 +5,7 @@ import json
 import sqlite3
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
@@ -455,6 +455,52 @@ def list_archived_sessions(*, limit: int = 100) -> list[dict]:
             (max(1, min(int(limit), 500)),),
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+_TERMINAL_STATUSES = ("completed", "failed", "cancelled")
+
+
+def prune_old_sessions(*, keep_days: int, keep_min: int = 20) -> int:
+    """删除「已终结且超过保留期」的会话,返回删除场数。
+
+    本地优先意味着数据只进不出:重度使用数月后 sessions.db 持续膨胀,
+    快照与搜索变慢、备份 zip 变大。规则:
+    - 只清终态(completed/failed/cancelled);运行中/等输入的永不碰;
+    - 无论多旧,最近 keep_min 场终态会话保留(回看最近历史不受影响);
+    - keep_days <= 0 表示关闭,一场不删。
+    """
+    days = int(keep_days)
+    if days <= 0:
+        return 0
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime(
+        "%Y-%m-%dT%H:%M:%S.000Z"
+    )
+    marks = ",".join("?" for _ in _TERMINAL_STATUSES)
+    with _connect() as conn:
+        expired = [
+            row["id"]
+            for row in conn.execute(
+                f"SELECT id FROM agent_sessions"
+                f" WHERE status IN ({marks}) AND updated_at < ?"
+                f" ORDER BY updated_at ASC",
+                (*_TERMINAL_STATUSES, cutoff),
+            ).fetchall()
+        ]
+        protected = {
+            row["id"]
+            for row in conn.execute(
+                f"SELECT id FROM agent_sessions WHERE status IN ({marks})"
+                f" ORDER BY updated_at DESC LIMIT ?",
+                (*_TERMINAL_STATUSES, max(0, int(keep_min))),
+            ).fetchall()
+        }
+    removed = 0
+    for session_id in expired:
+        if session_id in protected:
+            continue
+        if delete_session(session_id):
+            removed += 1
+    return removed
 
 
 def delete_session(session_id: str) -> bool:
