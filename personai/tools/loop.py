@@ -54,6 +54,69 @@ def build_tools_hint(registry: ToolRegistry) -> str:
     return "\n".join(lines)
 
 
+def messages_with_tools_hint(
+    messages: list[dict[str, Any]], registry: ToolRegistry
+) -> list[dict[str, Any]]:
+    """返回追加了工具引导的消息副本(system 段追加;没有 system 则前插)。
+
+    不就地修改:调用方的原始消息还要留给「无工具纯流式」兜底用——
+    兜底时没有工具,system 里残留「你能联网」会诱导模型编造工具调用。
+    """
+    hint = build_tools_hint(registry)
+    out = [dict(m) for m in messages]
+    for msg in out:
+        if msg.get("role") == "system":
+            base = str(msg.get("content") or "")
+            msg["content"] = f"{base}\n\n{hint}".strip()
+            return out
+    return [{"role": "system", "content": hint}, *out]
+
+
+def run_tool_loop_with_fallback(
+    messages: list[dict[str, Any]],
+    *,
+    registry: ToolRegistry,
+    complete_fn: CompleteFn,
+    stream_fn: Optional[StreamFn],
+    plain_stream: Callable[[list[dict[str, Any]]], str],
+    max_rounds: int,
+    on_delta: Optional[Callable[[str], None]] = None,
+    on_tool_event: Optional[OnToolEvent] = None,
+    request_approval: Optional[RequestApprovalFn] = None,
+    should_stop: Optional[Callable[[], bool]] = None,
+    log_tag: str = "tools.loop",
+) -> str:
+    """工具环 + 统一兜底:chat_panel 与 chat_api runtime 共用的编排入口。
+
+    此前两边各抄一份「try 工具环 → 失败退纯流式」,已经漂移过一次
+    (工具引导只接了 chat_panel)。收敛到这里之后:
+    - 工具引导(build_tools_hint)在环内消息上自动生效,两边一致;
+    - 兜底用调用方的原始消息(不带引导),没有工具就不自称有;
+    - 用户主动停止时不再发起兜底请求。
+    """
+    logger = get_logger(log_tag)
+    try:
+        full = run_tool_loop(
+            messages_with_tools_hint(messages, registry),
+            registry=registry,
+            complete_fn=complete_fn,
+            stream_fn=stream_fn,
+            max_rounds=max_rounds,
+            on_delta=on_delta,
+            on_tool_event=on_tool_event,
+            request_approval=request_approval,
+            should_stop=should_stop,
+        )
+    except Exception as exc:  # noqa: BLE001 — 环硬失败不该带走整轮对话
+        logger.warning("tool loop failed, fallback to plain stream: %s", exc)
+        full = ""
+    if full:
+        return full
+    if should_stop is not None and should_stop():
+        return full
+    return plain_stream(messages)
+
+
 def _assistant_tool_call_message(result: ChatCompletionResult) -> dict[str, Any]:
     """Build the assistant message that carries tool_calls for the next request."""
     if result.raw_message and result.raw_message.get("tool_calls"):

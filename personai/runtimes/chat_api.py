@@ -148,24 +148,10 @@ class ChatApiRuntimeHandle:
         try:
             config = self._config()
             if self._use_tools():
-                try:
-                    full = self._run_with_tools(config, on_delta)
-                except Exception as tool_exc:  # noqa: BLE001
-                    # Provider/tool loop hard-fail → plain stream (keep turn alive)
-                    from ..log import get_logger
-
-                    get_logger("chat_api").warning(
-                        "tool loop failed, fallback to plain stream: %s", tool_exc
-                    )
-                    full = self._stream_fn(
-                        self.request.messages,
-                        mode=self.request.mode,
-                        config=config,
-                        on_delta=on_delta,
-                        should_stop=self._stop.is_set,
-                        max_tokens=self.request.max_tokens,
-                        timeout=self.request.timeout,
-                    )
+                # run_tool_loop_with_fallback 统一编排:工具引导注入 + 环硬失败
+                # 单次退回纯流式。此前这里自抄一份兜底且没有工具引导,与
+                # chat_panel 漂移(桌宠空间会话拿得到工具、拿不到主动使用授权)。
+                full = self._run_with_tools(config, on_delta)
             else:
                 full = self._stream_fn(
                     self.request.messages,
@@ -192,7 +178,7 @@ class ChatApiRuntimeHandle:
         _safe_emit(self.events.on_finished, "completed")
 
     def _run_with_tools(self, config: Any, on_delta: Callable[[str], None]) -> str:
-        from ..tools.loop import run_tool_loop
+        from ..tools.loop import run_tool_loop_with_fallback
         from ..tools.policy import load_tools_config
         from ..tools.registry import get_default_registry
 
@@ -248,16 +234,26 @@ class ChatApiRuntimeHandle:
                 return {"decision": "reject", "content": "response unavailable"}
             return response
 
-        return run_tool_loop(
+        return run_tool_loop_with_fallback(
             list(self.request.messages),
             registry=registry,
             complete_fn=complete_fn,
             stream_fn=stream_fn,
+            plain_stream=lambda msgs: self._stream_fn(
+                msgs,
+                mode=self.request.mode,
+                config=config,
+                on_delta=on_delta,
+                should_stop=self._stop.is_set,
+                max_tokens=self.request.max_tokens,
+                timeout=self.request.timeout,
+            ),
             max_rounds=tools_cfg.max_rounds,
             on_delta=on_delta,
             on_tool_event=on_tool_event,
             request_approval=request_approval,
             should_stop=self._stop.is_set,
+            log_tag="chat_api",
         )
 
 

@@ -294,9 +294,6 @@ class TrayController(QObject):
         if self._task_canvas is canvas:
             self._task_canvas = None
 
-    def _open_meeting_panel(self) -> None:
-        self._open_task_canvas()
-
     def _request_quit(self) -> None:
         """退出入口：先趁事件循环还活着拆掉 WebEngine/窗口，再真正 quit。
 
@@ -348,11 +345,7 @@ class TrayController(QObject):
             if callable(teardown):
                 teardown()
 
-        for window in (
-            self._settings_center,
-            self._task_canvas,
-            self._meeting_panel if hasattr(self, "_meeting_panel") else None,
-        ):
+        for window in (self._settings_center, self._task_canvas):
             if window is not None:
                 window.close()
 

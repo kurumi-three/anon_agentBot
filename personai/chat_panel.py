@@ -876,18 +876,13 @@ class ChatPanel(QWidget):
             system = build_system_prompt(self._mode, last_user)
             if self._emotion_enabled:
                 system = system + "\n\n" + emotion_mod.emotion_instruction()
-            # 工具提示：按实际注册的工具生成（联网开着时明确授权主动搜索）
+            # 工具引导统一由 run_tool_loop_with_fallback 注入,这里只判断开关
             try:
                 from .tools.policy import load_tools_config
 
                 tools_on = load_tools_config().enabled
             except Exception:  # noqa: BLE001
                 tools_on = False
-            if tools_on:
-                from .tools.loop import build_tools_hint
-                from .tools.registry import get_default_registry
-
-                system = system + "\n\n" + build_tools_hint(get_default_registry())
             api_messages = [
                 {"role": "system", "content": system},
                 *_tail_history(self._messages),
@@ -895,93 +890,98 @@ class ChatPanel(QWidget):
 
             full = ""
             if tools_on:
-                try:
-                    from .provider_client import complete_chat_result, resolve_model_config
-                    from .tools.loop import run_tool_loop
-                    from .tools.policy import load_tools_config
-                    from .tools.registry import get_default_registry
+                # 不再包 try/except:环内失败 helper 已含单次纯流式兜底;
+                # helper 之外的异常(配置缺失等)直接走 failed 错误气泡——
+                # 原先「except → 外层再兜一次」在 provider 全挂时会双倍请求。
+                from .provider_client import complete_chat_result, resolve_model_config
+                from .tools.loop import run_tool_loop_with_fallback
+                from .tools.policy import load_tools_config
+                from .tools.registry import get_default_registry
 
-                    cfg = resolve_model_config(self._mode)
-                    tools_cfg = load_tools_config()
+                cfg = resolve_model_config(self._mode)
+                tools_cfg = load_tools_config()
 
-                    def complete_fn(messages, **kwargs):
-                        return complete_chat_result(
-                            messages,
-                            mode=self._mode,
-                            config=cfg,
-                            tools=kwargs.get("tools"),
-                            tool_choice=kwargs.get("tool_choice"),
-                            should_stop=cancel_event.is_set,
-                        )
-
-                    def stream_fn(messages, **kwargs):
-                        return stream_chat(
-                            messages,
-                            mode=self._mode,
-                            config=cfg,
-                            on_delta=kwargs.get("on_delta") or self._signals.delta.emit,
-                            should_stop=kwargs.get("should_stop") or cancel_event.is_set,
-                        )
-
-                    def request_approval(interaction):
-                        """worker 线程：把确认请求交给 UI 线程（桌宠语音问），阻塞等回答。
-
-                        set_capability 有免打扰快速通道（降权/已开启/已授权过），
-                        其余情况超时（默认 25s）或用户点停止 → 拒绝/取消。
-                        expired 标记让 UI 侧知道不用再等。
-                        """
-                        from .tools.policy import load_selfconfig_config
-                        from .tools.self_config import (
-                            precheck_capability_confirmation,
-                            remember_approval_if_capability,
-                        )
-                        from .tools.voice_confirm import rejected
-
-                        payload = interaction if isinstance(interaction, dict) else {}
-                        fast = precheck_capability_confirmation(payload)
-                        if fast is not None:
-                            return fast
-
-                        try:
-                            timeout_s = load_selfconfig_config().confirm_timeout_seconds
-                        except Exception:  # noqa: BLE001
-                            timeout_s = 25.0
-                        box: dict = {}
-                        evt = threading.Event()
-                        self._signals.confirm.emit(interaction, box, evt)
-                        deadline = time.monotonic() + timeout_s
-                        while not evt.wait(0.1):
-                            if cancel_event.is_set():
-                                box["expired"] = True
-                                return {"decision": "cancel", "content": "用户停止了本轮回复"}
-                            if time.monotonic() >= deadline:
-                                box["expired"] = True
-                                return rejected(
-                                    f"等了 {int(timeout_s)} 秒没有听到明确回答，按拒绝处理"
-                                )
-                        approval = box.get("approval")
-                        if not isinstance(approval, dict):
-                            return rejected("语音确认失败")
-                        if approval.get("decision") == "approve":
-                            # 用户要求同一能力只问一次:同意后记住,之后不再打扰
-                            remember_approval_if_capability(payload)
-                        return approval
-
-                    full = run_tool_loop(
-                        api_messages,
-                        registry=get_default_registry(),
-                        complete_fn=complete_fn,
-                        stream_fn=stream_fn,
-                        max_rounds=tools_cfg.max_rounds,
-                        on_delta=self._signals.delta.emit,
-                        request_approval=request_approval,
+                def complete_fn(messages, **kwargs):
+                    return complete_chat_result(
+                        messages,
+                        mode=self._mode,
+                        config=cfg,
+                        tools=kwargs.get("tools"),
+                        tool_choice=kwargs.get("tool_choice"),
                         should_stop=cancel_event.is_set,
                     )
-                except Exception as tool_exc:  # noqa: BLE001
-                    _log.warning("tool loop failed, fallback stream: %s", tool_exc)
-                    full = ""
 
-            if not full and not cancel_event.is_set():
+                def stream_fn(messages, **kwargs):
+                    return stream_chat(
+                        messages,
+                        mode=self._mode,
+                        config=cfg,
+                        on_delta=kwargs.get("on_delta") or self._signals.delta.emit,
+                        should_stop=kwargs.get("should_stop") or cancel_event.is_set,
+                    )
+
+                def request_approval(interaction):
+                    """worker 线程：把确认请求交给 UI 线程（桌宠语音问），阻塞等回答。
+
+                    set_capability 有免打扰快速通道（降权/已开启/已授权过），
+                    其余情况超时（默认 25s）或用户点停止 → 拒绝/取消。
+                    expired 标记让 UI 侧知道不用再等。
+                    """
+                    from .tools.policy import load_selfconfig_config
+                    from .tools.self_config import (
+                        precheck_capability_confirmation,
+                        remember_approval_if_capability,
+                    )
+                    from .tools.voice_confirm import rejected
+
+                    payload = interaction if isinstance(interaction, dict) else {}
+                    fast = precheck_capability_confirmation(payload)
+                    if fast is not None:
+                        return fast
+
+                    try:
+                        timeout_s = load_selfconfig_config().confirm_timeout_seconds
+                    except Exception:  # noqa: BLE001
+                        timeout_s = 25.0
+                    box: dict = {}
+                    evt = threading.Event()
+                    self._signals.confirm.emit(interaction, box, evt)
+                    deadline = time.monotonic() + timeout_s
+                    while not evt.wait(0.1):
+                        if cancel_event.is_set():
+                            box["expired"] = True
+                            return {"decision": "cancel", "content": "用户停止了本轮回复"}
+                        if time.monotonic() >= deadline:
+                            box["expired"] = True
+                            return rejected(
+                                f"等了 {int(timeout_s)} 秒没有听到明确回答，按拒绝处理"
+                            )
+                    approval = box.get("approval")
+                    if not isinstance(approval, dict):
+                        return rejected("语音确认失败")
+                    if approval.get("decision") == "approve":
+                        # 用户要求同一能力只问一次:同意后记住,之后不再打扰
+                        remember_approval_if_capability(payload)
+                    return approval
+
+                full = run_tool_loop_with_fallback(
+                    api_messages,
+                    registry=get_default_registry(),
+                    complete_fn=complete_fn,
+                    stream_fn=stream_fn,
+                    plain_stream=lambda msgs: stream_chat(
+                        msgs,
+                        mode=self._mode,
+                        on_delta=self._signals.delta.emit,
+                        should_stop=cancel_event.is_set,
+                    ),
+                    max_rounds=tools_cfg.max_rounds,
+                    on_delta=self._signals.delta.emit,
+                    request_approval=request_approval,
+                    should_stop=cancel_event.is_set,
+                    log_tag="chat_panel",
+                )
+            elif not cancel_event.is_set():
                 full = stream_chat(
                     api_messages,
                     mode=self._mode,
