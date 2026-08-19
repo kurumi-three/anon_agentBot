@@ -33,6 +33,7 @@ DEFAULT_CLEAR_KEEP = frozenset(
     {
         "packs",
         "model-providers.json",
+        "provider-secrets.json",
         "app-config.json",
         "mode-state.json",
         "sidecar-config.json",

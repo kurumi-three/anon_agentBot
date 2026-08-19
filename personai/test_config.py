@@ -7,7 +7,9 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from personai import config
 from personai.config import (
     atomic_write_json,
     get_companion_live2d_path,
@@ -15,6 +17,84 @@ from personai.config import (
     load_json_guarded,
     quarantine_corrupt_file,
 )
+
+
+class RuntimePathTests(unittest.TestCase):
+    def test_bundle_resource_root_uses_meipass(self) -> None:
+        with patch.object(config.sys, "_MEIPASS", "C:/bundle", create=True):
+            self.assertEqual(config.get_app_root(), Path("C:/bundle"))
+
+    def test_frozen_portable_build_keeps_data_beside_executable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            executable = root / "PersonAI.exe"
+            (root / "portable.flag").write_text("", encoding="utf-8")
+            with (
+                patch.dict(os.environ, {}, clear=True),
+                patch.object(config.sys, "frozen", True, create=True),
+                patch.object(config.sys, "executable", str(executable)),
+            ):
+                self.assertEqual(
+                    config.get_personai_dir(),
+                    root.resolve() / ".personai",
+                )
+
+    def test_frozen_install_build_uses_local_app_data(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp)
+            with (
+                patch.dict(
+                    os.environ,
+                    {"LOCALAPPDATA": str(local)},
+                    clear=True,
+                ),
+                patch.object(config.sys, "frozen", True, create=True),
+                patch.object(config.sys, "executable", "C:/Apps/PersonAI.exe"),
+            ):
+                self.assertEqual(
+                    config.get_personai_dir(),
+                    local / "PersonAI",
+                )
+
+    def test_explicit_data_dir_wins_in_frozen_build(self) -> None:
+        with (
+            patch.dict(
+                os.environ,
+                {"PERSONAI_DATA_DIR": "D:/PersonAIData"},
+                clear=True,
+            ),
+            patch.object(config.sys, "frozen", True, create=True),
+        ):
+            self.assertEqual(
+                config.get_personai_dir(),
+                Path("D:/PersonAIData"),
+            )
+
+    def test_default_packs_are_seeded_without_overwrite(self) -> None:
+        with tempfile.TemporaryDirectory() as app_tmp, tempfile.TemporaryDirectory() as data_tmp:
+            app_root = Path(app_tmp)
+            source_pack = app_root / ".personai" / "packs" / "starter"
+            source_pack.mkdir(parents=True)
+            (source_pack / "pack.json").write_text("new", encoding="utf-8")
+            data_root = Path(data_tmp)
+            existing = data_root / "packs" / "existing"
+            existing.mkdir(parents=True)
+            (existing / "pack.json").write_text("keep", encoding="utf-8")
+
+            with patch.object(config, "get_app_root", return_value=app_root):
+                config._seed_default_packs(data_root)
+                config._seed_default_packs(data_root)
+
+            self.assertEqual(
+                (data_root / "packs" / "starter" / "pack.json").read_text(
+                    "utf-8"
+                ),
+                "new",
+            )
+            self.assertEqual(
+                (existing / "pack.json").read_text("utf-8"),
+                "keep",
+            )
 
 
 class AtomicWriteJsonTest(unittest.TestCase):

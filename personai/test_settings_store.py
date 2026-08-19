@@ -6,8 +6,12 @@ import json
 import os
 import tempfile
 import unittest
+import base64
 from pathlib import Path
+from unittest.mock import patch
 
+from personai import settings_store
+from personai.secret_store import ProviderSecretStore
 from personai.settings_store import (
     ProviderSettings,
     load_provider_settings,
@@ -24,8 +28,25 @@ class SettingsStoreConfigTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         os.environ["PERSONAI_DATA_DIR"] = self._tmp.name
         self.data_dir = Path(self._tmp.name)
+        self.secret_store = ProviderSecretStore(
+            self.data_dir / "provider-secrets.json",
+            available=True,
+            protector=lambda value: base64.b64encode(
+                ("test:" + value).encode("utf-8")
+            ).decode("ascii"),
+            unprotector=lambda value: base64.b64decode(value)
+            .decode("utf-8")
+            .removeprefix("test:"),
+        )
+        self._secret_patch = patch.object(
+            settings_store,
+            "_provider_secret_store",
+            return_value=self.secret_store,
+        )
+        self._secret_patch.start()
 
     def tearDown(self) -> None:
+        self._secret_patch.stop()
         if self._old_data_dir is None:
             os.environ.pop("PERSONAI_DATA_DIR", None)
         else:
@@ -88,6 +109,95 @@ class SettingsStoreConfigTest(unittest.TestCase):
             },
         )
         self.assertFalse((self.data_dir / "mode-state.json").exists())
+
+    def test_plaintext_provider_key_is_migrated_to_secure_store(self) -> None:
+        self.write_json(
+            "model-providers.json",
+            [
+                {
+                    "id": "p1",
+                    "name": "Cloud",
+                    "apiKey": "sk-legacy-secret",
+                }
+            ],
+        )
+
+        loaded = load_provider_settings()
+
+        self.assertEqual(loaded.providers[0]["apiKey"], "sk-legacy-secret")
+        disk_text = (
+            self.data_dir / "model-providers.json"
+        ).read_text("utf-8")
+        self.assertNotIn("sk-legacy-secret", disk_text)
+        self.assertTrue(self.read_json("model-providers.json")[0]["apiKeyStored"])
+        self.assertNotIn(
+            "sk-legacy-secret",
+            (self.data_dir / "provider-secrets.json").read_text("utf-8"),
+        )
+
+    def test_empty_legacy_field_does_not_delete_existing_ciphertext(self) -> None:
+        self.secret_store.update({"p1": "stored-secret"}, valid_ids={"p1"})
+        self.write_json(
+            "model-providers.json",
+            [{"id": "p1", "name": "Cloud", "apiKey": ""}],
+        )
+
+        loaded = load_provider_settings()
+
+        self.assertEqual(loaded.providers[0]["apiKey"], "stored-secret")
+        self.assertEqual(self.secret_store.load_all()[0], {"p1": "stored-secret"})
+        self.assertTrue(self.read_json("model-providers.json")[0]["apiKeyStored"])
+
+    def test_saved_provider_key_round_trips_without_plaintext_json(self) -> None:
+        settings = ProviderSettings(
+            providers=[
+                {
+                    "id": "p1",
+                    "name": "Cloud",
+                    "apiKey": "sk-current-secret",
+                }
+            ],
+            selected_provider_id="p1",
+            app_config={},
+        )
+
+        save_provider_settings(settings)
+        loaded = load_provider_settings()
+
+        self.assertEqual(loaded.providers[0]["apiKey"], "sk-current-secret")
+        self.assertNotIn(
+            "apiKey",
+            {
+                key: value
+                for key, value in self.read_json(
+                    "model-providers.json"
+                )[0].items()
+                if key != "apiKeyStored"
+            },
+        )
+        self.assertNotIn(
+            "sk-current-secret",
+            (self.data_dir / "model-providers.json").read_text("utf-8"),
+        )
+
+    def test_removing_provider_removes_encrypted_key(self) -> None:
+        save_provider_settings(
+            ProviderSettings(
+                providers=[{"id": "p1", "apiKey": "secret"}],
+                selected_provider_id="p1",
+                app_config={},
+            )
+        )
+
+        save_provider_settings(
+            ProviderSettings(
+                providers=[],
+                selected_provider_id=None,
+                app_config={},
+            )
+        )
+
+        self.assertEqual(self.secret_store.load_all(), ({}, set()))
 
     def test_save_provider_settings_leaves_legacy_mode_state_untouched(self) -> None:
         legacy_state = {

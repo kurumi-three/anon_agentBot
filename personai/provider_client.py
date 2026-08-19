@@ -105,9 +105,9 @@ def _read_json(name: str, default):
 
 def load_providers() -> list[Provider]:
     """读 .personai/model-providers.json；文件缺失返回空（调用方回退 env）。"""
-    data = _read_json("model-providers.json", [])
-    if not isinstance(data, list):
-        return []
+    from .settings_store import load_provider_settings
+
+    data = load_provider_settings().providers
     out: list[Provider] = []
     for p in data:
         if not isinstance(p, dict):
@@ -172,15 +172,13 @@ def _from_env(mode: Mode) -> ModelConfig:
         return default
 
     base_url = first(keys["baseUrl"])
-    api_key = first(keys["apiKey"])
+    api_key = first(keys["apiKey"], "")
     model = first(keys["model"])
     temp_raw = first(keys["temperature"])
     temperature = float(temp_raw or "0.7")
 
     if not base_url:
         raise ValueError("Missing AI_BASE_URL.")
-    if not api_key:
-        raise ValueError("Missing AI_API_KEY.")
     if not model:
         raise ValueError("Missing AI_MODEL.")
     return ModelConfig(base_url, api_key, model, temperature)
@@ -193,7 +191,7 @@ def resolve_model_config(mode: Mode = "default") -> ModelConfig:
         if providers:
             selected_id = _resolve_id_from_files(mode)
             active = _get_active_provider(providers, selected_id)
-            if active and active.base_url and active.api_key and active.model:
+            if active and active.base_url and active.model:
                 return ModelConfig(
                     active.base_url, active.api_key, active.model, active.temperature
                 )
@@ -212,7 +210,7 @@ def resolve_model_config_by_id(provider_id: Optional[str]) -> Optional[ModelConf
         return None
     try:
         for p in load_providers():
-            if p.id == provider_id and p.base_url and p.api_key and p.model:
+            if p.id == provider_id and p.base_url and p.model:
                 return ModelConfig(p.base_url, p.api_key, p.model, p.temperature)
     except Exception as e:  # noqa: BLE001
         _log.warning(f"按 id 解析配置失败: {e}")
@@ -268,6 +266,13 @@ def _post_with_retry(
             if _interruptible_sleep(_RETRY_BACKOFF_SECONDS * attempt, should_stop):
                 raise  # 退避期间被取消:放弃重试,向上抛原始连接错误
     raise AssertionError("unreachable")  # 循环要么 return 要么 raise
+
+
+def _request_headers(api_key: str) -> dict[str, str]:
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    return headers
 
 
 def _parse_tool_calls(message: dict) -> list:
@@ -343,10 +348,7 @@ def complete_chat_result(
         payload["tools"] = tools
         if tool_choice is not None:
             payload["tool_choice"] = tool_choice
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {cfg.api_key}",
-    }
+    headers = _request_headers(cfg.api_key)
     resp = _post_with_retry(url, headers, payload, timeout, retries, should_stop)
     if resp.status_code >= 400:
         raise RuntimeError(f"Provider request failed: {resp.status_code} {resp.text}")
@@ -500,10 +502,7 @@ def stream_chat(
     }
     if max_tokens is not None and max_tokens > 0:
         payload["max_tokens"] = int(max_tokens)
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {cfg.api_key}",
-    }
+    headers = _request_headers(cfg.api_key)
 
     attempts = max(0, retries) + 1
     for attempt in range(1, attempts + 1):

@@ -1,0 +1,3 @@
+# Optional screenshot and vision-context capture.
+mss>=9.0
+pillow>=10.0

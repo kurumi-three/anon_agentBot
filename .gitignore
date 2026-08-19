@@ -34,5 +34,10 @@ ui/*-concepts.png
 # 本地设计与代理工作状态
 .superpowers/
 
+# Python / Windows release artifacts
+build/
+dist/
+release/
+
 # 大体量家具库（Kenney 等，开发时可本地解压；不进版本库）
 personai/assets/room_library/

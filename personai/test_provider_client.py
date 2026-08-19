@@ -144,15 +144,20 @@ class ResolveModelConfigTest(ProviderTestBase):
         self.write_json("app-config.json", {"selectedProviderId": "off"})
         self.assertEqual(resolve_model_config("default").model, "model-on")
 
-    def test_provider_missing_required_field_falls_back_to_env(self) -> None:
+    def test_local_provider_without_api_key_is_valid(self) -> None:
         self.write_json(
             "model-providers.json", [self.write_provider("p1", apiKey="")]
         )
+        cfg = resolve_model_config("default")
+        self.assertEqual(cfg.model, "model-p1")
+        self.assertEqual(cfg.api_key, "")
+
+    def test_env_fallback_does_not_require_api_key(self) -> None:
         os.environ["AI_BASE_URL"] = "http://env/v1"
-        os.environ["AI_API_KEY"] = "env-key"
         os.environ["AI_MODEL"] = "env-model"
         cfg = resolve_model_config("default")
         self.assertEqual(cfg.model, "env-model")
+        self.assertEqual(cfg.api_key, "")
 
     def test_env_fallback_uses_unified_vars_for_legacy_modes(self) -> None:
         os.environ["AI_BASE_URL"] = "http://env/v1"
@@ -218,6 +223,20 @@ class CompleteChatTest(ProviderTestBase):
         self.assertEqual(kwargs["json"]["model"], "model-x")
         self.assertEqual(kwargs["json"]["max_tokens"], 64)
         self.assertFalse(kwargs["json"]["stream"])
+
+    def test_empty_api_key_omits_authorization_header(self) -> None:
+        payload = {"choices": [{"message": {"content": "local"}}]}
+        cfg = ModelConfig("http://localhost:11434/v1", "", "qwen", 0.3)
+        with patch(
+            "personai.provider_client.httpx.post",
+            return_value=_FakeResponse(payload=payload),
+        ) as mock_post:
+            self.assertEqual(
+                complete_chat([{"role": "user", "content": "hi"}], config=cfg),
+                "local",
+            )
+        headers = mock_post.call_args.kwargs["headers"]
+        self.assertEqual(headers, {"Content-Type": "application/json"})
 
     def test_http_error_raises_runtime_error(self) -> None:
         with patch(
@@ -288,6 +307,21 @@ class _FakeStream:
 
 
 class StreamChatTest(ProviderTestBase):
+    def test_empty_api_key_omits_authorization_header(self) -> None:
+        cfg = ModelConfig("http://localhost:1234/v1", "", "local", 0.3)
+        with patch(
+            "personai.provider_client.httpx.stream",
+            return_value=_FakeStream(_GOOD_STREAM_CHUNKS),
+        ) as mock_stream:
+            self.assertEqual(
+                stream_chat([{"role": "user", "content": "hi"}], config=cfg),
+                "你好",
+            )
+        self.assertNotIn(
+            "Authorization",
+            mock_stream.call_args.kwargs["headers"],
+        )
+
     def test_reassembles_lines_split_across_chunks(self) -> None:
         # 一行 SSE 被拆在两个 chunk 里,靠缓冲区拼回来
         chunks = [
