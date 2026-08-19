@@ -186,6 +186,11 @@ class ChatPanel(QWidget):
         self._emotion_enabled = False
         self._emo_pending = False
         self._emo_buf = ""
+        # 流式合帧:delta 只累积,45ms 定时器统一 setText+滚动(见 _append_delta)
+        self._stream_dirty = False
+        self._stream_paint_timer = QTimer(self)
+        self._stream_paint_timer.setInterval(45)
+        self._stream_paint_timer.timeout.connect(self._flush_stream_paint)
         # 语音确认：worker 发来的待确认工具调用。{"box":…, "evt":…, "reprompted":bool}
         self._pending_confirm: dict | None = None
         self._confirm_timer = QTimer(self)
@@ -1023,11 +1028,26 @@ class ChatPanel(QWidget):
             if not delta:
                 return
         self._cur_text += delta
+        # 合帧上屏:每个 delta 都 setText(全文) + 滚动是 O(n²) 的富文本重排,
+        # 长回复时把主线程占满,与 Live2D 30fps 渲染抢时间(表现为出字时
+        # 桌宠动画卡顿)。改为只累积文本、置脏,由 45ms 定时器统一刷——
+        # 肉眼 20fps 出字无感知差异,重排次数从「每 token 一次」降到每帧一次。
+        self._stream_dirty = True
+        if not self._stream_paint_timer.isActive():
+            self._stream_paint_timer.start()
+
+    def _flush_stream_paint(self) -> None:
+        """定时器 tick:有新内容才真正 setText + 滚动。"""
+        if not self._stream_dirty:
+            return
+        self._stream_dirty = False
         if self._cur_bubble:
             self._cur_bubble.setText(self._cur_text + "▍")
         self._scroll_to_bottom()
 
     def _on_done(self, full: str, canceled: bool = False) -> None:
+        self._stream_paint_timer.stop()
+        self._stream_dirty = False
         self._clear_pending_confirm()  # worker 已结束，残留的待确认一律作废
         text = full or self._cur_text
         # 短回复可能整条都停在缓冲里;完成时统一兜底剥一次标记
@@ -1082,6 +1102,8 @@ class ChatPanel(QWidget):
         threading.Thread(target=work, daemon=True).start()
 
     def _on_failed(self, err: str) -> None:
+        self._stream_paint_timer.stop()
+        self._stream_dirty = False
         self._clear_pending_confirm()
         if self._cancel_event is not None and self._cancel_event.is_set():
             self._on_done(self._cur_text, True)

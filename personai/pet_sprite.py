@@ -85,13 +85,37 @@ class PetSprite(QWidget):
         self._animation_name = "idle"
         self._elapsed = QElapsedTimer()
         self._pixmap = QPixmap(str(_asset_path()))
+        self._last_painted_frame: tuple[str, int] | None = None
         self._timer = QTimer(self)
         self._timer.setInterval(33)
-        self._timer.timeout.connect(self.update)
+        self._timer.timeout.connect(self._tick)
         self._elapsed.start()
         self._timer.start()
         self.setCursor(QCursor(Qt.CursorShape.SizeAllCursor))
         self.setFixedDisplaySize(size)
+
+    def _tick(self) -> None:
+        """30fps 心跳:只有动画帧号变了才请求重绘。
+
+        idle 动画帧均持续 ~183ms,无条件 update() 意味着约 80% 的重绘
+        画的是同一帧——半透明置顶分层窗上每次重绘都触发一次合成,
+        这些是纯浪费的常驻 GPU/CPU 开销。
+        """
+        animation = ANIMATIONS.get(self._animation_name, ANIMATIONS["idle"])
+        frame = _frame_at_time(animation, self._elapsed.elapsed())
+        key = (self._animation_name, frame)
+        if key != self._last_painted_frame:
+            self.update()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        # 隐藏(反作弊躲避/用户收起)期间停表,别每秒空醒 30 次
+        self._timer.stop()
+        super().hideEvent(event)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        if not self._timer.isActive():
+            self._timer.start()
+        super().showEvent(event)
 
     def setFixedDisplaySize(self, size: int) -> None:
         self._size = size
@@ -119,6 +143,7 @@ class PetSprite(QWidget):
 
         animation = ANIMATIONS.get(self._animation_name, ANIMATIONS["idle"])
         frame = _frame_at_time(animation, self._elapsed.elapsed())
+        self._last_painted_frame = (self._animation_name, frame)
         col = max(0, min(frame, PET_ATLAS["columns"] - 1))
         row = max(0, min(animation.row, PET_ATLAS["rows"] - 1))
         source = QRect(
