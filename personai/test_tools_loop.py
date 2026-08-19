@@ -260,3 +260,133 @@ class BuildToolsHintTest(unittest.TestCase):
         self.assertIn("save_memory", hint)
         self.assertIn("recall_memory", hint)
         self.assertIn("不需要用户再重复", hint)
+
+
+class MessagesWithHintTest(unittest.TestCase):
+    @staticmethod
+    def _registry():
+        class _Spec:
+            name = "web_search"
+
+        class _Reg:
+            def list_specs(self):
+                return [_Spec()]
+
+        return _Reg()
+
+    def test_appends_to_existing_system_without_mutating(self) -> None:
+        from personai.tools.loop import messages_with_tools_hint
+
+        original = [
+            {"role": "system", "content": "人设"},
+            {"role": "user", "content": "你好"},
+        ]
+        out = messages_with_tools_hint(original, self._registry())
+        self.assertIn("人设", out[0]["content"])
+        self.assertIn("你能联网", out[0]["content"])
+        self.assertEqual(original[0]["content"], "人设", "不许就地修改原消息")
+
+    def test_inserts_system_when_absent(self) -> None:
+        from personai.tools.loop import messages_with_tools_hint
+
+        out = messages_with_tools_hint([{"role": "user", "content": "hi"}], self._registry())
+        self.assertEqual(out[0]["role"], "system")
+        self.assertIn("你能联网", out[0]["content"])
+        self.assertEqual(out[1]["role"], "user")
+
+
+class RunLoopWithFallbackTest(unittest.TestCase):
+    @staticmethod
+    def _registry():
+        class _Reg:
+            def list_specs(self):
+                return []
+
+        return _Reg()
+
+    def test_loop_success_skips_fallback(self) -> None:
+        from unittest.mock import patch
+
+        from personai.tools import loop as loop_mod
+
+        plain_calls: list = []
+        with patch.object(loop_mod, "run_tool_loop", return_value="答案"):
+            result = loop_mod.run_tool_loop_with_fallback(
+                [{"role": "user", "content": "q"}],
+                registry=self._registry(),
+                complete_fn=lambda *a, **k: None,
+                stream_fn=None,
+                plain_stream=lambda msgs: plain_calls.append(msgs) or "兜底",
+                max_rounds=3,
+            )
+        self.assertEqual(result, "答案")
+        self.assertEqual(plain_calls, [])
+
+    def test_loop_failure_falls_back_once_with_original_messages(self) -> None:
+        from unittest.mock import patch
+
+        from personai.tools import loop as loop_mod
+
+        original = [{"role": "system", "content": "人设"}, {"role": "user", "content": "q"}]
+        plain_calls: list = []
+        with patch.object(loop_mod, "run_tool_loop", side_effect=RuntimeError("provider down")):
+            result = loop_mod.run_tool_loop_with_fallback(
+                original,
+                registry=self._registry(),
+                complete_fn=lambda *a, **k: None,
+                stream_fn=None,
+                plain_stream=lambda msgs: plain_calls.append(msgs) or "兜底",
+                max_rounds=3,
+            )
+        self.assertEqual(result, "兜底")
+        self.assertEqual(len(plain_calls), 1)
+        # 兜底必须用原始消息:没有工具时 system 不许残留「你能联网」
+        self.assertEqual(plain_calls[0], original)
+
+    def test_stopped_turn_skips_fallback(self) -> None:
+        from unittest.mock import patch
+
+        from personai.tools import loop as loop_mod
+
+        plain_calls: list = []
+        with patch.object(loop_mod, "run_tool_loop", return_value=""):
+            result = loop_mod.run_tool_loop_with_fallback(
+                [{"role": "user", "content": "q"}],
+                registry=self._registry(),
+                complete_fn=lambda *a, **k: None,
+                stream_fn=None,
+                plain_stream=lambda msgs: plain_calls.append(msgs) or "兜底",
+                max_rounds=3,
+                should_stop=lambda: True,
+            )
+        self.assertEqual(result, "")
+        self.assertEqual(plain_calls, [], "用户已停止时不许再发兜底请求")
+
+    def test_hint_applied_inside_loop_messages(self) -> None:
+        from unittest.mock import patch
+
+        from personai.tools import loop as loop_mod
+
+        class _Spec:
+            name = "web_search"
+
+        class _Reg:
+            def list_specs(self):
+                return [_Spec()]
+
+        seen: list = []
+
+        def fake_loop(messages, **kwargs):
+            seen.append(messages)
+            return "ok"
+
+        with patch.object(loop_mod, "run_tool_loop", side_effect=fake_loop):
+            loop_mod.run_tool_loop_with_fallback(
+                [{"role": "system", "content": "人设"}],
+                registry=_Reg(),
+                complete_fn=lambda *a, **k: None,
+                stream_fn=None,
+                plain_stream=lambda msgs: "兜底",
+                max_rounds=3,
+            )
+        self.assertIn("你能联网", seen[0][0]["content"])
