@@ -188,8 +188,8 @@ class AgentApiServiceTest(unittest.TestCase):
         ).read_text("utf-8")
         self.assertIn("get_agent_api_service()", source)
         self.assertIn("agent_api.start()", source)
-        self.assertIn("tray.quit_requested.connect(agent_api.stop)", source)
-        self.assertIn("app.aboutToQuit.connect(agent_api.stop)", source)
+        self.assertIn('lifecycle.add("Agent API", agent_api.stop)', source)
+        self.assertIn("app.aboutToQuit.connect(lifecycle.shutdown)", source)
 
 
 if __name__ == "__main__":

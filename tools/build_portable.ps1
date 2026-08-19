@@ -1,0 +1,73 @@
+[CmdletBinding()]
+param(
+    [string]$Python = "",
+    [ValidateSet("api", "web", "live2d", "speech", "vision", "automation")]
+    [string[]]$Features = @(),
+    [switch]$SkipFrontend,
+    [switch]$NoZip,
+    [switch]$Console
+)
+
+$ErrorActionPreference = "Stop"
+$Root = Split-Path -Parent $PSScriptRoot
+
+if (-not $Python) {
+    $VenvPython = Join-Path (Join-Path (Join-Path $Root "venv") "Scripts") "python.exe"
+    $Python = if (Test-Path -LiteralPath $VenvPython) {
+        $VenvPython
+    } else {
+        "python"
+    }
+}
+
+if (-not $SkipFrontend) {
+    Push-Location (Join-Path $Root "ui")
+    try {
+        & npm run build
+        if ($LASTEXITCODE -ne 0) {
+            throw "Frontend build failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        Pop-Location
+    }
+}
+
+& $Python -c "import PyInstaller"
+if ($LASTEXITCODE -ne 0) {
+    throw "PyInstaller is missing. Install requirements-build.txt first."
+}
+
+$env:PERSONAI_BUILD_CONSOLE = if ($Console) { "1" } else { "0" }
+$env:PERSONAI_BUILD_FEATURES = ($Features -join ",")
+Write-Host "Portable features: $(if ($Features.Count) { $Features -join ', ' } else { 'core only' })"
+Push-Location $Root
+try {
+    $Spec = Join-Path (Join-Path $Root "packaging") "personai.spec"
+    & $Python -m PyInstaller --noconfirm --clean $Spec
+    if ($LASTEXITCODE -ne 0) {
+        throw "PyInstaller failed with exit code $LASTEXITCODE"
+    }
+} finally {
+    Pop-Location
+}
+
+$PortableDir = Join-Path (Join-Path $Root "dist") "PersonAI"
+if (-not (Test-Path -LiteralPath (Join-Path $PortableDir "PersonAI.exe"))) {
+    throw "Portable executable was not produced: $PortableDir"
+}
+
+Set-Content -LiteralPath (Join-Path $PortableDir "portable.flag") -Value "" -Encoding Ascii
+Copy-Item -LiteralPath (Join-Path $Root "README.md") -Destination $PortableDir -Force
+
+if (-not $NoZip) {
+    $ReleaseDir = Join-Path $Root "release"
+    New-Item -ItemType Directory -Path $ReleaseDir -Force | Out-Null
+    $Archive = Join-Path $ReleaseDir "PersonAI-0.3.0-windows-portable.zip"
+    if (Test-Path -LiteralPath $Archive) {
+        Remove-Item -LiteralPath $Archive -Force
+    }
+    Compress-Archive -Path (Join-Path $PortableDir "*") -DestinationPath $Archive
+    Write-Host "Portable archive: $Archive"
+}
+
+Write-Host "Portable directory: $PortableDir"

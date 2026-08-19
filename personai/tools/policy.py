@@ -14,6 +14,7 @@ _log = get_logger("tools.policy")
 # Hard denylist — always blocked even if config is empty/mis-set.
 _HARD_DENIED_NAMES = {
     "model-providers.json",
+    "provider-secrets.json",
     "agent-api-token",
     ".env",
     ".env.local",
@@ -31,6 +32,7 @@ _DEFAULT_ALLOWED = [
 
 _DEFAULT_DENIED = [
     ".personai/model-providers.json",
+    ".personai/provider-secrets.json",
     ".personai/agent-api-token",
     "venv/",
     "**/node_modules/**",

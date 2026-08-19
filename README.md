@@ -37,19 +37,37 @@ Python + PySide6 实现,Windows 优先、跨平台可移植。前身是 Electron
 ## 快速开始
 
 需要 Python 3.10+(开发环境 3.13)。
+只运行桌面核心时安装最小依赖：
 
 ```powershell
 python -m venv venv
 venv\Scripts\activate
-pip install -r requirements.txt
+pip install -r requirements-core.txt
 python main.py
 ```
 
-启动后从系统托盘打开桌宠空间，并可进入模型设置(配置 API 地址与密钥)、
-项目管理(选择要监听的代码目录)等入口。
+首次启动会先打开向导，用于连接 OpenAI 兼容模型，并根据本机已安装的依赖选择
+语音输入、语音输出和屏幕感知。云端 Provider 的 API Key 由 Windows DPAPI
+加密保存；Ollama 和 LM Studio 等本地端点可以不填写 Key。完成后可从系统托盘
+打开桌宠空间，并在设置中心继续修改模型、能力和项目。
 
-依赖分层见 `requirements.txt` 内注释:PySide6 与 httpx、watchdog 为硬依赖;
-Live2D / 屏幕感知 / 反作弊 / Edge TTS 为可选能力,缺失时自动降级。
+完整开发环境仍可一次安装：
+
+```powershell
+pip install -r requirements.txt
+```
+
+可选依赖按能力拆分，可只安装需要的部分：
+
+| 文件 | 能力 |
+| --- | --- |
+| `requirements-api.txt` | 本机/局域网 HTTP + WebSocket Agent API |
+| `requirements-web.txt` | 模型联网搜索与网页正文抽取 |
+| `requirements-live2d.txt` | Live2D 渲染 |
+| `requirements-speech.txt` | sherpa-onnx 语音输入与 Edge TTS |
+| `requirements-vision.txt` | 截图与屏幕感知 |
+| `requirements-automation.txt` | 界面自动化与 OCR |
+
 **桌宠空间**依赖 `PySide6.QtWebEngineWidgets`（QWebEngineView 加载 `ui/`
 React/Vite 界面）；官方完整 `PySide6` wheel 通常已含 WebEngine。若 `import` 失败,请安装
 与 PySide6 版本对齐的 `PySide6-Addons`,或重装完整 PySide6。前端开发:
@@ -60,6 +78,31 @@ npm install
 npm run build   # 产出 ui/dist,主程序自动加载
 # 开发热更: npm run dev 后设 PERSONAI_TASK_CANVAS_URL=http://127.0.0.1:5173
 ```
+
+## Windows 便携版
+
+便携版使用 PyInstaller `onedir`，QWebEngine 的进程和资源文件会保留在
+`_internal/`，比单文件模式启动更稳定。构建环境先安装核心、需要随包携带的可选
+能力及构建依赖，然后执行：
+
+```powershell
+pip install -r requirements-build.txt
+powershell -ExecutionPolicy Bypass -File tools\build_portable.ps1
+```
+
+脚本会先构建 `ui/dist`，再生成 `dist/PersonAI/`，并压缩为
+`release/PersonAI-0.3.0-windows-portable.zip`。目录中的 `portable.flag` 让运行时
+数据写到 exe 同级 `.personai/`；移除该标记后，打包程序改用
+`%LOCALAPPDATA%\PersonAI`。构建脚本只打包当前 Python 环境已安装的可选能力，
+不会在构建期间自动下载依赖。默认生成核心版；需要附带可选能力时显式选择：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build_portable.ps1 `
+  -Features live2d,speech,vision
+```
+
+可选值与依赖组一致：`api`、`web`、`live2d`、`speech`、`vision`、`automation`。
+即使构建 venv 安装了其他大型依赖，未选择的组也会从 PyInstaller 分析中排除。
 
 ## 语音输出
 
@@ -78,7 +121,8 @@ GPT-SoVITS 模式不会在本地服务失败后自动转发到 Edge，避免用�
 
 ## Agent 会话接口
 
-桌面进程内置同进程 FastAPI + WebSocket 服务，可读取会话/增量消息、创建或续问
+安装 `requirements-api.txt` 后，桌面进程可启用同进程 FastAPI + WebSocket
+服务，读取会话/增量消息、创建或续问
 单 Agent、取消运行会话，以及把任务放进桌宠空间的收件箱。当前供桌面端和本地
 开发客户端复用，手机端适配留到后续阶段。服务与桌宠共用同一个
 `AgentHost` 和 EventBus，不会另起一个争用 SQLite 的业务进程。
@@ -116,12 +160,14 @@ HTTPS/WSS 和证书指纹固定尚未实现，因此不要把端口开放到公�
 
 ## 数据目录
 
-所有运行时数据存 `<项目根>/.personai/`(可用环境变量 `PERSONAI_DATA_DIR`
-覆盖,打包后由入口注入):
+源码运行时数据默认存 `<项目根>/.personai/`；便携版存 exe 同级 `.personai/`；
+没有 `portable.flag` 的打包程序使用 `%LOCALAPPDATA%\PersonAI`。环境变量
+`PERSONAI_DATA_DIR` 在所有模式下拥有最高优先级。
 
 | 文件 | 内容 |
 | --- | --- |
-| `model-providers.json` | provider 列表(经设置界面维护,**含明文 API key**) |
+| `model-providers.json` | Provider 元数据，不保存明文 API Key |
+| `provider-secrets.json` | Windows DPAPI 密文，只能由当前 Windows 用户解密 |
 | `app-config.json` | 应用配置与统一默认 provider 选择 |
 | `discussion-members.json` | 帮手的职责、工作方式、介入条件、模型与形象配置；主桌宠人设仍由 `roles/` 管理 |
 | `agent-sessions.db` | Agent Session、Turn、Message、Handoff 与共享资源 |

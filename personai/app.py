@@ -1,9 +1,9 @@
 """PersonAI 桌宠应用入口组装。"""
 from __future__ import annotations
 
-from PySide6.QtWidgets import QApplication
-
 from .config import ensure_personai_dir
+from .lifecycle import ApplicationLifecycle
+from .qt_runtime import configure_application, prepare_qt_application
 from .services.code_watcher_service import CodeWatcherService
 from .services.agent_api_service import get_agent_api_service
 from .services.env_awareness_service import EnvAwarenessService
@@ -40,7 +40,11 @@ def acquire_instance_lock(data_dir):
 
 
 def run() -> int:
+    prepare_qt_application()
+    from PySide6.QtWidgets import QApplication
+
     app = QApplication([])
+    configure_application(app)
     app.setQuitOnLastWindowClosed(False)  # 有托盘，关窗不退出
     data_dir = ensure_personai_dir()
 
@@ -55,6 +59,13 @@ def run() -> int:
             "PersonAI 已经在运行了——在系统托盘里找它吧。",
         )
         return 0
+
+    from .first_run import first_run_needed
+
+    if first_run_needed():
+        from .first_run_wizard import FirstRunWizard
+
+        FirstRunWizard().exec()
 
     pet = PetWindow()
     pet.show()
@@ -92,8 +103,6 @@ def run() -> int:
         on_vision_changed=vision_watcher.restart,
     )
     tray.quit_requested.connect(app.quit)
-    tray.quit_requested.connect(agent_api.stop)
-    app.aboutToQuit.connect(tray.shutdown)
 
     # 系统通知走托盘气泡：登记后 notification_service.notify() 全局可用。
     from .services import notification_service
@@ -110,14 +119,6 @@ def run() -> int:
     except Exception as exc:  # noqa: BLE001
         # 网络服务永远是可选能力，异常不能阻止桌宠主进程启动。
         _log.error("Agent API start skipped (%s)", type(exc).__name__)
-    app.aboutToQuit.connect(code_watcher.stop)
-    app.aboutToQuit.connect(vision_watcher.stop)
-    app.aboutToQuit.connect(desk_watcher.stop)
-    app.aboutToQuit.connect(pet_chat.stop)
-    app.aboutToQuit.connect(scheduler.stop)
-    app.aboutToQuit.connect(workspace_manager.shutdown)
-    app.aboutToQuit.connect(agent_api.stop)
-
     # 反作弊：命中内核级反作弊游戏时暂停截图、按配置隐藏桌宠。
     # 决策逻辑在 AntiCheatCoordinator(可单测),这里只做接线。
     from .anti_cheat_coordinator import AntiCheatCoordinator
@@ -127,13 +128,24 @@ def run() -> int:
     )
     env = EnvAwarenessService(on_anti_cheat=anti_cheat.on_anti_cheat)
     env.start()
-    app.aboutToQuit.connect(env.stop)
-
     # 主桌宠若用了 Live2D，退出时释放离屏 GL 上下文与 Cubism 框架。
     # 没用到时渲染器从未初始化，dispose 是空操作。
     from .live2d_render import Live2DRenderer
 
-    app.aboutToQuit.connect(Live2DRenderer.instance().dispose)
+    lifecycle = ApplicationLifecycle()
+    # 先拆可见 Qt/WebEngine，再停止所有生产新工作的服务，最后取消运行时。
+    # 统一入口确保托盘退出、系统退出和测试触发都只执行一次。
+    lifecycle.add("托盘和桌宠空间", tray.shutdown)
+    lifecycle.add("定时任务", scheduler.stop)
+    lifecycle.add("能力帮手闲聊", pet_chat.stop)
+    lifecycle.add("书桌便签", desk_watcher.stop)
+    lifecycle.add("环境感知", env.stop)
+    lifecycle.add("屏幕感知", vision_watcher.stop)
+    lifecycle.add("代码监听", code_watcher.stop)
+    lifecycle.add("任务运行时", workspace_manager.shutdown)
+    lifecycle.add("Agent API", agent_api.stop)
+    lifecycle.add("Live2D", Live2DRenderer.instance().dispose)
+    app.aboutToQuit.connect(lifecycle.shutdown)
 
     # exec 返回后不走 QApplication 的 C++ 析构:开过 QWebEngineView 时,
     # Chromium 的全局清理偶发卡死在析构阶段(exec 已正常结束、界面全没了,

@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -17,22 +19,56 @@ _log = logging.getLogger("personai.config")
 
 
 def get_app_root() -> Path:
-    """项目根(打包后是可执行文件所在目录,开发时是源码根)。"""
+    """只读资源根：源码根或 PyInstaller 解包目录。"""
+    bundle_root = getattr(sys, "_MEIPASS", None)
+    if bundle_root:
+        return Path(bundle_root)
     return Path(__file__).resolve().parent.parent
 
 
 def get_personai_dir() -> Path:
-    """.personai 数据目录。优先用环境变量(打包后由入口注入 userData 路径)。"""
+    """.personai 数据目录。环境变量最高优先；打包版支持安装/便携两种。"""
     env = os.environ.get("PERSONAI_DATA_DIR")
     if env:
         return Path(env)
+    if getattr(sys, "frozen", False):
+        executable_dir = Path(sys.executable).resolve().parent
+        if (executable_dir / "portable.flag").is_file():
+            return executable_dir / ".personai"
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            return Path(local_app_data) / "PersonAI"
+        return Path.home() / "AppData" / "Local" / "PersonAI"
     return get_app_root() / ".personai"
 
 
 def ensure_personai_dir() -> Path:
     d = get_personai_dir()
     d.mkdir(parents=True, exist_ok=True)
+    if getattr(sys, "frozen", False):
+        _seed_default_packs(d)
     return d
+
+
+def _seed_default_packs(data_dir: Path) -> None:
+    """Copy bundled starter packs once without overwriting user changes."""
+
+    source = get_app_root() / ".personai" / "packs"
+    target = data_dir / "packs"
+    try:
+        if source.resolve() == target.resolve() or not source.is_dir():
+            return
+        target.mkdir(parents=True, exist_ok=True)
+        for pack in source.iterdir():
+            destination = target / pack.name
+            if destination.exists():
+                continue
+            if pack.is_dir():
+                shutil.copytree(pack, destination)
+            elif pack.is_file():
+                shutil.copy2(pack, destination)
+    except OSError as exc:
+        _log.warning("播种默认 Pack 失败: %s", exc)
 
 
 def atomic_write_json(

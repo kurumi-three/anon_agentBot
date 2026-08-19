@@ -1,0 +1,5 @@
+# Optional UI automation OCR. OCR also consumes screenshot dependencies.
+mss>=9.0
+pillow>=10.0
+paddleocr>=3.0
+paddlepaddle>=3.0

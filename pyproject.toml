@@ -1,4 +1,4 @@
-# 项目元数据。依赖以 requirements.txt 为唯一来源(dynamic 引入,避免两处漂移)。
+# 项目元数据。核心与可选依赖分别从 requirements-*.txt 动态引入。
 # 桌面应用,暂不发布到 PyPI;此文件服务于工具链与将来的打包(PyInstaller)。
 
 [build-system]
@@ -11,10 +11,18 @@ version = "0.3.0"
 description = "本地优先的桌面 AI 助手/桌宠(PySide6),通用底座 + Packs 扩展"
 readme = "README.md"
 requires-python = ">=3.10"
-dynamic = ["dependencies"]
+dynamic = ["dependencies", "optional-dependencies"]
 
 [tool.setuptools.dynamic]
-dependencies = { file = ["requirements.txt"] }
+dependencies = { file = ["requirements-core.txt"] }
+
+[tool.setuptools.dynamic.optional-dependencies]
+api = { file = ["requirements-api.txt"] }
+web = { file = ["requirements-web.txt"] }
+live2d = { file = ["requirements-live2d.txt"] }
+speech = { file = ["requirements-speech.txt"] }
+vision = { file = ["requirements-vision.txt"] }
+automation = { file = ["requirements-automation.txt"] }
 
 [tool.setuptools.packages.find]
 include = ["personai*", "sidecar*"]
