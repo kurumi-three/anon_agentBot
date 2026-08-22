@@ -148,28 +148,40 @@ class WakeWordTests(unittest.TestCase):
             "帮我看看屏幕",
         )
 
-    # ── 拼音模糊:ASR 同音/近音字兜底 ──
+    # ── 拼音模糊:ASR 同音兜底,近音/句中提到名字不算 ──
 
     def test_fuzzy_wakes_on_homophones(self) -> None:
-        # 语言模型偏向常用词,「小喵」常被转成 小猫/小苗/小妙
-        self.assertEqual(
-            extract_wake_command("小猫，帮我看看屏幕", ["小喵", "悠小喵"]),
-            "帮我看看屏幕",
-        )
+        # 两字词只认同音:小苗/小妙 = xiaomiao,ASR 常把「喵」写成常用字
         self.assertEqual(
             extract_wake_command("小苗帮我记一下", ["小喵"]), "帮我记一下"
         )
+        # 「你好」是句首垫词,唤醒后应丢掉,不能拼进命令
         self.assertEqual(
-            extract_wake_command("你好小妙今天怎么样", ["小喵"]), "你好今天怎么样"
+            extract_wake_command("你好小妙今天怎么样", ["小喵"]), "今天怎么样"
         )
 
+    def test_fuzzy_rejects_near_homophone(self) -> None:
+        # 小猫(xiaomao)距小喵 1 个编辑,太常见,不能当唤醒
+        self.assertIsNone(extract_wake_command("小猫，帮我看看屏幕", ["小喵", "悠小喵"]))
+        self.assertIsNone(extract_wake_command("小猫", ["小喵"]))
+
     def test_fuzzy_wake_word_only_becomes_check_in(self) -> None:
-        self.assertEqual(extract_wake_command("小猫", ["小喵"]), "你在吗？")
+        self.assertEqual(extract_wake_command("小苗", ["小喵"]), "你在吗？")
 
     def test_fuzzy_rejects_distant_words(self) -> None:
-        # 小明(xiaoming)与小喵(xiaomiao)差 2 个编辑,不该误唤醒
         self.assertIsNone(extract_wake_command("小明在吗", ["小喵"]))
         self.assertIsNone(extract_wake_command("今天天气真好啊", ["小喵"]))
+
+    def test_wake_must_be_near_start(self) -> None:
+        # 闲聊里提到名字不该唤醒
+        self.assertIsNone(
+            extract_wake_command("今天天气不错小喵你看", ["小喵", "悠小喵"])
+        )
+
+    def test_short_prefix_before_wake_still_counts(self) -> None:
+        self.assertEqual(
+            extract_wake_command("喂，小喵帮我看看", ["小喵"]), "帮我看看"
+        )
 
     def test_fuzzy_matches_longer_wake_word(self) -> None:
         self.assertEqual(
@@ -378,7 +390,7 @@ class KwsAsyncArmTests(unittest.TestCase):
         self.assertFalse(si.kws_armed, "失败后回退无门(文本匹配)链路")
 
     def test_warm_cache_installs_synchronously(self) -> None:
-        key = (str(self.model_dir), self.keywords.read_text("utf-8"))
+        key = self._mod._kws_cache_key(self.model_dir, self.keywords)
         self._mod._kws_cache[key] = _FakeSpotter()
         si = self._make_input()
         with patch.object(
