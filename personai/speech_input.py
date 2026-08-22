@@ -80,24 +80,32 @@ def _edit_distance_capped(a: str, b: str, cap: int) -> int:
 
 
 def _strip_wake(value: str, start: int, length: int) -> str:
-    command = value[:start] + value[start + length:]
+    # 唤醒词前的垫词(喂/那个/你好)丢掉,只留后面的命令。
+    command = value[start + length :]
     command = re.sub(_WAKE_EDGE_PUNCT, "", command)
     return command or "你在吗？"
 
 
-def _find_fuzzy_wake(value: str, word: str) -> Optional[tuple[int, int]]:
-    """按无声调拼音在文本里找唤醒词的近似出现,返回 (起点, 字数)。
+# 唤醒词只认句首附近,避免闲聊里提到名字被当成呼叫。
+# 「喂/那个/你好」这类垫词最多占 4 个字。
+WAKE_MAX_PREFIX_CHARS = 4
 
-    ASR 常把「小喵」写成 小猫/小苗/小妙:声学近音 + 语言模型偏向常用词。
-    容忍度按拼音长度给:短词 1 个编辑,长词 2 个——小明(xiaoming)距
-    小喵(xiaomiao)为 2,不会误唤醒;小猫(xiaomao)为 1,能唤醒。
+
+def _find_fuzzy_wake(value: str, word: str) -> Optional[tuple[int, int]]:
+    """按无声调拼音在句首附近找唤醒词,返回 (起点, 字数)。
+
+    两字词只认同音(编辑距离 0):「小猫」太常见,距离 1 会把闲聊当唤醒。
+    同音的「小苗/小妙」仍能兜 ASR 把「喵」写成常用字。三字及以上允许 1 个编辑。
     """
     wp = _toneless_pinyin(word)
     if not wp:
         return None
-    cap = 1 if len(wp) <= 8 else 2
+    cap = 0 if len(word) <= 2 else 1
     n = len(word)
-    for i in range(0, len(value) - n + 1):
+    if n > len(value):
+        return None
+    max_start = min(WAKE_MAX_PREFIX_CHARS, len(value) - n)
+    for i in range(0, max_start + 1):
         window = value[i : i + n]
         if _edit_distance_capped(_toneless_pinyin(window), wp, cap) <= cap:
             return i, n
@@ -119,7 +127,7 @@ def extract_wake_command(
     words = sorted((w.strip() for w in wake_words if w.strip()), key=len, reverse=True)
     for word in words:
         idx = value.find(word)
-        if idx >= 0:
+        if 0 <= idx <= WAKE_MAX_PREFIX_CHARS:
             return _strip_wake(value, idx, len(word))
     if _HAS_PINYIN:
         for word in words:
@@ -136,7 +144,7 @@ def extract_wake_command(
 
 DEFAULT_KWS_MODEL = "sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01"
 
-_kws_cache: dict[tuple[str, str], object] = {}
+_kws_cache: dict[tuple[str, str, float], object] = {}
 
 
 def _kws_model_files(path: Path) -> Optional[tuple[Path, Path, Path]]:
@@ -222,17 +230,28 @@ def build_kws_keywords_file(wake_words: list[str], model_dir: Path) -> Optional[
     return out
 
 
+def _kws_threshold() -> float:
+    try:
+        value = float(load_app_config().get("speechKwsThreshold", 0.45) or 0.45)
+    except (TypeError, ValueError):
+        value = 0.45
+    return max(0.05, min(value, 0.9))
+
+
+def _kws_cache_key(model_dir: Path, keywords_file: Path) -> tuple[str, str, float]:
+    return (str(model_dir), keywords_file.read_text("utf-8"), round(_kws_threshold(), 3))
+
+
 def _load_kws_spotter(model_dir: Path, keywords_file: Path):
     """构建/复用 KeywordSpotter。同配置复用;配置变了重建并丢旧的。"""
     import sherpa_onnx
 
-    key = (str(model_dir), keywords_file.read_text("utf-8"))
+    key = _kws_cache_key(model_dir, keywords_file)
     spotter = _kws_cache.get(key)
     if spotter is None:
         files = _kws_model_files(model_dir)
         if files is None:
             raise FileNotFoundError(f"KWS 模型文件不完整: {model_dir}")
-        threshold = float(load_app_config().get("speechKwsThreshold", 0.25) or 0.25)
         spotter = sherpa_onnx.KeywordSpotter(
             tokens=str(model_dir / "tokens.txt"),
             encoder=str(files[0]),
@@ -240,7 +259,7 @@ def _load_kws_spotter(model_dir: Path, keywords_file: Path):
             joiner=str(files[2]),
             keywords_file=str(keywords_file),
             num_threads=2,
-            keywords_threshold=max(0.05, min(threshold, 0.9)),
+            keywords_threshold=key[2],
         )
         _kws_cache.clear()
         _kws_cache[key] = spotter
@@ -623,7 +642,7 @@ class SpeechInput(QObject):
         if keywords is None:
             return
         try:
-            cache_key = (str(model_dir), keywords.read_text("utf-8"))
+            cache_key = _kws_cache_key(model_dir, keywords)
         except OSError:
             return
         if cache_key in _kws_cache:

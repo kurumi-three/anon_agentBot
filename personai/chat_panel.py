@@ -546,9 +546,9 @@ class ChatPanel(QWidget):
     def _followup_seconds(self) -> float:
         """免唤醒窗口时长(秒)。0 = 关闭,回到每句都要唤醒词。"""
         try:
-            return max(0.0, float(load_app_config().get("speechFollowupSeconds", 30)))
+            return max(0.0, float(load_app_config().get("speechFollowupSeconds", 12)))
         except (TypeError, ValueError):
-            return 30.0
+            return 12.0
 
     def _arm_followup(self) -> None:
         seconds = self._followup_seconds()

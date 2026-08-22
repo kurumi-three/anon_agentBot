@@ -51,6 +51,7 @@ from qfluentwidgets import FluentIcon as FIF
 _SPEECH_SILENCE_DEFAULT = 1.6
 _SPEECH_MERGE_DEFAULT = 0.9
 _SPEECH_THRESHOLD_DEFAULT = 0.018
+_SPEECH_KWS_THRESHOLD_DEFAULT = 0.45
 
 
 def _cfg_float(value: object, fallback: float) -> float:
@@ -118,6 +119,9 @@ class ModelSettingsPage(QWidget):
             ),
             "silence_threshold": _cfg_float(
                 app_cfg.get("speechSilenceThreshold"), _SPEECH_THRESHOLD_DEFAULT
+            ),
+            "kws_threshold": _cfg_float(
+                app_cfg.get("speechKwsThreshold"), _SPEECH_KWS_THRESHOLD_DEFAULT
             ),
             "adaptive_vad": bool(app_cfg.get("speechAdaptiveVad", True)),
             "provider_id": app_cfg.get("speechProviderId"),
@@ -370,6 +374,19 @@ class ModelSettingsPage(QWidget):
         threshold_card.hBoxLayout.addWidget(self.speech_threshold_input)
         threshold_card.hBoxLayout.addSpacing(16)
 
+        kws_card = SettingCard(
+            FIF.MICROPHONE,
+            "声学唤醒门槛",
+            "越高越不容易被环境音/近音误唤醒。误触多就调大，叫了没反应就调小，建议 0.40~0.60",
+        )
+        self.speech_kws_input = DoubleSpinBox()
+        self.speech_kws_input.setRange(0.10, 0.80)
+        self.speech_kws_input.setSingleStep(0.05)
+        self.speech_kws_input.setDecimals(2)
+        self.speech_kws_input.setMinimumWidth(140)
+        kws_card.hBoxLayout.addWidget(self.speech_kws_input)
+        kws_card.hBoxLayout.addSpacing(16)
+
         self.speech_adaptive_vad_card = SwitchSettingCard(
             FIF.VOLUME,
             "自动适应环境噪声",
@@ -409,6 +426,7 @@ class ModelSettingsPage(QWidget):
         group.addSettingCard(silence_card)
         group.addSettingCard(merge_card)
         group.addSettingCard(threshold_card)
+        group.addSettingCard(kws_card)
         group.addSettingCard(self.speech_adaptive_vad_card)
         group.addSettingCard(backend_card)
         group.addSettingCard(provider_card)
@@ -752,6 +770,9 @@ class ModelSettingsPage(QWidget):
         self.speech_threshold_input.setValue(
             float(self._speech.get("silence_threshold", _SPEECH_THRESHOLD_DEFAULT))
         )
+        self.speech_kws_input.setValue(
+            float(self._speech.get("kws_threshold", _SPEECH_KWS_THRESHOLD_DEFAULT))
+        )
         self.speech_adaptive_vad_card.setChecked(
             bool(self._speech.get("adaptive_vad", True))
         )
@@ -796,6 +817,7 @@ class ModelSettingsPage(QWidget):
             "silence_seconds": round(self.speech_silence_input.value(), 2),
             "merge_window_seconds": round(self.speech_merge_input.value(), 2),
             "silence_threshold": round(self.speech_threshold_input.value(), 4),
+            "kws_threshold": round(self.speech_kws_input.value(), 2),
             "adaptive_vad": self.speech_adaptive_vad_card.isChecked(),
             "backend": self.speech_backend_combo.currentData() or "sherpa-onnx",
             "provider_id": (
@@ -1369,6 +1391,7 @@ class ModelSettingsPage(QWidget):
             self._settings.app_config["speechSilenceThreshold"] = new_speech[
                 "silence_threshold"
             ]
+            self._settings.app_config["speechKwsThreshold"] = new_speech["kws_threshold"]
             self._settings.app_config["speechAdaptiveVad"] = new_speech["adaptive_vad"]
             self._settings.app_config["speechBackend"] = new_speech["backend"]
             self._settings.app_config["speechProviderId"] = new_speech["provider_id"]
