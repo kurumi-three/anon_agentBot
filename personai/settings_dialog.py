@@ -51,7 +51,7 @@ from qfluentwidgets import FluentIcon as FIF
 _SPEECH_SILENCE_DEFAULT = 1.6
 _SPEECH_MERGE_DEFAULT = 0.9
 _SPEECH_THRESHOLD_DEFAULT = 0.018
-_SPEECH_KWS_THRESHOLD_DEFAULT = 0.45
+_SPEECH_KWS_THRESHOLD_DEFAULT = 0.55
 
 
 def _cfg_float(value: object, fallback: float) -> float:
@@ -377,7 +377,7 @@ class ModelSettingsPage(QWidget):
         kws_card = SettingCard(
             FIF.MICROPHONE,
             "声学唤醒门槛",
-            "越高越不容易被环境音/近音误唤醒。误触多就调大，叫了没反应就调小，建议 0.40~0.60",
+            "越高越不容易被环境音/近音误唤醒。误触多就调大，叫了没反应就调小，建议 0.45~0.65",
         )
         self.speech_kws_input = DoubleSpinBox()
         self.speech_kws_input.setRange(0.10, 0.80)

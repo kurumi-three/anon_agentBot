@@ -64,12 +64,38 @@
 ```json
 {
   "speechKwsEnabled": true,  // 默认 true；关掉回退旧链路
-  "speechKwsThreshold": 0.25,  // 命中阈值 0.05-0.9，默认 0.25
+  "speechKwsThreshold": 0.55,  // 命中阈值 0.05-0.9，默认 0.55（越高越不易误唤醒）
   "speechKwsModelPath": "path/to/model",  // 可选，不填用默认模型
   "speechWakeWords": ["小喵", "悠小喵"],  // 唤醒词列表
-  "speechWakeWordRequired": true  // 是否必须唤醒词
+  "speechWakeWordRequired": true,  // 是否必须唤醒词
+  "speechFollowupSeconds": 8  // 免唤醒续聊窗口，0 = 每句都要唤醒
 }
 ```
+
+### 第三步：挡住外界环境音（已完成）
+
+用户反馈「不只录我的，对外界声音也很敏感」。根因是**续聊窗口会整个摘掉 KWS 门**：
+桌宠回一句就开 12 秒裸监听，期间任何越过能量门的声音（电视、旁人说话、关门）
+都会直接进 ASR。叠加两个放大器：每次开麦把噪声底重置为 0，以及单帧能量越门即开录。
+
+改法：
+
+1. **续聊不再摘门**。`skip_wake_gate` 语义从「不架 KWS」改成「额外打开近讲能量门」，
+   常驻监听任何时候都挂着 KWS。远场声音过不了近讲门，用户接话也不用再喊名字。
+2. **近讲门更严**（`ungated_onset`）：取 `噪声底×4` 与绝对下限 `0.05` 的较大者，
+   远处电视/旁人通常达不到，近讲人声可以。
+3. **起说要确认**（`confirm_voice_onset`）：能量须连续超门 0.16s（续聊 0.28s）才算开口。
+   键盘、关门是瞬时尖峰，会被挡掉；确认前的音频缓存在 `_onset_buf`，确认后补回，句首不丢字。
+4. **噪声底跨轮保留**，并给 `0.012` 先验，开麦第一帧不再从 0 起算。
+5. `VAD_ONSET_OVER_NOISE` 2.0 → 2.5，KWS 门槛默认 0.45 → 0.55，续聊窗口 12s → 8s。
+
+`ungated_vad_open` 属性替代了 `chat_panel` 里几处对 `kws_armed` 的判断——续聊现在也带门，
+再用 `kws_armed` 会让 TTS 收尾、待确认问答每次都白重启一轮监听。朗读期间近讲门强制关闭，
+否则扬声器里桌宠自己的声音会自我打断。
+
+**新增测试**：`UngatedVadTests`（6 个：门高于常规门、绝对下限、跟随噪声底、
+尖峰不开录、持续人声开录、超长块回算）、`FollowupGateTests.test_skip_wake_gate_still_arms_kws`、
+`KwsAsyncArmTests.test_gate_ignores_ambient_audio_without_wake`。
 
 #### 新增代码
 
