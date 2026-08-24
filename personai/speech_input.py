@@ -47,9 +47,17 @@ SHORT_UTTERANCE_GRACE = 0.5  # 短句额外多等这么久
 # 滞回:起说要越过 onset(高门),判定停说要掉到 release(低门)以下。
 # 单阈值会让句尾轻声/清辅音(「…的」「…吧」「s/sh」)掉到门下被当成静音。
 VAD_RELEASE_RATIO = 0.55  # release = onset 基准 × 此比例
-VAD_ONSET_OVER_NOISE = 2.0  # onset 至少为噪声底的这么多倍
+VAD_ONSET_OVER_NOISE = 2.5  # onset 至少为噪声底的这么多倍
 VAD_RELEASE_OVER_NOISE = 1.25  # release 至少为噪声底的这么多倍(须 < onset 倍数)
 VAD_NOISE_EMA_ALPHA = 0.05  # 噪声底 EMA 系数,只在非语音帧更新
+# 未学到房间底噪前,按这个先验算起说门,避免开麦第一帧就把风扇当成人声。
+VAD_NOISE_FLOOR_PRIOR = 0.012
+# 能量必须连续超过起说门这么久才开口:键盘/关门是尖峰,人声会撑住。
+VAD_ONSET_HOLD_SECONDS = 0.16
+# 免唤醒续聊没有 KWS 门,电视/旁人说话更容易混进来 → 更高门 + 更长确认。
+VAD_UNGATED_ONSET_OVER_NOISE = 4.0
+VAD_UNGATED_MIN_ONSET = 0.05
+VAD_UNGATED_HOLD_SECONDS = 0.28
 
 _WAKE_EDGE_PUNCT = r"^[\s,，。.!！?？、:：]+|[\s,，。.!！?？、:：]+$"
 
@@ -232,9 +240,9 @@ def build_kws_keywords_file(wake_words: list[str], model_dir: Path) -> Optional[
 
 def _kws_threshold() -> float:
     try:
-        value = float(load_app_config().get("speechKwsThreshold", 0.45) or 0.45)
+        value = float(load_app_config().get("speechKwsThreshold", 0.55) or 0.55)
     except (TypeError, ValueError):
-        value = 0.45
+        value = 0.55
     return max(0.05, min(value, 0.9))
 
 
@@ -458,7 +466,7 @@ def pcm_rms(
 def vad_thresholds(base: float, noise_floor: float) -> tuple[float, float]:
     """按配置阈值与实测噪声底算 (起说门, 停说门)。纯函数,便于测试。
 
-    起说门取「配置值」与「噪声底×2」的较大者:安静房间沿用配置的灵敏度,
+    起说门取「配置值」与「噪声底×倍数」的较大者:安静房间沿用配置的灵敏度,
     嘈杂环境自动抬高避免风扇/键盘误触发。停说门明显低于起说门(滞回),
     这样句尾轻声不会被误判成静音,但仍要求高于噪声底,否则环境噪声会让
     端点永远不触发。
@@ -469,6 +477,33 @@ def vad_thresholds(base: float, noise_floor: float) -> tuple[float, float]:
     release = max(base * VAD_RELEASE_RATIO, floor * VAD_RELEASE_OVER_NOISE)
     # 数值上兜底:release 必须严格低于 onset,否则滞回退化成单阈值
     return onset, min(release, onset * 0.95)
+
+
+def ungated_onset(base_onset: float, noise_floor: float) -> float:
+    """免唤醒续聊的起说门:远场电视/旁人通常过不了,近讲人声可以。"""
+    floor = max(float(noise_floor), VAD_NOISE_FLOOR_PRIOR)
+    return max(float(base_onset), floor * VAD_UNGATED_ONSET_OVER_NOISE, VAD_UNGATED_MIN_ONSET)
+
+
+def confirm_voice_onset(
+    level: float,
+    onset: float,
+    candidate_started: float,
+    now: float,
+    hold: float,
+    chunk_seconds: float = 0.0,
+) -> tuple[bool, float]:
+    """能量起说确认:要连续超过 onset 达 hold 秒才算开口。
+
+    返回 (confirmed, new_candidate_started)。candidate_started=0 表示当前没有候选。
+    Qt 有时一次吐出超过 hold 的整块,按块时长回算,避免漏检近讲。
+    """
+    if level < onset:
+        return False, 0.0
+    started = candidate_started if candidate_started > 0 else now - max(0.0, float(chunk_seconds))
+    if now - started >= hold:
+        return True, started
+    return False, started
 
 
 def _qt_sample_format_name(fmt: QAudioFormat) -> str:
@@ -515,7 +550,11 @@ class SpeechInput(QObject):
         self._silence_seconds = DEFAULT_SILENCE_SECONDS
         self._silence_threshold = DEFAULT_SILENCE_THRESHOLD
         self._adaptive_vad = True
-        self._noise_floor = 0.0
+        # 跨轮保留:开麦第一帧不能从 0 起算,否则风扇/电视立刻越过起说门。
+        self._noise_floor = VAD_NOISE_FLOOR_PRIOR
+        self._allow_ungated_vad = False
+        self._onset_candidate_at = 0.0
+        self._onset_buf = bytearray()
         # 本轮是否只听到唤醒词、命令是合成的「你在吗？」(chat_panel 据此决定
         # 后续片段是拼接还是替换)
         self.last_cycle_checkin = False
@@ -560,6 +599,11 @@ class SpeechInput(QObject):
         """已经听到有效人声、正在积累命令音频（打断它会丢掉用户这句话）。"""
         return self._recording and self._heard_voice
 
+    @property
+    def ungated_vad_open(self) -> bool:
+        """本轮是否已开近讲能量门(续聊/续说:不喊唤醒词也能开口)。"""
+        return self._recording and self._allow_ungated_vad
+
     def start_recording(
         self, *, wait_forever: bool = False, skip_wake_gate: bool = False
     ) -> bool:
@@ -603,7 +647,11 @@ class SpeechInput(QObject):
             float(cfg.get("speechSilenceThreshold", DEFAULT_SILENCE_THRESHOLD)),
         )
         self._adaptive_vad = bool(cfg.get("speechAdaptiveVad", True))
-        self._noise_floor = 0.0
+        if self._noise_floor <= 0:
+            self._noise_floor = VAD_NOISE_FLOOR_PRIOR
+        self._allow_ungated_vad = bool(skip_wake_gate)
+        self._onset_candidate_at = 0.0
+        self._onset_buf.clear()
         self._kws_spotter = None
         self._kws_stream = None
         self._kws_fired = False
@@ -611,8 +659,9 @@ class SpeechInput(QObject):
         self._arm_gen += 1  # 使上一轮迟到的异步装门结果作废
         self.last_cycle_wake_confirmed = False
         self.last_cycle_checkin = False
-        # skip_wake_gate:免唤醒续聊窗口内不架 KWS 门,任何人声直接进 ASR
-        if self._wait_forever and not skip_wake_gate:
+        # 常驻监听始终架 KWS:环境音/电视/旁人不能只靠能量进 ASR。
+        # skip_wake_gate 只额外打开「近讲能量门」(续聊/续说),不再摘掉唤醒门。
+        if self._wait_forever:
             self._arm_kws(cfg)
         self._recording = True
         stream.readyRead.connect(self._read_available)
@@ -750,10 +799,14 @@ class SpeechInput(QObject):
         # KWS 门后台构建中 → 门未就绪不等于没门:音频照丢,保持唤醒语义
         if self._kws_pending:
             return
-        # KWS armed 且未命中 → 只喂唤醒检测,不积累音频
+        # KWS armed 且未命中 → 先喂唤醒检测。未开近讲门时环境音到此为止。
         if self._kws_stream is not None and not self._kws_fired:
             self._feed_kws(chunk)
-            return
+            if self._kws_fired:
+                return
+            if not self._allow_ungated_vad:
+                self._track_noise_from_chunk(chunk)
+                return
         level = 0.0
         if self._format is not None:
             try:
@@ -767,10 +820,27 @@ class SpeechInput(QObject):
                 pass
 
         onset, release = self._current_thresholds()
+        ungated = self._allow_ungated_vad and not self._kws_fired
+        if ungated:
+            onset = ungated_onset(onset, self._noise_floor)
+            hold = VAD_UNGATED_HOLD_SECONDS
+        else:
+            hold = VAD_ONSET_HOLD_SECONDS
 
         now = time.monotonic()
         if not self._heard_voice:
-            if level >= onset:
+            confirmed, self._onset_candidate_at = confirm_voice_onset(
+                level,
+                onset,
+                self._onset_candidate_at,
+                now,
+                hold,
+                self._chunk_seconds(chunk),
+            )
+            if confirmed:
+                if self._wait_forever:
+                    self._raw.extend(self._onset_buf)
+                self._onset_buf.clear()
                 self._heard_voice = True
                 self._voice_started_at = now
                 self._last_voice_at = now
@@ -781,7 +851,11 @@ class SpeechInput(QObject):
                 _log.info("检测到用户开始说话（门限 %.4f）", onset)
                 self.voice_detected.emit()
             else:
-                self._update_noise_floor(level)
+                if self._onset_candidate_at > 0:
+                    self._onset_buf.extend(chunk)
+                else:
+                    self._onset_buf.clear()
+                    self._update_noise_floor(level)
                 if not self._wait_forever:
                     self._raw.extend(chunk)
             return
@@ -795,6 +869,33 @@ class SpeechInput(QObject):
         if not self._adaptive_vad:
             return self._silence_threshold, self._silence_threshold
         return vad_thresholds(self._silence_threshold, self._noise_floor)
+
+    def _chunk_seconds(self, chunk: bytes) -> float:
+        if self._format is None or not chunk:
+            return 0.0
+        try:
+            name = _qt_sample_format_name(self._format)
+        except ValueError:
+            return 0.0
+        width = {"uint8": 1, "int16": 2, "int32": 4, "float32": 4}[name]
+        channels = max(1, int(self._format.channelCount()))
+        rate = max(1, int(self._format.sampleRate()))
+        frames = len(chunk) / (width * channels)
+        return frames / rate
+
+    def _track_noise_from_chunk(self, chunk: bytes) -> None:
+        if self._format is None:
+            return
+        try:
+            level = pcm_rms(
+                chunk,
+                _qt_sample_format_name(self._format),
+                self._format.channelCount(),
+                self._format.sampleRate(),
+            )
+        except Exception:  # noqa: BLE001
+            return
+        self._update_noise_floor(level)
 
     def _update_noise_floor(self, level: float) -> None:
         """静音帧用 EMA 跟踪环境噪声底(开口后不再更新,免得被人声抬高)。"""
@@ -971,7 +1072,8 @@ class SpeechInput(QObject):
         self._arm_gen += 1
         self.last_cycle_wake_confirmed = False
         self.last_cycle_checkin = False
-        self._noise_floor = 0.0
+        self._onset_candidate_at = 0.0
+        self._onset_buf.clear()
         self._recording = False
         self._recognizing = False
         self._wait_forever = False

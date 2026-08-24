@@ -15,16 +15,20 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from .provider_client import Provider
 from .speech_input import (
     DEFAULT_SILENCE_THRESHOLD,
+    VAD_NOISE_FLOOR_PRIOR,
     VAD_ONSET_OVER_NOISE,
+    VAD_UNGATED_MIN_ONSET,
     SpeechConfig,
     _kws_model_files,
     _wake_word_to_kws_line,
     build_kws_keywords_file,
+    confirm_voice_onset,
     extract_wake_command,
     pcm_to_mono16,
     pcm_rms,
     resolve_speech_config,
     transcribe_wav,
+    ungated_onset,
     vad_thresholds,
 )
 
@@ -90,6 +94,43 @@ class VadThresholdTests(unittest.TestCase):
         tail = onset * 0.7
         self.assertLess(tail, onset)
         self.assertGreaterEqual(tail, release)
+
+
+class UngatedVadTests(unittest.TestCase):
+    """免唤醒续聊没有 KWS 门:起说门要抬高,并要求持续超门才算开口。"""
+
+    def test_ungated_onset_is_above_normal_onset(self) -> None:
+        onset, _ = vad_thresholds(DEFAULT_SILENCE_THRESHOLD, 0.0)
+        self.assertGreater(ungated_onset(onset, 0.0), onset)
+
+    def test_ungated_onset_has_absolute_floor(self) -> None:
+        # 极安静房间也不能把门降到近讲以下,否则远处电视就能进 ASR
+        self.assertGreaterEqual(ungated_onset(0.001, 0.0), VAD_UNGATED_MIN_ONSET)
+
+    def test_ungated_onset_follows_noise_floor(self) -> None:
+        loud = ungated_onset(0.02, 0.06)
+        self.assertGreater(loud, ungated_onset(0.02, VAD_NOISE_FLOOR_PRIOR))
+
+    def test_single_loud_spike_does_not_start_recording(self) -> None:
+        # 关门/键盘是一瞬间的尖峰:第一帧只登记候选,不开口
+        confirmed, started = confirm_voice_onset(0.5, 0.05, 0.0, 100.0, 0.2)
+        self.assertFalse(confirmed)
+        self.assertGreater(started, 0.0)
+        # 紧接着掉回噪声 → 候选作废
+        confirmed, started = confirm_voice_onset(0.001, 0.05, started, 100.05, 0.2)
+        self.assertFalse(confirmed)
+        self.assertEqual(started, 0.0)
+
+    def test_sustained_voice_confirms_onset(self) -> None:
+        confirmed, started = confirm_voice_onset(0.2, 0.05, 0.0, 100.0, 0.2)
+        self.assertFalse(confirmed)
+        confirmed, _ = confirm_voice_onset(0.2, 0.05, started, 100.25, 0.2)
+        self.assertTrue(confirmed)
+
+    def test_long_chunk_confirms_immediately(self) -> None:
+        # Qt 有时一次吐出比 hold 还长的整块,按块时长回算,不能漏掉近讲
+        confirmed, _ = confirm_voice_onset(0.2, 0.05, 0.0, 100.0, 0.2, chunk_seconds=0.4)
+        self.assertTrue(confirmed)
 
 
 class SpeechProviderTests(unittest.TestCase):
@@ -414,4 +455,85 @@ class KwsAsyncArmTests(unittest.TestCase):
         si._read_available()
         self.assertEqual(len(si._raw), 0, "门未就绪时音频不许积累进 ASR 缓冲")
         self.assertFalse(si._heard_voice)
+
+    def test_gate_ignores_ambient_audio_without_wake(self) -> None:
+        # 带门未命中:环境音只喂 KWS,一个字节都不能进 ASR 缓冲
+        si = self._make_input()
+        si._kws_stream = object()
+        si._kws_spotter = object()
+        si._kws_fired = False
+        si._allow_ungated_vad = False
+        fed = []
+
+        class _IO:
+            def readAll(self):
+                return b"\x01\x02" * 100
+
+        si._device_io = _IO()
+        with patch.object(si, "_feed_kws", side_effect=lambda c: fed.append(c)):
+            si._read_available()
+        self.assertTrue(fed, "音频应喂给 KWS")
+        self.assertEqual(len(si._raw), 0, "未命中唤醒词时环境音不进 ASR")
+        self.assertFalse(si._heard_voice)
+
+
+class FollowupGateTests(unittest.TestCase):
+    """免唤醒续聊:门要照架,只是额外允许近讲能量开口。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        app = QApplication.instance()
+        cls._app = app if isinstance(app, QApplication) else QApplication([])
+
+    def test_skip_wake_gate_still_arms_kws(self) -> None:
+        from personai import speech_input as si_mod
+        from personai.speech_input import SpeechInput
+
+        si = SpeechInput()
+        armed: list[dict] = []
+
+        class _FakeSignal:
+            def connect(self, *_a, **_k):
+                return None
+
+        class _FakeStream:
+            readyRead = _FakeSignal()
+
+            def readAll(self):
+                return b""
+
+        fake_stream = _FakeStream()
+
+        class _FakeSource:
+            def __init__(self, *a, **k) -> None:
+                pass
+
+            def start(self):
+                return fake_stream
+
+            def stop(self):
+                pass
+
+        class _FakeDevice:
+            def isNull(self):
+                return False
+
+            def isFormatSupported(self, _fmt):
+                return True
+
+        with patch.object(si_mod.QMediaDevices, "defaultAudioInput", staticmethod(lambda: _FakeDevice())), \
+            patch.object(si_mod, "QAudioSource", _FakeSource), \
+            patch.object(si_mod, "load_app_config", return_value={}), \
+            patch.object(SpeechInput, "_arm_kws", lambda self, cfg: armed.append(cfg)), \
+            patch.object(si_mod, "_qt_sample_format_name", return_value="int16"):
+            ok = si.start_recording(wait_forever=True, skip_wake_gate=True)
+
+        self.assertTrue(ok)
+        self.assertTrue(armed, "续聊窗口内仍必须架 KWS 门")
+        self.assertTrue(si._allow_ungated_vad, "续聊窗口内允许近讲能量开口")
+        self.assertTrue(si.ungated_vad_open, "chat_panel 据此判断是否需要重启监听")
+        si.cancel()
+        self.assertFalse(si.ungated_vad_open, "停止监听后近讲门必须归零")
 

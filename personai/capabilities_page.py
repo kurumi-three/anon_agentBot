@@ -226,7 +226,7 @@ class CapabilitiesPage(QWidget):
         text_col = QVBoxLayout()
         text_col.setSpacing(2)
         text_col.addWidget(BodyLabel("免唤醒续聊窗口（秒）"))
-        cap = CaptionLabel("桌宠回复后这段时间内说话不用再喊唤醒词；默认 12 秒，0 = 每句都要唤醒。")
+        cap = CaptionLabel("桌宠回复后这段时间内近讲可直接接话；默认 8 秒，0 = 每句都要唤醒。")
         cap.setWordWrap(True)
         text_col.addWidget(cap)
         layout.addLayout(text_col, 1)
@@ -269,9 +269,9 @@ class CapabilitiesPage(QWidget):
 
         self.followup_spin.blockSignals(True)
         try:
-            self.followup_spin.setValue(int(cfg.get("speechFollowupSeconds", 12)))
+            self.followup_spin.setValue(int(cfg.get("speechFollowupSeconds", 8)))
         except (TypeError, ValueError):
-            self.followup_spin.setValue(12)
+            self.followup_spin.setValue(8)
         self.followup_spin.blockSignals(False)
 
         self._reload_vision_combo(cfg)

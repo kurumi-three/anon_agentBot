@@ -359,9 +359,9 @@ class ChatPanel(QWidget):
         if speech is None:
             return
         if speech.is_recording:
-            # 带 KWS 门的空转监听听不到「可以」——换成免门直录;
+            # 空转在纯唤醒门后听不到「可以」——换成免门直录;
             # 已在录用户说话时别打断
-            if getattr(speech, "kws_armed", False) and not getattr(
+            if not getattr(speech, "ungated_vad_open", False) and not getattr(
                 speech, "is_capturing", False
             ):
                 self._speech_always_cycle = False
@@ -450,10 +450,9 @@ class ChatPanel(QWidget):
         if speech is None:
             return
         self._speech_always_cycle = True
-        # 免唤醒窗口内摘掉 KWS 门直接听;但桌宠正在朗读时必须带门,
-        # 否则扬声器里它自己的声音会被当成用户说话。
-        # 正攒着半句话时同样摘门:用户接的下半句不该再要唤醒词
-        # (免唤醒窗口被关掉时,这是合并唯一能续上的路径)
+        # 续聊/续说仍架 KWS(电视/旁人不能只靠能量进 ASR),同时打开近讲能量门:
+        # 用户接话不用再喊名字,但远场环境音过不了更高的起说门。
+        # 桌宠朗读时绝不开近讲门,否则扬声器会自我打断。
         skip_gate = (self._in_followup() or bool(self._merge_pending)) and not self._tts_speaking
         if not speech.start_recording(wait_forever=True, skip_wake_gate=skip_gate):
             self._speech_always_cycle = False
@@ -479,14 +478,14 @@ class ChatPanel(QWidget):
         if self._speech_suspended:
             self.set_speech_suspended(False)
             return
-        # barge-in 路径正常收尾:开免唤醒窗口;若监听还空转在 KWS 门后,
-        # 重启成免门模式让用户可以直接接话。正在录用户命令时绝不动它。
+        # barge-in 路径正常收尾:开免唤醒窗口;若监听还空转在纯唤醒门后,
+        # 重启成「带门 + 近讲能量门」让用户可以直接接话。正在录用户命令时绝不动它。
         self._arm_followup()
         speech = self._speech_input
         if (
             speech is not None
             and speech.is_recording
-            and getattr(speech, "kws_armed", False)
+            and not getattr(speech, "ungated_vad_open", False)
             and not getattr(speech, "is_capturing", False)
             and self._in_followup()
         ):
@@ -514,13 +513,18 @@ class ChatPanel(QWidget):
             return False
 
     def _restart_listening_for_barge_in(self) -> None:
-        """朗读开始:确保监听在跑且带 KWS 门(免唤醒的裸监听要重启加门)。"""
+        """朗读开始:确保监听在跑、带 KWS 门且近讲能量门已关。
+
+        近讲门还开着时扬声器里桌宠自己的声音会被当成用户说话,必须重启成纯唤醒门。
+        """
         speech = self._ensure_speech_input()
         if speech is None or speech.is_recognizing:
             return
         if speech.is_recording:
-            if getattr(speech, "kws_armed", False):
-                return  # 已经是带门监听,正合适
+            if getattr(speech, "kws_armed", False) and not getattr(
+                speech, "ungated_vad_open", False
+            ):
+                return  # 已经是纯唤醒门监听,正合适
             self._speech_always_cycle = False
             speech.cancel()
         self._speech_restart_timer.stop()
@@ -546,9 +550,9 @@ class ChatPanel(QWidget):
     def _followup_seconds(self) -> float:
         """免唤醒窗口时长(秒)。0 = 关闭,回到每句都要唤醒词。"""
         try:
-            return max(0.0, float(load_app_config().get("speechFollowupSeconds", 12)))
+            return max(0.0, float(load_app_config().get("speechFollowupSeconds", 8)))
         except (TypeError, ValueError):
-            return 12.0
+            return 8.0
 
     def _arm_followup(self) -> None:
         seconds = self._followup_seconds()
