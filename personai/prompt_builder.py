@@ -234,10 +234,20 @@ def build_system_prompt(
         _log.warning(f"记忆注入失败，跳过: {e}")
         memory_section = ""
 
-    # 顺序：角色 → 当前时间 → 记忆 → 当前上下文 → 本地 knowledge 笔记 → 命中 pack
+    try:
+        from . import conversation_habits
+
+        habits_section = conversation_habits.build_habits_section()
+    except Exception as e:  # noqa: BLE001
+        _log.warning(f"对话习惯注入失败，跳过: {e}")
+        habits_section = ""
+
+    # 顺序：角色 → 当前时间 → 对话习惯 → 记忆 → 当前上下文 → 本地 knowledge 笔记 → 命中 pack
+    # 习惯是「怎么说话」,紧跟角色定义;记忆是「知道什么」,放后面
     sections = [
         base,
         current_time_section(),
+        habits_section,
         memory_section,
         context_section,
         knowledge_section,
