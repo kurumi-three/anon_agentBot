@@ -165,6 +165,9 @@ class ChatPanel(QWidget):
         self._speech_recognizing = False
         self._speech_always_cycle = False
         self._speech_suspended = False
+        # 最后一条用户消息是口述还是打字:对话习惯统计据此推断偏好
+        # (语音用户听大段文字尤其痛苦,回复该更短更口语)
+        self._last_input_via_voice = False
         # 唤醒后续窗口:叫过一次唤醒词/桌宠刚说完话后的一段时间内,
         # 常驻监听不再要求唤醒词,可以直接连续对话
         self._followup_until = 0.0
@@ -313,6 +316,8 @@ class ChatPanel(QWidget):
         blocking_recording = self._speech_recording and not self._speech_always_cycle
         if self._busy or blocking_recording or self._speech_recognizing or not value:
             return False
+        # 这条入口只有语音/合并后的口述会走到,记来源供对话习惯统计
+        self._last_input_via_voice = True
         self._send_text(value, render_user=True)
         return True
 
@@ -794,6 +799,7 @@ class ChatPanel(QWidget):
             return
         if not text:
             return
+        self._last_input_via_voice = False
         self._send_text(text, render_user=True)
 
     def _send_text(self, text: str, *, render_user: bool) -> None:
@@ -1084,13 +1090,14 @@ class ChatPanel(QWidget):
             self._extract_memory_async(text)
 
     def _extract_memory_async(self, assistant_response: str) -> None:
-        """对话完成后，后台抽取长期记忆。失败静默，绝不影响对话。"""
+        """对话完成后，后台抽取长期记忆与对话习惯。失败静默，绝不影响对话。"""
         last_user = next(
             (m["content"] for m in reversed(self._messages) if m["role"] == "user"),
             "",
         )
         if not last_user:
             return
+        via_voice = bool(self._last_input_via_voice)
 
         def work() -> None:
             # 规则层先行:消息里的网址机械入库,不依赖 LLM,provider 挂了也照记
@@ -1102,6 +1109,15 @@ class ChatPanel(QWidget):
                 memory.extract_from_conversation(last_user, assistant_response, self._mode)
             except Exception as e:  # noqa: BLE001
                 _log.warning(f"记忆抽取线程异常: {e}")
+            # 对话习惯(procedural):怎么跟用户说话,与上面的事实记忆分开存
+            try:
+                from . import conversation_habits
+
+                conversation_habits.observe_turn(
+                    last_user, assistant_response, via_voice=via_voice
+                )
+            except Exception as e:  # noqa: BLE001
+                _log.warning(f"对话习惯学习异常: {e}")
 
         threading.Thread(target=work, daemon=True).start()
 

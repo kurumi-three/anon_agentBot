@@ -1,9 +1,12 @@
 """长期记忆管理页（设置中心子页）。
 
-桌宠平时自动沉淀记忆（memory.py），这里给用户一个「能看、能删、能关」的入口：
-- 列出所有已存记忆（按类型分组显示），可逐条删除；
-- 一个「自动记忆」开关（关掉后对话不再后台抽取）；
+桌宠平时自动沉淀记忆（memory.py）与对话习惯（conversation_habits.py），
+这里给用户一个「能看、能删、能关」的入口：
+- 列出所有已存记忆与习惯（按类型分组显示），可逐条删除；
+- 两个独立开关：「自动记忆」（记事实）与「对话习惯」（记怎么跟你说话）；
 - 「清空全部」兜底。
+
+两个开关分开，是因为想要事实记忆但不想被揣摩性格是合理诉求。
 
 底座对所有记忆一视同仁，这里不出现任何具体领域名词。
 """
@@ -29,8 +32,12 @@ from qfluentwidgets import (
     SwitchSettingCard,
 )
 
+from . import conversation_habits
 from . import memory
 from . import settings_ui as sui
+
+# 习惯条目在列表里的分组名，同时用作删除时的路由标记
+_HABIT_GROUP = "对话习惯"
 
 
 class MemoryPage(QWidget):
@@ -51,7 +58,8 @@ class MemoryPage(QWidget):
         root.addWidget(self.title)
 
         hint = CaptionLabel(
-            "桌宠从过往对话自动沉淀的事实。可逐条删除，或关闭自动记忆保护隐私。"
+            "桌宠从过往对话自动沉淀的事实，以及它学到的「你希望它怎么说话」。"
+            "可逐条删除，或关闭自动学习保护隐私。"
         )
         hint.setWordWrap(True)
         root.addWidget(hint)
@@ -63,6 +71,15 @@ class MemoryPage(QWidget):
         )
         self.auto_card.checkedChanged.connect(self._on_auto_toggled)
         root.addWidget(self.auto_card)
+
+        self.habits_card = SwitchSettingCard(
+            FIF.PEOPLE,
+            "对话习惯",
+            "学习你希望它怎么说话（回复长短、语气、要不要每次确认）。"
+            "你明说的要求一次就生效，靠推断的要出现两次才作数。",
+        )
+        self.habits_card.checkedChanged.connect(self._on_habits_toggled)
+        root.addWidget(self.habits_card)
 
         list_panel = QWidget()
         list_panel.setObjectName("memoryListPanel")
@@ -96,8 +113,28 @@ class MemoryPage(QWidget):
     def _reload(self) -> None:
         # 开关状态
         self.auto_card.setChecked(memory.is_auto_memory_enabled())
+        self.habits_card.setChecked(conversation_habits.is_enabled())
 
         self.list.clear()
+
+        # 习惯排在最前:它直接影响每一句回复,比事实更该被看见
+        try:
+            habits = conversation_habits.list_entries()
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.critical(self, "读取失败", f"无法读取对话习惯：{e}")
+            habits = []
+
+        if habits:
+            self._add_header(_HABIT_GROUP)
+            for habit in habits:
+                entry = dict(habit)
+                entry["group"] = _HABIT_GROUP
+                item = QListWidgetItem(f"  {entry['title']}\n    {entry['detail']}")
+                item.setData(Qt.ItemDataRole.UserRole, entry)
+                if not entry.get("active"):
+                    item.setForeground(Qt.GlobalColor.gray)
+                self.list.addItem(item)
+
         try:
             entries = memory.list_entries()
         except Exception as e:  # noqa: BLE001
@@ -108,19 +145,22 @@ class MemoryPage(QWidget):
         for entry in entries:
             # 分组小标题（不可选）
             if entry["type_label"] != last_label:
-                header = QListWidgetItem(f"— {entry['type_label']} —")
-                header.setFlags(Qt.ItemFlag.NoItemFlags)
-                header.setForeground(Qt.GlobalColor.gray)
-                self.list.addItem(header)
+                self._add_header(entry["type_label"])
                 last_label = entry["type_label"]
 
             item = QListWidgetItem(f"  {entry['title']}\n    {entry['detail']}")
             item.setData(Qt.ItemDataRole.UserRole, entry)
             self.list.addItem(item)
 
-        total = len(entries)
+        total = len(entries) + len(habits)
         self.title.setText(f"长期记忆（共 {total} 条）")
         self.delete_btn.setEnabled(False)
+
+    def _add_header(self, label: str) -> None:
+        header = QListWidgetItem(f"— {label} —")
+        header.setFlags(Qt.ItemFlag.NoItemFlags)
+        header.setForeground(Qt.GlobalColor.gray)
+        self.list.addItem(header)
 
     def _on_selected(self, current: QListWidgetItem | None, _previous) -> None:
         entry = current.data(Qt.ItemDataRole.UserRole) if current else None
@@ -140,6 +180,19 @@ class MemoryPage(QWidget):
             parent=self, position=InfoBarPosition.TOP,
         )
 
+    def _on_habits_toggled(self, checked: bool) -> None:
+        try:
+            conversation_habits.set_enabled(checked)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.critical(self, "保存失败", str(e))
+            return
+        InfoBar.success(
+            "对话习惯已开启" if checked else "对话习惯已关闭",
+            "" if checked else "已学到的习惯不再影响回复，也不再学新的。",
+            parent=self, position=InfoBarPosition.TOP,
+        )
+        self._reload()
+
     def _delete_selected(self) -> None:
         item = self.list.currentItem()
         entry = item.data(Qt.ItemDataRole.UserRole) if item else None
@@ -149,9 +202,12 @@ class MemoryPage(QWidget):
             self, "删除记忆", f"删除这条记忆？\n\n{entry['title']}\n{entry['detail']}"
         ) != QMessageBox.StandardButton.Yes:
             return
-        ok = memory.delete_entry(
-            entry["bucket"], key=entry.get("key"), index=entry.get("index")
-        )
+        if entry.get("group") == _HABIT_GROUP:
+            ok = conversation_habits.delete_entry(entry["key"])
+        else:
+            ok = memory.delete_entry(
+                entry["bucket"], key=entry.get("key"), index=entry.get("index")
+            )
         if ok:
             InfoBar.success("已删除", "", parent=self, position=InfoBarPosition.TOP)
         else:
@@ -164,11 +220,13 @@ class MemoryPage(QWidget):
     def _clear_all(self) -> None:
         if QMessageBox.question(
             self, "清空全部记忆",
-            "确定清空所有长期记忆？此操作不可撤销。\n（不影响聊天记录，只清掉沉淀的记忆。）",
+            "确定清空所有长期记忆和对话习惯？此操作不可撤销。\n"
+            "（不影响聊天记录，只清掉沉淀的记忆。）",
         ) != QMessageBox.StandardButton.Yes:
             return
         try:
             memory.clear_all_memories()
+            conversation_habits.clear_all()
         except Exception as e:  # noqa: BLE001
             QMessageBox.critical(self, "清空失败", str(e))
             return
