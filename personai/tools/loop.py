@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from typing import Any, Callable, Optional
 
@@ -15,6 +16,32 @@ CompleteFn = Callable[..., ChatCompletionResult]
 StreamFn = Callable[..., str]
 OnToolEvent = Callable[[dict[str, Any]], None]
 RequestApprovalFn = Callable[[dict[str, Any]], dict[str, Any]]
+
+# 模型用**正文文本**模拟工具调用时的几种常见写法。真正的调用走
+# OpenAI 的 tool_calls 结构化字段;这些标记出现在 content 里,只说明
+# 这一跳的工具协议没生效(端点不支持 / 超时后退化成无工具请求),
+# 模型却仍以为自己能调工具。原样渲染给用户就是一坨 XML 噪声。
+_FAKE_TOOL_CALL_BLOCKS = (
+    # DeepSeek DSML(全角竖线),成对或只有开头都要能剥
+    re.compile(r"<[｜|]{1,2}DSML[｜|]{1,2}tool_calls>.*?(?:</[｜|]{1,2}DSML[｜|]{1,2}tool_calls>|$)", re.DOTALL),
+    re.compile(r"<function_calls>.*?(?:</function_calls>|$)", re.DOTALL),
+    re.compile(r"<tool_call>.*?(?:</tool_call>|$)", re.DOTALL),
+    re.compile(r"<invoke\s+name=.*?(?:</invoke>|$)", re.DOTALL),
+)
+
+
+def strip_fake_tool_calls(text: str) -> tuple[str, bool]:
+    """剥掉正文里被文本模拟的工具调用块。返回 (清理后文本, 是否剥过)。
+
+    只删成块的标记结构,不碰行内提到的「tool_call」等字样。
+    """
+    value = str(text or "")
+    cleaned = value
+    for pattern in _FAKE_TOOL_CALL_BLOCKS:
+        cleaned = pattern.sub("", cleaned)
+    if cleaned == value:
+        return value, False
+    return re.sub(r"\n{3,}", "\n\n", cleaned).strip(), True
 
 
 def build_tools_hint(registry: ToolRegistry) -> str:
@@ -224,12 +251,13 @@ def run_tool_loop(
             # complete_fn may not accept tools yet — degrade to plain completion
             result = complete_fn(working, **ckw)
         except Exception as exc:  # noqa: BLE001
-            # Provider rejected tools: fall back once without tools
-            _log.warning("tool-aware complete failed, fallback without tools: %s", exc)
-            try:
-                result = complete_fn(working, **ckw)
-            except Exception:
-                raise
+            # 端点拒绝 tools / 超时。这里**不再**原地无工具重试:working 带着
+            # 「你能联网」的工具引导,没工具却仍这么问,模型只会在正文里编造
+            # 工具调用(见 _FAKE_TOOL_CALL_BLOCKS)。抛出去让外层
+            # run_tool_loop_with_fallback 用不带引导的原始消息流式兜底——
+            # 那时模型没被告知有工具,会老实说自己查不了。
+            _log.warning("tool-aware complete failed: %s", exc)
+            raise
 
         if not isinstance(result, ChatCompletionResult):
             # Legacy str return
@@ -330,7 +358,16 @@ def run_tool_loop(
             continue
 
         # Final answer path
-        final = (result.content or "").strip()
+        final, stripped = strip_fake_tool_calls(result.content or "")
+        final = final.strip()
+        if stripped:
+            # 模型在正文里演了工具调用:这一跳的工具协议没真正生效。
+            # 正文还剩内容就用剩下的,整条都是标记则抛给外层无引导重来。
+            _log.warning("模型用正文模拟工具调用,已剥离标记(剩余 %d 字)", len(final))
+            if not final:
+                raise RuntimeError(
+                    "模型以文本模拟工具调用,未走 tool_calls 协议"
+                )
         if final:
             if on_delta:
                 on_delta(final)
@@ -362,6 +399,11 @@ def run_tool_loop(
         text = result.content or ""
     else:
         text = str(result or "")
+    text, stripped = strip_fake_tool_calls(text)
+    if stripped:
+        _log.warning("兜底补全里仍有模拟工具调用,已剥离")
+        if not text:
+            raise RuntimeError("模型以文本模拟工具调用,未走 tool_calls 协议")
     if on_delta and text:
         on_delta(text)
     return text

@@ -159,6 +159,7 @@ class VisionWatcherService:
             find_vision_provider,
             generate_summary,
             load_model_providers,
+            provider_missing_fields,
         )
 
         interval = float(cfg.get("interval_seconds", 30))
@@ -192,6 +193,15 @@ class VisionWatcherService:
                     provider = find_vision_provider(providers, provider_id)
                 except Exception as e:  # noqa: BLE001
                     provider_error = str(e)
+
+                # 光「找到 provider」不等于能用:缺 apiKey 的照样会被返回,
+                # 真到 generate_summary 才抛错就晚了——那时已经错过降级分支,
+                # 每轮都在原地报同一个错。缺字段一律当 vision 不可用。
+                if provider is not None:
+                    missing = provider_missing_fields(provider)
+                    if missing:
+                        provider_error = f"Provider 缺少 {', '.join(missing)}"
+                        provider = None
 
                 ocr = None
                 if provider is None:

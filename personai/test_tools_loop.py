@@ -390,3 +390,131 @@ class RunLoopWithFallbackTest(unittest.TestCase):
                 max_rounds=3,
             )
         self.assertIn("你能联网", seen[0][0]["content"])
+
+
+class StripFakeToolCallsTest(unittest.TestCase):
+    """模型用正文假装调工具时的剥离:真调用走 tool_calls 字段,正文里的是噪声。"""
+
+    _DSML = (
+        '<｜｜DSML｜｜tool_calls>\n'
+        '<｜｜DSML｜｜invoke name="web_fetch">\n'
+        '<｜｜DSML｜｜parameter name="url" string="true">https://e.test/a</｜｜DSML｜｜parameter>\n'
+        '</｜｜DSML｜｜invoke>\n'
+        '</｜｜DSML｜｜tool_calls>'
+    )
+
+    def test_keeps_prose_and_drops_block(self) -> None:
+        from personai.tools.loop import strip_fake_tool_calls
+
+        text, stripped = strip_fake_tool_calls("我来查一下。\n" + self._DSML)
+        self.assertTrue(stripped)
+        self.assertEqual(text, "我来查一下。")
+
+    def test_pure_block_becomes_empty(self) -> None:
+        from personai.tools.loop import strip_fake_tool_calls
+
+        text, stripped = strip_fake_tool_calls(self._DSML)
+        self.assertTrue(stripped)
+        self.assertEqual(text, "")
+
+    def test_unclosed_block_is_still_stripped(self) -> None:
+        # 流式被截断时只剩开头标记,同样不能露给用户
+        from personai.tools.loop import strip_fake_tool_calls
+
+        text, stripped = strip_fake_tool_calls('好的\n<｜｜DSML｜｜tool_calls>\n<invoke name="x">')
+        self.assertTrue(stripped)
+        self.assertEqual(text, "好的")
+
+    def test_other_dialects(self) -> None:
+        from personai.tools.loop import strip_fake_tool_calls
+
+        for raw in (
+            "查询中<function_calls><invoke name='a'></invoke></function_calls>",
+            "查询中<tool_call>{\"name\":\"a\"}</tool_call>",
+        ):
+            text, stripped = strip_fake_tool_calls(raw)
+            self.assertTrue(stripped, raw)
+            self.assertEqual(text, "查询中")
+
+    def test_plain_text_untouched(self) -> None:
+        # 行内提到工具名/普通尖括号不该被误删
+        from personai.tools.loop import strip_fake_tool_calls
+
+        for raw in (
+            "帮我看看 tool_call 这个字段是什么",
+            "用 <div> 包一层",
+            "web_fetch 工具怎么用？",
+            "",
+        ):
+            text, stripped = strip_fake_tool_calls(raw)
+            self.assertFalse(stripped, raw)
+            self.assertEqual(text, raw)
+
+
+class ToolTimeoutFallbackTest(unittest.TestCase):
+    """工具那一跳失败后的行为:不许原地无工具重试(会诱导模型编造调用)。"""
+
+    @staticmethod
+    def _registry() -> ToolRegistry:
+        reg = ToolRegistry()
+        reg.register(
+            ToolSpec(
+                name="web_fetch",
+                description="fetch",
+                parameters={"type": "object", "properties": {}},
+                handler=lambda args: ToolResult(ok=True, content="x"),
+            )
+        )
+        return reg
+
+    def test_tool_hop_failure_propagates(self) -> None:
+        # 超时/4xx 必须抛给外层,由它用不带工具引导的原始消息兜底
+        calls: list[dict] = []
+
+        def complete_fn(messages, **kwargs):
+            calls.append(kwargs)
+            raise RuntimeError("The read operation timed out")
+
+        with self.assertRaises(RuntimeError):
+            run_tool_loop(
+                [{"role": "user", "content": "查一下"}],
+                registry=self._registry(),
+                complete_fn=complete_fn,
+                max_rounds=3,
+            )
+        self.assertEqual(len(calls), 1, "只应发一次带工具的请求,不许原地重试")
+        self.assertIn("tools", calls[0])
+
+    def test_fake_tool_call_only_content_raises(self) -> None:
+        # 正文整条都是伪调用 → 抛给外层重来,不能把标记当回答
+        def complete_fn(messages, **kwargs):
+            return ChatCompletionResult(
+                content=StripFakeToolCallsTest._DSML, finish_reason="stop"
+            )
+
+        with self.assertRaises(RuntimeError):
+            run_tool_loop(
+                [{"role": "user", "content": "查一下"}],
+                registry=self._registry(),
+                complete_fn=complete_fn,
+                max_rounds=2,
+            )
+
+    def test_fake_tool_call_with_prose_keeps_prose(self) -> None:
+        deltas: list[str] = []
+
+        def complete_fn(messages, **kwargs):
+            return ChatCompletionResult(
+                content="我查到了 A。\n" + StripFakeToolCallsTest._DSML,
+                finish_reason="stop",
+            )
+
+        out = run_tool_loop(
+            [{"role": "user", "content": "查一下"}],
+            registry=self._registry(),
+            complete_fn=complete_fn,
+            max_rounds=2,
+            on_delta=deltas.append,
+        )
+        self.assertEqual(out, "我查到了 A。")
+        self.assertNotIn("DSML", "".join(deltas))

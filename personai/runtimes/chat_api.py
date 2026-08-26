@@ -189,12 +189,17 @@ class ChatApiRuntimeHandle:
             # Strip loop-only keys that provider may not understand if mis-forwarded
             tools = kwargs.pop("tools", None)
             tool_choice = kwargs.pop("tool_choice", None)
+            # 工具那一跳单独放宽超时:推理模型要先想清楚该不该调工具再回,
+            # 沿用请求超时会把它掐断,退化成无工具请求后模型就编造工具调用
+            timeout = self.request.timeout
+            if tools:
+                timeout = max(float(timeout or 0), tools_cfg.tool_timeout_seconds)
             return self._complete_fn(
                 messages,
                 mode=self.request.mode,
                 config=config,
                 max_tokens=self.request.max_tokens,
-                timeout=self.request.timeout,
+                timeout=timeout,
                 should_stop=self._stop.is_set,
                 tools=tools,
                 tool_choice=tool_choice,

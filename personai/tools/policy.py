@@ -45,6 +45,10 @@ _DEFAULT_DENIED = [
 class ToolsConfig:
     enabled: bool = True
     max_rounds: int = 4
+    # 工具环那一跳的读超时。默认 30s 对推理模型太短:它要先想清楚该不该
+    # 调工具再回,首字节常在 40s 之后。超时会退化成无工具请求,模型就开始
+    # 在正文里编造工具调用(见 tools/loop.py 的 strip_fake_tool_calls)。
+    tool_timeout_seconds: float = 90.0
     workspace_root: Path = field(default_factory=get_app_root)
     allowed_paths: list[str] = field(default_factory=lambda: list(_DEFAULT_ALLOWED))
     denied_paths: list[str] = field(default_factory=lambda: list(_DEFAULT_DENIED))
@@ -80,10 +84,16 @@ def load_tools_config(cfg: Optional[dict[str, Any]] = None) -> ToolsConfig:
     max_search_hits = max(1, min(max_search_hits, 100))
     max_list_entries = int(section.get("maxListEntries") or 80)
     max_list_entries = max(1, min(max_list_entries, 200))
+    try:
+        tool_timeout = float(section.get("toolTimeoutSeconds") or 90.0)
+    except (TypeError, ValueError):
+        tool_timeout = 90.0
+    tool_timeout = max(10.0, min(tool_timeout, 300.0))
 
     return ToolsConfig(
         enabled=enabled,
         max_rounds=max_rounds,
+        tool_timeout_seconds=tool_timeout,
         workspace_root=workspace_root,
         allowed_paths=[str(p) for p in allowed],
         denied_paths=[str(p) for p in denied],

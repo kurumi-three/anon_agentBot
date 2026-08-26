@@ -53,6 +53,23 @@ def find_vision_provider(
     return enabled[0]
 
 
+def provider_missing_fields(provider: dict[str, Any]) -> list[str]:
+    """返回该 provider 缺哪些必填字段（齐了则空列表）。
+
+    调用方据此**提前**判断 vision 能不能用:光靠 find_vision_provider
+    只能确认「配置存在且启用」,缺 apiKey 的 provider 一样会被返回,
+    等到 generate_summary 才炸——那时调用方往往已经错过降级时机。
+    """
+    missing = []
+    if not str(provider.get("baseUrl") or "").strip():
+        missing.append("baseUrl")
+    if not str(provider.get("apiKey") or "").strip():
+        missing.append("apiKey")
+    if not str(provider.get("model") or "").strip():
+        missing.append("model")
+    return missing
+
+
 def generate_summary(base64_image: str, provider: dict[str, Any]) -> str:
     """
     调用 vision model 生成屏幕内容摘要
@@ -64,15 +81,12 @@ def generate_summary(base64_image: str, provider: dict[str, Any]) -> str:
     Returns:
         文本摘要
     """
+    missing = provider_missing_fields(provider)
+    if missing:
+        raise ValueError(f"Provider 缺少 {', '.join(missing)}")
     base_url = str(provider.get("baseUrl") or "").rstrip("/")
     api_key = str(provider.get("apiKey") or "")
     model = str(provider.get("model") or "")
-    if not base_url:
-        raise ValueError("Provider 缺少 baseUrl")
-    if not api_key:
-        raise ValueError("Provider 缺少 apiKey")
-    if not model:
-        raise ValueError("Provider 缺少 model")
 
     # 构建 OpenAI 格式的请求
     headers = {

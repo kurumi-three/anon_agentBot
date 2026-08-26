@@ -924,6 +924,9 @@ class ChatPanel(QWidget):
                         tools=kwargs.get("tools"),
                         tool_choice=kwargs.get("tool_choice"),
                         should_stop=cancel_event.is_set,
+                        # 默认 30s 对推理模型太短:它要先想清楚该不该调工具再回,
+                        # 超时会退化成无工具请求,模型转而在正文里编造工具调用
+                        timeout=tools_cfg.tool_timeout_seconds,
                     )
 
                 def stream_fn(messages, **kwargs):
