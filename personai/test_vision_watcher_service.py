@@ -172,3 +172,117 @@ class ResolveOcrTests(unittest.TestCase):
 
         with patch.object(ocr_mod, "get_ocr_service", return_value=_Svc()):
             self.assertIsNone(VisionWatcherService._resolve_ocr())
+
+
+class ProviderUsabilityTests(unittest.TestCase):
+    """provider「找得到」不等于「能用」:缺 apiKey 必须提前判定,否则降级分支进不去。"""
+
+    def test_missing_api_key_is_reported(self) -> None:
+        from sidecar.vision_watcher.summarize import provider_missing_fields
+
+        provider = {"baseUrl": "https://x/v1", "model": "gpt-4o", "apiKey": ""}
+        self.assertEqual(provider_missing_fields(provider), ["apiKey"])
+
+    def test_complete_provider_has_no_missing_fields(self) -> None:
+        from sidecar.vision_watcher.summarize import provider_missing_fields
+
+        provider = {"baseUrl": "https://x/v1", "model": "gpt-4o", "apiKey": "k"}
+        self.assertEqual(provider_missing_fields(provider), [])
+
+    def test_blank_strings_count_as_missing(self) -> None:
+        from sidecar.vision_watcher.summarize import provider_missing_fields
+
+        provider = {"baseUrl": "  ", "model": "", "apiKey": "   "}
+        self.assertEqual(
+            provider_missing_fields(provider), ["baseUrl", "apiKey", "model"]
+        )
+
+    def test_generate_summary_still_guards(self) -> None:
+        # 前置检查是给调用方降级用的,函数自身仍要自保
+        from sidecar.vision_watcher.summarize import generate_summary
+
+        with self.assertRaises(ValueError) as ctx:
+            generate_summary("data", {"baseUrl": "https://x/v1", "model": "m"})
+        self.assertIn("apiKey", str(ctx.exception))
+
+
+class VisionOcrFallbackTests(unittest.TestCase):
+    """缺 apiKey 的 provider 应当触发 OCR 降级,而不是每轮原地报错。"""
+
+    def setUp(self) -> None:
+        self._old_dir = os.environ.get("PERSONAI_DATA_DIR")
+        self._tmp = tempfile.TemporaryDirectory()
+        os.environ["PERSONAI_DATA_DIR"] = self._tmp.name
+
+    def tearDown(self) -> None:
+        if self._old_dir is None:
+            os.environ.pop("PERSONAI_DATA_DIR", None)
+        else:
+            os.environ["PERSONAI_DATA_DIR"] = self._old_dir
+        self._tmp.cleanup()
+
+    def test_keyless_provider_routes_to_ocr(self) -> None:
+        import sys
+        import types
+
+        service = VisionWatcherService()
+        stop = threading.Event()
+
+        summaries: list[str] = []
+        ocr_used = threading.Event()
+
+        class _FakeOcr:
+            def extract_text(self, img, min_confidence=0.5):
+                ocr_used.set()
+                stop.set()  # 验证到降级即收工,别真的循环下去
+                return []
+
+        class _FakeCapturer:
+            def capture_primary_monitor(self):
+                return object()
+
+            def has_significant_change(self, img, threshold):
+                return True
+
+            def resize_for_api(self, img, size):
+                return img
+
+            def image_to_base64(self, img, format="JPEG"):
+                return "b64"
+
+        # sidecar 模块在工作线程里 import,这里塞假的进 sys.modules
+        capture_mod = types.ModuleType("sidecar.vision_watcher.capture")
+        capture_mod.ScreenCapture = _FakeCapturer
+        summarize_mod = types.ModuleType("sidecar.vision_watcher.summarize")
+        summarize_mod.load_model_providers = lambda: [
+            {"id": "a", "enabled": True, "baseUrl": "https://x/v1", "model": "m", "apiKey": ""}
+        ]
+        summarize_mod.find_vision_provider = lambda providers, pid=None: providers[0]
+
+        def _boom(*a, **k):
+            summaries.append("vision-called")
+            raise ValueError("Provider 缺少 apiKey")
+
+        summarize_mod.generate_summary = _boom
+        from sidecar.vision_watcher.summarize import provider_missing_fields
+
+        summarize_mod.provider_missing_fields = provider_missing_fields
+
+        old = {
+            k: sys.modules.get(k)
+            for k in ("sidecar.vision_watcher.capture", "sidecar.vision_watcher.summarize")
+        }
+        sys.modules["sidecar.vision_watcher.capture"] = capture_mod
+        sys.modules["sidecar.vision_watcher.summarize"] = summarize_mod
+        try:
+            with patch.object(VisionWatcherService, "_resolve_ocr", staticmethod(lambda: _FakeOcr())):
+                service._run({"interval_seconds": 0.01}, stop)
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+
+        self.assertTrue(ocr_used.is_set(), "缺 apiKey 时应改用本地 OCR")
+        self.assertEqual(summaries, [], "不该再去调 vision API")
