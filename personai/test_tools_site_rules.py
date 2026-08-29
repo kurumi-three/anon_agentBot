@@ -197,6 +197,38 @@ class RuleStoreTests(_TmpDataDir):
         (site_rules._rules_path()).write_text("{ 坏掉的 json", encoding="utf-8")
         self.assertEqual(site_rules.load_rules(), [])
 
+    def test_describe_lists_recent_first(self) -> None:
+        site_rules.remember_rule("https://a.test/x/", "https://a.test/a.json")
+        site_rules.remember_rule("https://b.test/y/", "https://b.test/b.json")
+        match_b = site_rules.find_rule("https://b.test/y/")["match"]
+        site_rules.touch_rule(match_b)
+
+        lines = site_rules.describe_rules()
+
+        self.assertEqual(len(lines), 2)
+        self.assertIn("b.test", lines[0], "最近用过的排前面")
+        self.assertIn("用过 1 次", lines[0])
+
+    def test_describe_on_empty_store(self) -> None:
+        self.assertEqual(site_rules.describe_rules(), [])
+
+    def test_clear_removes_everything_and_reports_count(self) -> None:
+        site_rules.remember_rule("https://a.test/x/", "https://a.test/a.json")
+        site_rules.remember_rule("https://b.test/y/", "https://b.test/b.json")
+
+        self.assertEqual(site_rules.clear_rules(), 2)
+        self.assertEqual(site_rules.load_rules(), [])
+        self.assertEqual(site_rules.clear_rules(), 0, "再清一次是 0,不报错")
+
+    def test_cleared_rule_is_relearned(self) -> None:
+        # 清空不是破坏性操作:同一个空壳页会重新探源学回来
+        site_rules.remember_rule("https://a.test/x/", "https://a.test/a.json")
+        site_rules.clear_rules()
+        self.assertIsNone(site_rules.find_rule("https://a.test/x/"))
+
+        site_rules.remember_rule("https://a.test/x/", "https://a.test/a.json")
+        self.assertIsNotNone(site_rules.find_rule("https://a.test/x/"))
+
 
 class TryCandidatesTests(unittest.TestCase):
     def test_skips_failures_and_takes_first_data(self) -> None:

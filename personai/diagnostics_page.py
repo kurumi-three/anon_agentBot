@@ -7,9 +7,12 @@ from typing import Any
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from qfluentwidgets import BodyLabel, CaptionLabel, PrimaryPushButton, SubtitleLabel
+from qfluentwidgets import BodyLabel, CaptionLabel, PrimaryPushButton, PushButton, SubtitleLabel
 
 from .diagnostics import load_runtime_diagnostics
+from .log import get_logger
+
+_log = get_logger("diagnostics_page")
 
 
 def _yes_no(value: bool) -> str:
@@ -214,8 +217,41 @@ class DiagnosticsPage(QWidget):
         for column, key in enumerate(("project", "code", "vision")):
             grid.addWidget(self._cards[key], 0, column)
             grid.setColumnStretch(column, 1)
+
+        # 站点取数规则是桌宠**自己**学来的,而且会决定它往哪发请求。
+        # 单独占一行:条目是变长列表,挤在三列里读不了。
+        self._cards["site_rules"] = _StatusCard(
+            "站点取数规则（桌宠自学）",
+            (
+                ("count", "已学"),
+                ("rules", "明细"),
+            ),
+        )
+        grid.addWidget(self._cards["site_rules"], 1, 0, 1, 3)
         root.addLayout(grid)
+
+        tail = QHBoxLayout()
+        tail.addStretch(1)
+        self._clear_rules_btn = PushButton("清空站点规则")
+        self._clear_rules_btn.clicked.connect(self._clear_site_rules)
+        tail.addWidget(self._clear_rules_btn)
+        root.addLayout(tail)
         root.addStretch(1)
+
+    def _clear_site_rules(self) -> None:
+        """清空自学的取数规则。
+
+        不弹确认:规则是自动学来的,清掉之后下次抓同一个空壳页会重新探源
+        学回来,不是用户手写的数据。
+        """
+        try:
+            from .tools import site_rules
+
+            removed = site_rules.clear_rules()
+            _log.info("用户清空站点取数规则：%d 条", removed)
+        except Exception as e:  # noqa: BLE001 — 诊断页不该因为这个崩
+            _log.warning("清空站点规则失败: %s", e)
+        self.refresh()
 
     def refresh(self) -> None:
         diag = load_runtime_diagnostics()
@@ -266,3 +302,19 @@ class DiagnosticsPage(QWidget):
         vision_error = _error_text(vision.get("config_error"), vision_runtime.get("error"), vision_runtime.get("lastError"), vision_context.get("error"))
         vision_error_age = _age_label(vision_runtime.get("last_error_age_seconds"))
         vision_card.set_row("error", vision_error if vision_error == "—" else f"{vision_error}\n{vision_error_age}")
+
+        # 站点取数规则:失败不能拖垮整页刷新
+        try:
+            from .tools import site_rules
+
+            rules = site_rules.describe_rules()
+        except Exception as e:  # noqa: BLE001
+            _log.warning("读取站点规则失败: %s", e)
+            rules = []
+        rules_card = self._cards["site_rules"]
+        rules_card.set_state(
+            f"{len(rules)} 条" if rules else "未学到", "info" if rules else "muted"
+        )
+        rules_card.set_row("count", str(len(rules)))
+        rules_card.set_row("rules", _join_lines(rules))
+        self._clear_rules_btn.setEnabled(bool(rules))
