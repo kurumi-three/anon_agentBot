@@ -106,6 +106,45 @@ def forget_rule(match: str) -> bool:
     return True
 
 
+def clear_rules() -> int:
+    """清空整个规则库,返回清掉的条数。
+
+    不是破坏性操作:规则是自动学来的,下次抓同一个空壳页会重新探源学回来。
+    """
+    with _lock:
+        count = len(load_rules())
+        if count:
+            _save_rules([])
+    return count
+
+
+def describe_rules() -> list[str]:
+    """给诊断页看的一行式摘要,最近用过的排前面。
+
+    时间戳只精确到秒,同秒学到的多条会并列;用命中次数做次级键打破并列,
+    否则「最近用过的排前面」在同一秒内就退化成了插入顺序。
+    """
+
+    def _sort_key(rule: dict[str, Any]) -> tuple[str, int]:
+        recency = str(rule.get("lastUsedAt") or rule.get("learnedAt") or "")
+        return recency, _hits(rule)
+
+    lines: list[str] = []
+    for rule in sorted(load_rules(), key=_sort_key, reverse=True):
+        lines.append(
+            f"{rule.get('match')} → {rule.get('urlTemplate')}"
+            f"（用过 {_hits(rule)} 次）"
+        )
+    return lines
+
+
+def _hits(rule: dict[str, Any]) -> int:
+    try:
+        return int(rule.get("hits") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 # ── 空壳判定 ──
 
 
