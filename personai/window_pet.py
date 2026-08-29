@@ -33,7 +33,11 @@ from .log import get_logger
 _log = get_logger("window_pet")
 
 WIN_WIDTH_COMPACT = 156
-WIN_WIDTH_EXPANDED = 360
+WIN_WIDTH_EXPANDED = 360  # 旧的「气泡在下」布局用;现在宽度由气泡区+立绘算出
+# 气泡区固定宽度:窗口锚右下,气泡往左长,立绘位置不动
+CHAT_MSG_WIDTH = 300
+# 页脚(状态行 + 胶囊输入条 + 拖拽手柄)的兜底高度,sizeHint 还没算出来时用
+_FOOTER_MIN_H = 56
 SPRITE_SIZE_COMPACT = 240
 SPRITE_SIZE_EXPANDED = 260
 BADGE_ROW_H = 30
@@ -286,22 +290,8 @@ class PetWindow(QWidget):
         )
         self._sprite_host.installEventFilter(self)
         self.sprite.installEventFilter(self)
-        outer.addWidget(self._sprite_host)
 
-        # —— 对话框面板（常驻）——
-        self._panel = QWidget()
-        self._panel.setObjectName("chatpanel")
-        self._panel.setVisible(False)
-        # 浮动气泡形态:面板本身不画底、不画框,气泡直接浮在桌面上。
-        # 可读性靠气泡自己的不透明底色,不靠一个盖住桌宠的大深色盒子。
-        self._panel.setStyleSheet(
-            "QWidget#chatpanel{background:transparent; border:none;}"
-        )
-        panel_layout = QVBoxLayout(self._panel)
-        panel_layout.setContentsMargins(2, 0, 2, 0)
-        panel_layout.setSpacing(4)
-
-        # 聊天面板（历史 + 输入）
+        # —— 聊天面板（常驻，构造后把它的两块分开摆）——
         self.chat = ChatPanel(self._mode)
         self.chat.animation_requested.connect(self._play_chat_animation)
         # 立绘支持情绪表情时才让 LLM 输出情绪标记(Live2DPet 有 set_emotion,Doro 没有)
@@ -311,13 +301,39 @@ class PetWindow(QWidget):
         self.chat.voice_recording_started.connect(self._on_voice_recording_started)
         # 工具确认问题走 pet_comment：force=True 保证 voiceEnabled 关着也念得出来
         self.chat.confirm_speech_requested.connect(self.pet_comment)
-        panel_layout.addWidget(self.chat, 1)
+
+        # —— 聊天行：气泡在左、立绘在右 ——
+        # 窗口锚在右下角,所以气泡往左长,立绘位置不动。底对齐:话少时气泡
+        # 贴着立绘肩膀,而不是吊在半空。
+        self._msg_area = self.chat.messages_area
+        self._msg_area.setVisible(False)
+        self._msg_area.setFixedWidth(CHAT_MSG_WIDTH)
+        chat_row = QHBoxLayout()
+        chat_row.setContentsMargins(0, 0, 0, 0)
+        chat_row.setSpacing(8)
+        chat_row.addWidget(self._msg_area, 0, Qt.AlignmentFlag.AlignBottom)
+        chat_row.addWidget(self._sprite_host, 0, Qt.AlignmentFlag.AlignBottom)
+        outer.addLayout(chat_row)
+
+        # —— 页脚：状态 + 胶囊输入条 + 拖拽手柄，横跨整宽 ——
+        self._panel = QWidget()
+        self._panel.setObjectName("chatpanel")
+        self._panel.setVisible(False)
+        # 浮动气泡形态:页脚本身不画底、不画框。可读性靠各控件自己的底色,
+        # 不靠一个盖住桌宠的大深色盒子。
+        self._panel.setStyleSheet(
+            "QWidget#chatpanel{background:transparent; border:none;}"
+        )
+        panel_layout = QVBoxLayout(self._panel)
+        panel_layout.setContentsMargins(2, 0, 2, 0)
+        panel_layout.setSpacing(4)
+        panel_layout.addWidget(self.chat.footer)
 
         # 底部拖拽手柄
         self.handle = _ResizeHandle(self._on_handle_drag)
         panel_layout.addWidget(self.handle)
 
-        outer.addWidget(self._panel, 1)
+        outer.addWidget(self._panel)
 
     def _make_sprite(self, size: int):
         """按配置选立绘：配了有效 Live2D 模型→Live2DPet，否则/失败→Doro 立绘。
@@ -481,14 +497,20 @@ class PetWindow(QWidget):
         # 立绘区高度跟随立绘实际高度（Live2D 全身模型是竖长比例，不能固定死）
         host_h = BADGE_ROW_H + self.sprite.height()
         self._sprite_host.setFixedHeight(host_h)
-        self._panel.setFixedHeight(self._chat_h)
-        total = host_h
-        if self._chat_visible:
-            total += 6 + self._chat_h + 4
-        width = WIN_WIDTH_EXPANDED if self._chat_visible else WIN_WIDTH_COMPACT
-        width = max(width, self.sprite.width() + 16)
-        self.setFixedSize(width, total)
+        self._msg_area.setVisible(self._chat_visible)
         self._panel.setVisible(self._chat_visible)
+
+        if not self._chat_visible:
+            width = max(WIN_WIDTH_COMPACT, self.sprite.width() + 16)
+            self.setFixedSize(width, host_h)
+            return
+
+        # 气泡与立绘并排:行高取两者较高者,页脚(状态+输入+手柄)另计
+        self._msg_area.setFixedHeight(self._chat_h)
+        row_h = max(host_h, self._chat_h)
+        footer_h = max(self._panel.sizeHint().height(), _FOOTER_MIN_H)
+        width = CHAT_MSG_WIDTH + 8 + self.sprite.width() + 16
+        self.setFixedSize(width, row_h + 6 + footer_h)
 
     def _on_handle_drag(self, delta: int) -> None:
         # 锚定底边：向下拖手柄 → 对话框变高；窗口顶部上移保持底边不动
@@ -710,6 +732,7 @@ class PetWindow(QWidget):
         self._apply_heights()
         if self.layout() is not None:
             self.layout().activate()
+        self._msg_area.setVisible(self._chat_visible)
         self._panel.setVisible(self._chat_visible)
         self._panel.update()
         self.chat.update()

@@ -146,7 +146,7 @@ class _Bubble(QLabel):
         super().__init__(text)
         self.setWordWrap(True)
         self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.setMaximumWidth(300)
+        self.setMaximumWidth(268)  # 略小于气泡区宽度,留出滚动条和内边距
         if role == "user":
             self.setStyleSheet(
                 f"background:{USER_GRAD}; color:white; padding:8px 13px;"
@@ -265,6 +265,15 @@ class ChatPanel(QWidget):
         self.msg_layout.addStretch(1)
         self.scroll.setWidget(self.msg_container)
         layout.addWidget(self.scroll, 1)
+        # 供 PetWindow 摆到立绘**旁边**用的别名(气泡区与页脚要分开放)
+        self.messages_area = self.scroll
+
+        # —— 页脚：状态行 + 胶囊输入条，横跨整宽 ——
+        self.footer = QWidget()
+        self.footer.setStyleSheet("background:transparent;")
+        footer_layout = QVBoxLayout(self.footer)
+        footer_layout.setContentsMargins(0, 0, 0, 0)
+        footer_layout.setSpacing(4)
 
         # —— 状态行（浮在桌面上，压到最小存在感）——
         status_row = QHBoxLayout()
@@ -300,7 +309,7 @@ class ChatPanel(QWidget):
             "QPushButton:disabled{color:#5c6270;}"
         )
         status_row.addWidget(self.clear_btn)
-        layout.addLayout(status_row)
+        footer_layout.addLayout(status_row)
 
         # —— 输入栏：一根胶囊条，输入框和按钮都装在里面 ——
         # 关键是「看上去只有一根条」:外层容器画圆角底,里面的控件一律透明无框,
@@ -345,7 +354,8 @@ class ChatPanel(QWidget):
             "QPushButton:disabled{background:transparent; color:#5a6f99;}"
         )
         bar.addWidget(self.send_btn)
-        layout.addWidget(self.input_bar)
+        footer_layout.addWidget(self.input_bar)
+        layout.addWidget(self.footer)
         self._set_status("就绪")
         self._sync_send_enabled()
 
