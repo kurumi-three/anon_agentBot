@@ -285,7 +285,8 @@ class BuildMemorySectionTest(MemoryTestBase):
 
     def test_unified_memory_section_injects_all_buckets(self) -> None:
         self._seed()
-        section = build_memory_section()
+        # 技术沉淀是「问到才想起来」的桶,所以这里带上相关问题
+        section = build_memory_section(query="空引用怎么办")
         self.assertIn("[关于用户的长期记忆]", section)
         self.assertIn("用户偏好", section)
         self.assertIn("项目上下文", section)
@@ -299,6 +300,79 @@ class BuildMemorySectionTest(MemoryTestBase):
         expected = build_memory_section()
         self.assertEqual(build_memory_section("legacy-a"), expected)
         self.assertEqual(build_memory_section("legacy-b"), expected)
+
+
+class KnowledgeRelevanceTest(MemoryTestBase):
+    """低频沉淀只在问到时注入。
+
+    真实事故:用户贴过一次 db.18183.com,之后问一款完全无关的游戏,
+    桌宠仍在回答末尾交代「我在 db.18183.com 上没找到它」——因为那条
+    记忆被无条件塞进了每一轮 system 提示词。
+    """
+
+    def _seed_url(self) -> None:
+        mem = load_memory()
+        mem["knowledgeBase"] = [
+            {
+                "question": "用户提到的网站：db.18183.com（你为啥拿不到阿）",
+                "solution": "https://db.18183.com/sjzmm/",
+                "occurrences": 1,
+            }
+        ]
+        save_memory(mem)
+
+    def test_unrelated_question_does_not_pull_in_one_off_link(self) -> None:
+        self._seed_url()
+        section = build_memory_section(query="nori 这个游戏在浏览器上怎么玩")
+        self.assertNotIn("18183", section)
+
+    def test_related_question_still_recalls_it(self) -> None:
+        self._seed_url()
+        section = build_memory_section(query="db.18183.com 上的密码在哪看")
+        self.assertIn("18183", section)
+
+    def test_frequent_entry_is_always_injected(self) -> None:
+        mem = load_memory()
+        mem["knowledgeBase"] = [
+            {"question": "常用文档站", "solution": "https://docs.example", "occurrences": 5}
+        ]
+        save_memory(mem)
+
+        section = build_memory_section(query="今天天气怎么样")
+
+        self.assertIn("常用文档站", section, "高频条目不该被相关性筛掉")
+
+    def test_no_query_keeps_only_frequent_entries(self) -> None:
+        # 拿不到本轮问题时按「不确定就别塞」处理,只留已证明常用的
+        mem = load_memory()
+        mem["knowledgeBase"] = [
+            {"question": "一次性链接", "solution": "https://one.example", "occurrences": 1},
+            {"question": "常用站", "solution": "https://many.example", "occurrences": 4},
+        ]
+        save_memory(mem)
+
+        section = build_memory_section()
+
+        self.assertIn("常用站", section)
+        self.assertNotIn("一次性链接", section)
+
+    def test_generic_url_parts_do_not_count_as_relevance(self) -> None:
+        # https/com 到处都是,不能让「随便一个带网址的问题」命中所有网址记忆
+        self._seed_url()
+        section = build_memory_section(query="https://example.com 这页讲什么")
+        self.assertNotIn("18183", section)
+
+    def test_single_shared_chinese_char_is_not_relevance(self) -> None:
+        mem = load_memory()
+        mem["knowledgeBase"] = [
+            {"question": "这里记的是显卡驱动问题", "solution": "更新到最新版", "occurrences": 1}
+        ]
+        save_memory(mem)
+
+        # 只共用「这」一个字,不该算相关(中文按二字组切就是为了挡这个)
+        section = build_memory_section(query="这个游戏好玩吗")
+
+        self.assertNotIn("显卡驱动", section)
 
 
 class ProjectScopeTest(MemoryTestBase):

@@ -229,7 +229,9 @@ def build_system_prompt(
     context_section = context_provider.build_context_section()
 
     try:
-        memory_section = memory.build_memory_section()
+        # 传本轮问题:低频沉淀(比如随口贴过一次的网址)只在问到时才注入,
+        # 否则它会挂在每一轮提示词里,问 A 却被扯去交代 B。
+        memory_section = memory.build_memory_section(query=user_message)
     except Exception as e:  # noqa: BLE001
         _log.warning(f"记忆注入失败，跳过: {e}")
         memory_section = ""
