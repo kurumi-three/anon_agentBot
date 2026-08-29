@@ -62,11 +62,24 @@ class ChatLayoutTests(unittest.TestCase):
             self.pet._sprite_host.y(),
             "输入条在下方",
         )
-        self.assertGreater(
-            footer.width(),
-            self.pet._msg_area.width(),
-            "输入条横跨整宽,不是只占气泡那一列",
+
+    def test_footer_is_narrow_and_right_aligned(self) -> None:
+        """输入条不横跨整宽:收窄靠右,落在立绘下方(参考 Nori 的摆法)。
+
+        横跨整宽时又长又空,而且视觉重心整个偏了。
+        """
+        self.pet.set_chat_visible(True)
+        self._settle()
+
+        footer = self.pet._panel
+        self.assertLess(footer.width(), self.pet.width(), "输入条必须比整宽窄")
+        self.assertEqual(footer.width(), wp.CHAT_FOOTER_WIDTH)
+        # 右边缘贴着窗口右边(允许几像素边距)
+        self.assertLessEqual(
+            abs((footer.x() + footer.width()) - self.pet.width()), 6
         )
+        # 起点要落在立绘那一侧,而不是从最左边的气泡列开始
+        self.assertGreater(footer.x(), self.pet._msg_area.x())
 
     def test_collapsed_hides_chat_and_shrinks(self) -> None:
         self.pet.set_chat_visible(True)
