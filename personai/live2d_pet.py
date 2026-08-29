@@ -134,14 +134,17 @@ class Live2DPet(QWidget):
         # 底部裁剪比例(0~0.6):裁掉画布底部——小到去固定水印(0.08),
         # 大到只留上半身的半身像模式(悠小喵 0.45 ≈ 头到裙摆)。
         # 配 app-config.json 的 companionBottomCrop,默认 0 不裁。
+        # 聊天时可由 window_pet 调 set_bottom_crop 临时切成半身像。
         try:
             from .config import load_app_config
 
             crop = float(load_app_config().get("companionBottomCrop", 0) or 0)
         except Exception:  # noqa: BLE001
             crop = 0.0
+        # 未裁剪的原始宽高比:切换裁剪时要拿它重算,不能在已裁过的值上再乘
+        self._base_aspect = self._aspect
         self._bottom_crop = min(max(crop, 0.0), 0.6)
-        self._aspect *= 1.0 - self._bottom_crop
+        self._aspect = self._base_aspect * (1.0 - self._bottom_crop)
 
         self._timer = QTimer(self)
         self._timer.setInterval(33)  # ~30fps，与 PetSprite 同量级
@@ -175,6 +178,20 @@ class Live2DPet(QWidget):
         self._size = size
         height = round(size * self._aspect)
         self.setFixedSize(size, height)
+
+    def set_bottom_crop(self, crop: float) -> None:
+        """切换底部裁剪:聊天时切半身像、收起时回全身。
+
+        只改画多少,不改模型渲染尺寸——头部大小和位置不动,变的是下面留多少。
+        PetSprite(Doro 立绘)没有这个接口,调用方用 getattr 探测后再调。
+        """
+        value = min(max(float(crop), 0.0), 0.6)
+        if abs(value - self._bottom_crop) < 1e-6:
+            return
+        self._bottom_crop = value
+        self._aspect = self._base_aspect * (1.0 - value)
+        self.setFixedDisplaySize(self._size)
+        self.update()
 
     def set_animation(self, animation: str) -> None:
         if animation == self._animation_name:
