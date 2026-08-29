@@ -36,6 +36,8 @@ WIN_WIDTH_COMPACT = 156
 WIN_WIDTH_EXPANDED = 360  # 旧的「气泡在下」布局用;现在宽度由气泡区+立绘算出
 # 气泡区固定宽度:窗口锚右下,气泡往左长,立绘位置不动
 CHAT_MSG_WIDTH = 300
+# 输入条宽度:横跨整宽会显得又长又空,收窄到这个宽度并靠右(落在立绘下方)
+CHAT_FOOTER_WIDTH = 360
 # 页脚(状态行 + 胶囊输入条 + 拖拽手柄)的兜底高度,sizeHint 还没算出来时用
 _FOOTER_MIN_H = 56
 SPRITE_SIZE_COMPACT = 240
@@ -333,7 +335,9 @@ class PetWindow(QWidget):
         self.handle = _ResizeHandle(self._on_handle_drag)
         panel_layout.addWidget(self.handle)
 
-        outer.addWidget(self._panel)
+        # 页脚不横跨整宽:收窄靠右,正好落在立绘下方(参考 Nori 的摆法)
+        self._panel.setFixedWidth(CHAT_FOOTER_WIDTH)
+        outer.addWidget(self._panel, 0, Qt.AlignmentFlag.AlignRight)
 
     def _make_sprite(self, size: int):
         """按配置选立绘：配了有效 Live2D 模型→Live2DPet，否则/失败→Doro 立绘。
@@ -510,6 +514,7 @@ class PetWindow(QWidget):
         row_h = max(host_h, self._chat_h)
         footer_h = max(self._panel.sizeHint().height(), _FOOTER_MIN_H)
         width = CHAT_MSG_WIDTH + 8 + self.sprite.width() + 16
+        width = max(width, CHAT_FOOTER_WIDTH + 4)  # 页脚收窄了也不能挤出窗口
         self.setFixedSize(width, row_h + 6 + footer_h)
 
     def _on_handle_drag(self, delta: int) -> None:
