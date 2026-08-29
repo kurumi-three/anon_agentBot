@@ -111,6 +111,28 @@ class UngatedVadTests(unittest.TestCase):
         loud = ungated_onset(0.02, 0.06)
         self.assertGreater(loud, ungated_onset(0.02, VAD_NOISE_FLOOR_PRIOR))
 
+    def test_ungated_onset_floor_is_overridable(self) -> None:
+        """增益偏低的麦克风要能把这道绝对下限调下来。
+
+        默认 0.05 会把「正常音量但电平偏低」的用户一起挡在续聊窗口外面,
+        表现是说完话接着说还得再叫一遍唤醒词。注意噪声底先验(0.012×4=0.048)
+        曾经是个隐藏下限,会让这个配置形同虚设——这条钉的就是它。
+        """
+        self.assertAlmostEqual(ungated_onset(0.001, 0.0, 0.03), 0.03)
+        self.assertGreaterEqual(
+            ungated_onset(0.001, 0.0, 0.08), 0.08, "调高也要生效"
+        )
+
+    def test_default_ungated_onset_unchanged(self) -> None:
+        # 放开可配性不能顺手改了默认行为
+        self.assertAlmostEqual(
+            ungated_onset(0.001, 0.0), VAD_UNGATED_MIN_ONSET
+        )
+
+    def test_measured_noise_floor_still_raises_gate(self) -> None:
+        # 放宽绝对下限不等于放弃自适应:嘈杂环境仍按**实测**噪声底抬门
+        self.assertAlmostEqual(ungated_onset(0.001, 0.06, 0.01), 0.24)
+
     def test_single_loud_spike_does_not_start_recording(self) -> None:
         # 关门/键盘是一瞬间的尖峰:第一帧只登记候选,不开口
         confirmed, started = confirm_voice_onset(0.5, 0.05, 0.0, 100.0, 0.2)
@@ -537,3 +559,89 @@ class FollowupGateTests(unittest.TestCase):
         si.cancel()
         self.assertFalse(si.ungated_vad_open, "停止监听后近讲门必须归零")
 
+
+
+class AudioLinkWatchdogTests(unittest.TestCase):
+    """采集链路死掉必须自愈。
+
+    睡眠唤醒后 USB 声卡重枚举、耳机被拔、驱动重置,都会让 readyRead 不再触发。
+    修复前 _recording 一直是 True,chat_panel 以为还在听——桌宠看着在运行,
+    其实已经聋了,而且永远不会自己恢复。
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        app = QApplication.instance()
+        cls._app = app if isinstance(app, QApplication) else QApplication([])
+
+    def _idle_recorder(self):
+        from personai.speech_input import SpeechInput
+
+        si = SpeechInput()
+        si._recording = True
+        si._wait_forever = True
+        si._started_at = time.monotonic()
+        si._last_voice_at = si._started_at
+        return si
+
+    def test_stalled_capture_triggers_reconnect(self) -> None:
+        from personai.speech_input import AUDIO_STALL_SECONDS
+
+        si = self._idle_recorder()
+        failures: list[str] = []
+        si.failed.connect(failures.append)
+        si._last_chunk_at = time.monotonic() - AUDIO_STALL_SECONDS - 1
+
+        si._check_endpoint()
+
+        self.assertTrue(failures, "链路断了必须报错,好让常驻监听被重新拉起")
+        self.assertFalse(si._recording, "必须收摊,否则下次不会重启")
+
+    def test_fresh_audio_does_not_trip_watchdog(self) -> None:
+        si = self._idle_recorder()
+        failures: list[str] = []
+        si.failed.connect(failures.append)
+        si._last_chunk_at = time.monotonic()
+
+        si._check_endpoint()
+
+        self.assertEqual(failures, [], "还在收音就不许判掉线")
+        self.assertTrue(si._recording)
+
+    def test_watchdog_waits_for_first_chunk(self) -> None:
+        # _last_chunk_at=0 表示还没收到过音频,别在启动瞬间就误判
+        si = self._idle_recorder()
+        failures: list[str] = []
+        si.failed.connect(failures.append)
+        si._last_chunk_at = 0.0
+
+        si._check_endpoint()
+
+        self.assertEqual(failures, [])
+
+    def test_manual_stop_is_not_device_loss(self) -> None:
+        si = self._idle_recorder()
+        failures: list[str] = []
+        si.failed.connect(failures.append)
+        si._stopping = True
+
+        si._on_audio_state_changed(None)
+
+        self.assertEqual(failures, [], "自己停的不能当成设备掉线")
+
+    def test_one_shot_recording_is_not_watchdogged(self) -> None:
+        # 非常驻录音有 NO_SPEECH_TIMEOUT 兜底,不该被看门狗抢先接管
+        from personai.speech_input import AUDIO_STALL_SECONDS
+
+        si = self._idle_recorder()
+        si._wait_forever = False
+        failures: list[str] = []
+        si.failed.connect(failures.append)
+        si._last_chunk_at = time.monotonic() - AUDIO_STALL_SECONDS - 1
+        si._started_at = time.monotonic()
+
+        si._check_endpoint()
+
+        self.assertEqual(failures, [])

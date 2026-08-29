@@ -149,3 +149,105 @@
 - 修改：`personai/test_speech_input.py`（+10 个测试）
 - 新增：`docs/speech-wake-optimization.md`（本文档）
 - 资源：`.personai/speech-models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/`（15MB，用户首次启用时自动下载或手动下载）
+
+---
+
+# 2026-08 实测调校：从「要喊才醒」到「说完能接着说」
+
+前一轮修「唤醒太敏感」时（`b028edc`）一次动了两个变量，其中一个改过头了。
+这次先用 `tools/diagnose_wake.py` 量了真实数据再动手，不再靠猜。
+
+## 诊断工具
+
+```
+venv\Scripts\python.exe tools\diagnose_wake.py [--seconds 25]
+```
+
+用**与桌宠完全相同**的格式协商录音，输出三段：默认输入设备、音量 RMS 分布、
+以及同一段录音在 8 个 KWS 阈值上分别的命中情况。只在本机计算，不保存音频。
+
+## 实测数据（G30 USB 耳麦，25 秒，正常音量说 16 次唤醒词）
+
+| 阈值 | 命中数 |
+|---|---|
+| 0.15 – 0.45 | **16 / 16** |
+| 0.55（旧默认） | 5 / 16 |
+| 0.65 | 2 / 16 |
+
+RMS：峰值 0.1682，95 分位 **0.0489**，中位 0.0141，最低 0.0004。
+
+## 两处结论
+
+**1. KWS 阈值 0.55 → 0.45**
+
+0.55 只认出 31% 的唤醒词，正是「要很大声才能唤醒」。0.45 全中，再往下调没有收益，
+只会增加误触发风险。挡外界噪音的是近讲能量门，与此阈值无关，所以调回来是安全的。
+
+**2. 近讲门的隐藏下限（真 bug）**
+
+`ungated_onset` 原本写成：
+
+```python
+floor = max(noise_floor, VAD_NOISE_FLOOR_PRIOR)   # >= 0.012
+return max(base_onset, floor * 4.0, VAD_UNGATED_MIN_ONSET)   # >= 0.048
+```
+
+噪声底先验的作用本是「还没学到房间底噪时兜底」，但 `max()` 让它变成了永久下限：
+无论房间多安静、无论怎么配，续聊门都不可能低于 **0.048**。
+
+对 95 分位只有 0.0489 的麦克风，这意味着续聊窗口**基本进不去**——表现就是
+「说完话想接着说，还得再叫一遍唤醒词」。
+
+改法：先验不得高于用户设定的绝对下限，但**实测到的**噪声底照常抬门。
+
+```python
+prior = min(VAD_NOISE_FLOOR_PRIOR, min_onset / VAD_UNGATED_ONSET_OVER_NOISE)
+floor = max(noise_floor, prior)
+return max(base_onset, floor * VAD_UNGATED_ONSET_OVER_NOISE, min_onset)
+```
+
+实际效果（`speechNearTalkThreshold = 0.03`）：
+
+| 实测噪声底 | 改前 | 改后 |
+|---|---|---|
+| 0.003 | 0.0500 | **0.0300** |
+| 0.008 | 0.0500 | 0.0320 |
+| 0.012 | 0.0500 | 0.0480 |
+| 0.030（吵） | 0.1200 | 0.1200 ← 防护未减 |
+
+## 采集链路看门狗（睡眠唤醒后不再变哑巴）
+
+电脑睡眠时进程被冻结，本身不是问题；问题在**醒来之后**：USB 声卡重枚举、
+耳机被拔、驱动重置都会让 `readyRead` 不再触发，而修复前：
+
+- 没有连 `QAudioSource.stateChanged`，也没有连错误信号
+- `_check_endpoint` 在常驻模式下第一行就 `return`，没有任何兜底
+- `_recording` 永远停在 `True`，`chat_panel` 以为还在听
+
+结果是「桌宠看着在运行，其实已经聋了，且永远不会自愈」，只能手动重启。
+
+两道防线：
+
+1. **设备错误信号** — `stateChanged` 里检查 `QAudio.Error`，非 `NoError` 即重连。
+   主动 stop 期间用 `_stopping` 标记跳过，免得把自己的停止当成掉线。
+2. **停摆看门狗** — 常驻监听时超过 `AUDIO_STALL_SECONDS = 10` 收不到任何音频块即判定
+   链路已死。麦克风即使在安静房间也持续吐数据（静音也是数据），所以「完全收不到」
+   只可能是设备没了。
+
+两者都走 `_handle_link_lost()` → `cancel()` + `failed` 信号，
+由 `chat_panel._on_speech_failed` 既有的 `_schedule_always_listening(800)` 分支重新拉起。
+
+## 参数速查
+
+| 键 | 现值 | 说明 |
+|---|---|---|
+| `speechKwsThreshold` | 0.45 | 唤醒词声学门槛。设置页可改 |
+| `speechNearTalkThreshold` | 0.03 | 续聊近讲门绝对下限。**新增**，仅配置文件 |
+| `speechFollowupSeconds` | 45 | 免唤醒续聊窗口；每轮对话续期。仅配置文件 |
+
+后两个还没做进设置页。
+
+## 相关
+
+- `tools/diagnose_wake.py` — 诊断工具
+- `personai/test_speech_input.py` — `UngatedVadTests` / `AudioLinkWatchdogTests`
