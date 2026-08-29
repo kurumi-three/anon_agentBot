@@ -205,7 +205,8 @@ class ChatPanel(QWidget):
         self._signals.failed.connect(self._on_failed)
         self._signals.confirm.connect(self._on_confirm_request)
         self._build_ui()
-        self._schedule_always_listening(1200)
+        # 常驻听要建 QAudioSource,别和首帧抢主线程。
+        self._schedule_always_listening(4000)
 
     def set_emotion_enabled(self, enabled: bool) -> None:
         """立绘支持表情时开启(window_pet 在构造后按 sprite 能力设置)。"""

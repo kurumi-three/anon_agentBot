@@ -12,7 +12,12 @@ from .config import get_base_dir
 
 
 def load_model_providers() -> list[dict[str, Any]]:
-    """加载 model-providers.json"""
+    """加载 model-providers.json，并把 DPAPI 里的 apiKey 灌回来。
+
+    磁盘上的 JSON 故意不存明文密钥（见 personai.settings_store）。
+    以前这里只 json.load，结果每轮都判定「缺 apiKey」→ 误走本地 OCR →
+    启动时加载 PaddleOCR，把桌宠卡死。密钥只进返回的 dict，不写日志。
+    """
     config_path = get_base_dir() / "model-providers.json"
 
     if not config_path.exists():
@@ -20,8 +25,19 @@ def load_model_providers() -> list[dict[str, Any]]:
             "未找到模型配置。请先在 UI 的「设置 → 模型」添加支持 vision 的模型（如 gpt-4o-mini）。"
         )
 
+    try:
+        from personai.settings_store import load_provider_settings
+
+        return [dict(p) for p in load_provider_settings().providers]
+    except Exception:
+        # sidecar 独立跑、或密钥库不可用时退回明文 JSON（通常没有 apiKey）
+        pass
+
     with open(config_path, "r", encoding="utf-8") as f:
-        return json.load(f)
+        data = json.load(f)
+    if not isinstance(data, list):
+        return []
+    return [dict(p) for p in data if isinstance(p, dict)]
 
 
 def find_vision_provider(
