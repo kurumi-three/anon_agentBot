@@ -1,7 +1,7 @@
-"""聊天布局：气泡在立绘**旁边**而不是下面。
+"""聊天布局：单栏竖排——消息在上、立绘在中、输入条钉在底。
 
-这是纯几何关系,不需要 GL 也不需要真模型,离屏就能钉住。
-之前返工过一轮(先做成了「气泡在下方的深色面板」),所以值得有回归保护。
+这块返工过多轮（先是"气泡在下方的深色面板"，又错做成"左右两栏"），
+几何关系全靠肉眼对图,所以把它钉成测试。纯几何,离屏就能跑。
 """
 from __future__ import annotations
 
@@ -38,48 +38,75 @@ class ChatLayoutTests(unittest.TestCase):
         for _ in range(6):
             self._app.processEvents()
 
-    def test_bubbles_sit_beside_the_sprite_not_below(self) -> None:
+    def test_single_column_top_to_bottom_order(self) -> None:
+        """消息 → 立绘 → 输入条,竖着排。
+
+        曾经错做成左右两栏(气泡一栏、立绘一栏),视觉上和参考图差很远。
+        """
         self.pet.set_chat_visible(True)
         self._settle()
 
         msg = self.pet._msg_area
         sprite = self.pet._sprite_host
+        footer = self.pet._panel
 
-        self.assertLess(msg.x(), sprite.x(), "气泡区必须在立绘左边")
-        # 竖直方向要重叠 —— 「在旁边」而不是「在下面」
-        msg_bottom = msg.y() + msg.height()
-        sprite_bottom = sprite.y() + sprite.height()
-        overlap = min(msg_bottom, sprite_bottom) - max(msg.y(), sprite.y())
-        self.assertGreater(overlap, 0, "气泡与立绘必须在同一行、竖直方向有重叠")
+        self.assertLess(msg.y(), sprite.y(), "消息区在立绘上方")
+        self.assertLess(sprite.y(), footer.y(), "立绘在输入条上方")
+        # 竖排 = 不重叠:消息区底边不越过立绘顶边
+        self.assertLessEqual(msg.y() + msg.height(), sprite.y() + 2)
 
-    def test_footer_spans_below_both(self) -> None:
+    def test_window_is_portrait_when_chatting(self) -> None:
         self.pet.set_chat_visible(True)
         self._settle()
+        self.assertGreater(
+            self.pet.height(), self.pet.width(), "聊天时窗口应是竖长的"
+        )
 
-        footer = self.pet._panel
-        self.assertGreaterEqual(
-            footer.y(),
-            self.pet._sprite_host.y(),
-            "输入条在下方",
+    def test_sprite_stays_right_aligned(self) -> None:
+        """立绘右对齐:桌宠锚在屏幕右下角,右对齐才能开合聊天时待在原地。"""
+        self.pet.set_chat_visible(True)
+        self._settle()
+        sprite = self.pet._sprite_host
+        self.assertLessEqual(
+            abs((sprite.x() + sprite.width()) - self.pet.width()), 8
         )
 
     def test_footer_is_narrow_and_right_aligned(self) -> None:
-        """输入条不横跨整宽:收窄靠右,落在立绘下方(参考 Nori 的摆法)。
-
-        横跨整宽时又长又空,而且视觉重心整个偏了。
-        """
         self.pet.set_chat_visible(True)
         self._settle()
 
         footer = self.pet._panel
-        self.assertLess(footer.width(), self.pet.width(), "输入条必须比整宽窄")
+        self.assertLess(footer.width(), self.pet.width(), "输入条比整栏窄")
         self.assertEqual(footer.width(), wp.CHAT_FOOTER_WIDTH)
-        # 右边缘贴着窗口右边(允许几像素边距)
         self.assertLessEqual(
             abs((footer.x() + footer.width()) - self.pet.width()), 6
         )
-        # 起点要落在立绘那一侧,而不是从最左边的气泡列开始
-        self.assertGreater(footer.x(), self.pet._msg_area.x())
+
+    def test_messages_sink_to_bottom(self) -> None:
+        """消息不够撑满时要沉到底,紧贴立绘头顶,而不是吊在顶部。
+
+        靠 msg_layout 的弹簧在 index 0 实现;清空对话时那根弹簧必须留着。
+        """
+        self.pet.set_chat_visible(True)
+        self._settle()
+        layout = self.pet.chat.msg_layout
+
+        self.assertIsNone(
+            layout.itemAt(0).widget(), "index 0 必须是弹簧(spacer),不是气泡"
+        )
+
+        self.pet.chat._add_bubble("测试", "assistant")
+        self._settle()
+        self.assertIsNone(layout.itemAt(0).widget(), "加气泡后弹簧仍在最上")
+        self.assertIsNotNone(
+            layout.itemAt(layout.count() - 1).widget(), "新气泡追加在末尾"
+        )
+
+        self.pet.chat._clear_messages()
+        self._settle()
+        self.assertIsNone(
+            layout.itemAt(0).widget(), "清空后弹簧不能被一起删掉"
+        )
 
     def test_collapsed_hides_chat_and_shrinks(self) -> None:
         self.pet.set_chat_visible(True)
@@ -94,7 +121,6 @@ class ChatLayoutTests(unittest.TestCase):
         self.assertLess(self.pet.width(), expanded, "收起后窗口要变窄")
 
     def test_right_edge_stays_anchored_across_toggles(self) -> None:
-        # 桌宠停在屏幕右下角:展开时气泡往左长,立绘不该跟着跑
         self.pet.set_chat_visible(True)
         self._settle()
         right = self.pet.geometry().right()
@@ -108,7 +134,6 @@ class ChatLayoutTests(unittest.TestCase):
         self.assertEqual(self.pet.geometry().right(), right)
 
     def test_toggle_is_stable(self) -> None:
-        # 来回切不能越切越大/越切越小
         self.pet.set_chat_visible(True)
         self._settle()
         first = self.pet.size()
@@ -119,14 +144,14 @@ class ChatLayoutTests(unittest.TestCase):
             self._settle()
         self.assertEqual(self.pet.size(), first)
 
-    def test_bubble_fits_inside_message_column(self) -> None:
+    def test_bubble_fits_inside_column(self) -> None:
         from personai.chat_panel import _Bubble
 
         bubble = _Bubble("测试文本", "assistant")
         self.assertLess(
             bubble.maximumWidth(),
-            wp.CHAT_MSG_WIDTH,
-            "气泡最大宽度必须小于气泡区宽度,否则会被裁掉",
+            wp.CHAT_COLUMN_WIDTH,
+            "气泡最大宽度必须小于整栏宽度,否则会被裁掉",
         )
 
 

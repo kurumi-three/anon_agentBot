@@ -146,7 +146,7 @@ class _Bubble(QLabel):
         super().__init__(text)
         self.setWordWrap(True)
         self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.setMaximumWidth(268)  # 略小于气泡区宽度,留出滚动条和内边距
+        self.setMaximumWidth(300)  # 约占整栏 75%,和参考图的气泡比例一致
         if role == "user":
             self.setStyleSheet(
                 f"background:{USER_GRAD}; color:white; padding:8px 13px;"
@@ -262,6 +262,8 @@ class ChatPanel(QWidget):
         self.msg_layout = QVBoxLayout(self.msg_container)
         self.msg_layout.setContentsMargins(2, 2, 2, 2)
         self.msg_layout.setSpacing(7)
+        # 弹簧放**最上面**:消息不够撑满时整体沉到底,最新一条紧贴着立绘头顶
+        # (参考图就是这个观感)。放最下面的话气泡会吊在顶部,和立绘之间空一大块。
         self.msg_layout.addStretch(1)
         self.scroll.setWidget(self.msg_container)
         layout.addWidget(self.scroll, 1)
@@ -808,7 +810,8 @@ class ChatPanel(QWidget):
         wrapper = QWidget()
         wrapper.setStyleSheet("background:transparent;")
         wrapper.setLayout(row)
-        self.msg_layout.insertWidget(self.msg_layout.count() - 1, wrapper)
+        # 弹簧固定在 index 0,新气泡一律追加到末尾
+        self.msg_layout.addWidget(wrapper)
         self.clear_btn.setVisible(True)
         self._scroll_to_bottom()
         return bubble
@@ -827,7 +830,9 @@ class ChatPanel(QWidget):
         self._remove_error_action()
         self.retry_btn.setVisible(False)
         while self.msg_layout.count() > 1:
-            item = self.msg_layout.takeAt(0)
+            # 从 index 1 开始拿:index 0 是顶部弹簧,清空时必须留着,
+            # 否则下次消息又会吊回顶部
+            item = self.msg_layout.takeAt(1)
             w = item.widget()
             if w is not None:
                 w.deleteLater()
@@ -924,7 +929,8 @@ class ChatPanel(QWidget):
         layout.addWidget(retry)
         layout.addWidget(note)
         layout.addStretch(1)
-        self.msg_layout.insertWidget(self.msg_layout.count() - 1, row)
+        # 追加到末尾:弹簧在 index 0,末尾才是最新一条的位置
+        self.msg_layout.addWidget(row)
         self._error_action_widget = row
         self._scroll_to_bottom()
 

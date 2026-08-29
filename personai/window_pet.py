@@ -33,10 +33,10 @@ from .log import get_logger
 _log = get_logger("window_pet")
 
 WIN_WIDTH_COMPACT = 156
-WIN_WIDTH_EXPANDED = 360  # 旧的「气泡在下」布局用;现在宽度由气泡区+立绘算出
-# 气泡区固定宽度:窗口锚右下,气泡往左长,立绘位置不动
-CHAT_MSG_WIDTH = 300
-# 输入条宽度:横跨整宽会显得又长又空,收窄到这个宽度并靠右(落在立绘下方)
+WIN_WIDTH_EXPANDED = 360  # 旧常量,保留给外部引用
+# 聊天时整栏宽度:单栏竖排,消息/立绘/输入条共用这个宽度
+CHAT_COLUMN_WIDTH = 400
+# 输入条宽度:略窄于整栏并右对齐,落在立绘下方
 CHAT_FOOTER_WIDTH = 360
 # 页脚(状态行 + 胶囊输入条 + 拖拽手柄)的兜底高度,sizeHint 还没算出来时用
 _FOOTER_MIN_H = 56
@@ -304,18 +304,14 @@ class PetWindow(QWidget):
         # 工具确认问题走 pet_comment：force=True 保证 voiceEnabled 关着也念得出来
         self.chat.confirm_speech_requested.connect(self.pet_comment)
 
-        # —— 聊天行：气泡在左、立绘在右 ——
-        # 窗口锚在右下角,所以气泡往左长,立绘位置不动。底对齐:话少时气泡
-        # 贴着立绘肩膀,而不是吊在半空。
+        # —— 单栏竖排：消息在上 → 立绘在中 → 输入条在底 ——
+        # 参考图就是这个结构:消息从上往下流,立绘蹲在底部,输入条钉在最下面。
+        # 立绘**右对齐**:桌宠锚在屏幕右下角,右对齐才能让它在开合聊天时
+        # 待在原地不动;左对齐会让它一开聊天就往左跳。
         self._msg_area = self.chat.messages_area
         self._msg_area.setVisible(False)
-        self._msg_area.setFixedWidth(CHAT_MSG_WIDTH)
-        chat_row = QHBoxLayout()
-        chat_row.setContentsMargins(0, 0, 0, 0)
-        chat_row.setSpacing(8)
-        chat_row.addWidget(self._msg_area, 0, Qt.AlignmentFlag.AlignBottom)
-        chat_row.addWidget(self._sprite_host, 0, Qt.AlignmentFlag.AlignBottom)
-        outer.addLayout(chat_row)
+        outer.addWidget(self._msg_area, 1)
+        outer.addWidget(self._sprite_host, 0, Qt.AlignmentFlag.AlignRight)
 
         # —— 页脚：状态 + 胶囊输入条 + 拖拽手柄，横跨整宽 ——
         self._panel = QWidget()
@@ -509,13 +505,12 @@ class PetWindow(QWidget):
             self.setFixedSize(width, host_h)
             return
 
-        # 气泡与立绘并排:行高取两者较高者,页脚(状态+输入+手柄)另计
+        # 单栏竖排:整栏同宽,消息区高度由拖拽手柄控制
         self._msg_area.setFixedHeight(self._chat_h)
-        row_h = max(host_h, self._chat_h)
+        self._msg_area.setFixedWidth(CHAT_COLUMN_WIDTH - 4)
         footer_h = max(self._panel.sizeHint().height(), _FOOTER_MIN_H)
-        width = CHAT_MSG_WIDTH + 8 + self.sprite.width() + 16
-        width = max(width, CHAT_FOOTER_WIDTH + 4)  # 页脚收窄了也不能挤出窗口
-        self.setFixedSize(width, row_h + 6 + footer_h)
+        width = max(CHAT_COLUMN_WIDTH, self.sprite.width() + 16)
+        self.setFixedSize(width, self._chat_h + 6 + host_h + 4 + footer_h)
 
     def _on_handle_drag(self, delta: int) -> None:
         # 锚定底边：向下拖手柄 → 对话框变高；窗口顶部上移保持底边不动

@@ -166,7 +166,7 @@ class Live2DCropMathTests(unittest.TestCase):
         Live2DPet.set_bottom_crop(pet, 0.45)
 
     def test_crop_is_clamped(self) -> None:
-        from personai.live2d_pet import Live2DPet
+        from personai.live2d_pet import MAX_BOTTOM_CROP, Live2DPet
 
         pet = Live2DPet.__new__(Live2DPet)
         pet._base_aspect = 2.0
@@ -177,7 +177,28 @@ class Live2DCropMathTests(unittest.TestCase):
         pet.update = lambda: None  # type: ignore[method-assign]
 
         Live2DPet.set_bottom_crop(pet, 5.0)
-        self.assertAlmostEqual(pet._bottom_crop, 0.6, msg="裁过头会把整个模型切没")
+        self.assertAlmostEqual(pet._bottom_crop, MAX_BOTTOM_CROP, msg="裁过头会把整个模型切没")
+
+    def test_clamp_allows_tight_bust(self) -> None:
+        """上限要够得着「头+肩」的紧半身像。
+
+        全身模型头部只占顶上 20~25%,旧的 0.6 上限切出来还是「大半身被砍一刀」,
+        根本到不了参考图那种规整半身像。
+        """
+        from personai.live2d_pet import MAX_BOTTOM_CROP, Live2DPet
+
+        self.assertGreaterEqual(MAX_BOTTOM_CROP, 0.7)
+
+        pet = Live2DPet.__new__(Live2DPet)
+        pet._base_aspect = 2.0
+        pet._bottom_crop = 0.0
+        pet._aspect = 2.0
+        pet._size = 240
+        pet.setFixedDisplaySize = lambda _s: None  # type: ignore[method-assign]
+        pet.update = lambda: None  # type: ignore[method-assign]
+
+        Live2DPet.set_bottom_crop(pet, 0.7)
+        self.assertAlmostEqual(pet._bottom_crop, 0.7, msg="0.7 必须能设进去")
 
 
 if __name__ == "__main__":
