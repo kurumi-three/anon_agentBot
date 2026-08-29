@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from .chat_panel import ChatPanel
-from .config import get_companion_live2d_path
+from .config import get_companion_live2d_path, load_app_config
 from .pet_sprite import PetSprite
 
 from .log import get_logger
@@ -560,7 +560,36 @@ class PetWindow(QWidget):
         self.chat.set_mode("default")
         self._play_temporary_animation("cheerful", 1000)
 
+    def _sprite_crops(self) -> tuple[float, float]:
+        """(不聊天时的裁剪, 聊天时的裁剪)。
+
+        聊天值缺省时沿用不聊天的值 —— 不配 companionChatBottomCrop 就完全
+        维持原样,不同模型的合适半身比例差别很大,不能给个全局默认值乱切。
+        """
+        try:
+            cfg = load_app_config()
+        except Exception:  # noqa: BLE001
+            return 0.0, 0.0
+
+        def _num(key: str, fallback: float) -> float:
+            try:
+                raw = cfg.get(key)
+                return fallback if raw is None else float(raw)
+            except (TypeError, ValueError):
+                return fallback
+
+        rest = _num("companionBottomCrop", 0.0)
+        return rest, _num("companionChatBottomCrop", rest)
+
     def _update_sprite_size(self) -> None:
+        # 聊天时切半身像、收起时回全身。Doro 立绘没有这个能力,探测后再调。
+        set_crop = getattr(self.sprite, "set_bottom_crop", None)
+        if callable(set_crop):
+            rest_crop, chat_crop = self._sprite_crops()
+            try:
+                set_crop(chat_crop if self._chat_visible else rest_crop)
+            except Exception as e:  # noqa: BLE001 — 裁剪失败不该影响聊天开合
+                _log.warning(f"切换立绘裁剪失败：{e}")
         if not self._chat_visible:
             self.sprite.setFixedDisplaySize(SPRITE_SIZE_COMPACT)
             return
