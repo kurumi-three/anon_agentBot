@@ -309,6 +309,9 @@ class WebAccessConfig:
     )
     # ddgs 的后端选择："auto" 让库自己挑（某家限流了换一家）
     search_backend: str = "auto"
+    # 站点取数规则库 + JS 空壳页自救(见 tools/site_rules.py)。
+    # 默认开:只在「正常抓取已经失败」之后才动作,且只打同源地址。
+    site_rules_enabled: bool = True
 
 
 def load_webaccess_config(cfg: Optional[dict[str, Any]] = None) -> WebAccessConfig:
@@ -345,6 +348,8 @@ def load_webaccess_config(cfg: Optional[dict[str, Any]] = None) -> WebAccessConf
 
     backend = str(section.get("searchBackend") or "auto").strip() or "auto"
 
+    site_rules = bool(section.get("siteRules", True))
+
     return WebAccessConfig(
         enabled=enabled,
         max_results=max_results,
@@ -353,6 +358,7 @@ def load_webaccess_config(cfg: Optional[dict[str, Any]] = None) -> WebAccessConf
         allowed_domains=allowed,
         denied_domains=denied,
         search_backend=backend,
+        site_rules_enabled=site_rules,
     )
 
 
