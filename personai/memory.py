@@ -48,6 +48,15 @@ MAX_INJECT_PER_BUCKET = 6
 # 文件线性膨胀、相似度去重逐条扫描线性变慢。淘汰低频旧条目即可,
 # 注入排序本来就偏向高频+新,被淘汰的都是再没提过的一次性内容。
 MAX_KB_ENTRIES = 200
+# knowledgeBase 注入策略:出现这么多次以上视为「常用」,无条件注入;
+# 低于此的只在与本轮问题相关时才注入。原先一律注入前 N 条,靠「一次性
+# 链接会被高频条目挤沉底」兜底——但条目总数少于 N 时根本没有底可沉,
+# 结果就是随口贴过一次的网址永远挂在提示词里。
+KB_ALWAYS_INJECT_OCCURRENCES = 3
+# 到处都出现、不携带任何区分度的段落,不参与相关性判定
+_RELEVANCE_STOPWORDS = frozenset(
+    {"http", "https", "www", "com", "cn", "net", "org", "html", "htm", "php", "index"}
+)
 
 _VALID_TYPES = {
     "user_preference",
@@ -579,10 +588,48 @@ def extract_from_conversation(
 
 # ---------- 注入 ----------
 
-def build_memory_section(mode: str = "default") -> str:
+def _relevance_tokens(text: str) -> set[str]:
+    """相关性 token：ASCII 词/数字串 + 中文**二字组**。
+
+    中文按单字切会大量误命中——随便两句话都共用「的/是/我/这」,
+    所以这里用二字组。域名与 URL 里的字母数字段落照常按词切,
+    但 https/com 这类到处都有的段落要排除,否则任意一条带网址的记忆
+    都会被任意一个带网址的问题命中。
+    """
+    s = str(text or "").lower()
+    words = {
+        w
+        for w in re.findall(r"[a-z0-9]{2,}", s)
+        if w not in _RELEVANCE_STOPWORDS
+    }
+    grams: set[str] = set()
+    for run in re.findall(r"[一-龥]+", s):
+        if len(run) == 1:
+            grams.add(run)
+        else:
+            grams.update(run[i : i + 2] for i in range(len(run) - 1))
+    return words | grams
+
+
+def _kb_relevant(item: dict, query_tokens: set[str]) -> bool:
+    """这条沉淀跟本轮问题有没有关系。"""
+    if not query_tokens:
+        return False
+    text = f"{item.get('question', '')} {item.get('solution', '')}"
+    return bool(_relevance_tokens(text) & query_tokens)
+
+
+def build_memory_section(mode: str = "default", query: str = "") -> str:
     """渲染长期记忆为 system 提示词段。无记忆时返回空串。
 
-    始终包含偏好、当前项目、技术沉淀、生活习惯、最近情绪和重要日期。
+    始终包含偏好、当前项目、生活习惯、最近情绪和重要日期——这些是
+    「关于用户是谁」,每轮都该在场。
+
+    技术沉淀(knowledgeBase)不同:它是「问到才该想起来」的资料。
+    低频条目只在与 query 相关时注入,否则用户随口贴过一次的网址会挂在
+    每一轮提示词里,模型看见就会去交代它——问 A 游戏却扯出上次那个数据库。
+    高频条目(出现 >= KB_ALWAYS_INJECT_OCCURRENCES 次)视为常用,无条件注入。
+
     mode 仅为旧调用兼容保留，传入任何值都得到同一套长期关系背景。
     """
     _ = mode
@@ -618,11 +665,23 @@ def build_memory_section(mode: str = "default") -> str:
             key=lambda p: (-int(p[1].get("occurrences", 1) or 1), -p[0]),
         )
     ]
-    kb_lines = [
-        f"- {item.get('question', '')}：{item.get('solution', '')}"
-        for item in kb_ranked[:MAX_INJECT_PER_BUCKET]
-        if item.get("question")
-    ]
+    query_tokens = _relevance_tokens(query)
+    kb_lines: list[str] = []
+    for item in kb_ranked:
+        if len(kb_lines) >= MAX_INJECT_PER_BUCKET:
+            break
+        if not item.get("question"):
+            continue
+        try:
+            occurrences = int(item.get("occurrences", 1) or 1)
+        except (TypeError, ValueError):
+            occurrences = 1
+        # 常用的一直带着;偶发的只在问到时才想起来
+        if occurrences < KB_ALWAYS_INJECT_OCCURRENCES and not _kb_relevant(
+            item, query_tokens
+        ):
+            continue
+        kb_lines.append(f"- {item.get('question', '')}：{item.get('solution', '')}")
     if kb_lines:
         parts.append("过往技术沉淀：\n" + "\n".join(kb_lines))
 

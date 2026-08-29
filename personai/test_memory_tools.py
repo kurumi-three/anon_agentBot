@@ -130,7 +130,8 @@ class InjectRecencyTests(_TempMemoryTest):
             {"question": "最新网站", "solution": "https://new.example", "occurrences": 1}
         )
         memory.save_memory(mem)
-        section = memory.build_memory_section()
+        # 排序看的是「频次优先、同频新的优先」;低频条目要带上相关问题才会注入
+        section = memory.build_memory_section(query="最新网站")
         self.assertIn("高频条目", section)
         self.assertIn("最新网站", section)
 
