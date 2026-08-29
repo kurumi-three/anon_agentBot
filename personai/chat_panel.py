@@ -97,17 +97,32 @@ class _Signals(QObject):
 
 
 class _Composer(QPlainTextEdit):
-    """多行输入框：Enter 发送，Shift+Enter 保留换行。"""
+    """多行输入框：Enter 发送，Shift+Enter 保留换行。
+
+    高度按内容自增:胶囊条要的是「一行高」的起点。QPlainTextEdit 默认会把
+    布局给的空间吃满(实测撑到 92px,看着就是个方块而不是一根��),所以这里
+    显式按行数定高,输入多行时才长高,到上限转为内部滚动。
+    """
 
     send_requested = Signal()
 
+    _MIN_H = 30
+    _MAX_H = 84
+
     def __init__(self) -> None:
         super().__init__()
-        self.setMinimumHeight(44)
-        self.setMaximumHeight(88)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setPlaceholderText("和你的 AI 搭档说点什么…")
         self.setToolTip("Enter 发送，Shift+Enter 换行")
+        self.setFixedHeight(self._MIN_H)
+        self.textChanged.connect(self._auto_grow)
+
+    def _auto_grow(self) -> None:
+        # QPlainTextDocumentLayout 的 documentSize().height() 是**行数**,不是像素
+        lines = max(1, int(self.document().size().height()))
+        wanted = lines * self.fontMetrics().lineSpacing() + 10
+        self.setFixedHeight(max(self._MIN_H, min(wanted, self._MAX_H)))
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -121,7 +136,11 @@ class _Composer(QPlainTextEdit):
 
 
 class _Bubble(QLabel):
-    """单条消息气泡。role: 'user' | 'assistant'。"""
+    """单条消息气泡。role: 'user' | 'assistant'。
+
+    浮动形态下气泡直接压在桌面上,底色必须不透明、边缘要有轮廓,
+    否则落在浅色壁纸上会糊成一片。
+    """
 
     def __init__(self, text: str, role: str) -> None:
         super().__init__(text)
@@ -130,14 +149,15 @@ class _Bubble(QLabel):
         self.setMaximumWidth(300)
         if role == "user":
             self.setStyleSheet(
-                f"background:{USER_GRAD}; color:white; padding:8px 12px;"
-                "border-radius:12px; font-size:13px;"
+                f"background:{USER_GRAD}; color:white; padding:8px 13px;"
+                "border-radius:14px; font-size:13px;"
+                "border:1px solid rgba(255,255,255,40);"
             )
         else:
             self.setStyleSheet(
-                f"background:{ASSISTANT_BG}; color:white; padding:8px 12px;"
-                "border-radius:12px; font-size:13px;"
-                "border:1px solid #3a3a46;"
+                f"background:{ASSISTANT_BG}; color:#f2f3f8; padding:8px 13px;"
+                "border-radius:14px; font-size:13px;"
+                "border:1px solid rgba(255,255,255,34);"
             )
 
 
@@ -218,88 +238,114 @@ class ChatPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
 
-        # —— 消息滚动区 ——
+        # —— 消息滚动区（浮动形态：不画底、不画框、滚动条隐形）——
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        self.scroll.setStyleSheet(
-            "QScrollArea{background:#20202a;border-radius:10px;}"
-            "QScrollBar:vertical{background:transparent;width:6px;}"
-            "QScrollBar::handle:vertical{background:#5a5a66;border-radius:3px;}"
+        self.scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
+        # 气泡直接浮在桌面上,所以容器必须完全透明——一有底色就又变回
+        # 那个盖住桌宠的深色盒子。可读性由气泡自身的不透明底色保证。
+        self.scroll.setStyleSheet(
+            "QScrollArea{background:transparent;border:none;}"
+            "QScrollArea > QWidget > QWidget{background:transparent;}"
+            "QScrollBar:vertical{background:transparent;width:4px;margin:0;}"
+            "QScrollBar::handle:vertical{background:rgba(255,255,255,55);"
+            "border-radius:2px;min-height:24px;}"
+            "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}"
+            "QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:transparent;}"
+        )
+        self.scroll.viewport().setStyleSheet("background:transparent;")
         self.msg_container = QWidget()
         self.msg_container.setStyleSheet("background:transparent;")
         self.msg_layout = QVBoxLayout(self.msg_container)
-        self.msg_layout.setContentsMargins(6, 6, 6, 6)
-        self.msg_layout.setSpacing(8)
+        self.msg_layout.setContentsMargins(2, 2, 2, 2)
+        self.msg_layout.setSpacing(7)
         self.msg_layout.addStretch(1)
         self.scroll.setWidget(self.msg_container)
         layout.addWidget(self.scroll, 1)
 
-        # —— 状态行 ——
+        # —— 状态行（浮在桌面上，压到最小存在感）——
         status_row = QHBoxLayout()
+        status_row.setContentsMargins(10, 0, 10, 0)
         status_row.setSpacing(6)
         self.status_label = QLabel("")
-        self.status_label.setStyleSheet("color:#8e94a6; font-size:11px;")
+        # 浮动形态下这行字直接压在壁纸上,必须自带底色。原先是「深色面板上的
+        # 浅灰字」,面板一去掉,遇上浅色壁纸就完全看不见了。
+        self.status_label.setStyleSheet(
+            "QLabel{color:#dfe3ee; font-size:10.5px;"
+            "background:rgba(20,20,28,200); border-radius:8px; padding:2px 8px;}"
+        )
         self.status_label.setWordWrap(True)
-        status_row.addWidget(self.status_label, 1)
+        # 不给拉伸:让这条小黑药丸贴着文字宽度,而不是横贯整行变成一根条
+        status_row.addWidget(self.status_label)
+        status_row.addStretch(1)
         self.retry_btn = QPushButton("重试")
         self.retry_btn.clicked.connect(self._retry_last)
         self.retry_btn.setVisible(False)
         self.retry_btn.setStyleSheet(
-            "QPushButton{background:#2a2f3d; color:#f4d06f;"
-            "border:1px solid #6b5c2b; border-radius:8px; padding:3px 10px; font-size:11px;}"
-            "QPushButton:hover{background:#363b4b;}"
+            "QPushButton{background:rgba(42,47,61,215); color:#f4d06f;"
+            "border:none; border-radius:9px; padding:3px 10px; font-size:11px;}"
+            "QPushButton:hover{background:rgba(54,59,75,235);}"
         )
         status_row.addWidget(self.retry_btn)
         self.clear_btn = QPushButton("清空")
         self.clear_btn.clicked.connect(self._clear_messages)
         self.clear_btn.setVisible(False)
         self.clear_btn.setStyleSheet(
-            "QPushButton{background:#252936; color:#aeb5c8;"
-            "border:1px solid #44495a; border-radius:8px; padding:3px 10px; font-size:11px;}"
-            "QPushButton:hover{background:#303646;}"
+            "QPushButton{background:rgba(37,41,54,215); color:#aeb5c8;"
+            "border:none; border-radius:9px; padding:3px 10px; font-size:11px;}"
+            "QPushButton:hover{background:rgba(48,54,70,235);}"
             "QPushButton:disabled{color:#5c6270;}"
         )
         status_row.addWidget(self.clear_btn)
         layout.addLayout(status_row)
 
-        # —— 输入栏 ——
-        bar = QHBoxLayout()
-        bar.setSpacing(6)
+        # —— 输入栏：一根胶囊条，输入框和按钮都装在里面 ——
+        # 关键是「看上去只有一根条」:外层容器画圆角底,里面的控件一律透明无框,
+        # 否则又会变成「方框输入框 + 两个方块按钮」那种三件套。
+        self.input_bar = QWidget()
+        self.input_bar.setObjectName("inputBar")
+        self.input_bar.setStyleSheet(
+            "QWidget#inputBar{background:rgba(20,20,28,225);"
+            "border:1px solid rgba(255,255,255,28); border-radius:18px;}"
+        )
+        bar = QHBoxLayout(self.input_bar)
+        bar.setContentsMargins(14, 4, 6, 4)
+        bar.setSpacing(2)
         self.input = _Composer()
         self.input.send_requested.connect(self._send)
         self.input.textChanged.connect(self._sync_send_enabled)
         self.input.setStyleSheet(
-            f"QPlainTextEdit{{background:{INPUT_BG}; color:#f4f4f8;"
-            "border:1px solid #5f6270; border-radius:10px;"
-            "padding:7px 10px; font-size:12.5px;}"
-            "QPlainTextEdit:focus{border:1px solid #78b4ff;}"
-            "QScrollBar:vertical{background:transparent;width:5px;}"
-            "QScrollBar::handle:vertical{background:#5a5a66;border-radius:2px;}"
+            "QPlainTextEdit{background:transparent; color:#f4f4f8;"
+            "border:none; padding:0; font-size:12.5px;}"
+            "QScrollBar:vertical{background:transparent;width:0;}"
         )
         bar.addWidget(self.input, 1)
         self.mic_btn = QPushButton("🎙")
-        self.mic_btn.setFixedWidth(42)
+        self.mic_btn.setFixedSize(30, 30)
         self.mic_btn.setToolTip("点击开始说话；停顿约 1 秒自动识别，再点可提前结束")
         self.mic_btn.clicked.connect(self._toggle_speech_input)
         self.mic_btn.setStyleSheet(
-            "QPushButton{background:#253141;color:#8fd3ff;border:none;"
-            "border-radius:10px;padding:6px;font-size:15px;}"
-            "QPushButton:hover{background:#31445a;}"
+            "QPushButton{background:transparent;color:#8fd3ff;border:none;"
+            "border-radius:15px;font-size:14px;}"
+            "QPushButton:hover{background:rgba(143,211,255,38);}"
             "QPushButton:disabled{color:#566777;}"
         )
         bar.addWidget(self.mic_btn)
-        self.send_btn = QPushButton("发送")
+        self.send_btn = QPushButton("↑")
+        self.send_btn.setFixedSize(30, 30)
+        self.send_btn.setToolTip("发送（Enter）")
         self.send_btn.clicked.connect(self._send)
         self.send_btn.setStyleSheet(
-            "QPushButton{background:#263448; color:#8cb4ff;"
-            "border:none; border-radius:10px; padding:6px 14px; font-size:12.5px;}"
-            "QPushButton:hover{background:#31435c;}"
-            "QPushButton:disabled{color:#5a6f99;}"
+            "QPushButton{background:rgba(140,180,255,42); color:#cfe0ff;"
+            "border:none; border-radius:15px; font-size:15px; font-weight:700;}"
+            "QPushButton:hover{background:rgba(140,180,255,80);}"
+            "QPushButton:disabled{background:transparent; color:#5a6f99;}"
         )
         bar.addWidget(self.send_btn)
-        layout.addLayout(bar)
+        layout.addWidget(self.input_bar)
         self._set_status("就绪")
         self._sync_send_enabled()
 
@@ -738,27 +784,16 @@ class ChatPanel(QWidget):
             self._schedule_always_listening(800)
 
     def _add_bubble(self, text: str, role: str) -> _Bubble:
+        # 浮动形态不放「你 / AI」标签:气泡靠左右对齐和配色区分就够了,
+        # 多一行小字会让浮在桌面上的气泡显得杂乱。
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
-        stack = QWidget()
-        stack.setStyleSheet("background:transparent;")
-        stack_layout = QVBoxLayout(stack)
-        stack_layout.setContentsMargins(0, 0, 0, 0)
-        stack_layout.setSpacing(3)
-        speaker = QLabel("你" if role == "user" else "AI")
-        speaker.setStyleSheet(
-            "color:#9aa0b2; font-size:10.5px;"
-            + ("padding-right:4px;" if role == "user" else "padding-left:4px;")
-        )
-        speaker.setAlignment(Qt.AlignmentFlag.AlignRight if role == "user" else Qt.AlignmentFlag.AlignLeft)
         bubble = _Bubble(text, role)
-        stack_layout.addWidget(speaker)
-        stack_layout.addWidget(bubble)
         if role == "user":
             row.addStretch(1)
-            row.addWidget(stack)
+            row.addWidget(bubble)
         else:
-            row.addWidget(stack)
+            row.addWidget(bubble)
             row.addStretch(1)
         wrapper = QWidget()
         wrapper.setStyleSheet("background:transparent;")
@@ -838,7 +873,7 @@ class ChatPanel(QWidget):
             return
         self._cancel_event.set()
         self.send_btn.setEnabled(False)
-        self.send_btn.setText("停止中")
+        self.send_btn.setText("⋯")  # 圆钮塞不下「停止中」,状态行里有完整文案
         self._set_status("正在停止…")
         self.animation_requested.emit("serious")
 
@@ -867,12 +902,15 @@ class ChatPanel(QWidget):
         retry = QPushButton("重试上一条")
         retry.clicked.connect(self._retry_last)
         retry.setStyleSheet(
-            "QPushButton{background:#332b20; color:#f4d06f;"
-            "border:1px solid #6b5c2b; border-radius:8px; padding:4px 10px; font-size:11px;}"
-            "QPushButton:hover{background:#413523;}"
+            "QPushButton{background:rgba(51,43,32,225); color:#f4d06f;"
+            "border:1px solid rgba(255,255,255,34); border-radius:10px;"
+            "padding:4px 10px; font-size:11px;}"
+            "QPushButton:hover{background:rgba(65,53,35,240);}"
         )
         note = QLabel("上一条消息没有发送成功")
-        note.setStyleSheet("color:#9aa0b2; font-size:11px;")
+        note.setStyleSheet(
+            "color:rgba(235,238,248,165); font-size:11px; background:transparent;"
+        )
         layout.addWidget(retry)
         layout.addWidget(note)
         layout.addStretch(1)
@@ -1135,9 +1173,9 @@ class ChatPanel(QWidget):
         if self._cur_bubble:
             self._cur_bubble.setText(f"[出错] {err}")
             self._cur_bubble.setStyleSheet(
-                "background:#3a2428; color:#ff6b6b;"
-                "padding:8px 12px; border-radius:12px; font-size:13px;"
-                "border:1px solid #b85151;"
+                "background:#3a2428; color:#ff8080;"
+                "padding:8px 13px; border-radius:14px; font-size:13px;"
+                "border:1px solid rgba(184,81,81,220);"
             )
         if self._messages and self._messages[-1]["role"] == "user":
             self._last_failed_user = self._messages.pop()["content"]
@@ -1151,7 +1189,9 @@ class ChatPanel(QWidget):
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
-        self.send_btn.setText("停止" if busy else "发送")
+        # 胶囊条上的圆钮:发送 ↑ / 生成中可点停 ■
+        self.send_btn.setText("■" if busy else "↑")
+        self.send_btn.setToolTip("停止生成" if busy else "发送（Enter）")
         self._sync_input_enabled()
         self._sync_send_enabled()
         if not busy:
@@ -1194,8 +1234,11 @@ class ChatPanel(QWidget):
 
     def _set_status(self, text: str) -> None:
         model_label = self._model_status_label()
-        self.status_label.setText(f"{text} · {model_label}")
+        body = f"{text} · {model_label}" if text else ""
+        self.status_label.setText(body)
         self.status_label.setToolTip(model_label)
+        # 空文本时整个藏起来:否则浮动形态下会在桌面上留一个空的小黑条
+        self.status_label.setVisible(bool(body))
 
     def _model_status_label(self) -> str:
         try:

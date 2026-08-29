@@ -43,7 +43,7 @@ CHAT_MAX_H = 600
 HANDLE_H = 10
 _MIN_VISIBLE_PX = 120  # 往屏幕底外拖时窗口至少留这么多像素可见(约头部高度)
 
-PANEL_BG = "#14141c"
+PANEL_BG = "#14141c"  # 仅余留给旧引用;浮动形态下面板本身不再画底
 
 
 def _safe_comment(text: str) -> str:
@@ -292,13 +292,14 @@ class PetWindow(QWidget):
         self._panel = QWidget()
         self._panel.setObjectName("chatpanel")
         self._panel.setVisible(False)
+        # 浮动气泡形态:面板本身不画底、不画框,气泡直接浮在桌面上。
+        # 可读性靠气泡自己的不透明底色,不靠一个盖住桌宠的大深色盒子。
         self._panel.setStyleSheet(
-            f"QWidget#chatpanel{{background:{PANEL_BG}; border-radius:12px;"
-            "border:1px solid #30303a;}"
+            "QWidget#chatpanel{background:transparent; border:none;}"
         )
         panel_layout = QVBoxLayout(self._panel)
-        panel_layout.setContentsMargins(10, 10, 10, 4)
-        panel_layout.setSpacing(6)
+        panel_layout.setContentsMargins(2, 0, 2, 0)
+        panel_layout.setSpacing(4)
 
         # 聊天面板（历史 + 输入）
         self.chat = ChatPanel(self._mode)
