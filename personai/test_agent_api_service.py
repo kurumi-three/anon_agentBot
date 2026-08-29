@@ -187,7 +187,10 @@ class AgentApiServiceTest(unittest.TestCase):
             "app.py"
         ).read_text("utf-8")
         self.assertIn("get_agent_api_service()", source)
-        self.assertIn("agent_api.start()", source)
+        # start 已从 exec() 前的裸调用改成事件循环起来后统一拉起(_start_services),
+        # 免得和窗口首帧抢主线程;这里仍要钉住「确实被接线 + 确实被调度」。
+        self.assertIn('("Agent API", agent_api.start)', source)
+        self.assertIn("QTimer.singleShot(400, _start_services)", source)
         self.assertIn('lifecycle.add("Agent API", agent_api.stop)', source)
         self.assertIn("app.aboutToQuit.connect(lifecycle.shutdown)", source)
 

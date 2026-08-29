@@ -13,7 +13,6 @@ from PySide6.QtCore import Qt, QObject, Signal, QTimer, QCoreApplication, QEvent
 from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu
 
-from .settings_center import SettingsCenter
 from . import workspaces
 
 
@@ -78,7 +77,7 @@ class TrayController(QObject):
         self._on_workspace_changed = on_workspace_changed
         self._on_vision_changed = on_vision_changed
         self._workspace_manager = workspace_manager
-        self._settings_center: SettingsCenter | None = None
+        self._settings_center = None
         self._task_canvas = None
         if hasattr(pet_window, "meeting_requested"):
             pet_window.meeting_requested.connect(self._open_task_canvas)
@@ -200,6 +199,10 @@ class TrayController(QObject):
         FluentWindow 本身已是正常顶层窗，不需要 _present 的 flag 操作。
         """
         if self._settings_center is None:
+            # 设置中心带 qfluentwidgets 和全部子页,启动时 import 会拖几百毫秒。
+            # 点「设置」再加载,打开桌宠不必为没打开的窗口付账。
+            from .settings_center import SettingsCenter
+
             self._settings_center = SettingsCenter(None)
             self._settings_center.closed.connect(self._on_center_closed)
             self._settings_center.tts_preview_requested.connect(

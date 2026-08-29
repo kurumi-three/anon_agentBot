@@ -286,3 +286,80 @@ class VisionOcrFallbackTests(unittest.TestCase):
 
         self.assertTrue(ocr_used.is_set(), "缺 apiKey 时应改用本地 OCR")
         self.assertEqual(summaries, [], "不该再去调 vision API")
+
+    def test_provider_with_key_uses_vision_and_never_loads_ocr(self) -> None:
+        """配好密钥就该走 vision:OCR 是降级路径,不许顺手把 PaddleOCR 拖起来。
+
+        密钥存在 DPAPI 里、不落明文 JSON,所以 load_model_providers 必须灌回
+        apiKey。否则每轮误判「缺 apiKey」→ 启动时加载 OCR 模型,桌宠卡在开机。
+        """
+        import sys
+        import types
+
+        service = VisionWatcherService()
+        stop = threading.Event()
+
+        vision_calls: list[str] = []
+        ocr_resolved = threading.Event()
+
+        class _FakeCapturer:
+            def capture_primary_monitor(self):
+                return object()
+
+            def has_significant_change(self, img, threshold):
+                return True
+
+            def resize_for_api(self, img, size):
+                return img
+
+            def image_to_base64(self, img, format="JPEG"):
+                return "b64"
+
+        capture_mod = types.ModuleType("sidecar.vision_watcher.capture")
+        capture_mod.ScreenCapture = _FakeCapturer
+        summarize_mod = types.ModuleType("sidecar.vision_watcher.summarize")
+        summarize_mod.load_model_providers = lambda: [
+            {
+                "id": "a",
+                "enabled": True,
+                "baseUrl": "https://x/v1",
+                "model": "gpt-4o",
+                "apiKey": "sk-stored",  # 已由安全存储灌回
+            }
+        ]
+        summarize_mod.find_vision_provider = lambda providers, pid=None: providers[0]
+
+        def _summarize(base64_image, provider):
+            vision_calls.append(str(provider.get("id")))
+            stop.set()  # 验证到走了 vision 即收工
+            return "在写代码"
+
+        summarize_mod.generate_summary = _summarize
+        from sidecar.vision_watcher.summarize import provider_missing_fields
+
+        summarize_mod.provider_missing_fields = provider_missing_fields
+
+        def _resolve_ocr_spy():
+            ocr_resolved.set()
+            return None
+
+        old = {
+            k: sys.modules.get(k)
+            for k in ("sidecar.vision_watcher.capture", "sidecar.vision_watcher.summarize")
+        }
+        sys.modules["sidecar.vision_watcher.capture"] = capture_mod
+        sys.modules["sidecar.vision_watcher.summarize"] = summarize_mod
+        try:
+            with patch.object(
+                VisionWatcherService, "_resolve_ocr", staticmethod(_resolve_ocr_spy)
+            ):
+                service._run({"interval_seconds": 0.01}, stop)
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+
+        self.assertEqual(vision_calls, ["a"], "配好密钥就该调 vision API")
+        self.assertFalse(ocr_resolved.is_set(), "vision 可用时不许碰 OCR")

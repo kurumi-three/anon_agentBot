@@ -109,35 +109,6 @@ def run() -> int:
 
     notification_service.register_tray(tray)
 
-    code_watcher.start()
-    vision_watcher.start()
-    desk_watcher.start()
-    pet_chat.start()
-    scheduler.start()
-    # 会话保留策略:后台清一次过期终态会话(agentSessionRetentionDays,
-    # 默认 60 天,0=关闭)。放启动而非定时:桌宠每天至少启动一次,够用。
-    import threading as _threading
-
-    def _prune_sessions_once() -> None:
-        try:
-            from . import agent_sessions
-            from .config import load_app_config
-
-            days = int(load_app_config().get("agentSessionRetentionDays", 60) or 0)
-            removed = agent_sessions.prune_old_sessions(keep_days=days)
-            if removed:
-                _log.info("会话保留策略：清理了 %d 场过期终态会话", removed)
-        except Exception as exc:  # noqa: BLE001 — 清理失败绝不影响启动
-            _log.warning("会话清理跳过: %s", exc)
-
-    _threading.Thread(
-        target=_prune_sessions_once, name="session-prune", daemon=True
-    ).start()
-    try:
-        agent_api.start()
-    except Exception as exc:  # noqa: BLE001
-        # 网络服务永远是可选能力，异常不能阻止桌宠主进程启动。
-        _log.error("Agent API start skipped (%s)", type(exc).__name__)
     # 反作弊：命中内核级反作弊游戏时暂停截图、按配置隐藏桌宠。
     # 决策逻辑在 AntiCheatCoordinator(可单测),这里只做接线。
     from .anti_cheat_coordinator import AntiCheatCoordinator
@@ -146,7 +117,6 @@ def run() -> int:
         pet=pet, vision_watcher=vision_watcher, workspace_manager=workspace_manager
     )
     env = EnvAwarenessService(on_anti_cheat=anti_cheat.on_anti_cheat)
-    env.start()
     # 主桌宠若用了 Live2D，退出时释放离屏 GL 上下文与 Cubism 框架。
     # 没用到时渲染器从未初始化，dispose 是空操作。
     from .live2d_render import Live2DRenderer
@@ -165,6 +135,59 @@ def run() -> int:
     lifecycle.add("Agent API", agent_api.stop)
     lifecycle.add("Live2D", Live2DRenderer.instance().dispose)
     app.aboutToQuit.connect(lifecycle.shutdown)
+
+    # 会话保留策略:后台清一次过期终态会话(agentSessionRetentionDays,
+    # 默认 60 天,0=关闭)。放启动而非定时:桌宠每天至少启动一次,够用。
+    def _prune_sessions_once() -> None:
+        try:
+            from . import agent_sessions
+            from .config import load_app_config
+
+            days = int(load_app_config().get("agentSessionRetentionDays", 60) or 0)
+            removed = agent_sessions.prune_old_sessions(keep_days=days)
+            if removed:
+                _log.info("会话保留策略：清理了 %d 场过期终态会话", removed)
+        except Exception as exc:  # noqa: BLE001 — 清理失败绝不影响启动
+            _log.warning("会话清理跳过: %s", exc)
+
+    # ── 后台服务：全部推迟到事件循环转起来之后 ──
+    # 这些 start() 原先压在 exec() 之前:watchdog 递归挂满整个项目目录、psutil
+    # 探前台窗口、屏幕感知起线程,统统排在窗口第一次真正绘制之前——用户感受
+    # 到的就是「打开很卡」。改成事件循环跑起来再起:桌宠先出现,能力随后到位。
+    from PySide6.QtCore import QTimer
+
+    def _start_services() -> None:
+        # 首帧之前就退出了(托盘退出/秒关)时不再拉起任何后台线程
+        if lifecycle.did_shutdown:
+            return
+        for name, start in (
+            ("代码监听", code_watcher.start),
+            ("书桌便签", desk_watcher.start),
+            ("能力帮手闲聊", pet_chat.start),
+            ("定时任务", scheduler.start),
+            # 网络服务永远是可选能力，异常不能阻止桌宠主进程启动。
+            ("Agent API", agent_api.start),
+            ("环境感知", env.start),
+        ):
+            try:
+                start()
+            except Exception as exc:  # noqa: BLE001
+                _log.error("%s 启动跳过 (%s)", name, type(exc).__name__)
+        import threading as _threading
+
+        _threading.Thread(
+            target=_prune_sessions_once, name="session-prune", daemon=True
+        ).start()
+
+    def _start_vision_watcher() -> None:
+        # 屏幕感知第一轮就要截图 + 调 vision 模型(vision 密钥读不到时还会加载
+        # 本地 OCR),单独排到最后,别和首帧、常驻听的麦克风初始化挤在一起。
+        if lifecycle.did_shutdown:
+            return
+        vision_watcher.start()
+
+    QTimer.singleShot(400, _start_services)
+    QTimer.singleShot(2500, _start_vision_watcher)
 
     # exec 返回后不走 QApplication 的 C++ 析构:开过 QWebEngineView 时,
     # Chromium 的全局清理偶发卡死在析构阶段(exec 已正常结束、界面全没了,
