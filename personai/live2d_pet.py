@@ -37,6 +37,10 @@ _DEFAULT_MOTION_MAP: dict[str, str] = {
 # 立绘默认宽高比（无模型 canvas 信息时用）：全身 Live2D 模型通常 2:1 竖向。
 _DEFAULT_ASPECT = 2.0
 
+# 底部裁剪上限。全身模型的头部大约只占顶上 20~25%,想切出「头+肩」的紧半身像
+# 需要裁掉七成以上,卡在 0.6 会够不着。留 0.82 作硬上限:再高就只剩额头了。
+MAX_BOTTOM_CROP = 0.82
+
 
 def _load_model_refs(model_path: str) -> dict:
     """安全读取 model3.json 的 FileReferences,失败返回空 dict。"""
@@ -131,9 +135,8 @@ class Live2DPet(QWidget):
         if self._handle and self._handle.canvas_w > 0 and self._handle.canvas_h > 0:
             self._aspect = self._handle.canvas_h / self._handle.canvas_w
 
-        # 底部裁剪比例(0~0.6):裁掉画布底部——小到去固定水印(0.08),
-        # 大到只留上半身的半身像模式(悠小喵 0.45 ≈ 头到裙摆)。
-        # 配 app-config.json 的 companionBottomCrop,默认 0 不裁。
+        # 底部裁剪比例(0~MAX_BOTTOM_CROP):裁掉画布底部——小到去固定水印(0.08),
+        # 大到只留头肩的紧半身像。配 app-config.json 的 companionBottomCrop,默认 0 不裁。
         # 聊天时可由 window_pet 调 set_bottom_crop 临时切成半身像。
         try:
             from .config import load_app_config
@@ -143,7 +146,7 @@ class Live2DPet(QWidget):
             crop = 0.0
         # 未裁剪的原始宽高比:切换裁剪时要拿它重算,不能在已裁过的值上再乘
         self._base_aspect = self._aspect
-        self._bottom_crop = min(max(crop, 0.0), 0.6)
+        self._bottom_crop = min(max(crop, 0.0), MAX_BOTTOM_CROP)
         self._aspect = self._base_aspect * (1.0 - self._bottom_crop)
 
         self._timer = QTimer(self)
@@ -185,7 +188,7 @@ class Live2DPet(QWidget):
         只改画多少,不改模型渲染尺寸——头部大小和位置不动,变的是下面留多少。
         PetSprite(Doro 立绘)没有这个接口,调用方用 getattr 探测后再调。
         """
-        value = min(max(float(crop), 0.0), 0.6)
+        value = min(max(float(crop), 0.0), MAX_BOTTOM_CROP)
         if abs(value - self._bottom_crop) < 1e-6:
             return
         self._bottom_crop = value
