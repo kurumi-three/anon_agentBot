@@ -59,6 +59,12 @@ VAD_UNGATED_ONSET_OVER_NOISE = 4.0
 VAD_UNGATED_MIN_ONSET = 0.05
 VAD_UNGATED_HOLD_SECONDS = 0.28
 
+# 常驻监听时超过这么久一个音频块都没收到 = 采集链路已死。
+# 麦克风即使在安静房间也会持续吐数据(静音也是数据),所以「完全收不到」
+# 只可能是设备没了:睡眠唤醒后 USB 声卡重枚举、耳机被拔、驱动重置。
+# 不设这道看门狗时表现是「桌宠看着在运行,其实已经聋了」,且永远不会自愈。
+AUDIO_STALL_SECONDS = 10.0
+
 _WAKE_EDGE_PUNCT = r"^[\s,，。.!！?？、:：]+|[\s,，。.!！?？、:：]+$"
 
 
@@ -479,10 +485,24 @@ def vad_thresholds(base: float, noise_floor: float) -> tuple[float, float]:
     return onset, min(release, onset * 0.95)
 
 
-def ungated_onset(base_onset: float, noise_floor: float) -> float:
-    """免唤醒续聊的起说门:远场电视/旁人通常过不了,近讲人声可以。"""
-    floor = max(float(noise_floor), VAD_NOISE_FLOOR_PRIOR)
-    return max(float(base_onset), floor * VAD_UNGATED_ONSET_OVER_NOISE, VAD_UNGATED_MIN_ONSET)
+def ungated_onset(
+    base_onset: float,
+    noise_floor: float,
+    min_onset: float = VAD_UNGATED_MIN_ONSET,
+) -> float:
+    """免唤醒续聊的起说门:远场电视/旁人通常过不了,近讲人声可以。
+
+    min_onset 是绝对下限,可由 app-config 的 speechNearTalkThreshold 覆盖:
+    麦克风增益偏低的机器上,默认 0.05 会把用户正常音量一起挡在外面
+    (表现为「说完话接着说,还得再叫一遍唤醒词」)。
+
+    噪声底先验只用于「还没学到房间底噪」时兜底,不能把门顶到用户设定值之上:
+    否则 0.012×4=0.048 这个隐藏下限会让 speechNearTalkThreshold 形同虚设。
+    **实测到的**噪声底仍然照常抬门——嘈杂环境的防护一点没少。
+    """
+    prior = min(VAD_NOISE_FLOOR_PRIOR, float(min_onset) / VAD_UNGATED_ONSET_OVER_NOISE)
+    floor = max(float(noise_floor), prior)
+    return max(float(base_onset), floor * VAD_UNGATED_ONSET_OVER_NOISE, float(min_onset))
 
 
 def confirm_voice_onset(
@@ -553,6 +573,12 @@ class SpeechInput(QObject):
         # 跨轮保留:开麦第一帧不能从 0 起算,否则风扇/电视立刻越过起说门。
         self._noise_floor = VAD_NOISE_FLOOR_PRIOR
         self._allow_ungated_vad = False
+        # 近讲门绝对下限,start_recording 时从 app-config 读(见 ungated_onset)
+        self._near_talk_min_onset = VAD_UNGATED_MIN_ONSET
+        # 采集链路看门狗:最后一次收到音频块的时刻;0 = 还没开始
+        self._last_chunk_at = 0.0
+        # 主动 stop 期间忽略设备状态变化,免得把自己的停止当成设备掉线
+        self._stopping = False
         self._onset_candidate_at = 0.0
         self._onset_buf = bytearray()
         # 本轮是否只听到唤醒词、命令是合成的「你在吗？」(chat_panel 据此决定
@@ -632,6 +658,13 @@ class SpeechInput(QObject):
         self._source = source
         self._device_io = stream
         self._format = fmt
+        self._stopping = False
+        self._last_chunk_at = time.monotonic()
+        # 设备掉线(睡眠唤醒后重枚举/被拔)时 Qt 会报错;不接这个信号就只能变哑巴
+        try:
+            source.stateChanged.connect(self._on_audio_state_changed)
+        except Exception:  # noqa: BLE001 — 信号接不上不影响录音本身
+            pass
         self._raw.clear()
         self._started_at = time.monotonic()
         self._wait_forever = bool(wait_forever)
@@ -647,6 +680,14 @@ class SpeechInput(QObject):
             float(cfg.get("speechSilenceThreshold", DEFAULT_SILENCE_THRESHOLD)),
         )
         self._adaptive_vad = bool(cfg.get("speechAdaptiveVad", True))
+        try:
+            near_talk = float(
+                cfg.get("speechNearTalkThreshold", VAD_UNGATED_MIN_ONSET)
+                or VAD_UNGATED_MIN_ONSET
+            )
+        except (TypeError, ValueError):
+            near_talk = VAD_UNGATED_MIN_ONSET
+        self._near_talk_min_onset = max(0.005, min(near_talk, 0.3))
         if self._noise_floor <= 0:
             self._noise_floor = VAD_NOISE_FLOOR_PRIOR
         self._allow_ungated_vad = bool(skip_wake_gate)
@@ -796,6 +837,7 @@ class SpeechInput(QObject):
         chunk = bytes(self._device_io.readAll())
         if not chunk:
             return
+        self._last_chunk_at = time.monotonic()
         # KWS 门后台构建中 → 门未就绪不等于没门:音频照丢,保持唤醒语义
         if self._kws_pending:
             return
@@ -822,7 +864,7 @@ class SpeechInput(QObject):
         onset, release = self._current_thresholds()
         ungated = self._allow_ungated_vad and not self._kws_fired
         if ungated:
-            onset = ungated_onset(onset, self._noise_floor)
+            onset = ungated_onset(onset, self._noise_floor, self._near_talk_min_onset)
             hold = VAD_UNGATED_HOLD_SECONDS
         else:
             hold = VAD_ONSET_HOLD_SECONDS
@@ -915,10 +957,42 @@ class SpeechInput(QObject):
             return self._silence_seconds + SHORT_UTTERANCE_GRACE
         return self._silence_seconds
 
+    def _on_audio_state_changed(self, _state) -> None:
+        """设备报错就主动重连,而不是静悄悄变聋。
+
+        睡眠唤醒后 USB 声卡重枚举、耳机被拔、驱动重置都会走到这里。
+        主动 stop 期间(_stopping)不处理,否则会把自己的停止当成掉线。
+        """
+        if self._stopping or not self._recording or self._source is None:
+            return
+        try:
+            from PySide6.QtMultimedia import QAudio
+
+            if self._source.error() == QAudio.Error.NoError:
+                return
+        except Exception:  # noqa: BLE001 — 拿不到错误码就别乱判掉线
+            return
+        self._handle_link_lost("麦克风连接中断，正在重连…")
+
+    def _handle_link_lost(self, message: str) -> None:
+        """采集链路断了:收摊并报错,由 chat_panel 的失败分支重新拉起常驻监听。"""
+        _log.warning("音频采集链路中断：%s", message)
+        self.cancel()
+        self.failed.emit(message)
+
     def _check_endpoint(self) -> None:
         if not self._recording:
             return
         now = time.monotonic()
+        # 看门狗:常驻监听时长时间收不到任何音频块 = 设备没了(睡眠唤醒最常见)。
+        # 放在最前面,因为下面的 _wait_forever 分支会直接 return,永远轮不到检查。
+        if (
+            self._wait_forever
+            and self._last_chunk_at > 0
+            and now - self._last_chunk_at >= AUDIO_STALL_SECONDS
+        ):
+            self._handle_link_lost("麦克风长时间没有数据，正在重连…")
+            return
         if not self._heard_voice:
             if self._wait_forever:
                 return
@@ -941,6 +1015,8 @@ class SpeechInput(QObject):
         self._read_available()
         self._max_timer.stop()
         self._endpoint_timer.stop()
+        self._stopping = True  # 自己停的,别让 stateChanged 误判成设备掉线
+        self._last_chunk_at = 0.0
         if self._source is not None:
             self._source.stop()
         duration = time.monotonic() - (
@@ -1057,6 +1133,8 @@ class SpeechInput(QObject):
         self._seq += 1
         self._max_timer.stop()
         self._endpoint_timer.stop()
+        self._stopping = True  # 自己停的,别让 stateChanged 误判成设备掉线
+        self._last_chunk_at = 0.0
         if self._source is not None:
             self._source.stop()
         was_recording = self._recording
