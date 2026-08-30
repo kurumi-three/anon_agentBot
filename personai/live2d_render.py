@@ -109,6 +109,7 @@ class Live2DRenderer:
         self._gl_inited = False                # live2d.glInit() 是否已调（本上下文）
         self._ok: Optional[bool] = None        # None=未初始化, True/False=初始化结果
         self._disposed = False
+        self._make_current_fails = 0           # makeCurrent 连续失败次数(节流日志用)
 
     # —— 懒初始化离屏上下文 ——
 
@@ -156,9 +157,31 @@ class Live2DRenderer:
         return self._ok
 
     def _make_current(self) -> bool:
+        """切到离屏上下文。失败会让 render() 返回 None,画面定格在上一帧——
+        原先这里一声不吭,用户报「桌宠卡住」时日志一片干净,根本无从下手。
+        按次数节流记账,既留证据又不刷屏。
+        """
         if self._ctx is None or self._surface is None:
+            self._note_current_failure("上下文或离屏表面已不存在")
             return False
-        return self._ctx.makeCurrent(self._surface)
+        if self._ctx.makeCurrent(self._surface):
+            if self._make_current_fails:
+                _log.info(
+                    "GL 上下文已恢复(失败了 %d 次)", self._make_current_fails
+                )
+                self._make_current_fails = 0
+            return True
+        self._note_current_failure("makeCurrent 返回 False(上下文可能已丢失)")
+        return False
+
+    def _note_current_failure(self, why: str) -> None:
+        self._make_current_fails += 1
+        if self._make_current_fails in (1, 30, 300, 3000):
+            _log.warning(
+                "GL makeCurrent 失败第 %d 次:%s —— 立绘将定格不动",
+                self._make_current_fails,
+                why,
+            )
 
     # —— 模型加载 ——
 

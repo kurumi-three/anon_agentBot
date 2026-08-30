@@ -14,7 +14,7 @@ from typing import Optional
 
 from PySide6.QtCore import Qt, QPoint, QTimer
 from PySide6.QtGui import QCursor, QImage, QPainter
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QApplication, QWidget
 
 from .live2d_render import Live2DRenderer
 from . import emotion as emotion_map
@@ -119,6 +119,10 @@ class Live2DPet(QWidget):
         self._dragging = False
         self._moved = False
         self._press_pos: Optional[QPoint] = None
+        # 「按下了但没收到松开」连续多少帧了(自愈看门狗用,见 _heal_stuck_drag)
+        self._no_button_ticks = 0
+        # 连续多少帧渲染返回空(画面定格)。0 = 正常
+        self._render_fail_streak = 0
         self._animation_name = "idle"
         # 只保留模型真实存在的动作组,其余映射剔除(避免每帧 MotionGroup not found 刷屏)
         groups = _existing_motion_groups(model_path)
@@ -237,8 +241,40 @@ class Live2DPet(QWidget):
 
     # —— 绘制 ——
 
+    def _heal_stuck_drag(self) -> None:
+        """按下之后没收到松开时自愈。
+
+        右键菜单的嵌套事件循环、点击瞬间整窗 setFixedSize、鼠标抓取被别人抢走,
+        都可能让 mouseReleaseEvent 丢掉。只要丢一次,_dragging 就永远是 True,
+        而 _tick 里 `not self._dragging` 才做视线跟随 —— 表现就是「点一下之后
+        桌宠不动了」,而且怎么等都不会自己好。这也解释了为什么是「有时」。
+
+        判据是系统真实的按键状态,不是我们自己记的标志。连续几帧都没按键才动手,
+        避开「刚按下、按键状态还没同步」的竞态。
+        """
+        if not self._dragging:
+            self._no_button_ticks = 0
+            return
+        if QApplication.mouseButtons() & Qt.MouseButton.LeftButton:
+            self._no_button_ticks = 0
+            return
+        self._no_button_ticks += 1
+        if self._no_button_ticks < 3:  # ~100ms,躲开按下瞬间的竞态
+            return
+        self._no_button_ticks = 0
+        self._dragging = False
+        self._moved = False
+        self._press_pos = None
+        _log.info("补收丢失的鼠标松开事件,恢复视线跟随")
+        if self._on_drag_window is not None:
+            try:
+                self._on_drag_window(QCursor.pos(), None)
+            except Exception:  # noqa: BLE001 — 自愈失败也不能让渲染停掉
+                pass
+
     def _tick(self) -> None:
         """每帧:全局眼神跟随(鼠标在屏幕任何位置都看向它)+ 重绘。"""
+        self._heal_stuck_drag()
         if self._handle is not None and not self._dragging:
             cursor = QCursor.pos()
             center = self.mapToGlobal(QPoint(self.width() // 2, self.height() // 3))
@@ -263,7 +299,20 @@ class Live2DPet(QWidget):
         full_ph = max(1, int(round(ph / (1.0 - self._bottom_crop)))) if self._bottom_crop else ph
         image = self._renderer.render(self._handle, pw, full_ph)
         if image is None or image.isNull():
+            # 渲染失败时 paintEvent 不绘制 → 画面定格在上一帧,看着就是"卡住不动"。
+            # 渲染器里 makeCurrent 失败是静默返回的,不留一行日志,所以这里必须
+            # 自己记账,否则用户报"卡住了"时日志一片干净、无从下手。
+            self._render_fail_streak += 1
+            if self._render_fail_streak in (1, 30, 300, 3000):
+                _log.warning(
+                    "Live2D 渲染返回空,画面已定格 %d 帧(约 %.1f 秒)",
+                    self._render_fail_streak,
+                    self._render_fail_streak * 0.033,
+                )
             return
+        if self._render_fail_streak:
+            _log.info("Live2D 渲染恢复(定格了 %d 帧)", self._render_fail_streak)
+            self._render_fail_streak = 0
         image.setDevicePixelRatio(dpr)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
@@ -308,8 +357,13 @@ class Live2DPet(QWidget):
         # 眼神跟随由 _tick 全局驱动(鼠标不在窗口上也跟),这里无需处理
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        # 只认左键:右键松开(菜单)不该被当成"点击立绘",更不该顺手清掉拖动状态
+        if event.button() != Qt.MouseButton.LeftButton:
+            super().mouseReleaseEvent(event)
+            return
         was_click = self._dragging and not self._moved
         self._dragging = False
+        self._no_button_ticks = 0
         self._press_pos = None
         self._on_drag_window(event.globalPosition().toPoint(), None)
         if was_click:
