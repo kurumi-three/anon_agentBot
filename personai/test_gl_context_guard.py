@@ -202,5 +202,104 @@ class UiStallWatchdogTests(unittest.TestCase):
         self.assertIn("test_main_stack_is_capturable", stack, "栈里要能看到调用点")
 
 
+class SpriteLivenessTests(unittest.TestCase):
+    """进程活着 ≠ 立绘在动。
+
+    实测教训：一次真实卡死里,GUI 线程完全正常、渲染失败计数是 0,
+    日志一片干净——因为「渲染一切正常」和「渲染循环压根没跑」在日志里
+    长得一模一样。这组测试钉的就是把这两种情况分开报。
+    """
+
+    def _dog(self, snap):
+        from personai.ui_watchdog import UiStallWatchdog
+
+        return UiStallWatchdog(stall_seconds=1.0, sprite_liveness=lambda: snap)
+
+    def test_tick_stopped_is_reported_as_loop_stalled(self) -> None:
+        from unittest.mock import patch
+
+        old = time.monotonic() - 30
+        dog = self._dog({"at": old, "frames": 7, "visible": True})
+        dog._last_frames = 7
+        dog._frames_since = old
+
+        with patch("personai.ui_watchdog._log") as log:
+            dog._check_sprite()
+            self.assertTrue(log.error.called)
+            msg = log.error.call_args[0][0]
+            self.assertIn("渲染循环已停摆", msg, "tick 停了要明确报「循环停摆」")
+
+    def test_ticking_but_no_frames_is_reported_differently(self) -> None:
+        from unittest.mock import patch
+
+        now = time.monotonic()
+        dog = self._dog({"at": now, "frames": 7, "visible": True})
+        dog._last_frames = 7
+        dog._frames_since = now - 30  # 帧数 30 秒没涨,但 tick 是新鲜的
+
+        with patch("personai.ui_watchdog._log") as log:
+            dog._check_sprite()
+            self.assertTrue(log.error.called)
+            msg = log.error.call_args[0][0]
+            self.assertIn("没有出新帧", msg, "tick 在跑就该报另一种成因")
+
+    def test_advancing_frames_are_quiet(self) -> None:
+        from unittest.mock import patch
+
+        now = time.monotonic()
+        dog = self._dog({"at": now, "frames": 8, "visible": True})
+        dog._last_frames = 7
+        dog._frames_since = now - 30
+
+        with patch("personai.ui_watchdog._log") as log:
+            dog._check_sprite()
+            self.assertFalse(log.error.called, "帧数在涨就不许报")
+
+    def test_hidden_sprite_is_not_reported(self) -> None:
+        from unittest.mock import patch
+
+        # 反作弊隐藏桌宠时渲染本来就该停,不是故障
+        dog = self._dog({"at": time.monotonic() - 30, "frames": 7, "visible": False})
+        with patch("personai.ui_watchdog._log") as log:
+            dog._check_sprite()
+            self.assertFalse(log.error.called)
+
+    def test_recovery_is_logged_and_rearms(self) -> None:
+        from unittest.mock import patch
+
+        now = time.monotonic()
+        dog = self._dog({"at": now, "frames": 9, "visible": True})
+        dog._last_frames = 8
+        dog._sprite_reported = True
+
+        with patch("personai.ui_watchdog._log") as log:
+            dog._check_sprite()
+            self.assertTrue(log.info.called)
+        self.assertFalse(dog._sprite_reported, "恢复后要重新武装")
+
+    def test_missing_provider_is_a_noop(self) -> None:
+        from unittest.mock import patch
+
+        from personai.ui_watchdog import UiStallWatchdog
+
+        # Doro 兜底立绘没有 _liveness,拿不到就只盯 GUI 线程
+        dog = UiStallWatchdog(stall_seconds=1.0, sprite_liveness=lambda: None)
+        with patch("personai.ui_watchdog._log") as log:
+            dog._check_sprite()
+            self.assertFalse(log.error.called)
+
+    def test_provider_failure_does_not_kill_watchdog(self) -> None:
+        from unittest.mock import patch
+
+        from personai.ui_watchdog import UiStallWatchdog
+
+        def _boom():
+            raise RuntimeError("boom")
+
+        dog = UiStallWatchdog(stall_seconds=1.0, sprite_liveness=_boom)
+        with patch("personai.ui_watchdog._log"):
+            dog._check_sprite()  # 不许抛
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -74,7 +74,11 @@ def run() -> int:
     # 会连带失去响应,而日志里什么都不会留下。独立线程盯心跳,超时打主线程栈。
     from .ui_watchdog import UiStallWatchdog
 
-    ui_watchdog = UiStallWatchdog()
+    ui_watchdog = UiStallWatchdog(
+        # 同时盯立绘:进程活着不等于画面在动。Doro 兜底立绘没有这个快照,
+        # 拿不到就只盯 GUI 线程。
+        sprite_liveness=lambda: getattr(pet.sprite, "_liveness", None)
+    )
     ui_watchdog.start()
 
     code_watcher = CodeWatcherService(on_changes=_on_code_changes)

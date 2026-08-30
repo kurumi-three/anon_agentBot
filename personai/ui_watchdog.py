@@ -33,16 +33,29 @@ STALL_SECONDS = 5.0
 
 
 class UiStallWatchdog:
-    """盯着 GUI 线程的心跳,卡住时把主线程调用栈打进日志。"""
+    """盯着 GUI 线程的心跳,卡住时把主线程调用栈打进日志。
 
-    def __init__(self, stall_seconds: float = STALL_SECONDS) -> None:
+    另外可选地盯立绘的渲染循环:进程活着不等于立绘在动——定时器被停掉、
+    控件被判定隐藏,都会让渲染循环整个不跑,而「渲染失败」计数仍然是 0。
+    日志里这两种情况长得一模一样,所以必须分开报。
+    """
+
+    def __init__(
+        self,
+        stall_seconds: float = STALL_SECONDS,
+        sprite_liveness=None,
+    ) -> None:
         self._stall_seconds = max(1.0, float(stall_seconds))
+        self._sprite_liveness = sprite_liveness
         self._last_beat = time.monotonic()
         self._gui_thread_id = threading.get_ident()
         self._timer: Optional[QTimer] = None
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
         self._reported = False
+        self._sprite_reported = False
+        self._last_frames = -1
+        self._frames_since = 0.0
 
     def start(self) -> None:
         """在 GUI 线程上调用——它会记下当前线程 id 作为被监视对象。"""
@@ -72,17 +85,68 @@ class UiStallWatchdog:
     def _watch(self) -> None:
         # 自己在独立线程上,GUI 卡死时照样能跑
         while not self._stop.wait(1.0):
-            idle = time.monotonic() - self._last_beat
-            if idle < self._stall_seconds:
-                continue
-            if self._reported:
-                continue  # 同一次卡死只报一次,恢复后才会再报
-            self._reported = True
+            self._check_gui()
+            self._check_sprite()
+
+    def _check_gui(self) -> None:
+        idle = time.monotonic() - self._last_beat
+        if idle < self._stall_seconds:
+            return
+        if self._reported:
+            return  # 同一次卡死只报一次,恢复后才会再报
+        self._reported = True
+        _log.error(
+            "GUI 线程已 %.1f 秒无响应,桌宠窗口(置顶)会连同它盖住的屏幕一起卡住。"
+            "主线程调用栈:\n%s",
+            idle,
+            self._main_stack(),
+        )
+
+    def _check_sprite(self) -> None:
+        """立绘明明可见却不再出帧时报警,并说清是哪一环停了。"""
+        if self._sprite_liveness is None:
+            return
+        try:
+            snap = self._sprite_liveness() or {}
+        except Exception:  # noqa: BLE001
+            return
+        if not snap or not snap.get("visible"):
+            self._sprite_reported = False
+            self._last_frames = -1
+            return
+
+        now = time.monotonic()
+        tick_age = now - float(snap.get("at") or 0.0)
+        frames = int(snap.get("frames") or 0)
+        if frames != self._last_frames:
+            self._last_frames = frames
+            self._frames_since = now
+            if self._sprite_reported:
+                self._sprite_reported = False
+                _log.info("立绘渲染已恢复")
+            return
+
+        stuck_for = now - self._frames_since
+        if stuck_for < self._stall_seconds or self._sprite_reported:
+            return
+        self._sprite_reported = True
+        if tick_age >= self._stall_seconds:
+            # tick 都不跑了 → 定时器被停掉 / 控件被判定隐藏
             _log.error(
-                "GUI 线程已 %.1f 秒无响应,桌宠窗口(置顶)会连同它盖住的屏幕一起卡住。"
-                "主线程调用栈:\n%s",
-                idle,
-                self._main_stack(),
+                "立绘渲染循环已停摆 %.1f 秒(定时器不再触发,tick 停了 %.1f 秒)。"
+                "快照=%s —— 画面会定格,但进程本身是活的。",
+                stuck_for,
+                tick_age,
+                snap,
+            )
+        else:
+            # tick 在跑但画不出新帧 → paintEvent 没被调用或渲染失败
+            _log.error(
+                "立绘 %.1f 秒没有出新帧,但 tick 仍在跑(%.1f 秒前)。"
+                "快照=%s —— 是 paintEvent 没被触发或渲染拿不到图。",
+                stuck_for,
+                tick_age,
+                snap,
             )
 
     def _main_stack(self) -> str:

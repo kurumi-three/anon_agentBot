@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from typing import Optional
 
+import time
+
 from PySide6.QtCore import Qt, QPoint, QTimer
 from PySide6.QtGui import QCursor, QImage, QPainter
 from PySide6.QtWidgets import QApplication, QWidget
@@ -123,6 +125,11 @@ class Live2DPet(QWidget):
         self._no_button_ticks = 0
         # 连续多少帧渲染返回空(画面定格)。0 = 正常
         self._render_fail_streak = 0
+        # 成功绘制的帧数,以及 GUI 线程发布的健康快照(看门狗跨线程读它)。
+        # 「渲染返回空=0」有两种可能:渲染一切正常,或者**渲染循环压根没跑**。
+        # 日志里这两者长得一模一样,所以必须把 tick 的活跃度单独记出来。
+        self._frames = 0
+        self._liveness: dict = {}
         self._animation_name = "idle"
         # 只保留模型真实存在的动作组,其余映射剔除(避免每帧 MotionGroup not found 刷屏)
         groups = _existing_motion_groups(model_path)
@@ -275,6 +282,17 @@ class Live2DPet(QWidget):
     def _tick(self) -> None:
         """每帧:全局眼神跟随(鼠标在屏幕任何位置都看向它)+ 重绘。"""
         self._heal_stuck_drag()
+        # 发布健康快照:纯 Python 值,看门狗线程读它是安全的。
+        # tick 一旦停了(定时器被 hideEvent 停掉、控件被判定隐藏),这个时间戳
+        # 就不再前进——正是「日志一片干净但立绘不动」时缺的那条证据。
+        self._liveness = {
+            "at": time.monotonic(),
+            "frames": self._frames,
+            "visible": self.isVisible(),
+            "dragging": self._dragging,
+            "fail_streak": self._render_fail_streak,
+            "has_handle": self._handle is not None,
+        }
         if self._handle is not None and not self._dragging:
             cursor = QCursor.pos()
             center = self.mapToGlobal(QPoint(self.width() // 2, self.height() // 3))
@@ -320,6 +338,7 @@ class Live2DPet(QWidget):
         # 看起来就是"画了一次再也不更新"(眼神/表情像被冻住)。
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
         painter.drawImage(0, 0, image)
+        self._frames += 1
 
     # —— 可见性：隐藏时停渲染，省 GL（反作弊隐藏桌宠期间不空跑）——
 
