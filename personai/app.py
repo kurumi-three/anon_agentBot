@@ -70,6 +70,13 @@ def run() -> int:
     pet = PetWindow()
     pet.show()
 
+    # GUI 线程卡死看门狗:桌宠是置顶窗口,主线程一卡,它盖住的那片屏幕
+    # 会连带失去响应,而日志里什么都不会留下。独立线程盯心跳,超时打主线程栈。
+    from .ui_watchdog import UiStallWatchdog
+
+    ui_watchdog = UiStallWatchdog()
+    ui_watchdog.start()
+
     code_watcher = CodeWatcherService(on_changes=_on_code_changes)
 
     # 屏幕感知：后台线程截图 + vision 模型生成画面摘要，写 vision-context.json，
@@ -125,6 +132,7 @@ def run() -> int:
     # 先拆可见 Qt/WebEngine，再停止所有生产新工作的服务，最后取消运行时。
     # 统一入口确保托盘退出、系统退出和测试触发都只执行一次。
     lifecycle.add("托盘和桌宠空间", tray.shutdown)
+    lifecycle.add("GUI 看门狗", ui_watchdog.stop)
     lifecycle.add("定时任务", scheduler.stop)
     lifecycle.add("能力帮手闲聊", pet_chat.stop)
     lifecycle.add("书桌便签", desk_watcher.stop)

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 
@@ -327,9 +328,45 @@ class Live2DRenderer:
 
     # —— 交互转发 ——
 
+    @contextmanager
+    def _current(self):
+        """在自己的 GL 上下文里执行原生 Live2D 调用。
+
+        Cubism 的原生调用必须在创建它的 GL 上下文内进行。在上下文之外调用是
+        未定义行为:轻则状态错乱,重则显卡驱动卡住——而卡住的是 GUI 线程,
+        桌宠又是置顶窗口,结果就是整个窗口挂死、连它盖住的那片屏幕都点不动。
+
+        进不去上下文时 yield False,调用方直接跳过,绝不裸调。
+        """
+        if self._disposed or self._ok is not True or not self._make_current():
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            self._ctx.doneCurrent()
+
+    def hit_part(self, handle: Live2DModelHandle, x: float, y: float) -> list:
+        """命中测试。坐标用最近一次 Resize 的坐标系(渲染物理像素)。
+
+        必须由渲染器代理:立绘控件直接碰 handle.model 就会漏掉上下文。
+        """
+        if handle is None:
+            return []
+        with self._current() as ready:
+            if not ready:
+                return []
+            try:
+                return list(handle.model.HitPart(float(x), float(y), False) or [])
+            except Exception:  # noqa: BLE001
+                return []
+
     def drag(self, handle: Live2DModelHandle, x: float, y: float) -> None:
         """记录视线目标(实际在渲染时直接写参数)。对目标做 lerp 缓动,
-        让视线平滑滑向鼠标而非瞬间锁定(替代 Drag 阻尼,但不依赖 dt)。"""
+        让视线平滑滑向鼠标而非瞬间锁定(替代 Drag 阻尼,但不依赖 dt)。
+
+        纯 Python 计算,不碰原生模型,所以不需要 GL 上下文。
+        """
         if handle is None or self._ok is not True:
             return
         tx = max(-1.0, min(1.0, x))
@@ -342,20 +379,26 @@ class Live2DRenderer:
             handle.gaze = (cx + (tx - cx) * k, cy + (ty - cy) * k)
 
     def start_random_motion(self, handle: Live2DModelHandle, group: Optional[str] = None) -> None:
-        if handle is None or self._ok is not True:
+        if handle is None:
             return
-        try:
-            handle.model.StartRandomMotion(group)
-        except Exception:  # noqa: BLE001
-            pass
+        with self._current() as ready:
+            if not ready:
+                return
+            try:
+                handle.model.StartRandomMotion(group)
+            except Exception:  # noqa: BLE001
+                pass
 
     def set_expression(self, handle: Live2DModelHandle, expression_id: str) -> None:
-        if handle is None or self._ok is not True:
+        if handle is None:
             return
-        try:
-            handle.model.SetExpression(expression_id)
-        except Exception:  # noqa: BLE001
-            pass
+        with self._current() as ready:
+            if not ready:
+                return
+            try:
+                handle.model.SetExpression(expression_id)
+            except Exception:  # noqa: BLE001
+                pass
 
     def set_emotion_expression(
         self, handle: Live2DModelHandle, expression_id: Optional[str]
@@ -365,22 +408,25 @@ class Live2DRenderer:
         用 Add/RemoveExpression 叠加,不动加载时 SetExpression 设的常驻表情
         (如 14酱 的"关闭水印")。库不支持叠加 API 时静默降级为 no-op。
         """
-        if handle is None or self._ok is not True:
+        if handle is None:
             return
         if handle.emotion_expr == expression_id:
             return
-        try:
-            if handle.emotion_expr:
-                handle.model.RemoveExpression(handle.emotion_expr)
-        except Exception:  # noqa: BLE001
-            pass
-        handle.emotion_expr = None
-        if expression_id:
+        with self._current() as ready:
+            if not ready:
+                return
             try:
-                handle.model.AddExpression(expression_id)
-                handle.emotion_expr = expression_id
+                if handle.emotion_expr:
+                    handle.model.RemoveExpression(handle.emotion_expr)
             except Exception:  # noqa: BLE001
                 pass
+            handle.emotion_expr = None
+            if expression_id:
+                try:
+                    handle.model.AddExpression(expression_id)
+                    handle.emotion_expr = expression_id
+                except Exception:  # noqa: BLE001
+                    pass
 
     # —— 退出清理 ——
 
