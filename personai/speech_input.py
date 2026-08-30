@@ -957,11 +957,18 @@ class SpeechInput(QObject):
         return self._silence_seconds
 
     def _on_audio_state_changed(self, _state=None) -> None:
-        """设备报错就主动重连,而不是静悄悄变聋。
+        """设备报错就主动重连。**当前没有调用方,保留待日后接入。**
 
-        由 _check_endpoint 轮询调用(不再接 Qt 信号,见 start_recording 的说明)。
-        睡眠唤醒后 USB 声卡重枚举、耳机被拔、驱动重置都会走到这里。
-        主动 stop 期间(_stopping)不处理,否则会把自己的停止当成掉线。
+        踩过的坑,两次:
+        1. 接 Qt 的 stateChanged 信号 —— PySide6 转不了 QAudio::State 参数,
+           每次触发都抛 TypeError,等于没接。
+        2. 改成在 _check_endpoint(100ms)里轮询 source.error() —— 刚 start()
+           的 QAudioSource 就会报非 NoError,于是判定掉线→重连→重建 KWS→
+           又判定掉线,**每秒一轮死循环**(实测 107 次)。GUI 线程被这个风暴
+           打满,33ms 渲染定时器直接饿死,表现是"立绘不动了"。
+
+        结论:设备是否真的掉线,只认「持续收不到音频数据」这一个判据,
+        由 AUDIO_STALL_SECONDS 停摆看门狗负责。错误码不可靠,不再据此判定。
         """
         if self._stopping or not self._recording or self._source is None:
             return
@@ -993,11 +1000,6 @@ class SpeechInput(QObject):
         ):
             self._handle_link_lost("麦克风长时间没有数据，正在重连…")
             return
-        # 轮询设备错误码:比信号可靠(QAudio::State 转不成 Python 参数),
-        # 而且掉线后设备往往还"在录"但一个字节都不给,光靠停摆看门狗要等 10 秒
-        self._on_audio_state_changed()
-        if not self._recording:
-            return  # 上面判定掉线并收摊了
         if not self._heard_voice:
             if self._wait_forever:
                 return

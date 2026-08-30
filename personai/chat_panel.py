@@ -185,6 +185,8 @@ class ChatPanel(QWidget):
         self._speech_recognizing = False
         self._speech_always_cycle = False
         self._speech_suspended = False
+        # 语音连续失败次数,用于退避重连;一旦真的收到音频就清零
+        self._speech_fail_streak = 0
         # 最后一条用户消息是口述还是打字:对话习惯统计据此推断偏好
         # (语音用户听大段文字尤其痛苦,回复该更短更口语)
         self._last_input_via_voice = False
@@ -715,6 +717,9 @@ class ChatPanel(QWidget):
     def _on_speech_transcribed(self, text: str) -> None:
         was_always = self._speech_always_cycle
         self._speech_always_cycle = False
+        # 真的把一句话录完并转写出来了 = 链路确实通,解除退避,
+        # 否则一次偶发失败会让语音越退越久再也回不来
+        self._speech_fail_streak = 0
         _log.info("语音识别完成（%d 字，常驻=%s）", len(text), was_always)
         if was_always:
             from .speech_input import extract_wake_command
@@ -792,8 +797,22 @@ class ChatPanel(QWidget):
         self.mic_btn.setText("🎙")
         self._set_status(error)
         self._sync_input_enabled()
-        if was_always:
-            self._schedule_always_listening(800)
+        if not was_always:
+            return
+        # 退避重连:连续失败时越���越久。曾经因为一个误报的掉线判定,
+        # 出现「每秒重建一次麦克风 + KWS」的风暴(实测 107 次),把 GUI 线程
+        # 打满,33ms 渲染定时器直接饿死——表现是"立绘不动了"。
+        # 判定逻辑本身已修,但任何成因的风暴都不该再拖垮界面。
+        self._speech_fail_streak += 1
+        delay = min(800 * (2 ** (self._speech_fail_streak - 1)), 30_000)
+        if self._speech_fail_streak > 1:
+            _log.warning(
+                "语音连续失败 %d 次,退避 %.1f 秒后重试:%s",
+                self._speech_fail_streak,
+                delay / 1000,
+                error,
+            )
+        self._schedule_always_listening(delay)
 
     def _add_bubble(self, text: str, role: str) -> _Bubble:
         # 浮动形态不放「你 / AI」标签:气泡靠左右对齐和配色区分就够了,
