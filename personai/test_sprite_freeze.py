@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import os
+import time
 import unittest
 from unittest.mock import patch
 
@@ -32,6 +33,34 @@ class _Bare(Live2DPet):
 
     def __init__(self) -> None:  # noqa: D107
         pass
+
+
+class _FakeTop:
+    """假的顶层窗口，只记录被标脏了几次。"""
+
+    def __init__(self) -> None:
+        self.update_calls = 0
+
+    def update(self) -> None:
+        self.update_calls += 1
+
+
+class _TickBare(Live2DPet):
+    """只验证 tick 的提交策略，不触碰 QWidget/GL。"""
+
+    def __init__(self) -> None:  # noqa: D107
+        self.repaint_calls = 0
+        self.update_calls = 0
+        self._top = None
+
+    def repaint(self) -> None:
+        self.repaint_calls += 1
+
+    def update(self) -> None:
+        self.update_calls += 1
+
+    def window(self):
+        return self._top
 
 
 def _stuck_pet(released_calls: list):
@@ -170,6 +199,100 @@ class RenderFailureIsLoggedTests(unittest.TestCase):
             # 30fps 下不能每帧刷一行:只在 1/30/300/3000 次时记
             self.assertLessEqual(log.warning.call_count, 3)
         self.assertEqual(renderer._make_current_fails, 50)
+
+
+class FrameSubmissionTests(unittest.TestCase):
+    """每帧必须标脏**整个顶层窗口**,且不能同步阻塞。
+
+    两条来自现场的约束，方向相反，必须同时满足：
+
+    1. 不能每帧同步 repaint()。整条绘制链(GL 渲染 + GPU 回读 + 裁剪 +
+       分层窗口重合成)一旦超过 33ms，GUI 线程就只剩画图，输入被饿死——
+       现象是「立绘不动，连字都打不进去」。
+
+    2. 不能只标脏立绘自己。健康检查证明帧确实画出来了、像素确实在变
+       (poseChanged/visibleImageChanged 都是 True)，但屏幕不更新，
+       **连用户打的字也不更新**。输入框和立绘是不同的子控件，两个都不刷，
+       说明陈旧的是整个透明窗口的表面。分层窗口的局部提交在分数缩放
+       (dpr=1.25)下不可靠，只有整窗提交才可靠。
+    """
+
+    def _pet(self, top=None):
+        pet = _TickBare()
+        pet._ticks = 0
+        pet._handle = None
+        pet._dragging = False
+        pet._last_forced_commit = 0.0
+        pet._top = top
+        pet._heal_stuck_drag = lambda: None  # type: ignore[method-assign]
+        pet._publish_liveness = lambda: None  # type: ignore[method-assign]
+        pet._maybe_log_display_health = lambda: None  # type: ignore[method-assign]
+        pet._refresh_composited_surface = lambda: setattr(  # type: ignore[method-assign]
+            pet, "forced_commits", getattr(pet, "forced_commits", 0) + 1
+        )
+        return pet
+
+    def test_tick_dirties_the_whole_top_level_window(self) -> None:
+        top = _FakeTop()
+        pet = self._pet(top)
+        pet._last_forced_commit = time.monotonic()  # 刚强刷过
+
+        pet._tick()
+
+        self.assertEqual(top.update_calls, 1, "必须标脏整窗,否则分层表面提交不可靠")
+        self.assertEqual(pet.update_calls, 0, "不该只标脏立绘自己")
+        self.assertEqual(pet.repaint_calls, 0, "每帧不许同步强制重绘")
+
+    def test_falls_back_to_self_when_there_is_no_window(self) -> None:
+        pet = self._pet(None)
+        pet._last_forced_commit = time.monotonic()
+
+        pet._tick()
+
+        self.assertEqual(pet.update_calls, 1, "拿不到顶层窗口时退回标脏自己")
+
+    def test_forced_commit_is_throttled_to_about_once_a_second(self) -> None:
+        top = _FakeTop()
+        pet = self._pet(top)
+        pet._last_forced_commit = 0.0  # 从没强刷过 → 第一帧补一次
+
+        pet._tick()
+        first = getattr(pet, "forced_commits", 0)
+        for _ in range(60):  # 约两秒的帧数
+            pet._tick()
+
+        self.assertEqual(first, 1, "隔了足够久就该补一次强刷")
+        self.assertLessEqual(
+            getattr(pet, "forced_commits", 0), 2, "同步强刷必须限流,不能回到每帧一次"
+        )
+        self.assertEqual(top.update_calls, 61, "每帧都要标脏整窗")
+
+    def test_geometry_change_still_forces_a_composited_refresh(self) -> None:
+        """限流不能把「几何变化后强刷」这条防线一起削掉。"""
+        import inspect
+
+        src = inspect.getsource(Live2DPet.set_display_state)
+        self.assertIn("_refresh_composited_surface", src)
+        refresh = inspect.getsource(Live2DPet._refresh_composited_surface)
+        self.assertIn("repaint", refresh, "定点刷新仍要真的强制提交")
+        self.assertIn("top", refresh, "强刷必须落到顶层窗口,不能只刷立绘")
+
+
+class RenderSizeFollowsRequestTests(unittest.TestCase):
+    """渲染尺寸要跟随请求值,别让调用方每帧做平滑缩放。"""
+
+    def test_render_size_updates_when_widget_shape_changes(self) -> None:
+        import inspect
+
+        from personai.live2d_render import Live2DRenderer
+
+        src = inspect.getsource(Live2DRenderer.render)
+        self.assertIn("handle.render_size != (width, height)", src)
+        self.assertNotIn(
+            "if handle.render_size is None:",
+            src,
+            "只在首帧赋值会让聊天态一直按全身尺寸渲染,再每帧缩放一次",
+        )
 
 
 if __name__ == "__main__":

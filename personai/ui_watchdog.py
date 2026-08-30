@@ -56,6 +56,11 @@ class UiStallWatchdog:
         self._sprite_reported = False
         self._last_frames = -1
         self._frames_since = 0.0
+        self._last_pose_signature = ""
+        self._last_image_signature = ""
+        self._pose_since = 0.0
+        self._image_since = 0.0
+        self._signature_reported = False
 
     def start(self) -> None:
         """在 GUI 线程上调用——它会记下当前线程 id 作为被监视对象。"""
@@ -113,6 +118,11 @@ class UiStallWatchdog:
         if not snap or not snap.get("visible"):
             self._sprite_reported = False
             self._last_frames = -1
+            self._last_pose_signature = ""
+            self._last_image_signature = ""
+            self._pose_since = 0.0
+            self._image_since = 0.0
+            self._signature_reported = False
             return
 
         now = time.monotonic()
@@ -124,7 +134,37 @@ class UiStallWatchdog:
             if self._sprite_reported:
                 self._sprite_reported = False
                 _log.info("立绘渲染已恢复")
-            return
+
+        # Compare pose and visible-image signatures independently. A model can
+        # keep updating hidden body/physics parameters while the cropped chat
+        # region remains pixel-identical; that must still be reported.
+        pose = str(snap.get("pose_signature") or "")
+        image = str(snap.get("image_signature") or "")
+        if pose:
+            if pose != self._last_pose_signature:
+                self._last_pose_signature = pose
+                self._pose_since = now
+            elif self._pose_since <= 0:
+                self._pose_since = now
+        if image:
+            if image != self._last_image_signature:
+                self._last_image_signature = image
+                self._image_since = now
+                if self._signature_reported:
+                    self._signature_reported = False
+                    _log.info("立绘可见图像已恢复变化")
+            elif self._image_since <= 0:
+                self._image_since = now
+            elif now - self._image_since >= self._stall_seconds and not self._signature_reported:
+                self._signature_reported = True
+                pose_stuck = self._pose_since > 0 and now - self._pose_since >= self._stall_seconds
+                reason = "模型姿态和可见图像都不变" if pose_stuck else "模型参数仍在变化但可见聊天裁剪区域不变"
+                _log.error(
+                    "立绘帧仍在增加,但可见图像已 %.1f 秒不变（%s）。快照=%s",
+                    now - self._image_since,
+                    reason,
+                    snap,
+                )
 
         stuck_for = now - self._frames_since
         if stuck_for < self._stall_seconds or self._sprite_reported:

@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from contextlib import contextmanager
 from pathlib import Path
@@ -79,11 +80,25 @@ class Live2DModelHandle:
         self.model_path = model_path
         self.canvas_w = 0.0
         self.canvas_h = 0.0
+        # Resize is model-level state. Repeating it every frame can reset
+        # native motion state for some models, especially after crop changes.
+        self._last_resize: Optional[tuple[int, int]] = None
         self.emotion_expr: Optional[str] = None  # 当前叠加的情绪表情 ID
         self.mouth_open: Optional[float] = None  # 语音口型 0~1;None = 不接管嘴
         self.persistent_param_ops: list[tuple[str, float, str]] = []
         self.param_offsets: dict[str, float] = {}  # 手势参数偏移,每帧叠加(加法,盖在动画上)
         self.gaze: Optional[tuple[float, float]] = None  # 视线 (nx,ny) ∈[-1,1];None=不接管
+        # 最近一次由上层请求的动作组。某些 Cubism 运行库在 Resize 后会
+        # 清空 motion manager；尺寸切换完成后需要把动作重新挂回去。
+        self.motion_group: Optional[str] = None
+        self.motion_started = False
+        self.motion_started_update = -1
+        self.motion_restart_count = 0
+        # 低频诊断快照：用于区分“paint 在跑但姿态不变”和“图像合成不变”。
+        self.update_count = 0
+        self.pose_signature = ""
+        self.image_signature = ""
+        self.render_size: Optional[tuple[int, int]] = None
         # 缓存参数名→索引,SetParameterValue 用名字、读用索引,首次渲染时填
         self._param_idx: dict[str, int] = {}
 
@@ -232,7 +247,14 @@ class Live2DRenderer:
         try:
             from PySide6.QtOpenGL import QOpenGLFramebufferObject, QOpenGLFramebufferObjectFormat
 
-            size = QSize(width, height)
+            # 渲染尺寸跟随请求值。原先只在第一次赋值、之后永不更新,于是切到
+            # 聊天态(立绘 260x152)后仍按全身态的 240x468 渲染,再由调用方
+            # 每帧做一次 SmoothTransformation 缩放 —— 白烧一份 CPU。
+            # 只有 2 个尺寸来回切,FBO 重建一次不算贵,远比每帧缩放便宜。
+            if handle.render_size != (width, height):
+                handle.render_size = (width, height)
+            render_w, render_h = handle.render_size
+            size = QSize(render_w, render_h)
             if self._fbo is None or self._fbo_size != size:
                 fmt = QOpenGLFramebufferObjectFormat()
                 fmt.setInternalTextureFormat(0x8058)  # GL_RGBA8
@@ -241,25 +263,108 @@ class Live2DRenderer:
             self._fbo.bind()
             try:
                 from OpenGL import GL
-                GL.glViewport(0, 0, width, height)
+                GL.glViewport(0, 0, render_w, render_h)
             except Exception:  # noqa: BLE001
                 pass
             self._l2d.clearBuffer(0.0, 0.0, 0.0, 0.0)
-            handle.model.Resize(width, height)
+            resize_key = (render_w, render_h)
+            if handle._last_resize != resize_key:
+                handle.model.Resize(render_w, render_h)
+                handle._last_resize = resize_key
+                if handle.motion_group:
+                    try:
+                        handle.model.StartRandomMotion(handle.motion_group)
+                        handle.motion_started = True
+                        handle.motion_started_update = handle.update_count
+                    except Exception:  # noqa: BLE001
+                        pass
+            # A submitted motion is not necessarily still playing. Some
+            # wrappers ignore motion3 Loop and stop this model after ~3.48 s.
+            if handle.motion_started and handle.update_count > handle.motion_started_update:
+                try:
+                    if handle.model.IsMotionFinished():
+                        handle.motion_started = False
+                        handle.motion_restart_count += 1
+                        if handle.motion_restart_count in (1, 10, 100):
+                            _log.info(
+                                "Live2D 动作组 %s 已结束，自动续播（第 %d 次）",
+                                handle.motion_group,
+                                handle.motion_restart_count,
+                            )
+                except Exception:  # noqa: BLE001
+                    pass
+            if not handle.motion_started:
+                group = handle.motion_group
+                if not group:
+                    try:
+                        groups = list(handle.model.GetMotionGroups() or [])
+                    except Exception:
+                        groups = []
+                    group = "Idle" if "Idle" in groups else (groups[0] if groups else None)
+                if group:
+                    try:
+                        handle.model.StartRandomMotion(group)
+                        handle.motion_group = group
+                        handle.motion_started = True
+                        handle.motion_started_update = handle.update_count
+                    except Exception:
+                        pass
             handle.model.Update()
+            handle.update_count += 1
             # Update() 每帧把参数重算回动画基线,所以视线/手势/口型都在 Update 之后、
             # Draw 之前直接写目标值(SetParameterValue 覆写,不用 Drag 的阻尼系统——
             # 那套依赖 dt,离屏/多次重绘时会卡死不动)。每帧写死,确定、即时、无累积。
             self._apply_overrides(handle)
             handle.model.Draw()
             self._fbo.release()
-            return self._fbo.toImage()  # premultiplied alpha QImage
+            image = self._fbo.toImage()  # premultiplied alpha QImage
+            if handle.update_count % 30 == 0:
+                self._update_diagnostics(handle, image)
+            if image.width() != width or image.height() != height:
+                from PySide6.QtCore import Qt
+                image = image.scaled(width, height, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            return image
         except Exception as e:  # noqa: BLE001
             _log.warning(f"渲染失败：{e}")
             return None
         finally:
+            # Always release the FBO when a native call raises. Leaving it
+            # bound can make every following crop frame stale.
+            try:
+                if self._fbo is not None and self._fbo.isBound():
+                    self._fbo.release()
+            except Exception:
+                pass
             self._ctx.doneCurrent()
 
+    _DIAGNOSTIC_PARAMS = (
+        "ParamAngleX", "ParamAngleY", "ParamAngleZ",
+        "ParamBodyAngleX", "ParamBodyAngleY", "ParamBodyAngleZ",
+        "ParamBreath", "ParamEyeLOpen", "ParamEyeROpen",
+        "Param63", "Param64", "Param158",
+    )
+
+    def _update_diagnostics(self, handle: Live2DModelHandle, image: QImage) -> None:
+        """每约一秒采样参数和图像，供桌宠看门狗判定“静止”环节。"""
+        values: list[str] = []
+        for pid in self._DIAGNOSTIC_PARAMS:
+            idx = self._param_index(handle, pid)
+            if idx is None:
+                continue
+            try:
+                values.append(f"{pid}={float(handle.model.GetParameterValue(idx)):.3f}")
+            except Exception:  # noqa: BLE001
+                continue
+        handle.pose_signature = ";".join(values)
+        if image.isNull() or image.width() <= 0 or image.height() <= 0:
+            handle.image_signature = ""
+            return
+        try:
+            handle.image_signature = hashlib.blake2b(
+                image.bits(), digest_size=8
+            ).hexdigest()
+        except Exception:  # noqa: BLE001
+            handle.image_signature = ""
     # 视线满偏时头/眼各转多少(Cubism 标准量程):头 ±30°、身 ±10°、眼 ±1
     _GAZE_MAP = (
         ("ParamAngleX", 30.0, 0),   # (参数, 满偏值, 用 nx=0 还是 ny=1)
@@ -386,6 +491,9 @@ class Live2DRenderer:
                 return
             try:
                 handle.model.StartRandomMotion(group)
+                handle.motion_group = group
+                handle.motion_started = True
+                handle.motion_started_update = handle.update_count
             except Exception:  # noqa: BLE001
                 pass
 

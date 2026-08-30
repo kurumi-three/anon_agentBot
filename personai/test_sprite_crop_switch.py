@@ -165,6 +165,29 @@ class Live2DCropMathTests(unittest.TestCase):
         pet.setFixedDisplaySize = lambda _s: self.fail("同值不该重设尺寸")  # type: ignore
         Live2DPet.set_bottom_crop(pet, 0.45)
 
+    def test_display_state_applies_crop_and_size_once(self) -> None:
+        from personai.live2d_pet import Live2DPet
+
+        pet = Live2DPet.__new__(Live2DPet)
+        pet._base_aspect = 2.0
+        pet._bottom_crop = 0.09
+        pet._aspect = 2.0 * (1 - 0.09)
+        pet._size = 240
+        pet.width = lambda: 240  # type: ignore[method-assign]
+        pet.height = lambda: 437  # type: ignore[method-assign]
+        applied: list[tuple[int, int]] = []
+        pet.setFixedSize = lambda width, height: applied.append((width, height))  # type: ignore[method-assign]
+        pet.update = lambda: None  # type: ignore[method-assign]
+        pet._ensure_animation_timer = lambda: None  # type: ignore[method-assign]
+        pet._begin_display_probe = lambda: None  # type: ignore[method-assign]
+        pet._refresh_composited_surface = lambda: None  # type: ignore[method-assign]
+
+        Live2DPet.set_display_state(pet, 260, 0.7)
+
+        self.assertEqual(applied, [(260, round(260 * 2.0 * 0.3))])
+        self.assertEqual(pet._size, 260)
+        self.assertAlmostEqual(pet._aspect, 0.6)
+
     def test_crop_is_clamped(self) -> None:
         from personai.live2d_pet import MAX_BOTTOM_CROP, Live2DPet
 
