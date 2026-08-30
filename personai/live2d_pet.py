@@ -376,13 +376,11 @@ class Live2DPet(QWidget):
         """点击命中模型部位时做出反应,返回 True 拦截默认点击(开关聊天)。"""
         if self._handle is None:
             return False
-        try:
-            # HitPart 用的是最近一次 Resize 的坐标系 = 渲染物理像素
-            # (paintEvent 里是 逻辑尺寸×dpr;裁剪只影响底部,顶部原点对齐,x/y 直接放大即可)
-            dpr = self.devicePixelRatioF()
-            hits = self._handle.model.HitPart(float(x * dpr), float(y * dpr), False)
-        except Exception:  # noqa: BLE001
-            return False
+        # 必须走渲染器代理:它会先切到 GL 上下文再调原生命中测试。
+        # 直接碰 self._handle.model 就是在上下文之外调 Cubism —— 未定义行为,
+        # 可能把驱动卡在 GUI 线程上,整个置顶窗口连同它盖住的屏幕一起死掉。
+        dpr = self.devicePixelRatioF()
+        hits = self._renderer.hit_part(self._handle, x * dpr, y * dpr)
         if not hits:
             return False  # 点在透明区,交给默认行为
         # 逐个部件按命中顺序匹配(靠前的是视觉上层,如前发在脸之上)

@@ -1,0 +1,105 @@
+"""GUI 线程卡死看门狗。
+
+桌宠是置顶窗口:GUI 线程一旦卡在原生调用里(显卡驱动、阻塞 IO、嵌套事件
+循环),Windows 既无法重绘它、点击也无处可去 —— 它盖住的那片屏幕会跟着
+一起废掉。用户看到的是「那一片区域的软件都有问题」,而日志里一片干净。
+
+难点在于:卡的是 GUI 线程,所以任何 Qt 定时器/信号都跟着一起卡,自己抓不了
+自己的现场。这里用一个独立 daemon 线程盯 GUI 线程的心跳,超时就把**主线程
+的调用栈**打进日志——那行栈直接指出卡在哪一句。
+
+只诊断、不自愈:强杀一个卡在驱动里的进程救不回什么,而真正的修复取决于
+栈里卡在哪。
+"""
+from __future__ import annotations
+
+import sys
+import threading
+import time
+import traceback
+from typing import Optional
+
+from PySide6.QtCore import QTimer
+
+from .log import get_logger
+
+_log = get_logger("ui_watchdog")
+
+# GUI 线程每这么久打一次心跳
+HEARTBEAT_MS = 500
+# 超过这么久没心跳就判定卡死。取 5 秒:正常操作(建窗、加载模型)不会这么久,
+# 而用户能感知的「卡住」远不止 5 秒。
+STALL_SECONDS = 5.0
+
+
+class UiStallWatchdog:
+    """盯着 GUI 线程的心跳,卡住时把主线程调用栈打进日志。"""
+
+    def __init__(self, stall_seconds: float = STALL_SECONDS) -> None:
+        self._stall_seconds = max(1.0, float(stall_seconds))
+        self._last_beat = time.monotonic()
+        self._gui_thread_id = threading.get_ident()
+        self._timer: Optional[QTimer] = None
+        self._thread: Optional[threading.Thread] = None
+        self._stop = threading.Event()
+        self._reported = False
+
+    def start(self) -> None:
+        """在 GUI 线程上调用——它会记下当前线程 id 作为被监视对象。"""
+        if self._thread is not None:
+            return
+        self._gui_thread_id = threading.get_ident()
+        self._last_beat = time.monotonic()
+        self._stop.clear()
+
+        self._timer = QTimer()
+        self._timer.setInterval(HEARTBEAT_MS)
+        self._timer.timeout.connect(self._beat)
+        self._timer.start()
+
+        self._thread = threading.Thread(
+            target=self._watch, name="ui-stall-watchdog", daemon=True
+        )
+        self._thread.start()
+        _log.info("GUI 卡死看门狗已启动(阈值 %.0f 秒)", self._stall_seconds)
+
+    def _beat(self) -> None:
+        self._last_beat = time.monotonic()
+        if self._reported:
+            self._reported = False
+            _log.info("GUI 线程已恢复响应")
+
+    def _watch(self) -> None:
+        # 自己在独立线程上,GUI 卡死时照样能跑
+        while not self._stop.wait(1.0):
+            idle = time.monotonic() - self._last_beat
+            if idle < self._stall_seconds:
+                continue
+            if self._reported:
+                continue  # 同一次卡死只报一次,恢复后才会再报
+            self._reported = True
+            _log.error(
+                "GUI 线程已 %.1f 秒无响应,桌宠窗口(置顶)会连同它盖住的屏幕一起卡住。"
+                "主线程调用栈:\n%s",
+                idle,
+                self._main_stack(),
+            )
+
+    def _main_stack(self) -> str:
+        try:
+            frame = sys._current_frames().get(self._gui_thread_id)
+        except Exception:  # noqa: BLE001
+            return "(取主线程栈失败)"
+        if frame is None:
+            return "(主线程已不存在)"
+        try:
+            return "".join(traceback.format_stack(frame))
+        except Exception:  # noqa: BLE001
+            return "(格式化调用栈失败)"
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._timer is not None:
+            self._timer.stop()
+            self._timer = None
+        self._thread = None
