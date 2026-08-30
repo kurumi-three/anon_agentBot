@@ -392,16 +392,26 @@ class Live2DPet(QWidget):
         event.accept()
 
     def _touch_react(self, x: float, y: float) -> bool:
-        """点击命中模型部位时做出反应,返回 True 拦截默认点击(开关聊天)。"""
+        """点击命中模型部位时做出抚摸反应。**永远返回 False,不拦截点击。**
+
+        历史教训:这里原本命中头部就 return True 吃掉点击,靠"身体/裙子不在
+        抚摸规则里"来给开关聊天留入口。可一旦立绘被裁成半身像(聊天时
+        companionChatBottomCrop=0.7),身体和裙子全裁没了 —— 可见区域只剩
+        前发/后发/脸/五官,每一次点击都命中抚摸规则、每一次都被吃掉,
+        聊天窗再也开不了也关不掉。用户看到的是"点立绘没反应,像卡死了",
+        而且那个关不掉的置顶透明窗还会吃掉它盖住那片屏幕的所有点击。
+
+        「开关聊天」是主交互,不能被一个锦上添花的动画抢走。现在抚摸反应照播,
+        但点击一律继续传给默认行为。
+        """
         if self._handle is None:
             return False
         # 必须走渲染器代理:它会先切到 GL 上下文再调原生命中测试。
-        # 直接碰 self._handle.model 就是在上下文之外调 Cubism —— 未定义行为,
-        # 可能把驱动卡在 GUI 线程上,整个置顶窗口连同它盖住的屏幕一起死掉。
+        # 直接碰 self._handle.model 就是在上下文之外调 Cubism —— 未定义行为。
         dpr = self.devicePixelRatioF()
         hits = self._renderer.hit_part(self._handle, x * dpr, y * dpr)
         if not hits:
-            return False  # 点在透明区,交给默认行为
+            return False
         # 逐个部件按命中顺序匹配(靠前的是视觉上层,如前发在脸之上)
         for pid in hits:
             name = self._part_names.get(pid, "")
@@ -409,8 +419,7 @@ class Live2DPet(QWidget):
                 if any(k in name for k in keywords):
                     _log.info(f"摸到 {name}({pid}) → {emotion}")
                     self.set_emotion(emotion)
-                    return True
-        # 命中了模型但没匹配到规则(身体/裙子):开关聊天(默认行为)
+                    return False  # 播完反应仍把点击交回去开关聊天
         return False
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802

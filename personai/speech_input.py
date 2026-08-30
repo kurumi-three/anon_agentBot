@@ -660,11 +660,10 @@ class SpeechInput(QObject):
         self._format = fmt
         self._stopping = False
         self._last_chunk_at = time.monotonic()
-        # 设备掉线(睡眠唤醒后重枚举/被拔)时 Qt 会报错;不接这个信号就只能变哑巴
-        try:
-            source.stateChanged.connect(self._on_audio_state_changed)
-        except Exception:  # noqa: BLE001 — 信号接不上不影响录音本身
-            pass
+        # 不接 stateChanged 信号:PySide6 无法把 QAudio::State 转成 Python 参数,
+        # 连上了每次触发都是
+        #   TypeError: Cannot call meta function ... QAudio::State cannot be converted
+        # 等于白连。改成在 _check_endpoint 里轮询 source.error(),同样能发现掉线。
         self._raw.clear()
         self._started_at = time.monotonic()
         self._wait_forever = bool(wait_forever)
@@ -957,9 +956,10 @@ class SpeechInput(QObject):
             return self._silence_seconds + SHORT_UTTERANCE_GRACE
         return self._silence_seconds
 
-    def _on_audio_state_changed(self, _state) -> None:
+    def _on_audio_state_changed(self, _state=None) -> None:
         """设备报错就主动重连,而不是静悄悄变聋。
 
+        由 _check_endpoint 轮询调用(不再接 Qt 信号,见 start_recording 的说明)。
         睡眠唤醒后 USB 声卡重枚举、耳机被拔、驱动重置都会走到这里。
         主动 stop 期间(_stopping)不处理,否则会把自己的停止当成掉线。
         """
@@ -993,6 +993,11 @@ class SpeechInput(QObject):
         ):
             self._handle_link_lost("麦克风长时间没有数据，正在重连…")
             return
+        # 轮询设备错误码:比信号可靠(QAudio::State 转不成 Python 参数),
+        # 而且掉线后设备往往还"在录"但一个字节都不给,光靠停摆看门狗要等 10 秒
+        self._on_audio_state_changed()
+        if not self._recording:
+            return  # 上面判定掉线并收摊了
         if not self._heard_voice:
             if self._wait_forever:
                 return
