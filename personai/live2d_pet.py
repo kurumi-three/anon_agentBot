@@ -123,6 +123,8 @@ class Live2DPet(QWidget):
         self._press_pos: Optional[QPoint] = None
         # 「按下了但没收到松开」连续多少帧了(自愈看门狗用,见 _heal_stuck_drag)
         self._no_button_ticks = 0
+        # 双击序列里紧跟其后的那次松开要跳过,别再算一次单击
+        self._suppress_next_click = False
         # 连续多少帧渲染返回空(画面定格)。0 = 正常
         self._render_fail_streak = 0
         # 成功绘制的帧数,以及 GUI 线程发布的健康快照(看门狗跨线程读它)。
@@ -385,24 +387,45 @@ class Live2DPet(QWidget):
         self._no_button_ticks = 0
         self._press_pos = None
         self._on_drag_window(event.globalPosition().toPoint(), None)
-        if was_click:
+        if self._suppress_next_click:
+            # 双击序列的第二次松开:双击已经处理过了,别再当成一次单击
+            self._suppress_next_click = False
+        elif was_click:
             pos = event.position()
-            if not self._touch_react(pos.x(), pos.y()) and self._on_click is not None:
-                self._on_click()
+            self._touch_react(pos.x(), pos.y())  # 单击 = 摸头,不开关聊天
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        """双击开关聊天。
+
+        单击留给摸头:两个手势分开之后,抚摸区盖满整个立绘也不会挡住聊天入口。
+        另外 Qt 的双击序列是 按下→松开→双击→松开,而 QWidget 默认把「双击」
+        当成又一次按下 —— 于是靠单击开关聊天时,双击会「开一次又关一次」,
+        表现为完全没反应。不接管这个事件就修不掉。
+        """
+        if event.button() != Qt.MouseButton.LeftButton:
+            super().mouseDoubleClickEvent(event)
+            return
+        self._suppress_next_click = True
+        self._dragging = False
+        self._no_button_ticks = 0
+        self._press_pos = None
+        self._on_drag_window(event.globalPosition().toPoint(), None)
+        if self._on_click is not None:
+            self._on_click()
         event.accept()
 
     def _touch_react(self, x: float, y: float) -> bool:
-        """点击命中模型部位时做出抚摸反应。**永远返回 False,不拦截点击。**
+        """播抚摸反应(摸头/捏脸/揪耳朵),返回是否命中了抚摸区。
 
-        历史教训:这里原本命中头部就 return True 吃掉点击,靠"身体/裙子不在
-        抚摸规则里"来给开关聊天留入口。可一旦立绘被裁成半身像(聊天时
-        companionChatBottomCrop=0.7),身体和裙子全裁没了 —— 可见区域只剩
-        前发/后发/脸/五官,每一次点击都命中抚摸规则、每一次都被吃掉,
-        聊天窗再也开不了也关不掉。用户看到的是"点立绘没反应,像卡死了",
-        而且那个关不掉的置顶透明窗还会吃掉它盖住那片屏幕的所有点击。
+        只在**单击**时调用。开关聊天走双击,两个手势物理分开,所以这里
+        无论命不命中都不会挡住聊天入口。
 
-        「开关聊天」是主交互,不能被一个锦上添花的动画抢走。现在抚摸反应照播,
-        但点击一律继续传给默认行为。
+        历史教训:早先是"命中头部就吃掉点击",靠"身体/裙子不在抚摸规则里"
+        给单击开关聊天留入口。等立绘被裁成半身像(companionChatBottomCrop=0.7)
+        之后身体和裙子全没了,可见区域只剩前发/后发/脸/五官,于是每一次点击
+        都被吃掉,聊天窗再也开不了也关不掉——而那个关不掉的置顶透明窗还会
+        吃光它盖住那片屏幕的点击。手势分开之后这类冲突不可能再发生。
         """
         if self._handle is None:
             return False
@@ -419,7 +442,7 @@ class Live2DPet(QWidget):
                 if any(k in name for k in keywords):
                     _log.info(f"摸到 {name}({pid}) → {emotion}")
                     self.set_emotion(emotion)
-                    return False  # 播完反应仍把点击交回去开关聊天
+                    return True
         return False
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802

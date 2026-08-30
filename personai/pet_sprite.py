@@ -82,6 +82,8 @@ class PetSprite(QWidget):
         self._dragging = False
         self._moved = False
         self._press_pos: QPoint | None = None
+        # 双击序列里紧跟其后的那次松开要跳过（与 Live2DPet 同一套手势）
+        self._suppress_next_click = False
         self._animation_name = "idle"
         self._elapsed = QElapsedTimer()
         self._pixmap = QPixmap(str(_asset_path()))
@@ -181,7 +183,25 @@ class PetSprite(QWidget):
         self._press_pos = None
         # 未真正移动时仍结束拖动手势，但不要用 release 坐标去 move 窗口
         self._on_drag_window(event.globalPosition().toPoint(), None)
-        if was_click and self._on_click is not None:
+        # 开关聊天走双击（与 Live2DPet 一致）；这里只负责收尾拖动手势
+        _ = was_click
+        self._suppress_next_click = False
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        """双击开关聊天，与 Live2DPet 保持同一套手势。
+
+        Qt 的双击序列是 按下→松开→双击→松开，而 QWidget 默认把「双击」当成
+        又一次按下——靠单击开关聊天时，双击会「开一次又关一次」，看起来毫无反应。
+        """
+        if event.button() != Qt.MouseButton.LeftButton:
+            super().mouseDoubleClickEvent(event)
+            return
+        self._suppress_next_click = True
+        self._dragging = False
+        self._press_pos = None
+        self._on_drag_window(event.globalPosition().toPoint(), None)
+        if self._on_click is not None:
             self._on_click()
         event.accept()
 
