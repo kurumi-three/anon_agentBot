@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+import queue
 import time
 import wave
 import re
@@ -66,6 +67,65 @@ VAD_UNGATED_HOLD_SECONDS = 0.28
 AUDIO_STALL_SECONDS = 10.0
 
 _WAKE_EDGE_PUNCT = r"^[\s,，。.!！?？、:：]+|[\s,，。.!！?？、:：]+$"
+
+class _KwsDecodeWorker:
+    """在后台线程消费 PCM，避免 sherpa KWS 解码饿死 Qt 重绘。"""
+
+    def __init__(self, spotter, stream, generation: int, on_wake, on_error) -> None:
+        self._spotter = spotter
+        self._stream = stream
+        self._generation = generation
+        self._on_wake = on_wake
+        self._on_error = on_error
+        self._queue: queue.Queue = queue.Queue(maxsize=6)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="kws-decoder", daemon=True)
+        self._thread.start()
+
+    def put(self, samples: np.ndarray) -> None:
+        if self._stop.is_set():
+            return
+        try:
+            self._queue.put_nowait(samples)
+        except queue.Full:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._queue.put_nowait(samples)
+            except queue.Full:
+                pass
+
+    def stop(self) -> None:
+        self._stop.set()
+        try:
+            self._queue.put_nowait(None)
+        except queue.Full:
+            pass
+        if self._thread.is_alive() and self._thread is not threading.current_thread():
+            self._thread.join(timeout=0.25)
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                samples = self._queue.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if samples is None:
+                return
+            try:
+                self._stream.accept_waveform(16_000, samples)
+                while self._spotter.is_ready(self._stream):
+                    self._spotter.decode_stream(self._stream)
+                    result = self._spotter.get_result(self._stream)
+                    if result:
+                        self._spotter.reset_stream(self._stream)
+                        self._on_wake(str(result), self._generation)
+                        break
+            except Exception as exc:
+                self._on_error(str(exc), self._generation)
+                return
 
 
 def _toneless_pinyin(text: str) -> str:
@@ -552,6 +612,8 @@ class SpeechInput(QObject):
     # KWS 异步装门:构建线程 → 主线程安装(spotter, 代数)
     _kws_built = Signal(object, int)
     _kws_build_failed = Signal(str, int)
+    _kws_wake = Signal(str, int)
+    _kws_error = Signal(str, int)
 
     def __init__(self, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
@@ -589,6 +651,11 @@ class SpeechInput(QObject):
         self._kws_fired = False
         # KWS 门正在后台构建(首次/配置变更时约 0.5s):期间丢弃音频保持门语义
         self._kws_pending = False
+        self._kws_worker = None
+        # 音频设备的 readyRead 频率因驱动而异。不要每个小块都在 Qt
+        # 主线程跑 KWS 解码，否则聊天打开后可能饿死 Live2D 定时器。
+        self._kws_audio_buf = bytearray()
+        self._last_kws_feed_at = 0.0
         # 装门代数:cancel/stop 后迟到的构建结果按代数丢弃
         self._arm_gen = 0
         # 上一轮常驻循环是否由 KWS 声学确认唤醒(chat_panel 读它决定跳过文本门槛)
@@ -603,6 +670,8 @@ class SpeechInput(QObject):
         self._worker_failed.connect(self._on_worker_failed)
         self._kws_built.connect(self._install_kws)
         self._kws_build_failed.connect(self._on_kws_build_failed)
+        self._kws_wake.connect(self._on_kws_wake)
+        self._kws_error.connect(self._on_kws_error)
 
     @property
     def is_recording(self) -> bool:
@@ -692,10 +761,13 @@ class SpeechInput(QObject):
         self._allow_ungated_vad = bool(skip_wake_gate)
         self._onset_candidate_at = 0.0
         self._onset_buf.clear()
+        self._stop_kws_worker()
         self._kws_spotter = None
         self._kws_stream = None
         self._kws_fired = False
         self._kws_pending = False
+        self._kws_audio_buf.clear()
+        self._last_kws_feed_at = 0.0
         self._arm_gen += 1  # 使上一轮迟到的异步装门结果作废
         self.last_cycle_wake_confirmed = False
         self.last_cycle_checkin = False
@@ -739,6 +811,7 @@ class SpeechInput(QObject):
             try:
                 self._kws_spotter = _load_kws_spotter(model_dir, keywords)
                 self._kws_stream = self._kws_spotter.create_stream()
+                self._start_kws_worker()
                 _log.info("KWS 声学唤醒已启用(%s)", model_dir.name)
             except Exception as e:  # noqa: BLE001 — 模型损坏等,回退旧链路
                 _log.warning("KWS 初始化失败,回退文本匹配: %s", e)
@@ -774,6 +847,7 @@ class SpeechInput(QObject):
         try:
             self._kws_spotter = spotter
             self._kws_stream = spotter.create_stream()
+            self._start_kws_worker()
             _log.info("KWS 声学唤醒已启用(后台构建完成)")
         except Exception as e:  # noqa: BLE001
             _log.warning("KWS 装门失败,回退文本匹配: %s", e)
@@ -786,40 +860,30 @@ class SpeechInput(QObject):
         self._kws_pending = False
         _log.warning("KWS 初始化失败,回退文本匹配: %s", error)
 
-    def _feed_kws(self, chunk: bytes) -> None:
-        """把音频喂给 KWS;命中唤醒词后切换到命令录音状态。
+    def _start_kws_worker(self) -> None:
+        self._stop_kws_worker()
+        if self._kws_spotter is None or self._kws_stream is None:
+            return
+        self._kws_worker = _KwsDecodeWorker(
+            self._kws_spotter,
+            self._kws_stream,
+            self._arm_gen,
+            self._kws_wake.emit,
+            self._kws_error.emit,
+        )
 
-        3.3M int8 模型每 chunk 解码只要几毫秒,可以留在 Qt 线程内联跑。
-        唤醒前不积累 _raw:唤醒词音频不进 ASR,环境音也不进 ASR。
-        """
-        if self._format is None or self._kws_stream is None or self._kws_spotter is None:
+    def _stop_kws_worker(self) -> None:
+        worker = self._kws_worker
+        self._kws_worker = None
+        if worker is not None:
+            worker.stop()
+
+    def _on_kws_wake(self, fired: str, gen: int) -> None:
+        if gen != self._arm_gen or not self._recording or self._kws_fired:
             return
-        try:
-            pcm = pcm_to_mono16(
-                chunk,
-                _qt_sample_format_name(self._format),
-                self._format.channelCount(),
-                self._format.sampleRate(),
-            )
-            if not pcm:
-                return
-            samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
-            self._kws_stream.accept_waveform(16_000, samples)
-            fired = ""
-            while self._kws_spotter.is_ready(self._kws_stream):
-                self._kws_spotter.decode_stream(self._kws_stream)
-                result = self._kws_spotter.get_result(self._kws_stream)
-                if result:
-                    fired = result
-                    self._kws_spotter.reset_stream(self._kws_stream)
-                    break
-        except Exception as e:  # noqa: BLE001 — KWS 崩了退回旧链路,别断监听
-            _log.warning("KWS 解码失败,本轮回退文本匹配: %s", e)
-            self._kws_spotter = None
-            self._kws_stream = None
-            return
-        if not fired:
-            return
+        # Once the acoustic gate fires, ASR owns the microphone. Stop the
+        # decoder immediately so it cannot consume command audio in parallel.
+        self._stop_kws_worker()
         now = time.monotonic()
         self._kws_fired = True
         self.last_cycle_wake_confirmed = True
@@ -830,6 +894,41 @@ class SpeechInput(QObject):
         _log.info("KWS 命中唤醒词:%s", fired.strip())
         self.voice_detected.emit()
 
+    def _on_kws_error(self, error: str, gen: int) -> None:
+        if gen != self._arm_gen:
+            return
+        _log.warning("KWS 解码失败,本轮回退文本匹配: %s", error)
+        self._stop_kws_worker()
+        self._kws_audio_buf.clear()
+        self._kws_spotter = None
+        self._kws_stream = None
+
+    def _feed_kws(self, chunk: bytes) -> None:
+        """转换并把音频入队；真正的 KWS 推理在后台线程执行。"""
+        if self._format is None or self._kws_worker is None:
+            return
+        self._kws_audio_buf.extend(chunk)
+        now = time.monotonic()
+        if now - self._last_kws_feed_at < 0.08:
+            return
+        chunk = bytes(self._kws_audio_buf)
+        self._kws_audio_buf.clear()
+        self._last_kws_feed_at = now
+        try:
+            pcm = pcm_to_mono16(
+                chunk,
+                _qt_sample_format_name(self._format),
+                self._format.channelCount(),
+                self._format.sampleRate(),
+            )
+            if not pcm:
+                return
+            samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+            worker = self._kws_worker
+            if worker is not None:
+                worker.put(samples)
+        except Exception as exc:
+            self._on_kws_error(str(exc), self._arm_gen)
     def _read_available(self) -> None:
         if self._device_io is None:
             return
@@ -1039,8 +1138,11 @@ class SpeechInput(QObject):
         self._device_io = None
         self._format = None
         self._raw.clear()
+        self._stop_kws_worker()
         self._kws_stream = None
         self._kws_spotter = None
+        self._kws_audio_buf.clear()
+        self._last_kws_feed_at = 0.0
         self._kws_pending = False
         self._arm_gen += 1
         if duration < MIN_RECORDING_SECONDS or not raw or fmt is None:
@@ -1150,8 +1252,11 @@ class SpeechInput(QObject):
         self._device_io = None
         self._format = None
         self._raw.clear()
+        self._stop_kws_worker()
         self._kws_spotter = None
         self._kws_stream = None
+        self._kws_audio_buf.clear()
+        self._last_kws_feed_at = 0.0
         self._kws_fired = False
         self._kws_pending = False
         self._arm_gen += 1

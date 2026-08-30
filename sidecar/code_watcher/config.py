@@ -13,6 +13,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "watch_dirs": [],
         "ignore_patterns": [
             "node_modules",
+            "venv",
+            ".venv",
             ".git",
             "dist",
             ".next",

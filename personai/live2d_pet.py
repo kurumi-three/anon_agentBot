@@ -10,6 +10,7 @@ animation_name、以及自带的拖动/点击/右键处理——所以 window_pe
 """
 from __future__ import annotations
 
+import math
 from typing import Optional
 
 import time
@@ -42,6 +43,34 @@ _DEFAULT_ASPECT = 2.0
 # 底部裁剪上限。全身模型的头部大约只占顶上 20~25%,想切出「头+肩」的紧半身像
 # 需要裁掉七成以上,卡在 0.6 会够不着。留 0.82 作硬上限:再高就只剩额头了。
 MAX_BOTTOM_CROP = 0.82
+
+# 兜底强制提交的间隔(秒)。透明分层窗口偶尔会留着旧表面,强刷能治;
+# 但强刷是同步的,每帧都做会把 GUI 线程饿死(见 _tick 的说明),所以降到每秒一次。
+_FORCED_COMMIT_SECONDS = 1.0
+
+
+def _crop_visible_frame(image: QImage, width: int, height: int) -> QImage:
+    """Return exactly the top region that the translucent widget displays.
+
+    Drawing an image several times taller than a layered QWidget and relying
+    on the compositor's clip can leave a stale surface after rapid resizes.
+    A detached, widget-sized image also lets liveness hash what the user sees.
+    """
+    if image.isNull():
+        return image
+    width = max(1, int(width))
+    height = max(1, int(height))
+    copy_w = min(width, image.width())
+    copy_h = min(height, image.height())
+    visible = image.copy(0, 0, copy_w, copy_h)
+    if visible.width() != width or visible.height() != height:
+        visible = visible.scaled(
+            width,
+            height,
+            Qt.AspectRatioMode.IgnoreAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+    return visible
 
 
 def _load_model_refs(model_path: str) -> dict:
@@ -131,8 +160,13 @@ class Live2DPet(QWidget):
         # 「渲染返回空=0」有两种可能:渲染一切正常,或者**渲染循环压根没跑**。
         # 日志里这两者长得一模一样,所以必须把 tick 的活跃度单独记出来。
         self._frames = 0
+        self._ticks = 0
+        self._last_paint_at = 0.0
+        # 上次「强制提交」的时刻,把同步强刷限制在每秒一次
+        self._last_forced_commit = 0.0
         self._liveness: dict = {}
-        self._animation_name = "idle"
+        self._display_probe: dict = {}
+        self._animation_name = ""
         # 只保留模型真实存在的动作组,其余映射剔除(避免每帧 MotionGroup not found 刷屏)
         groups = _existing_motion_groups(model_path)
         self._motion_map = {
@@ -182,6 +216,9 @@ class Live2DPet(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setMouseTracking(True)  # 未按键也收 move 事件 → 眼神跟随
         self.setFixedDisplaySize(size)
+        # 初始动画名不能直接设成 idle 后就短路；显式启动一次动作组，
+        # 让首次显示与后续切换都拥有可恢复的 motion_group。
+        self.set_animation("idle")
 
     @property
     def loaded(self) -> bool:
@@ -191,8 +228,16 @@ class Live2DPet(QWidget):
     # —— 与 PetSprite 同名接口 ——
 
     def setFixedDisplaySize(self, size: int) -> None:  # noqa: N802 兼容 PetSprite
+        size = max(1, int(size))
+        height = max(1, round(size * self._aspect))
+        if (
+            getattr(self, "_size", None) == size
+            and self.width() == size
+            and self.height() == height
+        ):
+            self._ensure_animation_timer()
+            return
         self._size = size
-        height = round(size * self._aspect)
         self.setFixedSize(size, height)
 
     def set_bottom_crop(self, crop: float) -> None:
@@ -208,6 +253,48 @@ class Live2DPet(QWidget):
         self._aspect = self._base_aspect * (1.0 - value)
         self.setFixedDisplaySize(self._size)
         self.update()
+
+    def set_display_state(self, size: int, crop: float) -> None:
+        """Apply display size and crop together during a shape transition.
+
+        The old caller changed crop first (which resized the widget) and then
+        changed the display size again. That created two native resize/FBO
+        transitions in one layout pass. Keeping the pair atomic avoids a
+        transient geometry and gives the animation loop one stable frame size.
+        """
+        value = min(max(float(crop), 0.0), MAX_BOTTOM_CROP)
+        size = max(1, int(size))
+        crop_changed = abs(value - self._bottom_crop) >= 1e-6
+        self._bottom_crop = value
+        self._aspect = self._base_aspect * (1.0 - value)
+        self._size = size
+        height = max(1, round(size * self._aspect))
+        state_key = (size, height, round(value, 6))
+        state_changed = getattr(self, "_last_display_state", None) != state_key
+        self._last_display_state = state_key
+        if crop_changed or self.width() != size or self.height() != height:
+            self.setFixedSize(size, height)
+            self.update()
+        self._ensure_animation_timer()
+        if state_changed:
+            timer = getattr(self, "_timer", None)
+            try:
+                visible = bool(self.isVisible())
+            except Exception:
+                visible = False
+            _log.info(
+                "Live2D 显示状态：size=%dx%d crop=%.3f timer=%s visible=%s",
+                size,
+                height,
+                value,
+                bool(timer is not None and timer.isActive()),
+                visible,
+            )
+            self._begin_display_probe()
+            # Windows 的透明顶层窗口在父子控件同一轮改变尺寸后，偶尔会继续
+            # 显示旧的 layered surface。等布局和 DPI 几何都落定后各强刷一次。
+            QTimer.singleShot(0, self._refresh_composited_surface)
+            QTimer.singleShot(80, self._refresh_composited_surface)
 
     def set_animation(self, animation: str) -> None:
         if animation == self._animation_name:
@@ -284,17 +371,7 @@ class Live2DPet(QWidget):
     def _tick(self) -> None:
         """每帧:全局眼神跟随(鼠标在屏幕任何位置都看向它)+ 重绘。"""
         self._heal_stuck_drag()
-        # 发布健康快照:纯 Python 值,看门狗线程读它是安全的。
-        # tick 一旦停了(定时器被 hideEvent 停掉、控件被判定隐藏),这个时间戳
-        # 就不再前进——正是「日志一片干净但立绘不动」时缺的那条证据。
-        self._liveness = {
-            "at": time.monotonic(),
-            "frames": self._frames,
-            "visible": self.isVisible(),
-            "dragging": self._dragging,
-            "fail_streak": self._render_fail_streak,
-            "has_handle": self._handle is not None,
-        }
+        self._ticks += 1
         if self._handle is not None and not self._dragging:
             cursor = QCursor.pos()
             center = self.mapToGlobal(QPoint(self.width() // 2, self.height() // 3))
@@ -306,12 +383,136 @@ class Live2DPet(QWidget):
             nx = max(-1.0, min(1.0, (cursor.x() - center.x()) / span_x))
             ny = max(-1.0, min(1.0, -(cursor.y() - center.y()) / span_y))
             self._renderer.drag(self._handle, nx, ny)
-        self.update()
+        # 每帧把**整个顶层窗口**标脏,而不是只标立绘自己。
+        #
+        # 现场证据(健康检查):聊天态 5 秒内 frames=+113、poseChanged=True、
+        # visibleImageChanged=True —— 帧确实画出来了、像素确实在变,但屏幕
+        # 不更新;而且**用户打的字同样不显示**。输入框和立绘是完全不同的两个
+        # 子控件,两个都不刷新,说明陈旧的是整个透明窗口的表面,不是某个控件。
+        #
+        # 桌宠窗是 Frameless + Tool + WA_TranslucentBackground,在 Windows 上
+        # 走分层窗口(WS_EX_LAYERED)。只标子控件脏时 Qt 只提交那一小块局部区域,
+        # 而分层窗口的局部提交在分数缩放(实测 dpr=1.25)下并不可靠——只有整窗
+        # 尺寸变化才必然重新提交,这正好解释了「切回全身再切回来字就出现了」。
+        #
+        # 标脏整窗 = 每次都提交完整表面,正是 UpdateLayeredWindow 需要的形态。
+        # 代价可控:贵的是 Live2D 的 GL 渲染那一份(每帧本来就要做),多出来的
+        # 只是气泡和输入框的光栅重绘。
+        top = self.window()
+        (top if top is not None else self).update()
+        now = time.monotonic()
+        if now - self._last_forced_commit >= _FORCED_COMMIT_SECONDS:
+            # 兜底:每秒一次同步整窗强刷。同步强刷不能每帧做——它会把 GUI
+            # 线程的时间全占掉,输入事件被饿死(上一版就是这么卡的)。
+            self._last_forced_commit = now
+            self._refresh_composited_surface()
+        self._publish_liveness()
+        self._maybe_log_display_health()
+
+    def _publish_liveness(self) -> None:
+        """发布不含原生对象的渲染快照，供独立看门狗线程读取。"""
+        handle = self._handle
+        top = self.window()
+        self._liveness = {
+            "at": time.monotonic(),
+            "ticks": self._ticks,
+            "frames": self._frames,
+            "last_paint_at": self._last_paint_at,
+            "visible": self.isVisible(),
+            "dragging": self._dragging,
+            "fail_streak": self._render_fail_streak,
+            "has_handle": handle is not None,
+            "model_updates": int(getattr(handle, "update_count", 0)) if handle is not None else 0,
+            "pose_signature": str(getattr(handle, "pose_signature", "")) if handle is not None else "",
+            "image_signature": str(getattr(handle, "image_signature", "")) if handle is not None else "",
+            "motion_group": getattr(handle, "motion_group", None) if handle is not None else None,
+            "motion_started": bool(getattr(handle, "motion_started", False)) if handle is not None else False,
+            "motion_restarts": int(getattr(handle, "motion_restart_count", 0)) if handle is not None else 0,
+            "widget_size": (self.width(), self.height()),
+            "window_size": (top.width(), top.height()),
+            "dpr": round(float(self.devicePixelRatioF()), 3),
+        }
+
+    def _begin_display_probe(self) -> None:
+        """记录形态切换起点，5/10 秒后输出一次可核对的健康快照。"""
+        if getattr(self, "_timer", None) is None:
+            return
+        handle = self._handle
+        self._display_probe = {
+            "at": time.monotonic(),
+            "ticks": self._ticks,
+            "frames": self._frames,
+            "updates": int(getattr(handle, "update_count", 0)) if handle is not None else 0,
+            "pose": str(getattr(handle, "pose_signature", "")) if handle is not None else "",
+            "image": str(getattr(handle, "image_signature", "")) if handle is not None else "",
+            "restarts": int(getattr(handle, "motion_restart_count", 0)) if handle is not None else 0,
+            "logged": set(),
+        }
+
+    def _maybe_log_display_health(self) -> None:
+        probe = getattr(self, "_display_probe", None)
+        if not probe:
+            return
+        elapsed = time.monotonic() - float(probe["at"])
+        for seconds in (5, 10):
+            if elapsed < seconds or seconds in probe["logged"]:
+                continue
+            probe["logged"].add(seconds)
+            handle = self._handle
+            pose = str(getattr(handle, "pose_signature", "")) if handle is not None else ""
+            image = str(getattr(handle, "image_signature", "")) if handle is not None else ""
+            top = self.window()
+            _log.info(
+                "Live2D 健康检查(%d秒):ticks=+%d frames=+%d updates=+%d "
+                "poseChanged=%s visibleImageChanged=%s motionRestarts=+%d "
+                "timer=%s visible=%s widget=%dx%d window=%dx%d dpr=%.2f",
+                seconds,
+                self._ticks - int(probe["ticks"]),
+                self._frames - int(probe["frames"]),
+                int(getattr(handle, "update_count", 0)) - int(probe["updates"]) if handle is not None else 0,
+                bool(pose and pose != probe["pose"]),
+                bool(image and image != probe["image"]),
+                int(getattr(handle, "motion_restart_count", 0)) - int(probe["restarts"]) if handle is not None else 0,
+                self._timer.isActive(),
+                self.isVisible(),
+                self.width(),
+                self.height(),
+                top.width(),
+                top.height(),
+                self.devicePixelRatioF(),
+            )
+
+    def _refresh_composited_surface(self) -> None:
+        """强制把子控件像素和透明顶层窗口的 backing store 一起提交。"""
+        if not self.isVisible():
+            return
+        self._ensure_animation_timer()
+        self.repaint()
+        top = self.window()
+        if top is not self:
+            top.repaint()
+
+    def _ensure_animation_timer(self) -> None:
+        """Recover the frame timer after a transient Qt layout hide/resize."""
+        timer = getattr(self, "_timer", None)
+        if timer is not None and self.isVisible() and not timer.isActive():
+            timer.start()
 
     def paintEvent(self, event) -> None:  # noqa: N802
         if self._handle is None:
             return  # 透明：实际不会走到（window_pet 会回退 PetSprite），仅防御
-        self._handle.param_offsets = self._gestures.sample()
+        offsets = self._gestures.sample()
+        if not offsets and self._handle is not None:
+            # This model's Idle motion mostly drives tear/physics parameters;
+            # add a tiny head sway so the cropped chat portrait still visibly
+            # lives. Renderer applies it after gaze, so cursor tracking wins.
+            now = time.monotonic()
+            offsets = {
+                "ParamAngleZ": 2.2 * math.sin(now * (2.0 * math.pi / 6.0)),
+                "ParamAngleY": 1.2 * math.sin(now * (2.0 * math.pi / 8.0) + 0.8),
+                "ParamAngleX": 1.0 * math.sin(now * (2.0 * math.pi / 9.0) + 1.6),
+            }
+        self._handle.param_offsets = offsets
         dpr = self.devicePixelRatioF()
         pw = max(1, int(round(self.width() * dpr)))
         ph = max(1, int(round(self.height() * dpr)))
@@ -333,6 +534,10 @@ class Live2DPet(QWidget):
         if self._render_fail_streak:
             _log.info("Live2D 渲染恢复(定格了 %d 帧)", self._render_fail_streak)
             self._render_fail_streak = 0
+        # Convert the oversized full-model frame into the exact pixels the
+        # compact widget displays. Do not leave clipping to the Windows
+        # layered-window compositor after repeated full/chat shape switches.
+        image = _crop_visible_frame(image, pw, ph)
         image.setDevicePixelRatio(dpr)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
@@ -340,7 +545,9 @@ class Live2DPet(QWidget):
         # 看起来就是"画了一次再也不更新"(眼神/表情像被冻住)。
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
         painter.drawImage(0, 0, image)
+        painter.end()
         self._frames += 1
+        self._last_paint_at = time.monotonic()
 
     # —— 可见性：隐藏时停渲染，省 GL（反作弊隐藏桌宠期间不空跑）——
 
@@ -349,9 +556,14 @@ class Live2DPet(QWidget):
         super().hideEvent(event)
 
     def showEvent(self, event) -> None:  # noqa: N802
-        if not self._timer.isActive():
-            self._timer.start()
         super().showEvent(event)
+        self._ensure_animation_timer()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        # setFixedSize() can be delivered while a child is briefly hidden by
+        # a parent layout. Restart on the resize edge as well as showEvent.
+        self._ensure_animation_timer()
 
     # —— 鼠标处理（照搬 PetSprite，保证 window_pet 拖动/eventFilter 行为不变）——
 

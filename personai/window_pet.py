@@ -606,11 +606,22 @@ class PetWindow(QWidget):
 
     def _update_sprite_size(self) -> None:
         # 聊天时切半身像、收起时回全身。Doro 立绘没有这个能力,探测后再调。
+        target_size = (
+            SPRITE_SIZE_COMPACT if not self._chat_visible else SPRITE_SIZE_EXPANDED
+        )
         set_crop = getattr(self.sprite, "set_bottom_crop", None)
         if callable(set_crop):
             rest_crop, chat_crop = self._sprite_crops()
+            target_crop = chat_crop if self._chat_visible else rest_crop
+            set_state = getattr(self.sprite, "set_display_state", None)
+            if callable(set_state):
+                try:
+                    set_state(target_size, target_crop)
+                    return
+                except Exception as e:  # noqa: BLE001 — 裁剪失败不该影响聊天开合
+                    _log.warning(f"切换立绘显示状态失败：{e}")
             try:
-                set_crop(chat_crop if self._chat_visible else rest_crop)
+                set_crop(target_crop)
             except Exception as e:  # noqa: BLE001 — 裁剪失败不该影响聊天开合
                 _log.warning(f"切换立绘裁剪失败：{e}")
         if not self._chat_visible:

@@ -255,6 +255,79 @@ class SpriteLivenessTests(unittest.TestCase):
             dog._check_sprite()
             self.assertFalse(log.error.called, "帧数在涨就不许报")
 
+    def test_changing_pose_with_frozen_visible_image_is_reported(self) -> None:
+        """模型参数在动不能掩盖聊天裁剪区域已经像素级定格。"""
+        from unittest.mock import patch
+
+        now = time.monotonic()
+        snap = {
+            "at": now,
+            "frames": 8,
+            "visible": True,
+            "pose_signature": "pose-new",
+            "image_signature": "image-frozen",
+        }
+        dog = self._dog(snap)
+        dog._last_frames = 7
+        dog._last_pose_signature = "pose-old"
+        dog._pose_since = now - 10
+        dog._last_image_signature = "image-frozen"
+        dog._image_since = now - 10
+
+        with patch("personai.ui_watchdog._log") as log:
+            dog._check_sprite()
+
+        self.assertTrue(log.error.called)
+        self.assertIn("可见图像", log.error.call_args[0][0])
+        self.assertIn("模型参数仍在变化", log.error.call_args[0][2])
+
+    def test_visible_image_change_recovers_and_rearms_signature_watch(self) -> None:
+        from unittest.mock import patch
+
+        now = time.monotonic()
+        dog = self._dog(
+            {
+                "at": now,
+                "frames": 8,
+                "visible": True,
+                "pose_signature": "pose",
+                "image_signature": "image-new",
+            }
+        )
+        dog._last_frames = 7
+        dog._last_image_signature = "image-old"
+        dog._image_since = now - 10
+        dog._signature_reported = True
+
+        with patch("personai.ui_watchdog._log") as log:
+            dog._check_sprite()
+
+        self.assertFalse(dog._signature_reported)
+        self.assertTrue(log.info.called)
+        self.assertIn("可见图像已恢复变化", log.info.call_args[0][0])
+
+    def test_changing_visible_image_never_reports_signature_freeze(self) -> None:
+        from unittest.mock import patch
+
+        now = time.monotonic()
+        dog = self._dog(
+            {
+                "at": now,
+                "frames": 8,
+                "visible": True,
+                "pose_signature": "pose",
+                "image_signature": "image-new",
+            }
+        )
+        dog._last_frames = 7
+        dog._last_image_signature = "image-old"
+        dog._image_since = now - 10
+
+        with patch("personai.ui_watchdog._log") as log:
+            dog._check_sprite()
+
+        self.assertFalse(log.error.called)
+
     def test_hidden_sprite_is_not_reported(self) -> None:
         from unittest.mock import patch
 
