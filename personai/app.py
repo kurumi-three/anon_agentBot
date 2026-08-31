@@ -43,6 +43,12 @@ def run() -> int:
     prepare_qt_application()
     from PySide6.QtWidgets import QApplication
 
+    # 第一行就写清楚跑的是哪份代码。反复出现过「改完让用户重启,用户说还是
+    # 不行」,而实际上跑的是没重启的旧进程——日志里没东西能区分这两种情况。
+    from .build_info import build_fingerprint
+
+    _log.info("PersonAI 启动：%s", build_fingerprint())
+
     app = QApplication([])
     configure_application(app)
     app.setQuitOnLastWindowClosed(False)  # 有托盘，关窗不退出
