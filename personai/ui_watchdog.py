@@ -33,8 +33,12 @@ HEARTBEAT_MS = 500
 STALL_SECONDS = 5.0
 
 # 画面陈旧判定:连续这么多次采样,应用一直在出新帧、屏幕像素却纹丝不动。
-# 取 2 次(约 4 秒)——比人眼察觉「它不动了」快,又不会被偶尔的静止帧误判。
+# 有「画面内容确实变过」佐证时用这个短窗口(约 2 秒)。
 STALE_SAMPLES = 2
+# 拿不到佐证(签名为空或恰好没变)时用这个长窗口。不能因为拿不到佐证就永远
+# 不报——实测那样会把真卡住整个漏掉。半身像即使静止也会眨眼,连续 5 秒
+# 一个像素都不变基本只可能是表面陈旧。
+STALE_SAMPLES_NO_PROOF = 5
 # 这段时间内至少要画出这么多帧,才有资格谈「画了却没提交」
 STALE_MIN_FRAMES = 15
 
@@ -161,20 +165,27 @@ class UiStallWatchdog(QObject):
             self._last_shot_sig = drawn_sig
             return
 
-        # 屏幕没变。只有当应用画的内容确实变过,才说明是「画了没提交」。
-        # 注意基准不前推:要拿「屏幕最后一次变化时」的签名去比。
-        if drawn < STALE_MIN_FRAMES or not drawn_sig or drawn_sig == self._last_shot_sig:
+        # 屏幕没变。画面签名只当**加速证据**,不当硬门槛:
+        # 它约 3 次/秒才更新一次,拿它做硬门槛时会因采样锯齿把真卡住整个漏掉
+        # (实测:用户报「卡住了」而日志一条都没有)。所以拿不到佐证时只是
+        # 等更久,而不是永远不报。
+        if drawn < STALE_MIN_FRAMES:
             return
 
         self._stale_rounds += 1
-        if self._stale_rounds < STALE_SAMPLES:
+        proven = bool(drawn_sig) and drawn_sig != self._last_shot_sig
+        needed = STALE_SAMPLES if proven else STALE_SAMPLES_NO_PROOF
+        if self._stale_rounds < needed:
             return
+        rounds = self._stale_rounds
         self._stale_rounds = 0
         self._repairs += 1
         _log.warning(
-            "画面陈旧:期间画了 %d 帧、画面内容确实变过,屏幕像素却纹丝不动 "
-            "—— 强制重新提交(第 %d 次)。快照=%s",
+            "画面陈旧:期间画了 %d 帧、屏幕像素纹丝不动 %d 轮(%s)"
+            " —— 强制重新提交(第 %d 次)。快照=%s",
             drawn,
+            rounds,
+            "画面内容确实变过" if proven else "无签名佐证,按长窗口判定",
             self._repairs,
             {k: snap.get(k) for k in ("widget_size", "window_size", "dpr", "ticks")},
         )

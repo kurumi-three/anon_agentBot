@@ -424,14 +424,35 @@ class StaleSurfaceSelfHealTests(unittest.TestCase):
 
         self.assertTrue(emitted, "画了却不刷新,必须自己纠正")
 
-    def test_identical_drawn_content_is_not_a_bug(self) -> None:
-        """半身态只露头肩,不动鼠标时连续帧的可见像素本来就可能完全相同。
+    def test_signature_only_accelerates_never_blocks(self) -> None:
+        """签名是**加速证据**,不是硬门槛。
 
-        用户机器上的日志里,修复每 2 秒触发一次、连续 9 次都没能恢复 ——
-        很可能就是这种误判:应用画的其实没变,屏幕不变是正确的。
-        只有「应用画的确实变了、屏幕却没变」才算表面陈旧。
+        真实事故:签名约 3 次/秒才更新,而看门狗每秒采样一次 —— 拿它做硬门槛
+        时会因采样锯齿反复读到同一个值,把真卡住整个漏掉(用户报「卡住了」
+        而日志一条都没有)。所以拿不到佐证时只是等更久,不是永远不报。
         """
         from unittest.mock import patch
+        from personai import ui_watchdog as uw
+
+        emitted = []
+        snap = self._snap(0, image_signature="frozen")
+        dog = self._dog(snap, [b"same"] * (uw.STALE_SAMPLES_NO_PROOF + 3))
+        dog.surface_stale.connect(lambda: emitted.append(1))
+
+        with patch("personai.ui_watchdog._log"):
+            for i in range(uw.STALE_SAMPLES_NO_PROOF + 2):
+                snap["frames"] = 100 * (i + 1)
+                snap["image_signature"] = "frozen"  # 签名一直不变
+                dog._check_screen()
+
+        self.assertTrue(emitted, "没有佐证也必须在长窗口后报出来,不能永远漏掉")
+
+    def test_proof_fires_sooner_than_no_proof(self) -> None:
+        """有佐证时用短窗口,尽快恢复画面。"""
+        from unittest.mock import patch
+        from personai import ui_watchdog as uw
+
+        self.assertLess(uw.STALE_SAMPLES, uw.STALE_SAMPLES_NO_PROOF)
 
         emitted = []
         snap = self._snap(0)
@@ -439,29 +460,10 @@ class StaleSurfaceSelfHealTests(unittest.TestCase):
         dog.surface_stale.connect(lambda: emitted.append(1))
 
         with patch("personai.ui_watchdog._log"):
-            for f in (100, 200, 300, 400):
-                snap["frames"] = f
-                snap["image_signature"] = "unchanged"  # 画的内容一直没变
-                dog._check_screen()
+            # 第一次调用只是建基线,之后才开始累计陈旧轮数
+            self._advance(dog, snap, (100, 200, 300))
 
-        self.assertEqual(emitted, [], "画的内容没变时,屏幕不变是正常的")
-
-    def test_missing_signature_never_triggers(self) -> None:
-        # 拿不到签名时宁可不修,也不要瞎抖
-        from unittest.mock import patch
-
-        emitted = []
-        snap = self._snap(0, image_signature="")
-        dog = self._dog(snap, [b"same"] * 5)
-        dog.surface_stale.connect(lambda: emitted.append(1))
-
-        with patch("personai.ui_watchdog._log"):
-            for f in (100, 200, 300, 400):
-                snap["frames"] = f
-                snap["image_signature"] = ""
-                dog._check_screen()
-
-        self.assertEqual(emitted, [])
+        self.assertTrue(emitted, "有佐证时应当在短窗口内就动手")
 
     def test_changing_screen_never_triggers_repair(self) -> None:
         from unittest.mock import patch
