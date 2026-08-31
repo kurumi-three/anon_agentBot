@@ -250,6 +250,12 @@ class PetWindow(QWidget):
         self._idle_animation_timer.timeout.connect(self._on_idle_animation_timeout)
         self._meeting_notice = _MeetingNotice()
         self._meeting_notice.open_requested.connect(self.meeting_requested.emit)
+        # 移动后强制整窗重新提交(见 moveEvent)。拖动时 move 事件连发,
+        # 用单次定时器合并,避免每个事件都同步强刷。
+        self._surface_refresh_timer = QTimer(self)
+        self._surface_refresh_timer.setSingleShot(True)
+        self._surface_refresh_timer.setInterval(60)
+        self._surface_refresh_timer.timeout.connect(self._force_surface_commit)
         self._build_ui()
         self._apply_heights()
         self._place_bottom_right()
@@ -733,6 +739,56 @@ class PetWindow(QWidget):
         super().showEvent(event)
         self._refresh_visible_layout()
         QTimer.singleShot(0, self._refresh_visible_layout)
+
+    def moveEvent(self, event) -> None:  # noqa: N802
+        """移动之后必须强制整窗重新提交,否则画面从此定格。
+
+        实测(截屏比对):移动窗口一次之后,应用仍在正常画帧(16 张截图期间
+        画了 75 帧),但屏幕上 16 张截图只有 1 张不同 —— 画了却提交不到屏幕,
+        而且不会自己恢复。桌宠是 Frameless + Tool + WA_TranslucentBackground,
+        在 Windows 上走分层窗口;移动之后 Qt 的局部刷新就不再落到屏幕上,
+        只有整窗强制重新提交(或尺寸变化)才能恢复。
+
+        「切回全身再切回来就好了」正是因为那条路会改尺寸;而移动没有任何
+        地方触发重新提交,所以拖一下桌宠就再也不动了。
+
+        拖动过程中 move 事件连发,用定时器合并成约 60ms 一次。
+        """
+        super().moveEvent(event)
+        if not self._surface_refresh_timer.isActive():
+            self._surface_refresh_timer.start()
+
+    def _force_surface_commit(self) -> None:
+        """强制分层窗口重新提交整个表面。
+
+        实测过三种手段,只有最后一种有效:
+          - 子控件 update()      → 移动后完全无效(16 张截图只有 1 张不同)
+          - 整窗 repaint()       → 仍然无效,依旧 1/16
+          - **尺寸变化 1 像素**  → 有效
+        这也正是用户手动「切回全身再切回来」能救活画面的原因:那条路会改尺寸。
+
+        高度 +1 再改回来,分两拍执行(同一拍内改回去会被 Qt 合并成无变化)。
+        1 像素、一帧的时间,肉眼看不出来。
+        """
+        if not self.isVisible():
+            return
+        size = self.size()
+        try:
+            self.setFixedSize(size.width(), size.height() + 1)
+            QTimer.singleShot(0, lambda s=size: self._restore_fixed_size(s))
+        except Exception as e:  # noqa: BLE001 — 提交失败不该影响拖动
+            _log.warning(f"整窗重新提交失败：{e}")
+
+    def _restore_fixed_size(self, size) -> None:
+        if self.size() == size:
+            return
+        self.setFixedSize(size)
+        refresh = getattr(self.sprite, "_refresh_composited_surface", None)
+        if callable(refresh):
+            try:
+                refresh()
+            except Exception:  # noqa: BLE001
+                pass
 
     def hideEvent(self, event) -> None:
         if hasattr(self, "_meeting_notice"):
