@@ -64,15 +64,39 @@ class MoveForcesSurfaceCommitTests(unittest.TestCase):
         )
 
     def test_drag_burst_is_coalesced(self) -> None:
-        """拖动会连发大量 move 事件,不能每个都同步强刷。"""
+        """拖动会连发大量 move 事件,拖动**过程中**一次都不许提交。
+
+        提交手段是改 1 像素尺寸;拖动时每秒抖十几次,肉眼看得出来在抽搐。
+        定时器必须是「可重启的单次」——每来一个 move 就往后推,拖停才触发。
+        """
         timer = self.pet._surface_refresh_timer
         timer.stop()
-        for i in range(20):
+        commits = []
+        self.pet._force_surface_commit = lambda: commits.append(1)  # type: ignore
+
+        for _ in range(20):
             self.pet.move(self.pet.x() + 1, self.pet.y())
             self._app.processEvents()
-        # 单次定时器:连发 20 次也只排到一次待执行的提交
-        self.assertTrue(timer.isActive())
-        self.assertTrue(timer.isSingleShot(), "必须是单次定时器,否则会持续强刷")
+
+        self.assertTrue(timer.isSingleShot(), "必须是单次定时器")
+        self.assertTrue(timer.isActive(), "拖停后还要触发一次")
+        self.assertEqual(commits, [], "拖动过程中一次都不许提交,否则会抖")
+
+    def test_move_restarts_the_timer_rather_than_letting_it_fire(self) -> None:
+        """连续移动要把提交一路往后推,而不是中途放行。"""
+        timer = self.pet._surface_refresh_timer
+        timer.stop()
+        self.pet.move(self.pet.x() + 5, self.pet.y())
+        self._app.processEvents()
+        first = timer.remainingTime()
+
+        self.pet.move(self.pet.x() + 5, self.pet.y())
+        self._app.processEvents()
+        second = timer.remainingTime()
+
+        self.assertGreaterEqual(
+            second, first - 20, "后一次移动应当把倒计时重置回去,而不是继续走"
+        )
 
     def test_commit_nudges_the_size_then_restores_it(self) -> None:
         """只有尺寸变化能救活分层窗口;repaint 实测无效。"""
