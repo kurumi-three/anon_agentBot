@@ -318,7 +318,11 @@ class Live2DRenderer:
             handle.model.Draw()
             self._fbo.release()
             image = self._fbo.toImage()  # premultiplied alpha QImage
-            if handle.update_count % 30 == 0:
+            # 每 10 帧(约 3 次/秒)采一次诊断签名。原先是每 30 帧≈每秒一次,
+            # 而看门狗也是每秒采样一次 —— 两者近乎同频,看门狗会反复读到同一个
+            # 签名值,导致「画的内容变没变」这个判据完全失效(实测:真卡住时
+            # 一次都没报出来)。blake2b 一次约 0.5ms,提到 3 次/秒可以忽略。
+            if handle.update_count % 10 == 0:
                 self._update_diagnostics(handle, image)
             if image.width() != width or image.height() != height:
                 from PySide6.QtCore import Qt
