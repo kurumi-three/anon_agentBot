@@ -13,13 +13,14 @@
 """
 from __future__ import annotations
 
+import hashlib
 import sys
 import threading
 import time
 import traceback
 from typing import Optional
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from .log import get_logger
 
@@ -31,20 +32,34 @@ HEARTBEAT_MS = 500
 # 而用户能感知的「卡住」远不止 5 秒。
 STALL_SECONDS = 5.0
 
+# 画面陈旧判定:连续这么多次采样,应用一直在出新帧、屏幕像素却纹丝不动。
+# 取 2 次(约 4 秒)——比人眼察觉「它不动了」快,又不会被偶尔的静止帧误判。
+STALE_SAMPLES = 2
+# 这段时间内至少要画出这么多帧,才有资格谈「画了却没提交」
+STALE_MIN_FRAMES = 15
 
-class UiStallWatchdog:
+
+class UiStallWatchdog(QObject):
     """盯着 GUI 线程的心跳,卡住时把主线程调用栈打进日志。
 
-    另外可选地盯立绘的渲染循环:进程活着不等于立绘在动——定时器被停掉、
-    控件被判定隐藏,都会让渲染循环整个不跑,而「渲染失败」计数仍然是 0。
-    日志里这两种情况长得一模一样,所以必须分开报。
+    另外盯两件事:
+    - 立绘的渲染循环:进程活着不等于立绘在动——定时器被停掉、控件被判定隐藏,
+      都会让渲染循环整个不跑,而「渲染失败」计数仍然是 0。
+    - **画面有没有真的提交到屏幕**:截桌宠自己所在的那块屏幕,和上一次比对。
+      应用一直在出新帧、屏幕却纹丝不动,就是分层窗口的表面陈旧了。这个故障
+      在开发机上复现不出来(取决于显示器缩放、拖动、休眠等环境因素),所以
+      让它在用户机器上自己发现、自己修,并留下日志。
     """
+
+    #: 检测到画面陈旧。跨线程发给 GUI 线程去强制重新提交(Qt 自动排队)。
+    surface_stale = Signal()
 
     def __init__(
         self,
         stall_seconds: float = STALL_SECONDS,
         sprite_liveness=None,
     ) -> None:
+        super().__init__()
         self._stall_seconds = max(1.0, float(stall_seconds))
         self._sprite_liveness = sprite_liveness
         self._last_beat = time.monotonic()
@@ -56,6 +71,11 @@ class UiStallWatchdog:
         self._sprite_reported = False
         self._last_frames = -1
         self._frames_since = 0.0
+        # 画面陈旧检测的滚动状态
+        self._last_shot = None
+        self._last_shot_frames = -1
+        self._stale_rounds = 0
+        self._repairs = 0
         self._last_pose_signature = ""
         self._last_image_signature = ""
         self._pose_since = 0.0
@@ -92,6 +112,76 @@ class UiStallWatchdog:
         while not self._stop.wait(1.0):
             self._check_gui()
             self._check_sprite()
+            self._check_screen()
+
+    def _check_screen(self) -> None:
+        """截桌宠自己那块屏幕,判断画出来的帧到底有没有提交到屏幕。
+
+        这是唯一能在**用户机器上**捕获这个故障的手段:它取决于显示器缩放、
+        窗口移动、休眠等环境因素,开发机上复现不出来。发现后发信号让 GUI
+        线程强制重新提交 —— 与其追根因,不如让它自己纠正。
+        """
+        if self._sprite_liveness is None:
+            return
+        try:
+            snap = self._sprite_liveness() or {}
+        except Exception:  # noqa: BLE001
+            return
+        rect = snap.get("screen_rect")
+        frames = int(snap.get("frames") or 0)
+        # 隐藏、拖动中、没有矩形时不判定:拖动时窗口本来就在动
+        if not rect or not snap.get("visible") or snap.get("dragging"):
+            self._last_shot = None
+            self._stale_rounds = 0
+            return
+
+        shot = self._grab(rect)
+        if shot is None:
+            return
+        drawn = frames - self._last_shot_frames if self._last_shot_frames >= 0 else 0
+        previous, self._last_shot = self._last_shot, shot
+        self._last_shot_frames = frames
+        if previous is None:
+            return
+
+        if shot != previous or drawn < STALE_MIN_FRAMES:
+            if self._stale_rounds:
+                _log.info("画面已恢复更新(此前陈旧 %d 轮)", self._stale_rounds)
+            self._stale_rounds = 0
+            return
+
+        # 一直在出新帧,屏幕却一个像素都没变 → 分层窗口的表面陈旧了
+        self._stale_rounds += 1
+        if self._stale_rounds < STALE_SAMPLES:
+            return
+        self._stale_rounds = 0
+        self._repairs += 1
+        _log.warning(
+            "画面陈旧:期间画了 %d 帧,屏幕像素纹丝不动 —— 强制重新提交(第 %d 次)。"
+            "快照=%s",
+            drawn,
+            self._repairs,
+            {k: snap.get(k) for k in ("widget_size", "window_size", "dpr", "ticks")},
+        )
+        self.surface_stale.emit()
+
+    @staticmethod
+    def _grab(rect):
+        """抓一块屏幕并返回其哈希;抓不到返回 None(绝不能因此拖垮看门狗)。"""
+        try:
+            import mss
+
+            box = {
+                "left": int(rect[0]), "top": int(rect[1]),
+                "width": max(1, int(rect[2] - rect[0])),
+                "height": max(1, int(rect[3] - rect[1])),
+            }
+            with mss.mss() as sct:
+                return hashlib.blake2b(
+                    bytes(sct.grab(box).rgb), digest_size=8
+                ).digest()
+        except Exception:  # noqa: BLE001 — 缺 mss / 抓屏失败都只是少一项诊断
+            return None
 
     def _check_gui(self) -> None:
         idle = time.monotonic() - self._last_beat

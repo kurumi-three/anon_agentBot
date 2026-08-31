@@ -374,5 +374,131 @@ class SpriteLivenessTests(unittest.TestCase):
             dog._check_sprite()  # 不许抛
 
 
+class StaleSurfaceSelfHealTests(unittest.TestCase):
+    """一直在出新帧、屏幕却纹丝不动 → 分层窗口表面陈旧,自己纠正。
+
+    这个故障取决于显示器缩放、窗口移动等环境因素,开发机上复现不出来。
+    多轮排查里我在自己机器上怎么测都是「屏幕在刷新」,用户那边却一直卡——
+    所以改成让它在用户机器上自己发现、自己修,并留下日志。
+    """
+
+    def _dog(self, snap, shots):
+        from personai import ui_watchdog as uw
+
+        dog = uw.UiStallWatchdog(stall_seconds=1.0, sprite_liveness=lambda: snap)
+        seq = list(shots)
+        dog._grab = staticmethod(lambda _r: seq.pop(0) if seq else None)  # type: ignore
+        return dog
+
+    def _snap(self, frames, **kw):
+        base = {
+            "screen_rect": (0, 0, 100, 100),
+            "visible": True,
+            "dragging": False,
+            "frames": frames,
+            "widget_size": (260, 152),
+            "window_size": (400, 542),
+            "dpr": 1.25,
+            "ticks": 100,
+        }
+        base.update(kw)
+        return base
+
+    def test_identical_screen_while_drawing_triggers_repair(self) -> None:
+        from unittest.mock import patch
+
+        emitted = []
+        snap = self._snap(0)
+        dog = self._dog(snap, [b"same", b"same", b"same"])
+        dog.surface_stale.connect(lambda: emitted.append(1))
+
+        with patch("personai.ui_watchdog._log"):
+            for frames in (100, 200, 300):  # 每轮都画了 100 帧
+                snap["frames"] = frames
+                dog._check_screen()
+
+        self.assertTrue(emitted, "画了却不刷新,必须自己纠正")
+
+    def test_changing_screen_never_triggers_repair(self) -> None:
+        from unittest.mock import patch
+
+        emitted = []
+        snap = self._snap(0)
+        dog = self._dog(snap, [b"a", b"b", b"c", b"d"])
+        dog.surface_stale.connect(lambda: emitted.append(1))
+
+        with patch("personai.ui_watchdog._log"):
+            for frames in (100, 200, 300, 400):
+                snap["frames"] = frames
+                dog._check_screen()
+
+        self.assertEqual(emitted, [], "屏幕在变就不许乱修")
+
+    def test_idle_app_is_not_mistaken_for_stale(self) -> None:
+        """没画几帧时屏幕本来就该不变,不能当成故障。"""
+        from unittest.mock import patch
+
+        emitted = []
+        snap = self._snap(0)
+        dog = self._dog(snap, [b"same", b"same", b"same"])
+        dog.surface_stale.connect(lambda: emitted.append(1))
+
+        with patch("personai.ui_watchdog._log"):
+            for frames in (1, 2, 3):  # 几乎没画
+                snap["frames"] = frames
+                dog._check_screen()
+
+        self.assertEqual(emitted, [])
+
+    def test_dragging_is_skipped(self) -> None:
+        from unittest.mock import patch
+
+        emitted = []
+        snap = self._snap(0, dragging=True)
+        dog = self._dog(snap, [b"same"] * 4)
+        dog.surface_stale.connect(lambda: emitted.append(1))
+
+        with patch("personai.ui_watchdog._log"):
+            for frames in (100, 200, 300):
+                snap["frames"] = frames
+                dog._check_screen()
+
+        self.assertEqual(emitted, [], "拖动中窗口本来就在动,不判定")
+
+    def test_hidden_is_skipped(self) -> None:
+        from unittest.mock import patch
+
+        emitted = []
+        snap = self._snap(0, visible=False)
+        dog = self._dog(snap, [b"same"] * 4)
+        dog.surface_stale.connect(lambda: emitted.append(1))
+
+        with patch("personai.ui_watchdog._log"):
+            for frames in (100, 200, 300):
+                snap["frames"] = frames
+                dog._check_screen()
+
+        self.assertEqual(emitted, [])
+
+    def test_grab_failure_is_harmless(self) -> None:
+        from unittest.mock import patch
+
+        from personai import ui_watchdog as uw
+
+        dog = uw.UiStallWatchdog(stall_seconds=1.0, sprite_liveness=lambda: self._snap(100))
+        dog._grab = staticmethod(lambda _r: None)  # type: ignore
+        with patch("personai.ui_watchdog._log"):
+            dog._check_screen()  # 缺 mss / 抓屏失败都不许抛
+
+    def test_repair_is_wired_in_app(self) -> None:
+        import inspect
+
+        from personai import app
+
+        src = inspect.getsource(app.run)
+        self.assertIn("surface_stale.connect", src, "信号必须接到修复动作上")
+        self.assertIn("_force_surface_commit", src)
+
+
 if __name__ == "__main__":
     unittest.main()

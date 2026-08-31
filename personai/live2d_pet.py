@@ -413,6 +413,22 @@ class Live2DPet(QWidget):
         """发布不含原生对象的渲染快照，供独立看门狗线程读取。"""
         handle = self._handle
         top = self.window()
+        # 立绘在屏幕上的物理矩形:看门狗据此截屏,判断「画出来的帧到底有没有
+        # 提交到屏幕」。必须在 GUI 线程算好(mapToGlobal 是 Qt 调用),
+        # 看门狗线程只读这份纯数字快照。
+        screen_rect = None
+        try:
+            if self.isVisible():
+                dpr = float(self.devicePixelRatioF())
+                tl = self.mapToGlobal(QPoint(0, 0))
+                screen_rect = (
+                    int(round(tl.x() * dpr)),
+                    int(round(tl.y() * dpr)),
+                    int(round((tl.x() + self.width()) * dpr)),
+                    int(round((tl.y() + self.height()) * dpr)),
+                )
+        except Exception:  # noqa: BLE001
+            screen_rect = None
         self._liveness = {
             "at": time.monotonic(),
             "ticks": self._ticks,
@@ -422,6 +438,7 @@ class Live2DPet(QWidget):
             "dragging": self._dragging,
             "fail_streak": self._render_fail_streak,
             "has_handle": handle is not None,
+            "screen_rect": screen_rect,
             "model_updates": int(getattr(handle, "update_count", 0)) if handle is not None else 0,
             "pose_signature": str(getattr(handle, "pose_signature", "")) if handle is not None else "",
             "image_signature": str(getattr(handle, "image_signature", "")) if handle is not None else "",
