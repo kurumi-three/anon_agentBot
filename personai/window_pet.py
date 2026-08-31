@@ -250,11 +250,13 @@ class PetWindow(QWidget):
         self._idle_animation_timer.timeout.connect(self._on_idle_animation_timeout)
         self._meeting_notice = _MeetingNotice()
         self._meeting_notice.open_requested.connect(self.meeting_requested.emit)
-        # 移动后强制整窗重新提交(见 moveEvent)。拖动时 move 事件连发,
-        # 用单次定时器合并,避免每个事件都同步强刷。
+        # 移动停止后强制整窗重新提交(见 moveEvent)。用**可重启**的单次定时器:
+        # 拖动过程中每来一个 move 事件就把它往后推,所以只在拖停之后触发一次。
+        # 不能在拖动过程中反复触发——那个提交手段是改 1 像素尺寸,拖动时每秒
+        # 抖十几次,肉眼看得出来在抽搐。
         self._surface_refresh_timer = QTimer(self)
         self._surface_refresh_timer.setSingleShot(True)
-        self._surface_refresh_timer.setInterval(60)
+        self._surface_refresh_timer.setInterval(140)
         self._surface_refresh_timer.timeout.connect(self._force_surface_commit)
         self._build_ui()
         self._apply_heights()
@@ -752,11 +754,12 @@ class PetWindow(QWidget):
         「切回全身再切回来就好了」正是因为那条路会改尺寸;而移动没有任何
         地方触发重新提交,所以拖一下桌宠就再也不动了。
 
-        拖动过程中 move 事件连发,用定时器合并成约 60ms 一次。
+        每来一个 move 事件就重启定时器 —— 拖动过程中一次都不提交,拖停
+        140ms 之后才提交一次。提交手段是改 1 像素尺寸,拖动时反复做会让
+        桌宠看起来在抽搐。
         """
         super().moveEvent(event)
-        if not self._surface_refresh_timer.isActive():
-            self._surface_refresh_timer.start()
+        self._surface_refresh_timer.start()  # 重启:拖停才触发
 
     def _force_surface_commit(self) -> None:
         """强制分层窗口重新提交整个表面。
