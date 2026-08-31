@@ -764,28 +764,37 @@ class PetWindow(QWidget):
     def _force_surface_commit(self) -> None:
         """强制分层窗口重新提交整个表面。
 
-        实测过三种手段,只有最后一种有效:
-          - 子控件 update()      → 移动后完全无效(16 张截图只有 1 张不同)
-          - 整窗 repaint()       → 仍然无效,依旧 1/16
-          - **尺寸变化 1 像素**  → 有效
-        这也正是用户手动「切回全身再切回来」能救活画面的原因:那条路会改尺寸。
+        实测排除过的手段(都无效):
+          - 子控件 update()   - 整窗 repaint()   - 只改**窗口**尺寸 1 像素
 
-        高度 +1 再改回来,分两拍执行(同一拍内改回去会被 Qt 合并成无变化)。
-        1 像素、一帧的时间,肉眼看不出来。
+        最后一条尤其关键:用户机器上的日志显示,只改窗口尺寸时修复连续失败
+        9 次(每 2 秒一次,画面始终不恢复),而且故障只在半身态出现——那时
+        立绘只是窗口中间的一小块,改窗口高度并不会让立绘那块的合成表面重建。
+
+        用户的手动绕法「切回全身再切回来」之所以每次都灵,是因为它改的是
+        **立绘自己的尺寸**(240x426 ↔ 260x152)。所以这里两个一起动。
+
+        恢复走 _apply_heights() 重算,而不是记住旧值:中途若发生开合或裁剪
+        变化,把记住的旧值写回去会直接破坏布局。
         """
         if not self.isVisible():
             return
-        size = self.size()
         try:
-            self.setFixedSize(size.width(), size.height() + 1)
-            QTimer.singleShot(0, lambda s=size: self._restore_fixed_size(s))
-        except Exception as e:  # noqa: BLE001 — 提交失败不该影响拖动
+            sprite = self.sprite
+            sprite.setFixedSize(sprite.width(), max(1, sprite.height() + 1))
+            self.setFixedSize(self.width(), self.height() + 1)
+        except Exception as e:  # noqa: BLE001 — 提交失败不该影响使用
             _log.warning(f"整窗重新提交失败：{e}")
-
-    def _restore_fixed_size(self, size) -> None:
-        if self.size() == size:
             return
-        self.setFixedSize(size)
+        QTimer.singleShot(0, self._restore_after_nudge)
+
+    def _restore_after_nudge(self) -> None:
+        """把撑大的 1 像素还回去。用 _apply_heights 重算,不用记住的旧值。"""
+        try:
+            self._apply_heights()
+        except Exception as e:  # noqa: BLE001
+            _log.warning(f"恢复尺寸失败：{e}")
+            return
         refresh = getattr(self.sprite, "_refresh_composited_surface", None)
         if callable(refresh):
             try:

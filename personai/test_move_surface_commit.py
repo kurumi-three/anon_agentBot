@@ -98,23 +98,38 @@ class MoveForcesSurfaceCommitTests(unittest.TestCase):
             second, first - 20, "后一次移动应当把倒计时重置回去,而不是继续走"
         )
 
-    def test_commit_nudges_the_size_then_restores_it(self) -> None:
-        """只有尺寸变化能救活分层窗口;repaint 实测无效。"""
-        before = self.pet.size()
+    def test_commit_nudges_both_sprite_and_window(self) -> None:
+        """必须同时动**立绘自己**的尺寸。
+
+        用户机器上的日志显示:只改窗口尺寸时,修复连续失败 9 次、画面始终
+        不恢复,而且故障只在半身态出现——那时立绘只是窗口中间的一小块,
+        改窗口高度不会让立绘那块的合成表面重建。用户的手动绕法「切回全身
+        再切回来」之所以每次都灵,正因为它改的是立绘尺寸。
+        """
+        win_before = self.pet.size()
+        sprite_before = self.pet.sprite.size()
 
         self.pet._force_surface_commit()
-        nudged = self.pet.size()
-        self.assertNotEqual(nudged, before, "必须真的改一下尺寸,repaint 不管用")
-        self.assertEqual(nudged.width(), before.width(), "只动高度,别动宽度")
+
+        self.assertNotEqual(self.pet.size(), win_before, "窗口尺寸要动")
+        self.assertNotEqual(
+            self.pet.sprite.size(), sprite_before, "立绘尺寸也必须动,否则修不好"
+        )
 
         for _ in range(4):
             self._app.processEvents()
-        self.assertEqual(self.pet.size(), before, "改完必须立刻改回去,不能留下 1 像素")
+        self.assertEqual(self.pet.size(), win_before, "改完必须还原,不能留下 1 像素")
+        self.assertEqual(self.pet.sprite.size(), sprite_before)
 
-    def test_restore_is_idempotent(self) -> None:
-        before = self.pet.size()
-        self.pet._restore_fixed_size(before)  # 尺寸已经对了 → 应当直接返回
-        self.assertEqual(self.pet.size(), before)
+    def test_restore_recomputes_instead_of_replaying_old_size(self) -> None:
+        """恢复要用 _apply_heights 重算,不能写回记住的旧值。
+
+        中途若发生开合/裁剪变化,把旧值写回去会直接破坏布局。
+        """
+        import inspect
+
+        src = inspect.getsource(wp.PetWindow._restore_after_nudge)
+        self.assertIn("_apply_heights", src)
 
     def test_commit_is_skipped_when_hidden(self) -> None:
         # 反作弊隐藏桌宠期间不该做无谓的几何抖动

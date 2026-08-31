@@ -396,6 +396,7 @@ class StaleSurfaceSelfHealTests(unittest.TestCase):
             "visible": True,
             "dragging": False,
             "frames": frames,
+            "image_signature": f"sig{frames}",  # 应用画出来的内容在变
             "widget_size": (260, 152),
             "window_size": (400, 542),
             "dpr": 1.25,
@@ -403,6 +404,12 @@ class StaleSurfaceSelfHealTests(unittest.TestCase):
         }
         base.update(kw)
         return base
+
+    def _advance(self, dog, snap, frames_seq):
+        for f in frames_seq:
+            snap["frames"] = f
+            snap["image_signature"] = f"sig{f}"
+            dog._check_screen()
 
     def test_identical_screen_while_drawing_triggers_repair(self) -> None:
         from unittest.mock import patch
@@ -413,11 +420,48 @@ class StaleSurfaceSelfHealTests(unittest.TestCase):
         dog.surface_stale.connect(lambda: emitted.append(1))
 
         with patch("personai.ui_watchdog._log"):
-            for frames in (100, 200, 300):  # 每轮都画了 100 帧
-                snap["frames"] = frames
-                dog._check_screen()
+            self._advance(dog, snap, (100, 200, 300))
 
         self.assertTrue(emitted, "画了却不刷新,必须自己纠正")
+
+    def test_identical_drawn_content_is_not_a_bug(self) -> None:
+        """半身态只露头肩,不动鼠标时连续帧的可见像素本来就可能完全相同。
+
+        用户机器上的日志里,修复每 2 秒触发一次、连续 9 次都没能恢复 ——
+        很可能就是这种误判:应用画的其实没变,屏幕不变是正确的。
+        只有「应用画的确实变了、屏幕却没变」才算表面陈旧。
+        """
+        from unittest.mock import patch
+
+        emitted = []
+        snap = self._snap(0)
+        dog = self._dog(snap, [b"same"] * 5)
+        dog.surface_stale.connect(lambda: emitted.append(1))
+
+        with patch("personai.ui_watchdog._log"):
+            for f in (100, 200, 300, 400):
+                snap["frames"] = f
+                snap["image_signature"] = "unchanged"  # 画的内容一直没变
+                dog._check_screen()
+
+        self.assertEqual(emitted, [], "画的内容没变时,屏幕不变是正常的")
+
+    def test_missing_signature_never_triggers(self) -> None:
+        # 拿不到签名时宁可不修,也不要瞎抖
+        from unittest.mock import patch
+
+        emitted = []
+        snap = self._snap(0, image_signature="")
+        dog = self._dog(snap, [b"same"] * 5)
+        dog.surface_stale.connect(lambda: emitted.append(1))
+
+        with patch("personai.ui_watchdog._log"):
+            for f in (100, 200, 300, 400):
+                snap["frames"] = f
+                snap["image_signature"] = ""
+                dog._check_screen()
+
+        self.assertEqual(emitted, [])
 
     def test_changing_screen_never_triggers_repair(self) -> None:
         from unittest.mock import patch
@@ -428,9 +472,7 @@ class StaleSurfaceSelfHealTests(unittest.TestCase):
         dog.surface_stale.connect(lambda: emitted.append(1))
 
         with patch("personai.ui_watchdog._log"):
-            for frames in (100, 200, 300, 400):
-                snap["frames"] = frames
-                dog._check_screen()
+            self._advance(dog, snap, (100, 200, 300, 400))
 
         self.assertEqual(emitted, [], "屏幕在变就不许乱修")
 
@@ -444,9 +486,7 @@ class StaleSurfaceSelfHealTests(unittest.TestCase):
         dog.surface_stale.connect(lambda: emitted.append(1))
 
         with patch("personai.ui_watchdog._log"):
-            for frames in (1, 2, 3):  # 几乎没画
-                snap["frames"] = frames
-                dog._check_screen()
+            self._advance(dog, snap, (1, 2, 3))  # 几乎没画
 
         self.assertEqual(emitted, [])
 
@@ -459,9 +499,7 @@ class StaleSurfaceSelfHealTests(unittest.TestCase):
         dog.surface_stale.connect(lambda: emitted.append(1))
 
         with patch("personai.ui_watchdog._log"):
-            for frames in (100, 200, 300):
-                snap["frames"] = frames
-                dog._check_screen()
+            self._advance(dog, snap, (100, 200, 300))
 
         self.assertEqual(emitted, [], "拖动中窗口本来就在动,不判定")
 
@@ -474,9 +512,7 @@ class StaleSurfaceSelfHealTests(unittest.TestCase):
         dog.surface_stale.connect(lambda: emitted.append(1))
 
         with patch("personai.ui_watchdog._log"):
-            for frames in (100, 200, 300):
-                snap["frames"] = frames
-                dog._check_screen()
+            self._advance(dog, snap, (100, 200, 300))
 
         self.assertEqual(emitted, [])
 
