@@ -74,6 +74,7 @@ class UiStallWatchdog(QObject):
         # 画面陈旧检测的滚动状态
         self._last_shot = None
         self._last_shot_frames = -1
+        self._last_shot_sig = ""
         self._stale_rounds = 0
         self._repairs = 0
         self._last_pose_signature = ""
@@ -129,7 +130,11 @@ class UiStallWatchdog(QObject):
             return
         rect = snap.get("screen_rect")
         frames = int(snap.get("frames") or 0)
-        # 隐藏、拖动中、没有矩形时不判定:拖动时窗口本来就在动
+        # 应用自己算的「这一帧画出来长什么样」。必须拿它当前提:半身态只露
+        # 头肩,用户不动鼠标时连续帧的可见像素**本来就可能完全相同**(眨眼
+        # 之间没有任何变化),那时屏幕不变是正确的,不是故障。
+        # 只有「应用画的确实变了、屏幕却没变」才算表面陈旧。
+        drawn_sig = str(snap.get("image_signature") or "")
         if not rect or not snap.get("visible") or snap.get("dragging"):
             self._last_shot = None
             self._stale_rounds = 0
@@ -139,26 +144,36 @@ class UiStallWatchdog(QObject):
         if shot is None:
             return
         drawn = frames - self._last_shot_frames if self._last_shot_frames >= 0 else 0
-        previous, self._last_shot = self._last_shot, shot
-        self._last_shot_frames = frames
+        previous = self._last_shot
         if previous is None:
+            self._last_shot = shot
+            self._last_shot_frames = frames
+            self._last_shot_sig = drawn_sig
             return
 
-        if shot != previous or drawn < STALE_MIN_FRAMES:
+        if shot != previous:
+            # 屏幕变了 —— 一切正常,把基准往前推
             if self._stale_rounds:
                 _log.info("画面已恢复更新(此前陈旧 %d 轮)", self._stale_rounds)
             self._stale_rounds = 0
+            self._last_shot = shot
+            self._last_shot_frames = frames
+            self._last_shot_sig = drawn_sig
             return
 
-        # 一直在出新帧,屏幕却一个像素都没变 → 分层窗口的表面陈旧了
+        # 屏幕没变。只有当应用画的内容确实变过,才说明是「画了没提交」。
+        # 注意基准不前推:要拿「屏幕最后一次变化时」的签名去比。
+        if drawn < STALE_MIN_FRAMES or not drawn_sig or drawn_sig == self._last_shot_sig:
+            return
+
         self._stale_rounds += 1
         if self._stale_rounds < STALE_SAMPLES:
             return
         self._stale_rounds = 0
         self._repairs += 1
         _log.warning(
-            "画面陈旧:期间画了 %d 帧,屏幕像素纹丝不动 —— 强制重新提交(第 %d 次)。"
-            "快照=%s",
+            "画面陈旧:期间画了 %d 帧、画面内容确实变过,屏幕像素却纹丝不动 "
+            "—— 强制重新提交(第 %d 次)。快照=%s",
             drawn,
             self._repairs,
             {k: snap.get(k) for k in ("widget_size", "window_size", "dpr", "ticks")},
