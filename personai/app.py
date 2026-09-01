@@ -85,10 +85,6 @@ def run() -> int:
         # 拿不到就只盯 GUI 线程。
         sprite_liveness=lambda: getattr(pet.sprite, "_liveness", None)
     )
-    # 画面陈旧(一直在出新帧、屏幕却纹丝不动)时自己纠正。这个故障取决于
-    # 显示器缩放/窗口移动等环境因素,开发机上复现不出来,所以让它在用户
-    # 机器上自愈——信号跨线程发出,Qt 自动排队回 GUI 线程执行。
-    ui_watchdog.surface_stale.connect(pet._force_surface_commit)
     ui_watchdog.start()
 
     code_watcher = CodeWatcherService(on_changes=_on_code_changes)

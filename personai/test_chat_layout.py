@@ -62,6 +62,22 @@ class ChatLayoutTests(unittest.TestCase):
             self.pet.height(), self.pet.width(), "聊天时窗口应是竖长的"
         )
 
+    def test_window_height_matches_visible_rows_and_spacing(self) -> None:
+        self.pet.set_chat_visible(True)
+        self._settle()
+        layout = self.pet.layout()
+        expected = (
+            self.pet._msg_area.height()
+            + self.pet._sprite_host.height()
+            + self.pet._panel.height()
+            + layout.spacing() * 2
+        )
+        self.assertEqual(
+            self.pet.height(),
+            expected,
+            "固定窗口高度不能小于三行控件与两个布局间距之和",
+        )
+
     def test_sprite_stays_right_aligned(self) -> None:
         """立绘右对齐:桌宠锚在屏幕右下角,右对齐才能开合聊天时待在原地。"""
         self.pet.set_chat_visible(True)

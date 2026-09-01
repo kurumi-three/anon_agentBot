@@ -47,6 +47,20 @@ class _NoCropSprite(_FakeSprite):
     set_bottom_crop = None
 
 
+class _StableCanvasSprite(_FakeSprite):
+    def __init__(self) -> None:
+        super().__init__()
+        self.clipped_states: list[tuple[int, float]] = []
+
+    def set_clipped_display_state(
+        self,
+        render_size: int,
+        crop: float,
+    ) -> tuple[int, int]:
+        self.clipped_states.append((render_size, crop))
+        return render_size, round(500 * (1.0 - crop))
+
+
 class SpriteCropSwitchTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -130,6 +144,26 @@ class SpriteCropSwitchTests(unittest.TestCase):
             window._update_sprite_size()
         self.assertEqual(sprite.sizes, [wp.SPRITE_SIZE_EXPANDED], "裁剪失败仍要正常改尺寸")
 
+    def test_live2d_uses_one_canvas_and_changes_only_viewport(self) -> None:
+        sprite = _StableCanvasSprite()
+        window = self._window(sprite)
+        with patch.object(
+            wp,
+            "load_app_config",
+            return_value={"companionBottomCrop": 0.1, "companionChatBottomCrop": 0.7},
+        ):
+            window._update_sprite_size()
+            window._chat_visible = True
+            window._update_sprite_size()
+
+        stable_size = max(wp.SPRITE_SIZE_COMPACT, wp.SPRITE_SIZE_EXPANDED)
+        self.assertEqual(
+            sprite.clipped_states,
+            [(stable_size, 0.1), (stable_size, 0.7)],
+        )
+        self.assertEqual(sprite.sizes, [], "聊天开合不能再改变 Live2D 控件尺寸")
+        self.assertEqual(sprite.crops, [], "裁剪应由父视口完成,不能再改变渲染画布")
+
 
 class Live2DCropMathTests(unittest.TestCase):
     """set_bottom_crop 必须基于**未裁剪**的原始比例重算,不能在已裁过的值上再乘。"""
@@ -179,14 +213,42 @@ class Live2DCropMathTests(unittest.TestCase):
         pet.setFixedSize = lambda width, height: applied.append((width, height))  # type: ignore[method-assign]
         pet.update = lambda: None  # type: ignore[method-assign]
         pet._ensure_animation_timer = lambda: None  # type: ignore[method-assign]
-        pet._begin_display_probe = lambda: None  # type: ignore[method-assign]
-        pet._refresh_composited_surface = lambda: None  # type: ignore[method-assign]
 
         Live2DPet.set_display_state(pet, 260, 0.7)
 
         self.assertEqual(applied, [(260, round(260 * 2.0 * 0.3))])
         self.assertEqual(pet._size, 260)
         self.assertAlmostEqual(pet._aspect, 0.6)
+
+    def test_clipped_display_state_keeps_canvas_geometry_stable(self) -> None:
+        from personai.live2d_pet import Live2DPet
+
+        pet = Live2DPet.__new__(Live2DPet)
+        pet._base_aspect = 2.0
+        pet._bottom_crop = 0.1
+        pet._aspect = 1.8
+        pet._size = 240
+        geometry = [240, 432]
+        applied: list[tuple[int, int]] = []
+        pet.width = lambda: geometry[0]  # type: ignore[method-assign]
+        pet.height = lambda: geometry[1]  # type: ignore[method-assign]
+
+        def _resize(width: int, height: int) -> None:
+            geometry[:] = [width, height]
+            applied.append((width, height))
+
+        pet.setFixedSize = _resize  # type: ignore[method-assign]
+        pet.update = lambda: None  # type: ignore[method-assign]
+        pet._ensure_animation_timer = lambda: None  # type: ignore[method-assign]
+
+        full_view = Live2DPet.set_clipped_display_state(pet, 260, 0.1)
+        chat_view = Live2DPet.set_clipped_display_state(pet, 260, 0.7)
+
+        self.assertEqual(applied, [(260, 520)])
+        self.assertEqual(full_view, (260, 468))
+        self.assertEqual(chat_view, (260, 156))
+        self.assertEqual(pet._bottom_crop, 0.0)
+        self.assertEqual(pet._aspect, pet._base_aspect)
 
     def test_crop_is_clamped(self) -> None:
         from personai.live2d_pet import MAX_BOTTOM_CROP, Live2DPet

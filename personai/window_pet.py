@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import random
-import time
 
 from PySide6.QtCore import Qt, QPoint, QTimer, QEvent, Signal
 from PySide6.QtGui import QGuiApplication, QPainter, QColor, QPen, QCursor
@@ -240,7 +239,6 @@ class PetWindow(QWidget):
         self._drag_offset: QPoint | None = None
         self._drag_last_x: int | None = None
         self._drag_was_moved = False
-        self._last_surface_commit_at = 0.0
         # 用户点「显示桌宠」后为 True：反作弊命中时暂不自动隐藏，避免「显示了又没了」
         self._force_visible = False
         self._voice = None  # VoicePlayer 懒加载;False = 初始化失败不再试
@@ -252,14 +250,6 @@ class PetWindow(QWidget):
         self._idle_animation_timer.timeout.connect(self._on_idle_animation_timeout)
         self._meeting_notice = _MeetingNotice()
         self._meeting_notice.open_requested.connect(self.meeting_requested.emit)
-        # 移动停止后强制整窗重新提交(见 moveEvent)。用**可重启**的单次定时器:
-        # 拖动过程中每来一个 move 事件就把它往后推,所以只在拖停之后触发一次。
-        # 不能在拖动过程中反复触发——那个提交手段是改 1 像素尺寸,拖动时每秒
-        # 抖十几次,肉眼看得出来在抽搐。
-        self._surface_refresh_timer = QTimer(self)
-        self._surface_refresh_timer.setSingleShot(True)
-        self._surface_refresh_timer.setInterval(140)
-        self._surface_refresh_timer.timeout.connect(self._force_surface_commit)
         self._build_ui()
         self._apply_heights()
         self._place_bottom_right()
@@ -294,13 +284,21 @@ class PetWindow(QWidget):
         )
 
         self.sprite = self._make_sprite(SPRITE_SIZE_COMPACT)
+        self._sprite_viewport = QWidget()
+        self._sprite_viewport.setStyleSheet("background:transparent;")
+        self._sprite_viewport.setAttribute(
+            Qt.WidgetAttribute.WA_TranslucentBackground
+        )
+        self.sprite.setParent(self._sprite_viewport)
+        self.sprite.move(0, 0)
         sprite_grid.addWidget(
-            self.sprite,
+            self._sprite_viewport,
             1,
             0,
             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom,
         )
         self._sprite_host.installEventFilter(self)
+        self._sprite_viewport.installEventFilter(self)
         self.sprite.installEventFilter(self)
 
         # —— 聊天面板（常驻，构造后把它的两块分开摆）——
@@ -481,7 +479,7 @@ class PetWindow(QWidget):
             self._voice.stop()
 
     def eventFilter(self, watched, event) -> bool:
-        if watched in {self._sprite_host, self.sprite}:
+        if watched in {self._sprite_host, self._sprite_viewport, self.sprite}:
             if event.type() == QEvent.Type.Enter:
                 self.badge.setVisible(True)
                 self._on_pet_hover_enter()
@@ -505,13 +503,13 @@ class PetWindow(QWidget):
     def _apply_heights(self) -> None:
         self._update_sprite_size()
         # 立绘区高度跟随立绘实际高度（Live2D 全身模型是竖长比例，不能固定死）
-        host_h = BADGE_ROW_H + self.sprite.height()
+        host_h = BADGE_ROW_H + self._sprite_viewport.height()
         self._sprite_host.setFixedHeight(host_h)
         self._msg_area.setVisible(self._chat_visible)
         self._panel.setVisible(self._chat_visible)
 
         if not self._chat_visible:
-            width = max(WIN_WIDTH_COMPACT, self.sprite.width() + 16)
+            width = max(WIN_WIDTH_COMPACT, self._sprite_viewport.width() + 16)
             self.setFixedSize(width, host_h)
             return
 
@@ -519,8 +517,12 @@ class PetWindow(QWidget):
         self._msg_area.setFixedHeight(self._chat_h)
         self._msg_area.setFixedWidth(CHAT_COLUMN_WIDTH - 4)
         footer_h = max(self._panel.sizeHint().height(), _FOOTER_MIN_H)
-        width = max(CHAT_COLUMN_WIDTH, self.sprite.width() + 16)
-        self.setFixedSize(width, self._chat_h + 6 + host_h + 4 + footer_h)
+        width = max(CHAT_COLUMN_WIDTH, self._sprite_viewport.width() + 16)
+        spacing = max(0, self.layout().spacing()) if self.layout() is not None else 0
+        self.setFixedSize(
+            width,
+            self._chat_h + host_h + footer_h + (spacing * 2),
+        )
 
     def _on_handle_drag(self, delta: int) -> None:
         # 锚定底边：向下拖手柄 → 对话框变高；窗口顶部上移保持底边不动
@@ -623,10 +625,22 @@ class PetWindow(QWidget):
         if callable(set_crop):
             rest_crop, chat_crop = self._sprite_crops()
             target_crop = chat_crop if self._chat_visible else rest_crop
+            set_clipped = getattr(self.sprite, "set_clipped_display_state", None)
+            if callable(set_clipped):
+                try:
+                    view_w, view_h = set_clipped(
+                        max(SPRITE_SIZE_COMPACT, SPRITE_SIZE_EXPANDED),
+                        target_crop,
+                    )
+                    self._set_sprite_viewport_size(view_w, view_h)
+                    return
+                except Exception as e:  # noqa: BLE001
+                    _log.warning(f"切换立绘裁剪视口失败：{e}")
             set_state = getattr(self.sprite, "set_display_state", None)
             if callable(set_state):
                 try:
                     set_state(target_size, target_crop)
+                    self._sync_sprite_viewport()
                     return
                 except Exception as e:  # noqa: BLE001 — 裁剪失败不该影响聊天开合
                     _log.warning(f"切换立绘显示状态失败：{e}")
@@ -636,8 +650,20 @@ class PetWindow(QWidget):
                 _log.warning(f"切换立绘裁剪失败：{e}")
         if not self._chat_visible:
             self.sprite.setFixedDisplaySize(SPRITE_SIZE_COMPACT)
+            self._sync_sprite_viewport()
             return
         self.sprite.setFixedDisplaySize(SPRITE_SIZE_EXPANDED)
+        self._sync_sprite_viewport()
+
+    def _set_sprite_viewport_size(self, width: int, height: int) -> None:
+        viewport = getattr(self, "_sprite_viewport", None)
+        if viewport is None:
+            return
+        viewport.setFixedSize(max(1, int(width)), max(1, int(height)))
+        self.sprite.move(0, 0)
+
+    def _sync_sprite_viewport(self) -> None:
+        self._set_sprite_viewport_size(self.sprite.width(), self.sprite.height())
 
     def _default_animation(self) -> str:
         return "idle"
@@ -744,128 +770,6 @@ class PetWindow(QWidget):
         self._refresh_visible_layout()
         QTimer.singleShot(0, self._refresh_visible_layout)
 
-    def moveEvent(self, event) -> None:  # noqa: N802
-        """移动之后必须强制整窗重新提交,否则画面从此定格。
-
-        实测(截屏比对):移动窗口一次之后,应用仍在正常画帧(16 张截图期间
-        画了 75 帧),但屏幕上 16 张截图只有 1 张不同 —— 画了却提交不到屏幕,
-        而且不会自己恢复。桌宠是 Frameless + Tool + WA_TranslucentBackground,
-        在 Windows 上走分层窗口;移动之后 Qt 的局部刷新就不再落到屏幕上,
-        只有整窗强制重新提交(或尺寸变化)才能恢复。
-
-        「切回全身再切回来就好了」正是因为那条路会改尺寸;而移动没有任何
-        地方触发重新提交,所以拖一下桌宠就再也不动了。
-
-        每来一个 move 事件就重启定时器 —— 拖动过程中一次都不提交,拖停
-        140ms 之后才提交一次。提交手段是改 1 像素尺寸,拖动时反复做会让
-        桌宠看起来在抽搐。
-        """
-        super().moveEvent(event)
-        self._surface_refresh_timer.start()  # 重启:拖停才触发
-
-    def _force_surface_commit(self) -> None:
-        """强制分层窗口重新提交整个表面。
-
-        实测排除过的手段(都无效):
-          - 子控件 update()   - 整窗 repaint()   - 只改**窗口**尺寸 1 像素
-
-        最后一条尤其关键:用户机器上的日志显示,只改窗口尺寸时修复连续失败
-        9 次(每 2 秒一次,画面始终不恢复),而且故障只在半身态出现——那时
-        立绘只是窗口中间的一小块,改窗口高度并不会让立绘那块的合成表面重建。
-
-        用户的手动绕法「切回全身再切回来」之所以每次都灵,是因为它改的是
-        **立绘自己的尺寸**(240x426 ↔ 260x152)。所以这里两个一起动。
-
-        恢复走 _apply_heights() 重算,而不是记住旧值:中途若发生开合或裁剪
-        变化,把记住的旧值写回去会直接破坏布局。
-        """
-        if not self.isVisible():
-            return
-        # Geometry changes can generate several move/resize events in one
-        # layout pass. Debounce the expensive native layered-surface rebuild;
-        # without this guard the repair can trigger itself repeatedly.
-        now = time.monotonic()
-        if now - self._last_surface_commit_at < 1.0:
-            return
-        self._last_surface_commit_at = now
-        try:
-            sprite = self.sprite
-            sprite.setFixedSize(sprite.width(), max(1, sprite.height() + 1))
-            self.setFixedSize(self.width(), self.height() + 1)
-        except Exception as e:  # noqa: BLE001 — 提交失败不该影响使用
-            _log.warning(f"整窗重新提交失败：{e}")
-            return
-        QTimer.singleShot(0, self._restore_after_nudge)
-
-    def _restore_after_nudge(self) -> None:
-        """把撑大的 1 像素还回去。用 _apply_heights 重算,不用记住的旧值。"""
-        try:
-            self._apply_heights()
-        except Exception as e:  # noqa: BLE001
-            _log.warning(f"恢复尺寸失败：{e}")
-            return
-        refresh = getattr(self.sprite, "_refresh_composited_surface", None)
-        if callable(refresh):
-            try:
-                refresh()
-            except Exception:  # noqa: BLE001
-                pass
-        self._force_native_surface_commit()
-
-    def _force_native_surface_commit(self) -> None:
-        """Rebuild a Windows layered surface after a move/resize.
-
-        Frameless translucent QWidget windows use WS_EX_LAYERED. On some
-        Windows/DPI combinations Qt keeps presenting the old backing surface
-        after a move even though paintEvent continues to run. Toggling the
-        layered bit and issuing SWP_FRAMECHANGED/RedrawWindow is the native
-        equivalent of recreating that surface. All calls are best-effort and
-        are skipped outside Windows so tests and other platforms are unchanged.
-        """
-        import sys
-
-        if sys.platform != "win32":
-            return
-        try:
-            import ctypes
-
-            user32 = ctypes.windll.user32
-            hwnd = int(self.winId())
-            if not hwnd:
-                return
-
-            get_style = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
-            set_style = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
-            exstyle = int(get_style(hwnd, -20))
-            layered = 0x00080000  # WS_EX_LAYERED
-            # Clearing and restoring WS_EX_LAYERED discards the stale DWM
-            # surface. Do not touch any unrelated extended window styles.
-            if exstyle & layered:
-                set_style(hwnd, -20, exstyle & ~layered)
-                set_style(hwnd, -20, exstyle | layered)
-
-            swp_flags = (
-                0x0001  # SWP_NOSIZE
-                | 0x0002  # SWP_NOMOVE
-                | 0x0004  # SWP_NOZORDER
-                | 0x0010  # SWP_NOACTIVATE
-                | 0x0020  # SWP_FRAMECHANGED
-            )
-            user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, swp_flags)
-            redraw_flags = (
-                0x0001  # RDW_INVALIDATE
-                | 0x0004  # RDW_ERASE
-                | 0x0080  # RDW_ALLCHILDREN
-                | 0x0400  # RDW_FRAME
-            )
-            user32.RedrawWindow(hwnd, None, None, redraw_flags)
-            count = int(getattr(self, "_native_surface_refreshes", 0)) + 1
-            self._native_surface_refreshes = count
-            if count <= 10 or count % 20 == 0:
-                _log.info("Windows 分层表面已重建(第 %d 次, hwnd=%s)", count, hwnd)
-        except Exception as exc:  # noqa: BLE001
-            _log.debug("Windows layered surface refresh failed: %s", exc)
-
     def hideEvent(self, event) -> None:
         if hasattr(self, "_meeting_notice"):
             self._meeting_notice.hide()
@@ -907,11 +811,6 @@ class PetWindow(QWidget):
                 self.releaseMouse()
             except Exception:  # noqa: BLE001
                 pass
-            # Queue the layered-surface rebuild immediately after the mouse
-            # release. moveEvent also schedules the coalesced 140 ms fallback,
-            # but posting a zero-delay pass closes the window where a moved
-            # translucent surface can remain stale for the next frame.
-            QTimer.singleShot(0, self._force_surface_commit)
             return
 
         if self._drag_offset is not None:
