@@ -856,7 +856,6 @@ class PetWindow(QWidget):
                 0x0001  # RDW_INVALIDATE
                 | 0x0004  # RDW_ERASE
                 | 0x0080  # RDW_ALLCHILDREN
-                | 0x0100  # RDW_UPDATENOW
                 | 0x0400  # RDW_FRAME
             )
             user32.RedrawWindow(hwnd, None, None, redraw_flags)
@@ -904,6 +903,10 @@ class PetWindow(QWidget):
                 self._clamp_to_screen()
             self._drag_was_moved = False
             self.sprite.set_animation(self._default_animation())
+            try:
+                self.releaseMouse()
+            except Exception:  # noqa: BLE001
+                pass
             # Queue the layered-surface rebuild immediately after the mouse
             # release. moveEvent also schedules the coalesced 140 ms fallback,
             # but posting a zero-delay pass closes the window where a moved
