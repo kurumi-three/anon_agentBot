@@ -373,6 +373,10 @@ class Live2DPet(QWidget):
         self._dragging = False
         self._moved = False
         self._press_pos = None
+        try:
+            self.releaseMouse()
+        except Exception:  # noqa: BLE001
+            pass
         _log.info("补收丢失的鼠标松开事件,恢复视线跟随")
         if self._on_drag_window is not None:
             try:
@@ -684,6 +688,10 @@ class Live2DPet(QWidget):
         self._dragging = False
         self._no_button_ticks = 0
         self._press_pos = None
+        try:
+            self.releaseMouse()
+        except Exception:  # noqa: BLE001
+            pass
         self._on_drag_window(event.globalPosition().toPoint(), None)
         if self._suppress_next_click:
             # 双击序列的第二次松开:双击已经处理过了,别再当成一次单击
@@ -708,6 +716,10 @@ class Live2DPet(QWidget):
         self._dragging = False
         self._no_button_ticks = 0
         self._press_pos = None
+        try:
+            self.releaseMouse()
+        except Exception:  # noqa: BLE001
+            pass
         self._on_drag_window(event.globalPosition().toPoint(), None)
         if self._on_click is not None:
             self._on_click()
