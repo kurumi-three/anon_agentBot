@@ -187,7 +187,17 @@ class UiStallWatchdog(QObject):
             rounds,
             "画面内容确实变过" if proven else "无签名佐证,按长窗口判定",
             self._repairs,
-            {k: snap.get(k) for k in ("widget_size", "window_size", "dpr", "ticks")},
+            {
+                k: snap.get(k)
+                for k in (
+                    "widget_size",
+                    "window_size",
+                    "dpr",
+                    "screen_rect",
+                    "screen_rect_source",
+                    "ticks",
+                )
+            },
         )
         self.surface_stale.emit()
 

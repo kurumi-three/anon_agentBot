@@ -10,7 +10,9 @@ animation_name、以及自带的拖动/点击/右键处理——所以 window_pe
 """
 from __future__ import annotations
 
+import hashlib
 import math
+import sys
 from typing import Optional
 
 import time
@@ -71,6 +73,16 @@ def _crop_visible_frame(image: QImage, width: int, height: int) -> QImage:
             Qt.TransformationMode.SmoothTransformation,
         )
     return visible
+
+
+def _image_signature(image: QImage) -> str:
+    """Return a compact signature for the pixels actually submitted to Qt."""
+    if image.isNull() or image.width() <= 0 or image.height() <= 0:
+        return ""
+    try:
+        return hashlib.blake2b(image.bits(), digest_size=8).hexdigest()
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _load_model_refs(model_path: str) -> dict:
@@ -417,16 +429,10 @@ class Live2DPet(QWidget):
         # 提交到屏幕」。必须在 GUI 线程算好(mapToGlobal 是 Qt 调用),
         # 看门狗线程只读这份纯数字快照。
         screen_rect = None
+        screen_rect_source = "none"
         try:
             if self.isVisible():
-                dpr = float(self.devicePixelRatioF())
-                tl = self.mapToGlobal(QPoint(0, 0))
-                screen_rect = (
-                    int(round(tl.x() * dpr)),
-                    int(round(tl.y() * dpr)),
-                    int(round((tl.x() + self.width()) * dpr)),
-                    int(round((tl.y() + self.height()) * dpr)),
-                )
+                screen_rect, screen_rect_source = self._physical_screen_rect()
         except Exception:  # noqa: BLE001
             screen_rect = None
         self._liveness = {
@@ -439,9 +445,15 @@ class Live2DPet(QWidget):
             "fail_streak": self._render_fail_streak,
             "has_handle": handle is not None,
             "screen_rect": screen_rect,
+            "screen_rect_source": screen_rect_source,
             "model_updates": int(getattr(handle, "update_count", 0)) if handle is not None else 0,
             "pose_signature": str(getattr(handle, "pose_signature", "")) if handle is not None else "",
-            "image_signature": str(getattr(handle, "image_signature", "")) if handle is not None else "",
+            "image_signature": (
+                str(getattr(handle, "visible_image_signature", ""))
+                or str(getattr(handle, "image_signature", ""))
+                if handle is not None
+                else ""
+            ),
             "motion_group": getattr(handle, "motion_group", None) if handle is not None else None,
             "motion_started": bool(getattr(handle, "motion_started", False)) if handle is not None else False,
             "motion_restarts": int(getattr(handle, "motion_restart_count", 0)) if handle is not None else 0,
@@ -449,6 +461,46 @@ class Live2DPet(QWidget):
             "window_size": (top.width(), top.height()),
             "dpr": round(float(self.devicePixelRatioF()), 3),
         }
+
+    def _physical_screen_rect(self):
+        """Map the sprite widget to mss physical-pixel coordinates."""
+        dpr = float(self.devicePixelRatioF())
+        top = self.window()
+        if sys.platform == "win32" and top is not None:
+            try:
+                import ctypes
+
+                class _RECT(ctypes.Structure):
+                    _fields_ = [
+                        ("left", ctypes.c_long),
+                        ("top", ctypes.c_long),
+                        ("right", ctypes.c_long),
+                        ("bottom", ctypes.c_long),
+                    ]
+
+                rect = _RECT()
+                if ctypes.windll.user32.GetWindowRect(
+                    int(top.winId()), ctypes.byref(rect)
+                ):
+                    offset = self.mapTo(top, QPoint(0, 0))
+                    left = int(round(rect.left + offset.x() * dpr))
+                    top_px = int(round(rect.top + offset.y() * dpr))
+                    return (
+                        left,
+                        top_px,
+                        left + int(round(self.width() * dpr)),
+                        top_px + int(round(self.height() * dpr)),
+                    ), "win32"
+            except Exception:  # noqa: BLE001
+                pass
+
+        tl = self.mapToGlobal(QPoint(0, 0))
+        return (
+            int(round(tl.x() * dpr)),
+            int(round(tl.y() * dpr)),
+            int(round((tl.x() + self.width()) * dpr)),
+            int(round((tl.y() + self.height()) * dpr)),
+        ), "qt-dpr-fallback"
 
     def _begin_display_probe(self) -> None:
         """记录形态切换起点，5/10 秒后输出一次可核对的健康快照。"""
@@ -461,7 +513,12 @@ class Live2DPet(QWidget):
             "frames": self._frames,
             "updates": int(getattr(handle, "update_count", 0)) if handle is not None else 0,
             "pose": str(getattr(handle, "pose_signature", "")) if handle is not None else "",
-            "image": str(getattr(handle, "image_signature", "")) if handle is not None else "",
+            "image": (
+                str(getattr(handle, "visible_image_signature", ""))
+                or str(getattr(handle, "image_signature", ""))
+                if handle is not None
+                else ""
+            ),
             "restarts": int(getattr(handle, "motion_restart_count", 0)) if handle is not None else 0,
             "logged": set(),
         }
@@ -477,12 +534,19 @@ class Live2DPet(QWidget):
             probe["logged"].add(seconds)
             handle = self._handle
             pose = str(getattr(handle, "pose_signature", "")) if handle is not None else ""
-            image = str(getattr(handle, "image_signature", "")) if handle is not None else ""
+            image = (
+                str(getattr(handle, "visible_image_signature", ""))
+                or str(getattr(handle, "image_signature", ""))
+                if handle is not None
+                else ""
+            )
+            live = self._liveness
             top = self.window()
             _log.info(
                 "Live2D 健康检查(%d秒):ticks=+%d frames=+%d updates=+%d "
                 "poseChanged=%s visibleImageChanged=%s motionRestarts=+%d "
-                "timer=%s visible=%s widget=%dx%d window=%dx%d dpr=%.2f",
+                "timer=%s visible=%s widget=%dx%d window=%dx%d dpr=%.2f "
+                "screenRect=%s rectSource=%s",
                 seconds,
                 self._ticks - int(probe["ticks"]),
                 self._frames - int(probe["frames"]),
@@ -497,6 +561,8 @@ class Live2DPet(QWidget):
                 top.width(),
                 top.height(),
                 self.devicePixelRatioF(),
+                live.get("screen_rect"),
+                live.get("screen_rect_source"),
             )
 
     def _refresh_composited_surface(self) -> None:
@@ -556,6 +622,9 @@ class Live2DPet(QWidget):
         # layered-window compositor after repeated full/chat shape switches.
         image = _crop_visible_frame(image, pw, ph)
         image.setDevicePixelRatio(dpr)
+        # Hash the cropped widget-sized image, not the full model canvas.
+        if (self._frames + 1) % 5 == 0:
+            self._handle.visible_image_signature = _image_signature(image)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         # 整帧替换(含 alpha),不与上一帧合成——否则半透明窗复用表面时旧帧透出,
