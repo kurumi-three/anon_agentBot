@@ -855,6 +855,10 @@ class PetWindow(QWidget):
                 | 0x0400  # RDW_FRAME
             )
             user32.RedrawWindow(hwnd, None, None, redraw_flags)
+            count = int(getattr(self, "_native_surface_refreshes", 0)) + 1
+            self._native_surface_refreshes = count
+            if count in (1, 2, 3) or count % 20 == 0:
+                _log.info("Windows 分层表面已重建(第 %d 次, hwnd=%s)", count, hwnd)
         except Exception as exc:  # noqa: BLE001
             _log.debug("Windows layered surface refresh failed: %s", exc)
 
