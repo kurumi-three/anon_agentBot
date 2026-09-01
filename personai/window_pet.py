@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import random
+import time
 
 from PySide6.QtCore import Qt, QPoint, QTimer, QEvent, Signal
 from PySide6.QtGui import QGuiApplication, QPainter, QColor, QPen, QCursor
@@ -239,6 +240,7 @@ class PetWindow(QWidget):
         self._drag_offset: QPoint | None = None
         self._drag_last_x: int | None = None
         self._drag_was_moved = False
+        self._last_surface_commit_at = 0.0
         # 用户点「显示桌宠」后为 True：反作弊命中时暂不自动隐藏，避免「显示了又没了」
         self._force_visible = False
         self._voice = None  # VoicePlayer 懒加载;False = 初始化失败不再试
@@ -779,10 +781,13 @@ class PetWindow(QWidget):
         """
         if not self.isVisible():
             return
-        # Qt's repaint/update paths can leave a stale WS_EX_LAYERED surface
-        # after a frameless translucent window is moved. Ask Windows to
-        # recreate that surface before and after the geometry nudge below.
-        self._force_native_surface_commit()
+        # Geometry changes can generate several move/resize events in one
+        # layout pass. Debounce the expensive native layered-surface rebuild;
+        # without this guard the repair can trigger itself repeatedly.
+        now = time.monotonic()
+        if now - self._last_surface_commit_at < 1.0:
+            return
+        self._last_surface_commit_at = now
         try:
             sprite = self.sprite
             sprite.setFixedSize(sprite.width(), max(1, sprite.height() + 1))
