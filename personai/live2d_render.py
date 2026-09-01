@@ -98,6 +98,8 @@ class Live2DModelHandle:
         self.update_count = 0
         self.pose_signature = ""
         self.image_signature = ""
+        # Signature of the exact cropped image submitted by Live2DPet.
+        self.visible_image_signature = ""
         self.render_size: Optional[tuple[int, int]] = None
         # 缓存参数名→索引,SetParameterValue 用名字、读用索引,首次渲染时填
         self._param_idx: dict[str, int] = {}
@@ -349,7 +351,7 @@ class Live2DRenderer:
     )
 
     def _update_diagnostics(self, handle: Live2DModelHandle, image: QImage) -> None:
-        """每约一秒采样参数和图像，供桌宠看门狗判定“静止”环节。"""
+        """采样模型姿态和完整画布；可见裁剪图由 Live2DPet 另行采样。"""
         values: list[str] = []
         for pid in self._DIAGNOSTIC_PARAMS:
             idx = self._param_index(handle, pid)
