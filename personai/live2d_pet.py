@@ -10,9 +10,7 @@ animation_name、以及自带的拖动/点击/右键处理——所以 window_pe
 """
 from __future__ import annotations
 
-import hashlib
 import math
-import sys
 from typing import Optional
 
 import time
@@ -46,11 +44,6 @@ _DEFAULT_ASPECT = 2.0
 # 需要裁掉七成以上,卡在 0.6 会够不着。留 0.82 作硬上限:再高就只剩额头了。
 MAX_BOTTOM_CROP = 0.82
 
-# 兜底强制提交的间隔(秒)。透明分层窗口偶尔会留着旧表面,强刷能治;
-# 但强刷是同步的,每帧都做会把 GUI 线程饿死(见 _tick 的说明),所以降到每秒一次。
-_FORCED_COMMIT_SECONDS = 1.0
-
-
 def _crop_visible_frame(image: QImage, width: int, height: int) -> QImage:
     """Return exactly the top region that the translucent widget displays.
 
@@ -73,16 +66,6 @@ def _crop_visible_frame(image: QImage, width: int, height: int) -> QImage:
             Qt.TransformationMode.SmoothTransformation,
         )
     return visible
-
-
-def _image_signature(image: QImage) -> str:
-    """Return a compact signature for the pixels actually submitted to Qt."""
-    if image.isNull() or image.width() <= 0 or image.height() <= 0:
-        return ""
-    try:
-        return hashlib.blake2b(image.bits(), digest_size=8).hexdigest()
-    except Exception:  # noqa: BLE001
-        return ""
 
 
 def _load_model_refs(model_path: str) -> dict:
@@ -174,10 +157,7 @@ class Live2DPet(QWidget):
         self._frames = 0
         self._ticks = 0
         self._last_paint_at = 0.0
-        # 上次「强制提交」的时刻,把同步强刷限制在每秒一次
-        self._last_forced_commit = 0.0
         self._liveness: dict = {}
-        self._display_probe: dict = {}
         self._animation_name = ""
         # 只保留模型真实存在的动作组,其余映射剔除(避免每帧 MotionGroup not found 刷屏)
         groups = _existing_motion_groups(model_path)
@@ -302,11 +282,31 @@ class Live2DPet(QWidget):
                 bool(timer is not None and timer.isActive()),
                 visible,
             )
-            self._begin_display_probe()
-            # Windows 的透明顶层窗口在父子控件同一轮改变尺寸后，偶尔会继续
-            # 显示旧的 layered surface。等布局和 DPI 几何都落定后各强刷一次。
-            QTimer.singleShot(0, self._refresh_composited_surface)
-            QTimer.singleShot(80, self._refresh_composited_surface)
+
+    def set_clipped_display_state(
+        self,
+        render_size: int,
+        crop: float,
+    ) -> tuple[int, int]:
+        """Keep one full-body render canvas and return the visible viewport.
+
+        The parent clips this widget for the chat portrait. The Live2D widget
+        itself therefore keeps one geometry and one FBO size while chat opens
+        and closes.
+        """
+        size = max(1, int(render_size))
+        value = min(max(float(crop), 0.0), MAX_BOTTOM_CROP)
+        full_height = max(1, round(size * self._base_aspect))
+        visible_height = max(1, round(full_height * (1.0 - value)))
+
+        self._bottom_crop = 0.0
+        self._aspect = self._base_aspect
+        self._size = size
+        if self.width() != size or self.height() != full_height:
+            self.setFixedSize(size, full_height)
+            self.update()
+        self._ensure_animation_timer()
+        return size, visible_height
 
     def set_animation(self, animation: str) -> None:
         if animation == self._animation_name:
@@ -399,46 +399,13 @@ class Live2DPet(QWidget):
             nx = max(-1.0, min(1.0, (cursor.x() - center.x()) / span_x))
             ny = max(-1.0, min(1.0, -(cursor.y() - center.y()) / span_y))
             self._renderer.drag(self._handle, nx, ny)
-        # 每帧把**整个顶层窗口**标脏,而不是只标立绘自己。
-        #
-        # 现场证据(健康检查):聊天态 5 秒内 frames=+113、poseChanged=True、
-        # visibleImageChanged=True —— 帧确实画出来了、像素确实在变,但屏幕
-        # 不更新;而且**用户打的字同样不显示**。输入框和立绘是完全不同的两个
-        # 子控件,两个都不刷新,说明陈旧的是整个透明窗口的表面,不是某个控件。
-        #
-        # 桌宠窗是 Frameless + Tool + WA_TranslucentBackground,在 Windows 上
-        # 走分层窗口(WS_EX_LAYERED)。只标子控件脏时 Qt 只提交那一小块局部区域,
-        # 而分层窗口的局部提交在分数缩放(实测 dpr=1.25)下并不可靠——只有整窗
-        # 尺寸变化才必然重新提交,这正好解释了「切回全身再切回来字就出现了」。
-        #
-        # 标脏整窗 = 每次都提交完整表面,正是 UpdateLayeredWindow 需要的形态。
-        # 代价可控:贵的是 Live2D 的 GL 渲染那一份(每帧本来就要做),多出来的
-        # 只是气泡和输入框的光栅重绘。
-        top = self.window()
-        (top if top is not None else self).update()
-        now = time.monotonic()
-        if now - self._last_forced_commit >= _FORCED_COMMIT_SECONDS:
-            # 兜底:每秒一次同步整窗强刷。同步强刷不能每帧做——它会把 GUI
-            # 线程的时间全占掉,输入事件被饿死(上一版就是这么卡的)。
-            self._last_forced_commit = now
-            self._refresh_composited_surface()
+        self.update()
         self._publish_liveness()
-        self._maybe_log_display_health()
 
     def _publish_liveness(self) -> None:
         """发布不含原生对象的渲染快照，供独立看门狗线程读取。"""
         handle = self._handle
         top = self.window()
-        # 立绘在屏幕上的物理矩形:看门狗据此截屏,判断「画出来的帧到底有没有
-        # 提交到屏幕」。必须在 GUI 线程算好(mapToGlobal 是 Qt 调用),
-        # 看门狗线程只读这份纯数字快照。
-        screen_rect = None
-        screen_rect_source = "none"
-        try:
-            if self.isVisible():
-                screen_rect, screen_rect_source = self._physical_screen_rect()
-        except Exception:  # noqa: BLE001
-            screen_rect = None
         self._liveness = {
             "at": time.monotonic(),
             "ticks": self._ticks,
@@ -448,16 +415,7 @@ class Live2DPet(QWidget):
             "dragging": self._dragging,
             "fail_streak": self._render_fail_streak,
             "has_handle": handle is not None,
-            "screen_rect": screen_rect,
-            "screen_rect_source": screen_rect_source,
             "model_updates": int(getattr(handle, "update_count", 0)) if handle is not None else 0,
-            "pose_signature": str(getattr(handle, "pose_signature", "")) if handle is not None else "",
-            "image_signature": (
-                str(getattr(handle, "visible_image_signature", ""))
-                or str(getattr(handle, "image_signature", ""))
-                if handle is not None
-                else ""
-            ),
             "motion_group": getattr(handle, "motion_group", None) if handle is not None else None,
             "motion_started": bool(getattr(handle, "motion_started", False)) if handle is not None else False,
             "motion_restarts": int(getattr(handle, "motion_restart_count", 0)) if handle is not None else 0,
@@ -465,119 +423,6 @@ class Live2DPet(QWidget):
             "window_size": (top.width(), top.height()),
             "dpr": round(float(self.devicePixelRatioF()), 3),
         }
-
-    def _physical_screen_rect(self):
-        """Map the sprite widget to mss physical-pixel coordinates."""
-        dpr = float(self.devicePixelRatioF())
-        top = self.window()
-        if sys.platform == "win32" and top is not None:
-            try:
-                import ctypes
-
-                class _RECT(ctypes.Structure):
-                    _fields_ = [
-                        ("left", ctypes.c_long),
-                        ("top", ctypes.c_long),
-                        ("right", ctypes.c_long),
-                        ("bottom", ctypes.c_long),
-                    ]
-
-                rect = _RECT()
-                if ctypes.windll.user32.GetWindowRect(
-                    int(top.winId()), ctypes.byref(rect)
-                ):
-                    offset = self.mapTo(top, QPoint(0, 0))
-                    left = int(round(rect.left + offset.x() * dpr))
-                    top_px = int(round(rect.top + offset.y() * dpr))
-                    return (
-                        left,
-                        top_px,
-                        left + int(round(self.width() * dpr)),
-                        top_px + int(round(self.height() * dpr)),
-                    ), "win32"
-            except Exception:  # noqa: BLE001
-                pass
-
-        tl = self.mapToGlobal(QPoint(0, 0))
-        return (
-            int(round(tl.x() * dpr)),
-            int(round(tl.y() * dpr)),
-            int(round((tl.x() + self.width()) * dpr)),
-            int(round((tl.y() + self.height()) * dpr)),
-        ), "qt-dpr-fallback"
-
-    def _begin_display_probe(self) -> None:
-        """记录形态切换起点，5/10 秒后输出一次可核对的健康快照。"""
-        if getattr(self, "_timer", None) is None:
-            return
-        handle = self._handle
-        self._display_probe = {
-            "at": time.monotonic(),
-            "ticks": self._ticks,
-            "frames": self._frames,
-            "updates": int(getattr(handle, "update_count", 0)) if handle is not None else 0,
-            "pose": str(getattr(handle, "pose_signature", "")) if handle is not None else "",
-            "image": (
-                str(getattr(handle, "visible_image_signature", ""))
-                or str(getattr(handle, "image_signature", ""))
-                if handle is not None
-                else ""
-            ),
-            "restarts": int(getattr(handle, "motion_restart_count", 0)) if handle is not None else 0,
-            "logged": set(),
-        }
-
-    def _maybe_log_display_health(self) -> None:
-        probe = getattr(self, "_display_probe", None)
-        if not probe:
-            return
-        elapsed = time.monotonic() - float(probe["at"])
-        for seconds in (5, 10):
-            if elapsed < seconds or seconds in probe["logged"]:
-                continue
-            probe["logged"].add(seconds)
-            handle = self._handle
-            pose = str(getattr(handle, "pose_signature", "")) if handle is not None else ""
-            image = (
-                str(getattr(handle, "visible_image_signature", ""))
-                or str(getattr(handle, "image_signature", ""))
-                if handle is not None
-                else ""
-            )
-            live = self._liveness
-            top = self.window()
-            _log.info(
-                "Live2D 健康检查(%d秒):ticks=+%d frames=+%d updates=+%d "
-                "poseChanged=%s visibleImageChanged=%s motionRestarts=+%d "
-                "timer=%s visible=%s widget=%dx%d window=%dx%d dpr=%.2f "
-                "screenRect=%s rectSource=%s",
-                seconds,
-                self._ticks - int(probe["ticks"]),
-                self._frames - int(probe["frames"]),
-                int(getattr(handle, "update_count", 0)) - int(probe["updates"]) if handle is not None else 0,
-                bool(pose and pose != probe["pose"]),
-                bool(image and image != probe["image"]),
-                int(getattr(handle, "motion_restart_count", 0)) - int(probe["restarts"]) if handle is not None else 0,
-                self._timer.isActive(),
-                self.isVisible(),
-                self.width(),
-                self.height(),
-                top.width(),
-                top.height(),
-                self.devicePixelRatioF(),
-                live.get("screen_rect"),
-                live.get("screen_rect_source"),
-            )
-
-    def _refresh_composited_surface(self) -> None:
-        """强制把子控件像素和透明顶层窗口的 backing store 一起提交。"""
-        if not self.isVisible():
-            return
-        self._ensure_animation_timer()
-        self.repaint()
-        top = self.window()
-        if top is not self:
-            top.repaint()
 
     def _ensure_animation_timer(self) -> None:
         """Recover the frame timer after a transient Qt layout hide/resize."""
@@ -626,9 +471,6 @@ class Live2DPet(QWidget):
         # layered-window compositor after repeated full/chat shape switches.
         image = _crop_visible_frame(image, pw, ph)
         image.setDevicePixelRatio(dpr)
-        # Hash the cropped widget-sized image, not the full model canvas.
-        if (self._frames + 1) % 5 == 0:
-            self._handle.visible_image_signature = _image_signature(image)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         # 整帧替换(含 alpha),不与上一帧合成——否则半透明窗复用表面时旧帧透出,

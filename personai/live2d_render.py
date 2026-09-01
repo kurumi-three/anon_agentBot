@@ -13,7 +13,6 @@
 """
 from __future__ import annotations
 
-import hashlib
 import json
 from contextlib import contextmanager
 from pathlib import Path
@@ -94,12 +93,7 @@ class Live2DModelHandle:
         self.motion_started = False
         self.motion_started_update = -1
         self.motion_restart_count = 0
-        # 低频诊断快照：用于区分“paint 在跑但姿态不变”和“图像合成不变”。
         self.update_count = 0
-        self.pose_signature = ""
-        self.image_signature = ""
-        # Signature of the exact cropped image submitted by Live2DPet.
-        self.visible_image_signature = ""
         self.render_size: Optional[tuple[int, int]] = None
         # 缓存参数名→索引,SetParameterValue 用名字、读用索引,首次渲染时填
         self._param_idx: dict[str, int] = {}
@@ -320,12 +314,6 @@ class Live2DRenderer:
             handle.model.Draw()
             self._fbo.release()
             image = self._fbo.toImage()  # premultiplied alpha QImage
-            # 每 10 帧(约 3 次/秒)采一次诊断签名。原先是每 30 帧≈每秒一次,
-            # 而看门狗也是每秒采样一次 —— 两者近乎同频,看门狗会反复读到同一个
-            # 签名值,导致「画的内容变没变」这个判据完全失效(实测:真卡住时
-            # 一次都没报出来)。blake2b 一次约 0.5ms,提到 3 次/秒可以忽略。
-            if handle.update_count % 10 == 0:
-                self._update_diagnostics(handle, image)
             if image.width() != width or image.height() != height:
                 from PySide6.QtCore import Qt
                 image = image.scaled(width, height, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
@@ -343,34 +331,6 @@ class Live2DRenderer:
                 pass
             self._ctx.doneCurrent()
 
-    _DIAGNOSTIC_PARAMS = (
-        "ParamAngleX", "ParamAngleY", "ParamAngleZ",
-        "ParamBodyAngleX", "ParamBodyAngleY", "ParamBodyAngleZ",
-        "ParamBreath", "ParamEyeLOpen", "ParamEyeROpen",
-        "Param63", "Param64", "Param158",
-    )
-
-    def _update_diagnostics(self, handle: Live2DModelHandle, image: QImage) -> None:
-        """采样模型姿态和完整画布；可见裁剪图由 Live2DPet 另行采样。"""
-        values: list[str] = []
-        for pid in self._DIAGNOSTIC_PARAMS:
-            idx = self._param_index(handle, pid)
-            if idx is None:
-                continue
-            try:
-                values.append(f"{pid}={float(handle.model.GetParameterValue(idx)):.3f}")
-            except Exception:  # noqa: BLE001
-                continue
-        handle.pose_signature = ";".join(values)
-        if image.isNull() or image.width() <= 0 or image.height() <= 0:
-            handle.image_signature = ""
-            return
-        try:
-            handle.image_signature = hashlib.blake2b(
-                image.bits(), digest_size=8
-            ).hexdigest()
-        except Exception:  # noqa: BLE001
-            handle.image_signature = ""
     # 视线满偏时头/眼各转多少(Cubism 标准量程):头 ±30°、身 ±10°、眼 ±1
     _GAZE_MAP = (
         ("ParamAngleX", 30.0, 0),   # (参数, 满偏值, 用 nx=0 还是 ny=1)
