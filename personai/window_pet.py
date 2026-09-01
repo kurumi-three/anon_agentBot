@@ -779,6 +779,10 @@ class PetWindow(QWidget):
         """
         if not self.isVisible():
             return
+        # Qt's repaint/update paths can leave a stale WS_EX_LAYERED surface
+        # after a frameless translucent window is moved. Ask Windows to
+        # recreate that surface before and after the geometry nudge below.
+        self._force_native_surface_commit()
         try:
             sprite = self.sprite
             sprite.setFixedSize(sprite.width(), max(1, sprite.height() + 1))
@@ -801,6 +805,58 @@ class PetWindow(QWidget):
                 refresh()
             except Exception:  # noqa: BLE001
                 pass
+        self._force_native_surface_commit()
+
+    def _force_native_surface_commit(self) -> None:
+        """Rebuild a Windows layered surface after a move/resize.
+
+        Frameless translucent QWidget windows use WS_EX_LAYERED. On some
+        Windows/DPI combinations Qt keeps presenting the old backing surface
+        after a move even though paintEvent continues to run. Toggling the
+        layered bit and issuing SWP_FRAMECHANGED/RedrawWindow is the native
+        equivalent of recreating that surface. All calls are best-effort and
+        are skipped outside Windows so tests and other platforms are unchanged.
+        """
+        import sys
+
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+
+            user32 = ctypes.windll.user32
+            hwnd = int(self.winId())
+            if not hwnd:
+                return
+
+            get_style = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
+            set_style = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
+            exstyle = int(get_style(hwnd, -20))
+            layered = 0x00080000  # WS_EX_LAYERED
+            # Clearing and restoring WS_EX_LAYERED discards the stale DWM
+            # surface. Do not touch any unrelated extended window styles.
+            if exstyle & layered:
+                set_style(hwnd, -20, exstyle & ~layered)
+                set_style(hwnd, -20, exstyle | layered)
+
+            swp_flags = (
+                0x0001  # SWP_NOSIZE
+                | 0x0002  # SWP_NOMOVE
+                | 0x0004  # SWP_NOZORDER
+                | 0x0010  # SWP_NOACTIVATE
+                | 0x0020  # SWP_FRAMECHANGED
+            )
+            user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, swp_flags)
+            redraw_flags = (
+                0x0001  # RDW_INVALIDATE
+                | 0x0004  # RDW_ERASE
+                | 0x0080  # RDW_ALLCHILDREN
+                | 0x0100  # RDW_UPDATENOW
+                | 0x0400  # RDW_FRAME
+            )
+            user32.RedrawWindow(hwnd, None, None, redraw_flags)
+        except Exception as exc:  # noqa: BLE001
+            _log.debug("Windows layered surface refresh failed: %s", exc)
 
     def hideEvent(self, event) -> None:
         if hasattr(self, "_meeting_notice"):
@@ -839,6 +895,11 @@ class PetWindow(QWidget):
                 self._clamp_to_screen()
             self._drag_was_moved = False
             self.sprite.set_animation(self._default_animation())
+            # Queue the layered-surface rebuild immediately after the mouse
+            # release. moveEvent also schedules the coalesced 140 ms fallback,
+            # but posting a zero-delay pass closes the window where a moved
+            # translucent surface can remain stale for the next frame.
+            QTimer.singleShot(0, self._force_surface_commit)
             return
 
         if self._drag_offset is not None:
