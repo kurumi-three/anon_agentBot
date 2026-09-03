@@ -105,6 +105,7 @@ class _Composer(QPlainTextEdit):
     """
 
     send_requested = Signal()
+    escape_pressed = Signal()  # 输入框里按 Esc:交给面板去收起聊天
 
     _MIN_H = 30
     _MAX_H = 84
@@ -114,7 +115,7 @@ class _Composer(QPlainTextEdit):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setPlaceholderText("和你的 AI 搭档说点什么…")
-        self.setToolTip("Enter 发送，Shift+Enter 换行")
+        self.setToolTip("Enter 发送，Shift+Enter 换行，Esc 收起")
         self.setFixedHeight(self._MIN_H)
         self.textChanged.connect(self._auto_grow)
 
@@ -125,6 +126,10 @@ class _Composer(QPlainTextEdit):
         self.setFixedHeight(max(self._MIN_H, min(wanted, self._MAX_H)))
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key.Key_Escape:
+            self.escape_pressed.emit()
+            event.accept()
+            return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
                 super().keyPressEvent(event)
@@ -169,6 +174,7 @@ class ChatPanel(QWidget):
     reply_finished = Signal(str)  # 完整回复文本(已剥情绪标记),用于 TTS 朗读
     voice_recording_started = Signal()  # 通知外层停止 TTS，避免录到桌宠自己的声音
     confirm_speech_requested = Signal(str)  # 桌宠用语音把确认问题念出来(window_pet 接 TTS)
+    collapse_requested = Signal()  # 用户点「收起」:window_pet 据此收起聊天、回全身立绘
 
     def __init__(self, mode: str = "default") -> None:
         super().__init__()
@@ -313,6 +319,17 @@ class ChatPanel(QWidget):
             "QPushButton:disabled{color:#5c6270;}"
         )
         status_row.addWidget(self.clear_btn)
+        # 「收起」常驻:聊天打开时总有个一眼能找到的出口,不必记得双击立绘。
+        # 清空/重试只在有内容或出错时才露面,这个不同——它永远在。
+        self.collapse_btn = QPushButton("收起")
+        self.collapse_btn.setToolTip("隐藏聊天框，回到全身立绘（双击立绘可再打开）")
+        self.collapse_btn.clicked.connect(self.collapse_requested.emit)
+        self.collapse_btn.setStyleSheet(
+            "QPushButton{background:rgba(37,41,54,215); color:#aeb5c8;"
+            "border:none; border-radius:9px; padding:3px 10px; font-size:11px;}"
+            "QPushButton:hover{background:rgba(48,54,70,235); color:#f2f3f8;}"
+        )
+        status_row.addWidget(self.collapse_btn)
         footer_layout.addLayout(status_row)
 
         # —— 输入栏：一根胶囊条，输入框和按钮都装在里面 ——
@@ -329,6 +346,7 @@ class ChatPanel(QWidget):
         bar.setSpacing(2)
         self.input = _Composer()
         self.input.send_requested.connect(self._send)
+        self.input.escape_pressed.connect(self.collapse_requested.emit)
         self.input.textChanged.connect(self._sync_send_enabled)
         self.input.setStyleSheet(
             "QPlainTextEdit{background:transparent; color:#f4f4f8;"

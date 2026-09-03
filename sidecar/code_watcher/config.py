@@ -21,6 +21,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
             ".personai",
             "__pycache__",
             ".claude",
+            ".idea",  # PyCharm 自己不停写 workspace.xml,不是代码变更
+            ".vscode",
         ],
         "snapshot_interval_ms": 5000,
         "max_files": 20,

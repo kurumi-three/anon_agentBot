@@ -41,6 +41,10 @@ class CodeWatcherPathTest(unittest.TestCase):
         self.assertFalse(cfg["enabled"])
         self.assertEqual(cfg["max_files"], 3)
         self.assertIn("__pycache__", cfg["ignore_patterns"])
+        # IDE 自己不停写的配置目录不是代码变更,默认必须忽略,否则
+        # PyCharm 的 workspace.xml 每次保存都会刷一轮快照
+        self.assertIn(".idea", cfg["ignore_patterns"])
+        self.assertIn("venv", cfg["ignore_patterns"])
 
     def test_load_config_does_not_mutate_default_config(self) -> None:
         (self.data_dir / "sidecar-config.json").write_text(

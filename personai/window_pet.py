@@ -311,6 +311,8 @@ class PetWindow(QWidget):
         self.chat.voice_recording_started.connect(self._on_voice_recording_started)
         # 工具确认问题走 pet_comment：force=True 保证 voiceEnabled 关着也念得出来
         self.chat.confirm_speech_requested.connect(self.pet_comment)
+        # 聊天框里的「收起」按钮 / Esc:隐藏聊天、回全身立绘
+        self.chat.collapse_requested.connect(lambda: self.set_chat_visible(False))
 
         # —— 单栏竖排：消息在上 → 立绘在中 → 输入条在底 ——
         # 参考图就是这个结构:消息从上往下流,立绘蹲在底部,输入条钉在最下面。
