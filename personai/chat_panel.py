@@ -287,7 +287,7 @@ class ChatPanel(QWidget):
 
         # —— 状态行（浮在桌面上，压到最小存在感）——
         status_row = QHBoxLayout()
-        status_row.setContentsMargins(10, 0, 10, 0)
+        status_row.setContentsMargins(0, 0, 0, 0)
         status_row.setSpacing(6)
         self.status_label = QLabel("")
         # 浮动形态下这行字直接压在壁纸上,必须自带底色。原先是「深色面板上的

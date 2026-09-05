@@ -87,13 +87,13 @@ class ChatLayoutTests(unittest.TestCase):
             abs((sprite.x() + sprite.width()) - self.pet.width()), 8
         )
 
-    def test_footer_is_narrow_and_right_aligned(self) -> None:
+    def test_footer_matches_column_and_is_right_aligned(self) -> None:
         self.pet.set_chat_visible(True)
         self._settle()
 
         footer = self.pet._panel
-        self.assertLess(footer.width(), self.pet.width(), "输入条比整栏窄")
         self.assertEqual(footer.width(), wp.CHAT_FOOTER_WIDTH)
+        self.assertEqual(footer.width(), wp.CHAT_COLUMN_WIDTH)
         self.assertLessEqual(
             abs((footer.x() + footer.width()) - self.pet.width()), 6
         )
