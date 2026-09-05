@@ -1,7 +1,9 @@
 """Headless query service for persisted multi-agent sessions."""
 from __future__ import annotations
 
-from typing import Callable, Optional
+import hashlib
+import json
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from . import agent_sessions, event_bus
 from .agent_host import get_agent_host
@@ -15,6 +17,16 @@ from .agent_runtime import (
 
 SessionEventCallback = Callable[[dict], None]
 SessionCancelCallback = Callable[[], None]
+
+_ACTIVE_STATUSES = {"running", "pausing", "paused"}
+_TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
+_COMMAND_ALIASES = {
+    "append_requirement": "append_instruction",
+    "continue": "input",
+    "continue_session": "input",
+    "cancel_session": "cancel",
+    "retry": "retry_agent",
+}
 
 _SESSION_EVENT_TYPES = {
     "agent.session.created",
@@ -444,3 +456,261 @@ def subscribe_session_events(
         callback(event)
 
     return event_bus.subscribe(on_event, event_types=set(_SESSION_EVENT_TYPES))
+
+def _workspace_attention_reasons(card: Mapping[str, Any]) -> list[str]:
+    """Return machine-readable reasons why a room card needs attention."""
+    status = str(card.get("status") or "")
+    reasons: list[str] = []
+    if status == "failed":
+        reasons.append("failed")
+    if int(card.get("pendingInteractionCount") or 0) > 0:
+        reasons.append("pending_interaction")
+    if status in _ACTIVE_STATUSES and card.get("cancellable") is False:
+        reasons.append("cancel_unavailable")
+    if (
+        status in _ACTIVE_STATUSES
+        and str(card.get("kind") or "") in {"discussion", "delegation"}
+        and card.get("controllable") is False
+    ):
+        reasons.append("control_unavailable")
+    return reasons
+
+
+def _workspace_fact(card: Mapping[str, Any]) -> dict[str, Any]:
+    session_id = str(card.get("id") or "")
+    status = str(card.get("status") or "")
+    reasons = _workspace_attention_reasons(card)
+    active = status in _ACTIVE_STATUSES
+    terminal = status in _TERMINAL_STATUSES
+    location = "discussion_table" if active else "archive"
+    return {
+        "sessionId": session_id,
+        "status": status,
+        "active": active,
+        "terminal": terminal,
+        "needsAttention": bool(reasons),
+        "attentionReasons": reasons,
+        "location": location,
+        "messageVersion": int(card.get("latestVersion") or 0),
+        "updatedAt": card.get("updated_at"),
+    }
+
+
+def _workspace_artifact(
+    card: Mapping[str, Any],
+    *,
+    location: str,
+) -> dict[str, Any]:
+    session_id = str(card.get("id") or "")
+    latest_version = int(card.get("latestVersion") or 0)
+    preview = ""
+    if latest_version:
+        latest = agent_sessions.list_messages(
+            session_id,
+            after_version=max(0, latest_version - 1),
+            limit=1,
+        )
+        if latest:
+            preview = str(latest[-1].get("content") or "").strip()
+            if len(preview) > 240:
+                preview = preview[:237] + "..."
+    return {
+        "id": f"{location}:{session_id}",
+        "type": "discussion_card",
+        "location": location,
+        "sessionId": session_id,
+        "title": str(card.get("title") or card.get("topic") or "未命名讨论"),
+        "topic": str(card.get("topic") or ""),
+        "status": str(card.get("status") or ""),
+        "participants": list(card.get("participants") or []),
+        "participantCount": int(card.get("participantCount") or 0),
+        "messageCount": int(card.get("messageCount") or 0),
+        "latestVersion": latest_version,
+        "latestPreview": preview,
+        "needsAttention": bool(_workspace_attention_reasons(card)),
+        "updatedAt": card.get("updated_at"),
+    }
+
+
+def workspace_snapshot(*, recent_limit: int = 60) -> dict[str, Any]:
+    """Build the projection consumed by the desktop room and future adapters.
+
+    SQLite remains the source of truth. This method only shapes durable session
+    records into room facts and display artifacts.
+    """
+    return project_workspace(list_session_cards(limit=_limit(recent_limit)))
+
+
+def project_workspace(cards: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Project the loaded window; version is an opaque token, not a cursor."""
+    facts = [_workspace_fact(card) for card in cards]
+    active_cards = [card for card in cards if str(card.get("status") or "") in _ACTIVE_STATUSES]
+    archive_cards = [card for card in cards if str(card.get("status") or "") not in _ACTIVE_STATUSES]
+    attention_cards = [
+        card for card in cards if _workspace_attention_reasons(card)
+    ]
+    discussion_artifacts = [
+        _workspace_artifact(card, location="discussion_table")
+        for card in active_cards
+    ]
+    archive_artifacts = [
+        _workspace_artifact(card, location="archive")
+        for card in archive_cards
+    ]
+    attention_artifacts = [
+        {
+            "id": f"attention:{card.get('id')}",
+            "type": "attention_badge",
+            "location": "attention",
+            "sessionId": str(card.get("id") or ""),
+            "reasons": _workspace_attention_reasons(card),
+            "status": str(card.get("status") or ""),
+        }
+        for card in attention_cards
+    ]
+    projection = {
+        "schemaVersion": 1,
+        "facts": {
+            "sessionCount": len(cards),
+            "runningCount": len(active_cards),
+            "attentionCount": len(attention_cards),
+            "hasRunning": bool(active_cards),
+            "hasAttention": bool(attention_cards),
+            "sessions": facts,
+        },
+        "artifacts": {
+            "discussionTable": discussion_artifacts,
+            "archive": archive_artifacts,
+            "attention": attention_artifacts,
+        },
+    }
+    projection["version"] = hashlib.sha256(
+        json.dumps(projection, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+    return projection
+
+
+def _workspace_event(event: Mapping[str, Any]) -> dict[str, Any]:
+    """Translate a durable agent event into a room-oriented event."""
+    event_type = str(event.get("type") or "")
+    payload = dict(event.get("payload") or {})
+    session_id = _session_id_from_event(dict(event))
+    if event_type == "agent.message.created":
+        room_type = "workspace.message.created"
+        invalidated = [f"discussion_table:{session_id}"] if session_id else []
+    elif event_type in {"agent.session.created", "agent.session.finished", "agent.session.status_changed"}:
+        room_type = "workspace.session.updated"
+        invalidated = (
+            [f"discussion_table:{session_id}", f"archive:{session_id}"]
+            if session_id
+            else []
+        )
+    elif event_type.startswith("discussion.") or event_type.startswith("agent.command."):
+        room_type = "workspace.command.updated"
+        invalidated = [f"discussion_table:{session_id}"] if session_id else []
+    else:
+        room_type = "workspace.session.updated"
+        invalidated = [f"discussion_table:{session_id}"] if session_id else []
+    return {
+        "id": str(event.get("id") or ""),
+        "type": room_type,
+        "source": "agent_session_service",
+        "timestamp": event.get("timestamp"),
+        "payload": {
+            **payload,
+            "sessionId": session_id or payload.get("sessionId"),
+            "sourceEventType": event_type,
+            "invalidatedArtifacts": invalidated,
+        },
+    }
+
+
+def subscribe_workspace_events(
+    callback: SessionEventCallback,
+    *,
+    session_id: Optional[str] = None,
+    include_descendants: bool = True,
+) -> Callable[[], None]:
+    """Subscribe to room events while preserving session filtering semantics."""
+    if not callable(callback):
+        raise TypeError("callback must be callable")
+    return subscribe_session_events(
+        lambda event: callback(_workspace_event(event)),
+        session_id=session_id,
+        include_descendants=include_descendants,
+    )
+
+
+def dispatch_session_command(
+    session_id: str,
+    command_type: str,
+    *,
+    content: str = "",
+    target: str = "coordinator",
+    agent_id: str = "",
+    client_submit_id: str = "",
+) -> dict[str, Any]:
+    """Route room/CLI/future QQ commands through one business entry point."""
+    normalized_id = str(session_id or "").strip()
+    normalized_type = _COMMAND_ALIASES.get(
+        str(command_type or "").strip().lower(),
+        str(command_type or "").strip().lower(),
+    )
+    if not normalized_id or not normalized_type:
+        return {
+            "ok": False,
+            "reason": "invalid_request",
+            "sessionId": normalized_id,
+            "commandType": normalized_type,
+        }
+    if normalized_type == "cancel":
+        result = cancel_session(normalized_id)
+    elif normalized_type == "input":
+        result = send_session_input(
+            normalized_id,
+            content,
+            client_submit_id=client_submit_id,
+        )
+    else:
+        from . import agent_discussion_control_service
+
+        if normalized_type == "append_instruction":
+            result = agent_discussion_control_service.append_instruction(
+                normalized_id,
+                content,
+                target=target,
+                client_submit_id=client_submit_id,
+            )
+        elif normalized_type == "pause":
+            result = agent_discussion_control_service.pause_session(
+                normalized_id,
+                client_submit_id=client_submit_id,
+            )
+        elif normalized_type == "resume":
+            result = agent_discussion_control_service.resume_session(
+                normalized_id,
+                client_submit_id=client_submit_id,
+            )
+        elif normalized_type == "retry_agent":
+            result = agent_discussion_control_service.retry_agent(
+                normalized_id,
+                agent_id,
+                client_submit_id=client_submit_id,
+            )
+        elif normalized_type == "reconverge":
+            result = agent_discussion_control_service.reconverge_session(
+                normalized_id,
+                client_submit_id=client_submit_id,
+            )
+        else:
+            return {
+                "ok": False,
+                "reason": "unknown_command",
+                "sessionId": normalized_id,
+                "commandType": normalized_type,
+            }
+    return {
+        **dict(result or {}),
+        "sessionId": normalized_id,
+        "commandType": normalized_type,
+    }

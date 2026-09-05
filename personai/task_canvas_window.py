@@ -15,7 +15,6 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QDialog, QVBoxLayout
 
 from . import (
-    agent_discussion_control_service,
     agent_session_service,
     decision_cards,
     event_bus,
@@ -125,12 +124,14 @@ class _TaskCanvasBridge(QObject):
             agent_targets = get_agent_host().list_agent_targets()
         except Exception:  # noqa: BLE001
             agent_targets = []
+        sessions = agent_session_service.session_snapshot(recent_limit=60)
         return {
             "schemaVersion": 2,
             "helpers": helpers,
             "agentTargets": agent_targets,
             "tasks": tasks,
-            "agentSessions": agent_session_service.session_snapshot(recent_limit=60),
+            "agentSessions": sessions,
+            "workspace": agent_session_service.project_workspace(sessions["sessions"]),
             "knowledge": decision_cards.list_cards(limit=30),
         }
 
@@ -249,7 +250,7 @@ class _TaskCanvasBridge(QObject):
 
     @Slot(str, result=str)
     def cancelSession(self, session_id: str) -> str:
-        result = agent_session_service.cancel_session(session_id)
+        result = agent_session_service.dispatch_session_command(session_id, "cancel")
         return self._json({"result": result, "snapshot": self._snapshot()})
 
     @Slot(str, str, str, result=str)
@@ -259,9 +260,10 @@ class _TaskCanvasBridge(QObject):
         content: str,
         client_submit_id: str,
     ) -> str:
-        result = agent_session_service.send_session_input(
+        result = agent_session_service.dispatch_session_command(
             session_id,
-            content,
+            "input",
+            content=content,
             client_submit_id=client_submit_id,
         )
         return self._json({"result": result, "snapshot": self._snapshot()})
@@ -292,9 +294,10 @@ class _TaskCanvasBridge(QObject):
         target: str,
         client_submit_id: str,
     ) -> str:
-        result = agent_discussion_control_service.append_instruction(
+        result = agent_session_service.dispatch_session_command(
             session_id,
-            content,
+            "append_instruction",
+            content=content,
             target=target,
             client_submit_id=client_submit_id,
         )
@@ -302,16 +305,18 @@ class _TaskCanvasBridge(QObject):
 
     @Slot(str, str, result=str)
     def pauseDiscussion(self, session_id: str, client_submit_id: str) -> str:
-        result = agent_discussion_control_service.pause_session(
+        result = agent_session_service.dispatch_session_command(
             session_id,
+            "pause",
             client_submit_id=client_submit_id,
         )
         return self._json({"result": result, "snapshot": self._snapshot()})
 
     @Slot(str, str, result=str)
     def resumeDiscussion(self, session_id: str, client_submit_id: str) -> str:
-        result = agent_discussion_control_service.resume_session(
+        result = agent_session_service.dispatch_session_command(
             session_id,
+            "resume",
             client_submit_id=client_submit_id,
         )
         return self._json({"result": result, "snapshot": self._snapshot()})
@@ -323,9 +328,10 @@ class _TaskCanvasBridge(QObject):
         agent_id: str,
         client_submit_id: str,
     ) -> str:
-        result = agent_discussion_control_service.retry_agent(
+        result = agent_session_service.dispatch_session_command(
             session_id,
-            agent_id,
+            "retry_agent",
+            agent_id=agent_id,
             client_submit_id=client_submit_id,
         )
         return self._json({"result": result, "snapshot": self._snapshot()})
@@ -336,8 +342,9 @@ class _TaskCanvasBridge(QObject):
         session_id: str,
         client_submit_id: str,
     ) -> str:
-        result = agent_discussion_control_service.reconverge_session(
+        result = agent_session_service.dispatch_session_command(
             session_id,
+            "reconverge",
             client_submit_id=client_submit_id,
         )
         return self._json({"result": result, "snapshot": self._snapshot()})

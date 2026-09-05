@@ -348,12 +348,62 @@ export type KnowledgeCard = {
   lastUsedAt: string | null;
 };
 
+export type WorkspaceFact = {
+  sessionId: string;
+  status: AgentSessionStatus;
+  active: boolean;
+  terminal: boolean;
+  needsAttention: boolean;
+  attentionReasons: string[];
+  location: 'discussion_table' | 'archive' | string;
+  messageVersion: number;
+  updatedAt?: string | null;
+};
+
+export type WorkspaceArtifact = {
+  id: string;
+  type: 'discussion_card' | 'attention_badge' | string;
+  location: 'discussion_table' | 'archive' | 'attention' | string;
+  sessionId: string;
+  title?: string;
+  topic?: string;
+  status?: AgentSessionStatus;
+  participants?: AgentSessionParticipant[];
+  participantCount?: number;
+  messageCount?: number;
+  latestVersion?: number;
+  latestPreview?: string;
+  needsAttention?: boolean;
+  reasons?: string[];
+  updatedAt?: string | null;
+};
+
+export type WorkspaceSnapshot = {
+  schemaVersion: number;
+  // Opaque snapshot token; message synchronization uses per-session versions.
+  version: string;
+  facts: {
+    sessionCount: number;
+    runningCount: number;
+    attentionCount: number;
+    hasRunning: boolean;
+    hasAttention: boolean;
+    sessions: WorkspaceFact[];
+  };
+  artifacts: {
+    discussionTable: WorkspaceArtifact[];
+    archive: WorkspaceArtifact[];
+    attention: WorkspaceArtifact[];
+  };
+};
+
 export type Snapshot = {
   schemaVersion?: number;
   helpers: Helper[];
   agentTargets?: AgentTarget[];
   tasks: Task[];
   agentSessions: AgentSessionSnapshot;
+  workspace?: WorkspaceSnapshot;
   knowledge?: KnowledgeCard[];
 };
 

@@ -102,7 +102,9 @@ class TaskCanvasBridgeTest(unittest.TestCase):
             "继续要求",
             client_submit_id="submit-1",
         )
-        self.assertEqual(response, {"result": result, "snapshot": snapshot})
+        self.assertEqual(response, {
+            "result": {**result, "commandType": "input"}, "snapshot": snapshot,
+        })
 
     def test_discussion_control_slots_forward_arguments_and_snapshot(self) -> None:
         window = _FakeWindow()
@@ -193,9 +195,16 @@ class TaskCanvasBridgeTest(unittest.TestCase):
             client_submit_id="reconverge-1",
         )
         for name, response in responses.items():
+            command_types = {
+                "append": "append_instruction", "pause": "pause",
+                "resume": "resume", "retry": "retry_agent", "reconverge": "reconverge",
+            }
             self.assertEqual(
                 response,
-                {"result": results[name], "snapshot": snapshot},
+                {"result": {
+                    **results[name], "sessionId": "session-1",
+                    "commandType": command_types[name],
+                }, "snapshot": snapshot},
             )
 
 

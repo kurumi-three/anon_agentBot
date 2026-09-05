@@ -20,6 +20,7 @@ import {
 } from './lib/derive';
 import { buildChatItems } from './lib/chat';
 import { mergeSessionUpdates } from './lib/session-sync';
+import { selectWorkspace } from './lib/workspace';
 import {
   initializeSessionReadState,
   loadSessionReadState,
@@ -170,14 +171,29 @@ export function App() {
     () => snapshot.agentTargets || [],
     [snapshot.agentTargets],
   );
-  const runningSessions = useMemo(
-    () => sessions.filter((s) => sessionIsActive(s.status)),
-    [sessions],
+  const waitingSessionIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const session of sessions) {
+      if (Number(session.pendingInteractionCount || 0) > 0) ids.add(session.id);
+    }
+    for (const run of Object.values(liveRuns.bySession)) {
+      if (run.status !== 'waiting') continue;
+      for (const id of [run.sessionId, run.parentSessionId, run.rootSessionId]) {
+        if (id) ids.add(id);
+      }
+    }
+    return ids;
+  }, [liveRuns.bySession, sessions]);
+  const workspace = useMemo(
+    () => selectWorkspace(sessions, snapshot.workspace, waitingSessionIds),
+    [sessions, snapshot.workspace, waitingSessionIds],
   );
-  const archivedSessions = useMemo(
-    () => sessions.filter((s) => !sessionIsActive(s.status)),
-    [sessions],
-  );
+  const runningSessions = workspace.running;
+  const archivedSessions = workspace.archive;
+  const attentionSessions = workspace.attention;
+  const waitingAttentionSession = attentionSessions.find(
+    (session) => sessionIsActive(session.status),
+  ) || null;
   const filteredArchivedSessions = useMemo(() => {
     const q = archiveQuery.trim().toLowerCase();
     const globalQuery = query.trim().toLowerCase();
@@ -206,50 +222,6 @@ export function App() {
   const visibleArchivedSessions = archiveOpen
     ? filteredArchivedSessions
     : filteredArchivedSessions.slice(0, 5);
-  const waitingSessionIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const session of sessions) {
-      if (Number(session.pendingInteractionCount || 0) > 0) ids.add(session.id);
-    }
-    for (const run of Object.values(liveRuns.bySession)) {
-      if (run.status !== 'waiting') continue;
-      for (const id of [run.sessionId, run.parentSessionId, run.rootSessionId]) {
-        if (id) ids.add(id);
-      }
-    }
-    return ids;
-  }, [liveRuns.bySession, sessions]);
-  const waitingAttentionSession = useMemo(
-    () =>
-      sessions.find(
-        (session) => {
-          if (!sessionIsActive(session.status)) return false;
-          const multiAgent = ['discussion', 'delegation'].includes(session.kind);
-          return (
-            waitingSessionIds.has(session.id) ||
-            session.cancellable === false ||
-            (multiAgent && session.controllable === false)
-          );
-        },
-      ) || null,
-    [sessions, waitingSessionIds],
-  );
-  const attentionSessions = useMemo(
-    () =>
-      sessions.filter(
-        (session) => {
-          const multiAgent = ['discussion', 'delegation'].includes(session.kind);
-          return (
-            session.status === 'failed' ||
-            waitingSessionIds.has(session.id) ||
-            (sessionIsActive(session.status) &&
-              (session.cancellable === false ||
-                (multiAgent && session.controllable === false)))
-          );
-        },
-      ),
-    [sessions, waitingSessionIds],
-  );
 
   // 有进行中的会话时，自动把焦点切到最新一场；结束后保留当前记录。
   useEffect(() => {
@@ -994,6 +966,9 @@ export function App() {
           filteredTotal={filteredArchivedSessions.length}
           focusedSessionId={focusedSessionId}
           unreadBySession={unreadBySession}
+          workspaceArtifacts={workspace.artifacts}
+          workspaceFacts={workspace.facts}
+          attentionSessions={attentionSessions}
           onPickSession={pinSession}
           archiveOpen={archiveOpen}
           onToggleArchive={toggleArchive}

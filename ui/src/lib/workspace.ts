@@ -1,0 +1,64 @@
+import type { AgentSessionCard, WorkspaceArtifact, WorkspaceFact, WorkspaceSnapshot } from '../types';
+import { sessionIsActive } from './derive';
+
+const attentionLabels: Record<string, string> = {
+  failed: '执行失败',
+  pending_interaction: '等待你的确认',
+  cancel_unavailable: '运行连接不可用',
+  control_unavailable: '协作控制不可用',
+};
+
+export function workspaceAttentionLabel(reasons: string[]): string {
+  return reasons.map((reason) => attentionLabels[reason] || reason).join(' · ');
+}
+
+export function selectWorkspace(
+  sessions: AgentSessionCard[],
+  workspace?: WorkspaceSnapshot,
+  waitingIds: ReadonlySet<string> = new Set(),
+) {
+  const projectedFacts = new Map(
+    (workspace?.facts.sessions || []).map((fact) => [fact.sessionId, fact]),
+  );
+  const artifacts = new Map<string, WorkspaceArtifact>();
+  for (const item of [
+    ...(workspace?.artifacts.discussionTable || []),
+    ...(workspace?.artifacts.archive || []),
+  ]) artifacts.set(item.sessionId, item);
+  const facts = new Map<string, WorkspaceFact>();
+  for (const session of sessions) {
+    const projected = projectedFacts.get(session.id);
+    const active = sessionIsActive(session.status);
+    const reasons: string[] = [];
+    // Historical catalog entries and browser previews may have no projection.
+    if (projected && projected.status === session.status &&
+        projected.messageVersion === session.latestVersion) {
+      reasons.push(...projected.attentionReasons);
+    } else {
+      if (session.status === 'failed') reasons.push('failed');
+      if (Number(session.pendingInteractionCount || 0) > 0) reasons.push('pending_interaction');
+      if (active && session.cancellable === false) reasons.push('cancel_unavailable');
+      if (active && ['discussion', 'delegation'].includes(session.kind) &&
+          session.controllable === false) reasons.push('control_unavailable');
+    }
+    if (active && waitingIds.has(session.id) && !reasons.includes('pending_interaction')) {
+      reasons.push('pending_interaction');
+    }
+    facts.set(session.id, {
+      sessionId: session.id, status: session.status, active,
+      terminal: ['completed', 'failed', 'cancelled'].includes(session.status),
+      location: active ? 'discussion_table' : 'archive',
+      messageVersion: session.latestVersion, updatedAt: session.updated_at,
+      needsAttention: reasons.length > 0, attentionReasons: reasons,
+    });
+    const artifact = artifacts.get(session.id);
+    if (artifact && (artifact.status !== session.status ||
+        artifact.latestVersion !== session.latestVersion)) artifacts.delete(session.id);
+  }
+  return {
+    facts, artifacts,
+    running: sessions.filter((session) => facts.get(session.id)?.active),
+    archive: sessions.filter((session) => !facts.get(session.id)?.active),
+    attention: sessions.filter((session) => facts.get(session.id)?.needsAttention),
+  };
+}
