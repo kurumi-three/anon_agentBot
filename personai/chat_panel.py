@@ -404,6 +404,10 @@ class ChatPanel(QWidget):
 
     def _on_confirm_request(self, interaction: object, box: dict, evt: threading.Event) -> None:
         """UI 线程：收到 worker 的确认请求 → 念出问题并开始听回答。"""
+        if getattr(self, "_shutting_down", False):
+            box["expired"] = True
+            evt.set()
+            return
         from .tools.voice_confirm import build_confirm_question
 
         question = build_confirm_question(
@@ -492,6 +496,8 @@ class ChatPanel(QWidget):
         self._sync_input_enabled()
 
     def _ensure_speech_input(self):
+        if getattr(self, "_shutting_down", False):
+            return None
         if self._speech_input is not None:
             return self._speech_input
         try:
@@ -509,7 +515,31 @@ class ChatPanel(QWidget):
             self._on_speech_failed(f"语音输入不可用：{e}")
             return None
 
+    def shutdown(self) -> None:
+        """Stop microphone and deferred callbacks before application exit."""
+        if getattr(self, "_shutting_down", False):
+            return
+        self._shutting_down = True
+        self._speech_suspended = True
+        self._speech_always_cycle = False
+        for name in ("_speech_restart_timer", "_merge_timer", "_stream_paint_timer", "_confirm_timer"):
+            timer = getattr(self, name, None)
+            if timer is not None:
+                timer.stop()
+        self._merge_pending = ""
+        self._followup_until = 0.0
+        if self._pending_confirm is not None:
+            self._pending_confirm["box"]["expired"] = True
+            self._pending_confirm["evt"].set()
+            self._pending_confirm = None
+        if self._cancel_event is not None:
+            self._cancel_event.set()
+        if self._speech_input is not None:
+            self._speech_input.cancel()
+
     def _always_listening_enabled(self) -> bool:
+        if getattr(self, "_shutting_down", False):
+            return False
         cfg = load_app_config()
         return bool(
             cfg.get("speechInputEnabled", True)
@@ -517,11 +547,15 @@ class ChatPanel(QWidget):
         )
 
     def _schedule_always_listening(self, delay_ms: int = 450) -> None:
+        if getattr(self, "_shutting_down", False):
+            return
         if not self._always_listening_enabled() or self._speech_suspended:
             return
         self._speech_restart_timer.start(max(0, int(delay_ms)))
 
     def _start_always_listening(self) -> None:
+        if getattr(self, "_shutting_down", False):
+            return
         if (
             not self._always_listening_enabled()
             or self._speech_suspended
@@ -551,6 +585,8 @@ class ChatPanel(QWidget):
         KWS 不可用时退回旧的暂停策略——没有声学门,扬声器里桌宠自己的
         声音会触发人声检测,把自己打断。
         """
+        if getattr(self, "_shutting_down", False):
+            return
         if speaking:
             if self._barge_in_available():
                 self._tts_speaking = True
@@ -658,6 +694,8 @@ class ChatPanel(QWidget):
 
     def _flush_merge(self) -> None:
         """把攒住的语音片段作为一条消息发出去。"""
+        if getattr(self, "_shutting_down", False):
+            return
         speech = self._speech_input
         if speech is not None and (
             speech.is_recognizing or getattr(speech, "is_capturing", False)
@@ -733,6 +771,8 @@ class ChatPanel(QWidget):
         self._sync_input_enabled()
 
     def _on_speech_transcribed(self, text: str) -> None:
+        if getattr(self, "_shutting_down", False):
+            return
         was_always = self._speech_always_cycle
         self._speech_always_cycle = False
         # 真的把一句话录完并转写出来了 = 链路确实通,解除退避,
@@ -808,6 +848,8 @@ class ChatPanel(QWidget):
         self._schedule_always_listening(120)
 
     def _on_speech_failed(self, error: str) -> None:
+        if getattr(self, "_shutting_down", False):
+            return
         was_always = self._speech_always_cycle
         self._speech_always_cycle = False
         self._speech_recording = False
@@ -877,6 +919,8 @@ class ChatPanel(QWidget):
         self._set_status("就绪")
 
     def _send(self) -> None:
+        if getattr(self, "_shutting_down", False):
+            return
         text = self.input.toPlainText().strip()
         # 待确认时优先当回答处理（此时按钮/Enter 不该触发「停止」）
         if text and self._try_resolve_confirm(text):
@@ -1105,6 +1149,8 @@ class ChatPanel(QWidget):
     # —— UI 更新（UI 线程）——
 
     def _append_delta(self, delta: str) -> None:
+        if getattr(self, "_shutting_down", False):
+            return
         # 情绪标记在最前几个 delta 里:缓冲到出现闭括号/换行或攒够 24 字再判定,
         # 判定前气泡只显示光标,避免 "[开" 这种半截标记闪现。
         if self._emo_pending:
@@ -1151,6 +1197,8 @@ class ChatPanel(QWidget):
         self._scroll_to_bottom()
 
     def _on_done(self, full: str, canceled: bool = False) -> None:
+        if getattr(self, "_shutting_down", False):
+            return
         self._stream_paint_timer.stop()
         self._stream_dirty = False
         self._clear_pending_confirm()  # worker 已结束，残留的待确认一律作废
@@ -1217,6 +1265,8 @@ class ChatPanel(QWidget):
         threading.Thread(target=work, daemon=True).start()
 
     def _on_failed(self, err: str) -> None:
+        if getattr(self, "_shutting_down", False):
+            return
         self._stream_paint_timer.stop()
         self._stream_dirty = False
         self._clear_pending_confirm()

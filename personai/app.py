@@ -141,6 +141,7 @@ def run() -> int:
     lifecycle = ApplicationLifecycle()
     # 先拆可见 Qt/WebEngine，再停止所有生产新工作的服务，最后取消运行时。
     # 统一入口确保托盘退出、系统退出和测试触发都只执行一次。
+    lifecycle.add("聊天和麦克风", pet.chat.shutdown)
     lifecycle.add("托盘和桌宠空间", tray.shutdown)
     lifecycle.add("GUI 看门狗", ui_watchdog.stop)
     lifecycle.add("定时任务", scheduler.stop)
@@ -149,8 +150,8 @@ def run() -> int:
     lifecycle.add("环境感知", env.stop)
     lifecycle.add("屏幕感知", vision_watcher.stop)
     lifecycle.add("代码监听", code_watcher.stop)
-    lifecycle.add("任务运行时", workspace_manager.shutdown)
     lifecycle.add("Agent API", agent_api.stop)
+    lifecycle.add("任务运行时", workspace_manager.shutdown)
     lifecycle.add("Live2D", Live2DRenderer.instance().dispose)
     app.aboutToQuit.connect(lifecycle.shutdown)
 
