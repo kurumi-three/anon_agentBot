@@ -334,6 +334,13 @@ class TrayController(QObject):
 
     def shutdown(self) -> None:
         """应用退出时关闭所有由托盘持有的窗口，避免残留窗口阻止退出。"""
+        if getattr(self, "_did_shutdown", False):
+            return
+        self._did_shutdown = True
+        # stop() 会发出 TTS finished；必须先禁止聊天重新监听。
+        chat = getattr(self._pet, "chat", None)
+        if chat is not None:
+            chat.shutdown()
         # 语音可能正在播,先停(QMediaPlayer 退出时残留会卡进程)
         voice = getattr(self._pet, "_voice", None)
         if voice:
