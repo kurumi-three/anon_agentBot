@@ -35,9 +35,9 @@ _log = get_logger("window_pet")
 WIN_WIDTH_COMPACT = 156
 WIN_WIDTH_EXPANDED = 360  # 旧常量,保留给外部引用
 # 聊天时整栏宽度:单栏竖排,消息/立绘/输入条共用这个宽度
-CHAT_COLUMN_WIDTH = 400
-# 输入条宽度:略窄于整栏并右对齐,落在立绘下方
-CHAT_FOOTER_WIDTH = 360
+CHAT_COLUMN_WIDTH = 360
+# 消息区和输入条共用同一列宽，避免左边缘错开。
+CHAT_FOOTER_WIDTH = CHAT_COLUMN_WIDTH
 # 页脚(状态行 + 胶囊输入条 + 拖拽手柄)的兜底高度,sizeHint 还没算出来时用
 _FOOTER_MIN_H = 56
 SPRITE_SIZE_COMPACT = 240
@@ -341,7 +341,7 @@ class PetWindow(QWidget):
         self.handle = _ResizeHandle(self._on_handle_drag)
         panel_layout.addWidget(self.handle)
 
-        # 页脚不横跨整宽:收窄靠右,正好落在立绘下方(参考 Nori 的摆法)
+        # 页脚与消息区共享左右边界。
         self._panel.setFixedWidth(CHAT_FOOTER_WIDTH)
         outer.addWidget(self._panel, 0, Qt.AlignmentFlag.AlignRight)
 
