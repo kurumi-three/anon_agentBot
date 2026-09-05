@@ -65,6 +65,7 @@ VAD_UNGATED_HOLD_SECONDS = 0.28
 # 只可能是设备没了:睡眠唤醒后 USB 声卡重枚举、耳机被拔、驱动重置。
 # 不设这道看门狗时表现是「桌宠看着在运行,其实已经聋了」,且永远不会自愈。
 AUDIO_STALL_SECONDS = 10.0
+KWS_PREROLL_SECONDS = 2.0
 
 _WAKE_EDGE_PUNCT = r"^[\s,，。.!！?？、:：]+|[\s,，。.!！?？、:：]+$"
 
@@ -655,6 +656,7 @@ class SpeechInput(QObject):
         # 音频设备的 readyRead 频率因驱动而异。不要每个小块都在 Qt
         # 主线程跑 KWS 解码，否则聊天打开后可能饿死 Live2D 定时器。
         self._kws_audio_buf = bytearray()
+        self._kws_preroll = bytearray()
         self._last_kws_feed_at = 0.0
         # 装门代数:cancel/stop 后迟到的构建结果按代数丢弃
         self._arm_gen = 0
@@ -768,6 +770,7 @@ class SpeechInput(QObject):
         self._kws_pending = False
         self._kws_audio_buf.clear()
         self._last_kws_feed_at = 0.0
+        self._kws_preroll.clear()
         self._arm_gen += 1  # 使上一轮迟到的异步装门结果作废
         self.last_cycle_wake_confirmed = False
         self.last_cycle_checkin = False
@@ -887,6 +890,8 @@ class SpeechInput(QObject):
         now = time.monotonic()
         self._kws_fired = True
         self.last_cycle_wake_confirmed = True
+        self._raw.extend(self._kws_preroll)
+        self._kws_preroll.clear()
         self._heard_voice = True
         self._voice_started_at = now
         self._last_voice_at = now
@@ -929,6 +934,20 @@ class SpeechInput(QObject):
                 worker.put(samples)
         except Exception as exc:
             self._on_kws_error(str(exc), self._arm_gen)
+    def _append_kws_preroll(self, chunk: bytes) -> None:
+        if not chunk or self._format is None:
+            return
+        self._kws_preroll.extend(chunk)
+        width = {"uint8": 1, "int16": 2, "int32": 4, "float32": 4}.get(
+            _qt_sample_format_name(self._format), 2
+        )
+        max_bytes = int(
+            self._format.sampleRate() * KWS_PREROLL_SECONDS
+            * max(1, width * self._format.channelCount())
+        )
+        if len(self._kws_preroll) > max_bytes:
+            del self._kws_preroll[:-max_bytes]
+
     def _read_available(self) -> None:
         if self._device_io is None:
             return
@@ -938,9 +957,11 @@ class SpeechInput(QObject):
         self._last_chunk_at = time.monotonic()
         # KWS 门后台构建中 → 门未就绪不等于没门:音频照丢,保持唤醒语义
         if self._kws_pending:
+            self._append_kws_preroll(chunk)
             return
         # KWS armed 且未命中 → 先喂唤醒检测。未开近讲门时环境音到此为止。
         if self._kws_stream is not None and not self._kws_fired:
+            self._append_kws_preroll(chunk)
             self._feed_kws(chunk)
             if self._kws_fired:
                 return

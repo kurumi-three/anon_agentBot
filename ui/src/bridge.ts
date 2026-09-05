@@ -132,6 +132,7 @@ function parseSnapshot(payload: string): Snapshot {
             : emptySessionCounts,
         sessions: Array.isArray(agentSessions?.sessions) ? agentSessions.sessions : [],
       },
+      workspace: parsed.workspace,
       knowledge: Array.isArray(parsed.knowledge) ? parsed.knowledge : [],
     };
   } catch {

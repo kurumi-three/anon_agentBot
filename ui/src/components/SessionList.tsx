@@ -1,4 +1,5 @@
-import type { AgentSessionCard, Helper, Selection, Task } from '../types';
+import type { AgentSessionCard, Helper, Selection, Task, WorkspaceArtifact, WorkspaceFact } from '../types';
+import { workspaceAttentionLabel } from '../lib/workspace';
 import {
   compact,
   sessionKindLabel,
@@ -20,6 +21,9 @@ export function SessionList(props: {
   filteredTotal: number;
   focusedSessionId: string | null;
   unreadBySession: Record<string, number>;
+  workspaceArtifacts: ReadonlyMap<string, WorkspaceArtifact>;
+  workspaceFacts: ReadonlyMap<string, WorkspaceFact>;
+  attentionSessions: AgentSessionCard[];
   onPickSession: (id: string) => void;
   archiveOpen: boolean;
   onToggleArchive: () => void;
@@ -50,6 +54,9 @@ export function SessionList(props: {
     filteredTotal,
     focusedSessionId,
     unreadBySession,
+    workspaceArtifacts,
+    workspaceFacts,
+    attentionSessions,
     onPickSession,
     archiveOpen,
     onToggleArchive,
@@ -101,6 +108,26 @@ export function SessionList(props: {
       </div>
 
       <div className="pane-scroll">
+        {attentionSessions.length > 0 && (
+          <div className="pane-group">
+            <div className="pane-group-head">需要你处理 · {attentionSessions.length}</div>
+            {attentionSessions.filter(matchSession).map((session) => (
+              <button
+                key={session.id}
+                className={`convo-row failed ${focusedSessionId === session.id ? 'active' : ''}`.trim()}
+                onClick={() => onPickSession(session.id)}
+              >
+                <span className="convo-badge">⚠</span>
+                <span className="convo-main">
+                  <span className="convo-title">{compact(session.title || session.topic, 14)}</span>
+                  <span className="convo-sub">
+                    {workspaceAttentionLabel(workspaceFacts.get(session.id)?.attentionReasons || [])}
+                  </span>
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
         {/* ── 当前运行与历史记录 ── */}
         <div className="pane-group">
           <div className="pane-group-head">工作中 · 会话</div>
@@ -125,6 +152,11 @@ export function SessionList(props: {
                         : s.participants.map((p) => p.name).join('、') || '主桌宠'}{' '}
                       · {s.messageCount} 条
                     </span>
+                    {workspaceArtifacts.get(s.id)?.latestPreview && (
+                      <span className="convo-sub" title={workspaceArtifacts.get(s.id)?.latestPreview}>
+                        {compact(workspaceArtifacts.get(s.id)?.latestPreview || '', 36)}
+                      </span>
+                    )}
                   </span>
                   {Boolean(unreadBySession[s.id]) && (
                     <span className="unread-badge">
@@ -205,6 +237,11 @@ export function SessionList(props: {
                 <span className="convo-sub">
                   {sessionKindLabel(s.kind)} · {sessionTime(s.updated_at)}
                 </span>
+                {workspaceArtifacts.get(s.id)?.latestPreview && (
+                  <span className="convo-sub" title={workspaceArtifacts.get(s.id)?.latestPreview}>
+                    {compact(workspaceArtifacts.get(s.id)?.latestPreview || '', 36)}
+                  </span>
+                )}
               </span>
               {Boolean(unreadBySession[s.id]) && (
                 <span className="unread-badge">
