@@ -11,13 +11,16 @@ from __future__ import annotations
 import threading
 import time
 
-from PySide6.QtCore import Qt, Signal, QObject, QTimer
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, Signal, QObject, QTimer
 from PySide6.QtWidgets import (
     QHBoxLayout,
+    QGraphicsOpacityEffect,
+    QLayout,
     QLabel,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -40,6 +43,9 @@ INPUT_BG = "#14141c"
 _SENT_END = "，。！？、,.!?;；:：…"
 # 续说合并的总封顶:一直断断续续说也不能无限攒下去,到点先发出去
 MERGE_MAX_HOLD_SECONDS = 12.0
+# 每条气泡独立停留一段时间，过期后淡出；历史数据和滚动位置仍保留。
+CHAT_BUBBLE_TIMEOUT_MS = 120_000
+CHAT_BUBBLE_FADE_MS = 900
 # 上发历史的默认条数上限:桌宠常驻跑几天,_messages 只增不减,全量上发会让
 # token 成本与首字延迟随聊天时长线性涨。UI 气泡与本地列表不受此限。
 DEFAULT_HISTORY_MAX_MESSAGES = 60
@@ -150,6 +156,8 @@ class _Bubble(QLabel):
     def __init__(self, text: str, role: str) -> None:
         super().__init__(text)
         self.setWordWrap(True)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.setMaximumWidth(300)  # 约占整栏 75%,和参考图的气泡比例一致
         if role == "user":
@@ -191,6 +199,9 @@ class ChatPanel(QWidget):
         self._speech_recognizing = False
         self._speech_always_cycle = False
         self._speech_suspended = False
+        # 本次会话中用户选择打字后，不允许回复/朗读/重试定时器自动开麦。
+        # 与 TTS 的临时暂停分开：仅点击麦克风才解除，不改全局语音配置。
+        self._text_input_active = False
         # 语音连续失败次数,用于退避重连;一旦真的收到音频就清零
         self._speech_fail_streak = 0
         # 最后一条用户消息是口述还是打字:对话习惯统计据此推断偏好
@@ -222,6 +233,10 @@ class ChatPanel(QWidget):
         self._stream_paint_timer = QTimer(self)
         self._stream_paint_timer.setInterval(45)
         self._stream_paint_timer.timeout.connect(self._flush_stream_paint)
+        # 气泡是临时展示层：旧气泡和超时气泡淡出，但消息本身仍留在滚动历史中。
+        self._bubble_effects: dict[QWidget, QGraphicsOpacityEffect] = {}
+        self._bubble_fade_timers: dict[QWidget, QTimer] = {}
+        self._bubble_animations: dict[QWidget, QPropertyAnimation] = {}
         # 语音确认：worker 发来的待确认工具调用。{"box":…, "evt":…, "reprompted":bool}
         self._pending_confirm: dict | None = None
         self._confirm_timer = QTimer(self)
@@ -268,15 +283,20 @@ class ChatPanel(QWidget):
         self.msg_container = QWidget()
         self.msg_container.setStyleSheet("background:transparent;")
         self.msg_layout = QVBoxLayout(self.msg_container)
+        self.msg_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinAndMaxSize)
         self.msg_layout.setContentsMargins(2, 2, 2, 2)
         self.msg_layout.setSpacing(7)
         # 弹簧放**最上面**:消息不够撑满时整体沉到底,最新一条紧贴着立绘头顶
         # (参考图就是这个观感)。放最下面的话气泡会吊在顶部,和立绘之间空一大块。
         self.msg_layout.addStretch(1)
         self.scroll.setWidget(self.msg_container)
-        layout.addWidget(self.scroll, 1)
-        # 供 PetWindow 摆到立绘**旁边**用的别名(气泡区与页脚要分开放)
+        # 滚动范围在 Qt 完成换行/布局后才更新，不能只依赖一次 singleShot。
+        self.scroll.verticalScrollBar().rangeChanged.connect(self._scroll_range_changed)
+        self.scroll.verticalScrollBar().valueChanged.connect(self._on_scroll_value_changed)
+        # PetWindow 会把消息滚动区整体重挂到立绘上方。
+        # 直接使用滚动区，聊天记录始终显示为可滚动的多条消息流。
         self.messages_area = self.scroll
+        layout.addWidget(self.messages_area, 1)
 
         # —— 页脚：状态行 + 胶囊输入条，横跨整宽 ——
         self.footer = QWidget()
@@ -436,7 +456,8 @@ class ChatPanel(QWidget):
             self._set_status("确认超时，已按拒绝处理")
             return
         if (
-            self._speech_suspended  # 桌宠还在念问题（无 barge-in 的暂停路径）
+            self._text_input_active
+            or self._speech_suspended  # 桌宠还在念问题（无 barge-in 的暂停路径）
             or self._tts_speaking  # barge-in 路径:同样等它念完再听
             or self._speech_recognizing
         ):
@@ -538,7 +559,7 @@ class ChatPanel(QWidget):
             self._speech_input.cancel()
 
     def _always_listening_enabled(self) -> bool:
-        if getattr(self, "_shutting_down", False):
+        if getattr(self, "_shutting_down", False) or getattr(self, "_text_input_active", False):
             return False
         cfg = load_app_config()
         return bool(
@@ -600,7 +621,7 @@ class ChatPanel(QWidget):
             return
         # barge-in 路径正常收尾:开免唤醒窗口;若监听还空转在纯唤醒门后,
         # 重启成「带门 + 近讲能量门」让用户可以直接接话。正在录用户命令时绝不动它。
-        self._arm_followup()
+        self._arm_reply_followup()
         speech = self._speech_input
         if (
             speech is not None
@@ -615,6 +636,8 @@ class ChatPanel(QWidget):
 
     def _barge_in_available(self) -> bool:
         """朗读期间继续监听是否安全:必须有 KWS 声学门,否则会自我打断。"""
+        if getattr(self, "_text_input_active", False):
+            return False
         cfg = load_app_config()
         if not bool(cfg.get("speechBargeInEnabled", True)):
             return False
@@ -637,6 +660,8 @@ class ChatPanel(QWidget):
 
         近讲门还开着时扬声器里桌宠自己的声音会被当成用户说话,必须重启成纯唤醒门。
         """
+        if getattr(self, "_text_input_active", False):
+            return
         speech = self._ensure_speech_input()
         if speech is None or speech.is_recognizing:
             return
@@ -662,7 +687,7 @@ class ChatPanel(QWidget):
                 self._speech_input.cancel()
         else:
             # 桌宠刚说完话 → 用户很可能要接话,开一段免唤醒窗口
-            self._arm_followup()
+            self._arm_reply_followup()
             self._schedule_always_listening(300)
 
     # —— 唤醒后续窗口 ——
@@ -678,6 +703,13 @@ class ChatPanel(QWidget):
         seconds = self._followup_seconds()
         if seconds > 0:
             self._followup_until = time.monotonic() + seconds
+
+    def _arm_reply_followup(self) -> None:
+        """回复/朗读结束不等于语音唤醒；仅口述对话允许免唤醒续聊。"""
+        if self._last_input_via_voice:
+            self._arm_followup()
+        else:
+            self._followup_until = 0.0
 
     def _in_followup(self) -> bool:
         return time.monotonic() < self._followup_until
@@ -733,6 +765,8 @@ class ChatPanel(QWidget):
         speech = self._ensure_speech_input()
         if speech is None:
             return
+        self._text_input_active = False
+        self.mic_btn.setToolTip("点击开始说话；停顿约 1 秒自动识别，再点可提前结束")
         if speech.is_recording:
             # 用户主动点按钮时按普通听写处理，不要求唤醒词。
             # 手动收尾是「我说完了」的明确信号,识别出来直接发,不进合并窗口。
@@ -771,7 +805,7 @@ class ChatPanel(QWidget):
         self._sync_input_enabled()
 
     def _on_speech_transcribed(self, text: str) -> None:
-        if getattr(self, "_shutting_down", False):
+        if getattr(self, "_shutting_down", False) or getattr(self, "_text_input_active", False):
             return
         was_always = self._speech_always_cycle
         self._speech_always_cycle = False
@@ -889,16 +923,79 @@ class ChatPanel(QWidget):
         wrapper = QWidget()
         wrapper.setStyleSheet("background:transparent;")
         wrapper.setLayout(row)
+        row.setSizeConstraint(QLayout.SizeConstraint.SetMinAndMaxSize)
         # 弹簧固定在 index 0,新气泡一律追加到末尾
         self.msg_layout.addWidget(wrapper)
+        self._register_bubble(bubble)
+        # 默认只让最近两条气泡停留在桌宠附近；更早记录滚轮上翻时会恢复显示。
+        self._fade_excess_bubbles()
         self.clear_btn.setVisible(True)
         self._scroll_to_bottom()
         return bubble
+
+    def _register_bubble(self, bubble: _Bubble) -> None:
+        effect = QGraphicsOpacityEffect(bubble)
+        effect.setOpacity(1.0)
+        bubble.setGraphicsEffect(effect)
+        self._bubble_effects[bubble] = effect
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.setInterval(CHAT_BUBBLE_TIMEOUT_MS)
+        timer.timeout.connect(lambda b=bubble: self._fade_bubble(b))
+        timer.start()
+        self._bubble_fade_timers[bubble] = timer
+
+    def _fade_bubble(self, bubble: QWidget, duration: int = CHAT_BUBBLE_FADE_MS) -> None:
+        effect = self._bubble_effects.get(bubble)
+        if effect is None:
+            return
+        old = self._bubble_animations.pop(bubble, None)
+        if old is not None:
+            old.stop()
+            old.deleteLater()
+        animation = QPropertyAnimation(effect, b"opacity", self)
+        animation.setDuration(max(0, int(duration)))
+        animation.setStartValue(effect.opacity())
+        animation.setEndValue(0.0)
+        animation.setEasingCurve(QEasingCurve.Type.InOutQuad)
+        animation.finished.connect(lambda b=bubble: self._bubble_animations.pop(b, None))
+        self._bubble_animations[bubble] = animation
+        animation.start()
+
+    def _fade_excess_bubbles(self) -> None:
+        bubbles: list[_Bubble] = []
+        for i in range(1, self.msg_layout.count()):
+            item = self.msg_layout.itemAt(i)
+            wrapper = item.widget() if item is not None else None
+            bubble = wrapper.findChild(_Bubble) if wrapper is not None else None
+            if bubble is not None:
+                bubbles.append(bubble)
+        for bubble in bubbles[:-2]:
+            self._fade_bubble(bubble, CHAT_BUBBLE_FADE_MS)
+
+    def _on_scroll_value_changed(self, value: int) -> None:
+        # 用户向上翻历史时，把透明气泡恢复出来；回到底部后再保持最近两条展示。
+        bar = self.scroll.verticalScrollBar()
+        if value < bar.maximum():
+            self._restore_bubbles()
+        else:
+            self._fade_excess_bubbles()
+
+    def _restore_bubbles(self) -> None:
+        for bubble, effect in self._bubble_effects.items():
+            animation = self._bubble_animations.pop(bubble, None)
+            if animation is not None:
+                animation.stop()
+            effect.setOpacity(1.0)
+            bubble.setVisible(True)
 
     def _scroll_to_bottom(self) -> None:
         bar = self.scroll.verticalScrollBar()
         bar.setValue(bar.maximum())
         QTimer.singleShot(0, lambda: bar.setValue(bar.maximum()))
+
+    def _scroll_range_changed(self, minimum: int, maximum: int) -> None:
+        self.scroll.verticalScrollBar().setValue(maximum)
 
     def _clear_messages(self) -> None:
         if self._busy:
@@ -918,10 +1015,24 @@ class ChatPanel(QWidget):
         self.clear_btn.setVisible(False)
         self._set_status("就绪")
 
+    def _select_text_input(self) -> None:
+        """明确选择文字输入；停止当前语音及排队的自动监听。"""
+        self._text_input_active = True
+        self._last_input_via_voice = False
+        self._followup_until = 0.0
+        self._speech_restart_timer.stop()
+        self._cancel_merge()
+        self._speech_always_cycle = False
+        if self._speech_input is not None:
+            self._speech_input.cancel()
+        self.mic_btn.setToolTip("当前使用文字输入；点击麦克风重新开启语音输入")
+
     def _send(self) -> None:
         if getattr(self, "_shutting_down", False):
             return
         text = self.input.toPlainText().strip()
+        if text and (not self._busy or self._pending_confirm is not None):
+            self._select_text_input()
         # 待确认时优先当回答处理（此时按钮/Enter 不该触发「停止」）
         if text and self._try_resolve_confirm(text):
             self.input.clear()
@@ -932,6 +1043,7 @@ class ChatPanel(QWidget):
         if not text:
             return
         self._last_input_via_voice = False
+        self._followup_until = 0.0
         self._send_text(text, render_user=True)
 
     def _send_text(self, text: str, *, render_user: bool) -> None:
@@ -1218,10 +1330,11 @@ class ChatPanel(QWidget):
         self._cur_bubble = None
         self._cancel_event = None
         self._set_busy(False)
+        self._scroll_to_bottom()
         if canceled:
             self._set_status("已停止")
         else:
-            self._arm_followup()
+            self._arm_reply_followup()
             hint = " · 可直接接着说" if self._in_followup() else ""
             self._set_status("已回复" + hint)
         # 兜底恢复常驻监听:TTS 开着时 on_tts_state 会接管门控,

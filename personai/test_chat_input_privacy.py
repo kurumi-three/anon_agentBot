@@ -1,0 +1,122 @@
+"""Text/voice separation and explicit background-capture controls (no devices)."""
+import os
+import unittest
+from unittest.mock import Mock, patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication, QWidget, QMessageBox
+
+from personai.chat_panel import ChatPanel
+from personai.tray import TrayController
+
+
+class ReplyInputTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.config = patch("personai.chat_panel.load_app_config", return_value={})
+        self.config.start()
+        self.addCleanup(self.config.stop)
+        self.panel = ChatPanel()
+        self.addCleanup(self.panel.deleteLater)
+
+    def test_typing_clears_previous_voice_followup(self):
+        self.panel._last_input_via_voice = True
+        self.panel._arm_followup()
+        self.panel.input.setPlainText("hello")
+        with patch.object(self.panel, "_send_text") as send:
+            self.panel._send()
+        send.assert_called_once_with("hello", render_user=True)
+        self.assertFalse(self.panel._last_input_via_voice)
+        self.assertFalse(self.panel._in_followup())
+
+    def test_text_reply_does_not_offer_voice_followup(self):
+        with patch.object(self.panel, "_set_status") as status:
+            self.panel._on_done("")
+        status.assert_called_with("已回复")
+        self.assertFalse(self.panel._in_followup())
+
+    def test_voice_reply_keeps_followup(self):
+        self.panel._last_input_via_voice = True
+        self.panel._on_done("")
+        self.assertTrue(self.panel._in_followup())
+
+    def test_text_tts_finish_does_not_open_followup(self):
+        self.panel.on_tts_state(False)
+        self.assertFalse(self.panel._in_followup())
+
+    def test_text_tts_suspend_resume_does_not_open_followup(self):
+        self.panel._speech_suspended = True
+        self.panel.on_tts_state(False)
+        self.assertFalse(self.panel._speech_suspended)
+        self.assertFalse(self.panel._in_followup())
+
+    def test_voice_tts_finish_keeps_followup(self):
+        self.panel._last_input_via_voice = True
+        for suspended in (False, True):
+            self.panel._speech_suspended = suspended
+            self.panel.on_tts_state(False)
+            self.assertTrue(self.panel._in_followup())
+
+
+class CaptureControlTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.pet = QWidget()
+        self.restart = Mock()
+        self.tray = TrayController(self.pet, on_vision_changed=self.restart)
+        self.addCleanup(self.pet.deleteLater)
+        self.addCleanup(self.tray.tray.hide)
+        for target, value in (
+            ("personai.workspaces.get_active", None),
+            ("personai.config.load_app_config", {}),
+            ("personai.settings_store.load_vision_settings", {"enabled": True}),
+        ):
+            p = patch(target, return_value=value)
+            p.start()
+            self.addCleanup(p.stop)
+        p = patch("personai.settings_store.save_vision_settings")
+        self.save = p.start()
+        self.addCleanup(p.stop)
+
+    def test_refresh_does_not_save_or_restart(self):
+        self.tray._refresh_menu_status()
+        self.assertTrue(self.tray._act_vision.isChecked())
+        self.save.assert_not_called()
+        self.restart.assert_not_called()
+
+    def test_disable_persists_and_restarts_without_confirmation(self):
+        with patch.object(QMessageBox, "question") as question:
+            self.tray._toggle_vision(False)
+        question.assert_not_called()
+        self.save.assert_called_once_with({"enabled": False})
+        self.restart.assert_called_once_with()
+
+    def test_rejected_enable_does_not_change_settings(self):
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
+            self.tray._toggle_vision(True)
+        self.save.assert_not_called()
+        self.restart.assert_not_called()
+
+    def test_enable_requires_confirmation(self):
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            self.tray._toggle_vision(True)
+        self.save.assert_called_once_with({"enabled": True})
+        self.restart.assert_called_once_with()
+
+    def test_save_failure_does_not_restart(self):
+        self.save.side_effect = OSError("denied")
+        with patch.object(QMessageBox, "warning") as warning:
+            self.tray._toggle_vision(False)
+        warning.assert_called_once()
+        self.restart.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
