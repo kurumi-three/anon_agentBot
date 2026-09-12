@@ -66,12 +66,16 @@ def _status_from_code(code: dict[str, Any]) -> tuple[str, str]:
 
 def _status_from_vision(vision: dict[str, Any]) -> tuple[str, str]:
     runtime = vision["runtime"]
-    if vision.get("config_error") or runtime.get("error") or runtime.get("lastError"):
-        return "错误", "danger"
     if not vision["enabled"]:
         return "未启用", "muted"
     if runtime.get("paused") is True:
         return "暂停", "warning"
+    if runtime.get("running") is True and runtime.get("nextRetryAt"):
+        if runtime.get("errorCategory") in ("configuration", "authentication"):
+            return "请检查模型配置", "danger"
+        return "等待重试", "warning"
+    if vision.get("config_error") or runtime.get("error") or runtime.get("lastError"):
+        return "错误", "danger"
     if runtime.get("running") is True:
         return "运行中", "good"
     if runtime.get("running") is False:
@@ -301,6 +305,13 @@ class DiagnosticsPage(QWidget):
         vision_card.set_row("runtime", f"{_state_label(vision_runtime.get('running'))} · {paused} · {_age_label(vision_runtime['age_seconds'])}")
         vision_error = _error_text(vision.get("config_error"), vision_runtime.get("error"), vision_runtime.get("lastError"), vision_context.get("error"))
         vision_error_age = _age_label(vision_runtime.get("last_error_age_seconds"))
+        if vision_runtime.get("running") and vision_runtime.get("nextRetryAt"):
+            vision_error += (
+                f"\n连续失败 {vision_runtime.get('consecutiveFailures', 0)} 次；"
+                f"重试间隔 {vision_runtime.get('retryDelaySeconds', 0)} 秒；"
+                f"下次重试（UTC）：{vision_runtime['nextRetryAt']}"
+                "\n等待期间不截图、不编码、不请求。修改并保存屏幕感知设置可重新尝试；暂停时不会重试。"
+            )
         vision_card.set_row("error", vision_error if vision_error == "—" else f"{vision_error}\n{vision_error_age}")
 
         # 站点取数规则:失败不能拖垮整页刷新

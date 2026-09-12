@@ -226,6 +226,7 @@ class SettingsStoreConfigTest(unittest.TestCase):
         settings = load_vision_settings()
 
         self.assertTrue(settings["enabled"])
+        self.assertFalse(settings["ocr_fallback_enabled"])
         self.assertEqual(settings["interval_seconds"], 30)
         self.assertEqual(settings["min_change_threshold"], 0.05)
         self.assertIsNone(settings["vision_provider_id"])

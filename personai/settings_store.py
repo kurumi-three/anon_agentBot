@@ -24,6 +24,7 @@ class ProviderSettings:
 
 VISION_DEFAULTS = {
     "enabled": False,
+    "ocr_fallback_enabled": False,
     "interval_seconds": 30,
     "min_change_threshold": 0.05,
     "vision_provider_id": None,
