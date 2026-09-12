@@ -282,7 +282,7 @@ class Live2DRenderer:
                         handle.motion_started = False
                         handle.motion_restart_count += 1
                         if handle.motion_restart_count in (1, 10, 100):
-                            _log.info(
+                            _log.debug(
                                 "Live2D 动作组 %s 已结束，自动续播（第 %d 次）",
                                 handle.motion_group,
                                 handle.motion_restart_count,
