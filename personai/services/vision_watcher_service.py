@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import json
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Optional
 
 from ..config import atomic_write_json, get_personai_dir
 from ..runtime_status import now_iso, update_runtime_status
+from ..vision_retry import VisionConfigurationError, classify_vision_error, vision_retry_delay
 
 from ..log import get_logger
 
@@ -95,6 +96,7 @@ class VisionWatcherService:
                 enabled=False,
                 running=False,
                 lastError=None,
+                errorCategory=None, consecutiveFailures=0, retryDelaySeconds=0, nextRetryAt=None,
                 intervalSeconds=cfg.get("interval_seconds"),
                 visionProviderId=cfg.get("vision_provider_id"),
             )
@@ -108,14 +110,15 @@ class VisionWatcherService:
             name="vision-watcher",
             daemon=True,
         )
-        self._thread.start()
         self._write_status(
             enabled=True,
             running=True,
             lastError=None,
+            errorCategory=None, consecutiveFailures=0, retryDelaySeconds=0, nextRetryAt=None,
             intervalSeconds=cfg.get("interval_seconds"),
             visionProviderId=cfg.get("vision_provider_id"),
         )
+        self._thread.start()
         _log.info("屏幕感知已启动")
 
     def stop(self) -> None:
@@ -126,7 +129,7 @@ class VisionWatcherService:
             # 给一个间隔上限的余量等它收尾（HTTP 调用最长 ~30s）。
             thread.join(timeout=2.0)
         self._thread = None
-        self._write_status(running=False)
+        self._write_status(running=False, nextRetryAt=None, retryDelaySeconds=0)
 
     def restart(self) -> None:
         """设置变更后调用：停掉旧线程、按新配置重新开始。"""
@@ -177,7 +180,9 @@ class VisionWatcherService:
             return
 
         ocr_fallback_logged = False
+        failures = 0
         while not stop_event.is_set():
+            delay = interval
             try:
                 if self._paused.is_set():
                     # 暂停期间不截图、不分析，轻量轮询直到恢复或停止。
@@ -205,13 +210,13 @@ class VisionWatcherService:
 
                 ocr = None
                 if provider is None:
+                    # 未选择 provider 不代表用户同意加载大型本地模型。
+                    # 旧配置缺少该字段时同样默认不启用后台 OCR。
+                    if not cfg.get("ocr_fallback_enabled", False):
+                        raise VisionConfigurationError()
                     ocr = self._resolve_ocr()
                     if ocr is None:
-                        msg = f"模型未就绪: {provider_error}"
-                        _log.info(f"{msg}，跳过本轮")
-                        self._write_status(lastError=msg)
-                        stop_event.wait(interval)
-                        continue
+                        raise RuntimeError("OCR unavailable")
                     if not ocr_fallback_logged:
                         _log.info(
                             "vision 模型不可用(%s)，降级用本地 OCR 提取屏幕文字",
@@ -219,15 +224,26 @@ class VisionWatcherService:
                         )
                         ocr_fallback_logged = True
 
+                if stop_event.is_set():
+                    break
+                if self._paused.is_set():
+                    continue
                 img = capturer.capture_primary_monitor()
-                if not capturer.has_significant_change(img, threshold):
+                changed = capturer.has_significant_change(img, threshold)
+                if not changed and not failures:
                     stop_event.wait(interval)
                     continue
 
                 if provider is not None:
                     small = capturer.resize_for_api(img, max_size)
                     base64_image = capturer.image_to_base64(small, format="JPEG")
+                    if stop_event.is_set():
+                        break
+                    if self._paused.is_set():
+                        continue
                     summary = generate_summary(base64_image, provider)
+                    if not isinstance(summary, str) or not summary.strip():
+                        raise RuntimeError("Empty vision response")
                     confidence, source = 0.8, "vision"
                 else:
                     # OCR 认小字,分辨率别压得像按像素计费的 API 那么狠
@@ -236,6 +252,10 @@ class VisionWatcherService:
                     summary = compose_ocr_summary(results)
                     confidence, source = 0.5, "ocr"
                     if not summary:
+                        if failures:
+                            failures = 0
+                            self._write_status(lastError=None, errorCategory=None,
+                                consecutiveFailures=0, retryDelaySeconds=0, nextRetryAt=None)
                         stop_event.wait(interval)
                         continue
 
@@ -243,17 +263,28 @@ class VisionWatcherService:
                     # 停止指令在分析期间到达:丢弃本轮结果,
                     # 别和 restart 后的新线程抢写 context/status。
                     break
+                if self._paused.is_set():
+                    continue
                 self._write_context(summary, confidence=confidence)
+                if failures:
+                    _log.info("屏幕感知分析已恢复，回到正常间隔 %.0f 秒", interval)
+                failures = 0
                 self._write_status(
-                    lastError=None, lastSummaryAt=now_iso(), summarySource=source
+                    lastError=None, lastSummaryAt=now_iso(), summarySource=source,
+                    errorCategory=None, consecutiveFailures=0, retryDelaySeconds=0, nextRetryAt=None,
                 )
             except Exception as e:  # noqa: BLE001
-                # 单轮失败（API 超时、网络抖动等）不该杀死整个循环。
-                _log.warning(f"本轮分析失败: {e}")
-                if not stop_event.is_set():
-                    self._write_status(lastError=str(e))
+                if stop_event.is_set():
+                    break
+                failures += 1
+                category, message = classify_vision_error(e)
+                delay = vision_retry_delay(interval, failures, category)
+                retry_at = (datetime.now(timezone.utc) + timedelta(seconds=delay)).isoformat().replace("+00:00", "Z")
+                _log.warning("%s 连续失败 %d 次，%.0f 秒后重试；等待期间不截图或请求。", message, failures, delay)
+                self._write_status(lastError=message, errorCategory=category,
+                    consecutiveFailures=failures, retryDelaySeconds=delay, nextRetryAt=retry_at)
 
-            stop_event.wait(interval)
+            stop_event.wait(delay)
         # 只有仍是「当前一代」的线程才有资格宣告 running=False,
         # 否则 restart 后迟到退出的旧线程会把新线程的状态改成假。
         if self._stop_event is stop_event:

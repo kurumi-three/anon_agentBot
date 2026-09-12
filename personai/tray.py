@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QObject, Signal, QTimer, QCoreApplication, QEvent
 from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor
-from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QMessageBox
 
 from . import workspaces
 
@@ -99,13 +99,17 @@ class TrayController(QObject):
         act_meeting.triggered.connect(self._open_task_canvas)
         act_settings = menu.addAction("⚙ 设置")
         act_settings.triggered.connect(self._open_settings_center)
-        self._act_show = menu.addAction("显示桌宠")
+        self._act_show = menu.addAction("显示／找回桌宠")
         self._act_show.triggered.connect(self._show_pet)
         self._act_hide = menu.addAction("隐藏桌宠")
         self._act_hide.triggered.connect(self._hide_pet)
         self._act_voice = menu.addAction("🔊 语音朗读")
         self._act_voice.setCheckable(True)
         self._act_voice.toggled.connect(self._toggle_voice)
+        self._act_vision = menu.addAction("后台屏幕感知（定时截图）")
+        self._act_vision.setCheckable(True)
+        self._act_vision.setEnabled(callable(self._on_vision_changed))
+        self._act_vision.toggled.connect(self._toggle_vision)
         menu.addSeparator()
         act_quit = menu.addAction("退出")
         act_quit.triggered.connect(self._request_quit)
@@ -146,7 +150,10 @@ class TrayController(QObject):
 
         hidden = self._pet.isHidden()
         self._act_chat.setText("💬 打开聊天" if hidden else "💬 聚焦聊天")
-        self._act_show.setEnabled(hidden)
+        # Qt 的 isHidden() 只反映 hide() 状态；窗口可能仍是 visible，
+        # 但被全屏程序遮住、最小化或移到另一块屏幕。找回入口必须始终可用。
+        self._act_show.setEnabled(True)
+        self._act_show.setText("显示／找回桌宠" if not hidden else "显示桌宠")
         self._act_hide.setEnabled(not hidden)
 
         from .config import load_app_config
@@ -154,6 +161,43 @@ class TrayController(QObject):
         self._act_voice.blockSignals(True)
         self._act_voice.setChecked(bool(load_app_config().get("voiceEnabled", True)))
         self._act_voice.blockSignals(False)
+
+        from .settings_store import load_vision_settings
+
+        enabled = bool(load_vision_settings().get("enabled", False))
+        self._act_vision.blockSignals(True)
+        self._act_vision.setChecked(enabled)
+        self._act_vision.setText(
+            "关闭后台屏幕感知（已启用定时截图）" if enabled
+            else "开启后台屏幕感知（当前已关闭）"
+        )
+        self._act_vision.blockSignals(False)
+
+    def _toggle_vision(self, checked: bool) -> None:
+        from .settings_store import save_vision_settings
+
+        if not callable(self._on_vision_changed):
+            self._refresh_menu_status()
+            return
+        if checked:
+            answer = QMessageBox.question(
+                self._pet, "开启后台屏幕感知？",
+                "开启后会定时截取屏幕。画面变化达到阈值时，截图会发送给配置的视觉模型服务商分析；"
+                "没有可用模型时可能使用本地 OCR。此循环保存文字摘要，不逐帧保存截图。\n\n"
+                "关闭后停止后续采集，已经发出的请求无法撤回。是否开启？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                self._refresh_menu_status()
+                return
+        try:
+            save_vision_settings({"enabled": bool(checked)})
+            self._on_vision_changed()
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self._pet, "屏幕感知切换失败", str(e))
+        finally:
+            self._refresh_menu_status()
 
     def _toggle_voice(self, checked: bool) -> None:
         from .config import load_app_config

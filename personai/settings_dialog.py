@@ -282,7 +282,7 @@ class ModelSettingsPage(QWidget):
         self.vision_switch_card = SwitchSettingCard(
             FIF.VIEW,
             "启用屏幕感知",
-            "定时截图，让助手知道你在看什么（命中反作弊游戏时自动暂停）",
+            "开启后后台定时截图；画面变化时发送给配置的视觉模型，或使用本地 OCR。可在托盘关闭",
         )
 
         self.vision_interval_card = SettingCard(
@@ -296,7 +296,7 @@ class ModelSettingsPage(QWidget):
         self.vision_interval_card.hBoxLayout.addSpacing(16)
 
         self.vision_provider_card = SettingCard(
-            FIF.PHOTO, "使用模型", "需支持图像（vision）的模型，如 gpt-4o-mini；仅写入摘要不存原图"
+            FIF.PHOTO, "使用模型", "截图会发给该模型服务商；此循环本地仅保存文字摘要，不逐帧保存原图"
         )
         self.vision_provider_combo = ComboBox()
         self.vision_provider_combo.setMinimumWidth(240)
@@ -306,6 +306,11 @@ class ModelSettingsPage(QWidget):
         group.addSettingCard(self.vision_switch_card)
         group.addSettingCard(self.vision_interval_card)
         group.addSettingCard(self.vision_provider_card)
+        self.vision_ocr_card = SwitchSettingCard(
+            FIF.PHOTO, "允许后台本地 OCR 降级",
+            "默认关闭；视觉模型不可用时加载 PaddleOCR，可能增加内存、CPU 占用和风扇噪声",
+        )
+        group.addSettingCard(self.vision_ocr_card)
         parent.addWidget(group)
 
     def _build_speech_section(self, parent: QVBoxLayout) -> None:
@@ -715,6 +720,7 @@ class ModelSettingsPage(QWidget):
         provider 列表增删只调 _refresh_vision_provider_combo()。
         """
         self.vision_switch_card.setChecked(bool(self._vision.get("enabled", False)))
+        self.vision_ocr_card.setChecked(bool(self._vision.get("ocr_fallback_enabled", False)))
         self.vision_interval.setValue(int(self._vision.get("interval_seconds", 30)))
         self._refresh_vision_provider_combo()
 
@@ -743,6 +749,7 @@ class ModelSettingsPage(QWidget):
         provider = self.vision_provider_combo.currentData()
         return {
             "enabled": self.vision_switch_card.isChecked(),
+            "ocr_fallback_enabled": self.vision_ocr_card.isChecked(),
             "interval_seconds": self.vision_interval.value(),
             "vision_provider_id": provider if isinstance(provider, str) and provider else None,
         }

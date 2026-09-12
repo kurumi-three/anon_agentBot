@@ -276,7 +276,7 @@ class VisionOcrFallbackTests(unittest.TestCase):
         sys.modules["sidecar.vision_watcher.summarize"] = summarize_mod
         try:
             with patch.object(VisionWatcherService, "_resolve_ocr", staticmethod(lambda: _FakeOcr())):
-                service._run({"interval_seconds": 0.01}, stop)
+                service._run({"interval_seconds": 0.01, "ocr_fallback_enabled": True}, stop)
         finally:
             for k, v in old.items():
                 if v is None:

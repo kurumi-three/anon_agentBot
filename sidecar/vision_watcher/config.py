@@ -13,6 +13,7 @@ from typing import Any
 DEFAULT_CONFIG = {
     "vision_watcher": {
         "enabled": False,  # 默认关闭，需在设置中开启
+        "ocr_fallback_enabled": False,
         "interval_seconds": 30,  # 截图间隔（秒）
         "min_change_threshold": 0.05,  # 最小变化阈值（0-1），低于此值跳过分析
         "vision_provider_id": None,  # 指定用于 vision 的 provider ID（如果为 None，使用第一个支持 vision 的）

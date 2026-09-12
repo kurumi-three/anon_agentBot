@@ -115,7 +115,7 @@ def _parse_v2_result(raw: Any) -> list[OCRResult]:
 
 
 class OCRService:
-    """OCR 服务（懒加载 PaddleOCR 模型，首次会下载 ~15MB）。"""
+    """OCR 服务（懒加载；下载大小由安装版本及所选模型决定）。"""
 
     def __init__(self) -> None:
         self._ocr: Any = None
@@ -176,6 +176,9 @@ class OCRService:
         # 关掉后走普通 CPU 后端，实测可正常识别（本来就是秒级轮询，速度够用）。
         if accepts("enable_mkldnn"):
             kwargs["enable_mkldnn"] = False
+        # 留出 CPU 给桌宠和游戏；影响单次 OCR 延迟，不代表整个进程只有两线程。
+        if accepts("cpu_threads"):
+            kwargs["cpu_threads"] = 2
 
         try:
             _log.info("加载 PaddleOCR 模型（首次会下载模型文件）...")

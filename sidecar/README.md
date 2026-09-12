@@ -18,6 +18,12 @@
 
 ## 约定
 
+桌面进程内的 `VisionWatcherService` 默认不使用本地 OCR 降级。
+只有在「模型设置 → 屏幕感知 → 允许后台本地 OCR 降级」开启后，视觉模型不可用时
+才会尝试本地 OCR；配置字段是 `vision_watcher.ocr_fallback_enabled`，默认 `false`。
+独立调试入口与进程内服务并非完全相同的实现，以上行为针对桌面服务。
+详见[性能与资源诊断](../docs/performance-and-diagnostics.md)。
+
 - 数据落点：`.personai/xxx-context.json`（语言无关接口，消费端按新鲜度门读取）。
 - 配置来源：`.personai/sidecar-config.json`。
 - 每个 sidecar 可独立运行调试：`python -m sidecar.xxx`。
