@@ -64,7 +64,7 @@ class PackagingContractTests(unittest.TestCase):
         groups = config["tool"]["setuptools"]["dynamic"]["optional-dependencies"]
         self.assertEqual(
             set(groups),
-            {"api", "web", "live2d", "speech", "vision", "automation"},
+            {"api", "web", "live2d", "speech", "vision", "automation", "security"},
         )
 
 

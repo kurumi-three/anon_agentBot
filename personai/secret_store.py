@@ -1,4 +1,4 @@
-"""Windows DPAPI-backed storage for Provider API keys."""
+"""Cross-platform secure storage for Provider API keys."""
 
 from __future__ import annotations
 
@@ -116,6 +116,27 @@ def unprotect_secret(value: str) -> str:
         raise SecretStoreError("Decrypted secret is not valid UTF-8.") from exc
 
 
+def _backend_name() -> str:
+    value = os.environ.get("PERSONAI_SECRET_BACKEND", "auto").strip().lower()
+    if value == "auto":
+        if os.name == "nt": return "dpapi"
+        try:
+            import keyring  # type: ignore
+            return "keyring" if keyring.get_keyring() else "env"
+        except Exception:
+            return "env"
+    if value not in {"dpapi", "keyring", "env"}:
+        raise SecretStoreError(f"未知 PERSONAI_SECRET_BACKEND: {value}")
+    return value
+
+def _load_keyring():
+    try:
+        import keyring  # type: ignore
+        return keyring
+    except Exception:
+        return None
+
+
 class ProviderSecretStore:
     """Persist encrypted keys without exposing plaintext in Provider JSON."""
 
@@ -128,7 +149,9 @@ class ProviderSecretStore:
         unprotector: Callable[[str], str] | None = None,
     ) -> None:
         self.path = path or (get_personai_dir() / "provider-secrets.json")
-        self.available = os.name == "nt" if available is None else available
+        self.backend = _backend_name()
+        self._keyring = _load_keyring() if self.backend == "keyring" else None
+        self.available = (self.backend != "keyring" or self._keyring is not None) if available is None else available
         self._protect = protector or protect_secret
         self._unprotect = unprotector or unprotect_secret
 
@@ -143,7 +166,31 @@ class ProviderSecretStore:
             if provider_id and isinstance(payload, str) and payload
         }
 
+    def _env_values(self) -> dict[str, str]:
+        raw = os.environ.get("PERSONAI_PROVIDER_SECRETS", "")
+        if not raw:
+            return {}
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise SecretStoreError("PERSONAI_PROVIDER_SECRETS 不是有效 JSON。") from exc
+        if not isinstance(data, dict):
+            raise SecretStoreError("PERSONAI_PROVIDER_SECRETS 必须是对象。")
+        return {str(k): str(v) for k, v in data.items() if v}
+
     def load_all(self) -> tuple[dict[str, str], set[str]]:
+        if self.backend == "env":
+            values = self._env_values()
+            return values, set(values)
+        if self.backend == "keyring":
+            if self._keyring is None:
+                raise SecretStoreError("未安装 keyring，无法访问系统钥匙环。")
+            raw = load_json_guarded(self.path, {})
+            ids = {str(x) for x in (raw.get("providers", []) if isinstance(raw, dict) else []) if isinstance(x, str)}
+            values = {pid: self._keyring.get_password("PersonAI", pid) for pid in ids}
+            return {k: v for k, v in values.items() if v}, ids
+        encrypted = self._encrypted()
+
         encrypted = self._encrypted()
         if not encrypted:
             return {}, set()
@@ -162,6 +209,11 @@ class ProviderSecretStore:
     def encrypted_ids(self) -> set[str]:
         """Return stored ids without attempting to decrypt their payloads."""
 
+        if self.backend == "env":
+            return set(self._env_values())
+        if self.backend == "keyring":
+            raw = load_json_guarded(self.path, {})
+            return {str(x) for x in (raw.get("providers", []) if isinstance(raw, dict) else []) if isinstance(x, str)}
         return set(self._encrypted())
 
     def update(
@@ -172,7 +224,7 @@ class ProviderSecretStore:
         preserve_ids: set[str] | None = None,
     ) -> set[str]:
         if not self.available:
-            raise SecretStoreError("Windows DPAPI secure storage is unavailable.")
+            raise SecretStoreError("安全密钥存储不可用，请安装 keyring 或配置环境变量后重试。")
         encrypted = self._encrypted()
         preserve = preserve_ids or set()
         encrypted = {

@@ -23,6 +23,7 @@ live2d = { file = ["requirements-live2d.txt"] }
 speech = { file = ["requirements-speech.txt"] }
 vision = { file = ["requirements-vision.txt"] }
 automation = { file = ["requirements-automation.txt"] }
+security = { file = ["requirements-security.txt"] }
 
 [tool.setuptools.packages.find]
 include = ["personai*", "sidecar*"]
