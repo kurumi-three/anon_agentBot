@@ -388,9 +388,72 @@ class AgentSessionServiceTest(unittest.TestCase):
         self.assertEqual(result["reason"], "session_busy")
         self.assertNotIn("secret", str(result))
 
+    def test_failed_session_classifies_latest_error_message(self) -> None:
+        session = self._create("Provider failure")
+        agent_sessions.append_message(session["id"], role="system", kind="error", content="HTTP 400 provider model rejected", status="failed")
+        agent_sessions.finish_session(session["id"], "failed")
+        card = agent_session_service.list_session_cards(status="failed")[0]
+        workspace = agent_session_service.project_workspace([card])
+        self.assertIn("provider_error", workspace["facts"]["sessions"][0]["attentionReasons"])
+
     def test_unknown_session_returns_none(self) -> None:
         self.assertIsNone(agent_session_service.get_session_detail("missing"))
         self.assertIsNone(agent_session_service.get_session_updates("missing"))
+
+    def test_error_classification_uses_specific_evidence(self) -> None:
+        cases = [
+            ("API 调用失败: connection refused https://api.example.com", "network_error"),
+            ("HTTP 401 Unauthorized", "provider_error"),
+            ("process exited with code 1", "agent_error"),
+            ("模型请求失败", "provider_error"),
+            ("请求超时", "network_error"),
+            ("task 400 completed; agent model report missing", "execution_error"),
+            ("", None),
+        ]
+        for text, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(agent_session_service._error_reason(text), expected)
+
+    def test_latest_error_is_not_limited_to_first_page(self) -> None:
+        session = self._create("Long conversation")
+        agent_sessions.append_message(session["id"], role="system", kind="error", content="HTTP 400")
+        # Simulate a long history without generating hundreds of event callbacks.
+        with agent_sessions._connect() as conn:
+            conn.execute("UPDATE agent_messages SET version = 501 WHERE session_id = ?", (session["id"],))
+        agent_sessions.append_message(session["id"], role="system", kind="error", content="network timeout")
+        agent_sessions.finish_session(session["id"], "failed")
+        card = agent_session_service.list_session_cards()[0]
+        self.assertEqual(card["error"], "network timeout")
+        self.assertEqual(card["errorReason"], "network_error")
+        agent_sessions.finish_session(session["id"], "completed")
+        card = agent_session_service.list_session_cards()[0]
+        self.assertEqual(card["error"], "")
+        self.assertIsNone(card["errorReason"])
+
+    def test_failure_without_error_stays_generic(self) -> None:
+        session = self._create("No recorded error")
+        agent_sessions.finish_session(session["id"], "failed")
+        card = agent_session_service.list_session_cards()[0]
+        self.assertEqual(agent_session_service._workspace_attention_reasons(card), ["failed"])
+
+    def test_deletion_rejects_live_runtime_and_preserves_messages(self) -> None:
+        session = self._create("Still running")
+        agent_sessions.append_message(session["id"], role="system", kind="error", content="keep")
+        with patch.object(agent_session_service, "get_agent_host") as host:
+            host.return_value.has_runtime.return_value = True
+            with self.assertRaises(RuntimeBusyError):
+                agent_session_service.delete_session(session["id"])
+        self.assertEqual(len(agent_sessions.list_messages(session["id"])), 1)
+
+    def test_deletion_clears_orphan_record_and_messages(self) -> None:
+        session = self._create("Old disconnected session")
+        agent_sessions.append_message(session["id"], role="system", kind="error", content="old")
+        with patch.object(agent_session_service, "get_agent_host") as host:
+            host.return_value.has_runtime.return_value = False
+            self.assertTrue(agent_session_service.delete_session(session["id"]))
+        self.assertIsNone(agent_sessions.get_session(session["id"]))
+        self.assertEqual(agent_sessions.list_messages(session["id"]), [])
+        self.assertFalse(agent_session_service.delete_session(session["id"]))
 
 
 if __name__ == "__main__":

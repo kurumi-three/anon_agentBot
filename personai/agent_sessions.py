@@ -344,6 +344,15 @@ def get_session(session_id: str) -> Optional[dict]:
     return _row(row)
 
 
+def list_recovery_candidates() -> list[dict]:
+    """All active records, including hidden records; startup owns the data lock."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM agent_sessions WHERE status IN ('running', 'pausing', 'paused')"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def list_sessions(
     *,
     status: Optional[str] = None,
@@ -804,6 +813,17 @@ def list_messages(
             ),
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+def latest_error_message(session_id: str) -> Optional[dict]:
+    """Read the latest error, including messages beyond the first page."""
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM agent_messages WHERE session_id = ? AND kind = 'error' "
+            "ORDER BY version DESC LIMIT 1",
+            (str(session_id or "").strip(),),
+        ).fetchone()
+    return _row(row)
 
 
 def finish_session(session_id: str, status: str = "completed") -> bool:

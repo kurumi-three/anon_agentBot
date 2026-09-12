@@ -31,7 +31,7 @@ export function sessionIsActive(status: string): boolean {
 export function sessionTone(status: string): 'pending' | 'running' | 'done' | 'error' {
   if (sessionIsActive(status)) return 'running';
   if (status === 'completed') return 'done';
-  if (status === 'failed' || status === 'cancelled') return 'error';
+  if (status === 'failed' || status === 'cancelled' || status === 'interrupted') return 'error';
   return 'pending';
 }
 
@@ -47,6 +47,7 @@ export function sessionStatusLabel(status: string, kind = ''): string {
   if (status === 'completed') return '已完成';
   if (status === 'failed') return '失败';
   if (status === 'cancelled') return '已取消';
+  if (status === 'interrupted') return '已中断';
   return status || '未知';
 }
 

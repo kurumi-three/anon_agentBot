@@ -32,6 +32,7 @@ type NativeBridge = {
   startTask(taskId: string, callback: NativeCallback): void;
   stopTask(taskId: string, callback: NativeCallback): void;
   removeTask(taskId: string, callback: NativeCallback): void;
+  deleteSession(sessionId: string, callback: NativeCallback): void;
   sessionDetail(sessionId: string, callback: NativeCallback): void;
   sessionUpdates(
     sessionId: string,
@@ -1194,6 +1195,15 @@ function createMockBridge(): NativeBridge {
       callback(snapshotStr());
       publish();
     },
+    deleteSession(sessionId, callback) {
+      const target = mockSessions.find((session) => session.id === sessionId);
+      const busy = target && sessionIsActive(target.status) && target.cancellable !== false;
+      const ok = Boolean(target && !busy);
+      if (ok) mockSessions = mockSessions.filter((session) => session.id !== sessionId);
+      callback(asJson({ ok, error: busy ? '会话仍在运行，请先停止后再删除。'
+        : target ? '' : '未找到该会话记录', snapshot: JSON.parse(snapshotStr()) }));
+      publish();
+    },
     removeTask(taskId, callback) {
       sampleTasks = sampleTasks.filter((t) => t.id !== taskId);
       callback(snapshotStr());
@@ -1845,6 +1855,12 @@ function createMockBridge(): NativeBridge {
   };
 }
 
+export type SessionDeleteResult = {
+  ok: boolean;
+  error?: string;
+  snapshot: Snapshot;
+};
+
 export type TaskBridgeClient = {
   native: boolean;
   subscribe(listener: (snapshot: Snapshot) => void): () => void;
@@ -1902,6 +1918,7 @@ export type TaskBridgeClient = {
   startTask(taskId: string): Promise<Snapshot>;
   stopTask(taskId: string): Promise<Snapshot>;
   removeTask(taskId: string): Promise<Snapshot>;
+  deleteSession(sessionId: string): Promise<SessionDeleteResult>;
   attachHelperToTask(memberId: string, taskId: string): Promise<Snapshot>;
   addHelper(): Promise<Snapshot>;
   editHelper(memberId: string): Promise<Snapshot>;
@@ -2073,6 +2090,7 @@ function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBridgeClie
     startTask: (taskId) => call('startTask', taskId),
     stopTask: (taskId) => call('stopTask', taskId),
     removeTask: (taskId) => call('removeTask', taskId),
+    deleteSession: (sessionId) => callJson('deleteSession', { ok: false, error: '未知错误', snapshot: parseSnapshot('{}') }, sessionId),
     attachHelperToTask: (memberId, taskId) => call('attachHelperToTask', memberId, taskId),
     addHelper: () => call('addHelper'),
     editHelper: (memberId) => call('editHelper', memberId),

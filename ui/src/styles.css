@@ -283,6 +283,27 @@ button.topbar-stat.attention {
 }
 
 /* ── 左栏 · 会话列表 ── */
+.diagnostic-error {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 200px;
+  overflow-y: auto;
+  font-size: 12px;
+  user-select: text;
+}
+
+.attention-pick {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 9px;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  text-align: left;
+}
+
 .session-pane {
   display: flex;
   flex-direction: column;

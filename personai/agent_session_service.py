@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from . import agent_sessions, event_bus
@@ -19,7 +20,7 @@ SessionEventCallback = Callable[[dict], None]
 SessionCancelCallback = Callable[[], None]
 
 _ACTIVE_STATUSES = {"running", "pausing", "paused"}
-_TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
+_TERMINAL_STATUSES = {"completed", "failed", "cancelled", "interrupted"}
 _COMMAND_ALIASES = {
     "append_requirement": "append_instruction",
     "continue": "input",
@@ -98,6 +99,11 @@ def _card(session: dict) -> dict:
     session_id = str(session.get("id") or "")
     participants = agent_sessions.list_participants(session_id)
     stats = agent_sessions.message_stats(session_id)
+    error_message = (
+        agent_sessions.latest_error_message(session_id)
+        if session.get("status") == "failed" else None
+    )
+    latest_error = str((error_message or {}).get("content") or "")
     children = agent_sessions.list_child_sessions(session_id)
     root_session_id = (
         str(session.get("root_session_id") or "").strip()
@@ -146,6 +152,8 @@ def _card(session: dict) -> dict:
             str(item.get("status") or "") == "running"
             for item in agent_runs
         ),
+        "error": latest_error,
+        "errorReason": _error_reason(latest_error),
         "cancellable": get_agent_host().has_runtime(session_id),
         "controllable": get_agent_host().can_control_session(session_id),
         **stats,
@@ -307,7 +315,21 @@ def list_archived(*, limit: int = 50) -> list[dict]:
 
 def delete_session(session_id: str) -> bool:
     """永久删除，不可恢复。调用方须先确认。"""
-    return agent_sessions.delete_session(session_id)
+    target = str(session_id or "").strip()
+    if not target:
+        return False
+    session = agent_sessions.get_session(target)
+    if session is None:
+        return False
+    root_id = str(session.get("root_session_id") or target)
+    related = agent_sessions.list_related_sessions(root_id, limit=500)
+    host = get_agent_host()
+    if host.has_runtime(target) or any(host.has_runtime(str(item.get("id") or "")) for item in related):
+        raise RuntimeBusyError("会话仍在运行，请先停止后再删除。")
+    removed = agent_sessions.delete_session(target)
+    if removed:
+        event_bus.publish("agent.session.deleted", {"sessionId": target})
+    return removed
 
 
 def get_session_detail(
@@ -457,16 +479,43 @@ def subscribe_session_events(
 
     return event_bus.subscribe(on_event, event_types=set(_SESSION_EVENT_TYPES))
 
+def _error_reason(error: object) -> str | None:
+    text = str(error or "").strip().lower()
+    if not text:
+        return None
+    text = re.sub(r"https?://\S+", "", text)
+    if any(token in text for token in (
+        "timeout", "timed out", "connection refused", "connection reset",
+        "connecterror", "network", "dns", "超时", "连接失败", "网络",
+    )):
+        return "network_error"
+    if re.search(r"\b(?:http(?: status)?|status(?: code)?|client error|server error)\s*[:=]?\s*['\"]?[45]\d{2}\b", text) or any(
+        token in text for token in (
+            "invalid api key", "unauthorized", "rate limit", "model not found",
+            "provider", "api 调用失败", "模型请求失败", "没有可用的模型",
+        )
+    ):
+        return "provider_error"
+    if any(token in text for token in (
+        "runtime failed", "runtime unavailable", "process exited", "process failed",
+        "agent failed", "运行环境", "进程退出", "进程异常",
+    )):
+        return "agent_error"
+    return "execution_error"
+
 def _workspace_attention_reasons(card: Mapping[str, Any]) -> list[str]:
     """Return machine-readable reasons why a room card needs attention."""
     status = str(card.get("status") or "")
     reasons: list[str] = []
     if status == "failed":
         reasons.append("failed")
+        classified = _error_reason(card.get("error"))
+        if classified:
+            reasons.append(classified)
     if int(card.get("pendingInteractionCount") or 0) > 0:
         reasons.append("pending_interaction")
     if status in _ACTIVE_STATUSES and card.get("cancellable") is False:
-        reasons.append("cancel_unavailable")
+        reasons.append("runtime_lost")
     if (
         status in _ACTIVE_STATUSES
         and str(card.get("kind") or "") in {"discussion", "delegation"}
