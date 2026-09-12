@@ -84,6 +84,13 @@ class _KwsDecodeWorker:
         self._thread.start()
 
     def put(self, samples: np.ndarray) -> None:
+        self._enqueue(samples)
+
+    def put_pcm(self, chunk: bytes, sample_format: str, channels: int, rate: int) -> None:
+        """Only plain bytes/metadata cross threads; never access Qt audio objects here."""
+        self._enqueue((chunk, sample_format, channels, rate))
+
+    def _enqueue(self, samples) -> None:
         if self._stop.is_set():
             return
         try:
@@ -116,8 +123,13 @@ class _KwsDecodeWorker:
             if samples is None:
                 return
             try:
+                if isinstance(samples, tuple):
+                    pcm = pcm_to_mono16(*samples)
+                    if not pcm or self._stop.is_set():
+                        continue
+                    samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
                 self._stream.accept_waveform(16_000, samples)
-                while self._spotter.is_ready(self._stream):
+                while not self._stop.is_set() and self._spotter.is_ready(self._stream):
                     self._spotter.decode_stream(self._stream)
                     result = self._spotter.get_result(self._stream)
                     if result:
@@ -909,29 +921,24 @@ class SpeechInput(QObject):
         self._kws_stream = None
 
     def _feed_kws(self, chunk: bytes) -> None:
-        """转换并把音频入队；真正的 KWS 推理在后台线程执行。"""
+        """合批后投递原始音频；格式转换和 KWS 推理均在后台执行。"""
         if self._format is None or self._kws_worker is None:
             return
         self._kws_audio_buf.extend(chunk)
         now = time.monotonic()
-        if now - self._last_kws_feed_at < 0.08:
+        # 合批降低投递次数；不丢弃正常音频，也不减少总推理量。
+        if now - self._last_kws_feed_at < 0.20:
             return
         chunk = bytes(self._kws_audio_buf)
         self._kws_audio_buf.clear()
         self._last_kws_feed_at = now
         try:
-            pcm = pcm_to_mono16(
+            self._kws_worker.put_pcm(
                 chunk,
                 _qt_sample_format_name(self._format),
                 self._format.channelCount(),
                 self._format.sampleRate(),
             )
-            if not pcm:
-                return
-            samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
-            worker = self._kws_worker
-            if worker is not None:
-                worker.put(samples)
         except Exception as exc:
             self._on_kws_error(str(exc), self._arm_gen)
     def _append_kws_preroll(self, chunk: bytes) -> None:

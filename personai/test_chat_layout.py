@@ -170,6 +170,23 @@ class ChatLayoutTests(unittest.TestCase):
             "气泡最大宽度必须小于整栏宽度,否则会被裁掉",
         )
 
+    def test_long_reply_bottom_visible_in_reparented_message_area(self) -> None:
+        from PySide6.QtCore import QPoint
+
+        self.pet.set_chat_visible(True)
+        bubble = self.pet.chat._add_bubble("长回复自动换行。" * 150, "assistant")
+        self._settle()
+        area = self.pet.chat.scroll
+        bar = area.verticalScrollBar()
+        self.assertGreater(bar.maximum(), 0)
+        self.assertEqual(bar.value(), bar.maximum())
+        self.assertGreaterEqual(bubble.height(), bubble.heightForWidth(bubble.width()))
+        bottom = bubble.mapTo(area.viewport(), QPoint(0, bubble.height())).y()
+        self.assertGreater(bottom, 0)
+        self.assertLessEqual(bottom, area.viewport().height())
+        self.assertLessEqual(self.pet._msg_area.geometry().bottom(), self.pet._sprite_host.y())
+        self.assertLessEqual(self.pet._sprite_host.geometry().bottom(), self.pet._panel.y())
+
 
 if __name__ == "__main__":
     unittest.main()

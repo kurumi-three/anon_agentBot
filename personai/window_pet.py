@@ -43,8 +43,10 @@ _FOOTER_MIN_H = 56
 SPRITE_SIZE_COMPACT = 240
 SPRITE_SIZE_EXPANDED = 260
 BADGE_ROW_H = 30
-CHAT_MIN_H = 160
-CHAT_DEFAULT_H = 260
+CHAT_MIN_H = 140
+# 默认只露出最近约两段对话；历史仍保留在滚动区，可用滚轮向上查看。
+# 用户可以继续拖动底部手柄临时扩大可视区域。
+CHAT_DEFAULT_H = 170
 CHAT_MAX_H = 600
 HANDLE_H = 10
 _MIN_VISIBLE_PX = 120  # 往屏幕底外拖时窗口至少留这么多像素可见(约头部高度)
@@ -539,7 +541,9 @@ class PetWindow(QWidget):
         self._clamp_to_screen()
 
     def _place_bottom_right(self) -> None:
-        geo = QGuiApplication.primaryScreen().availableGeometry()
+        screens = QGuiApplication.screens()
+        screen = QGuiApplication.primaryScreen() if screens else None
+        geo = screen.availableGeometry() if screen is not None else self.geometry()
         self.move(
             geo.right() - self.width() - 40,
             geo.bottom() - self.height() - 40,
@@ -549,7 +553,9 @@ class PetWindow(QWidget):
     def _clamp_to_screen(self) -> None:
         # 顶部/左右不许拖丢;底部放开——允许把立绘下半身拖出屏幕
         # (腿沉到任务栏后面只露上半身),但至少留 _MIN_VISIBLE_PX 可见。
-        screen = QGuiApplication.primaryScreen()
+        screen = self._screen_for_geometry()
+        if screen is None:
+            return
         avail = screen.availableGeometry()
         full = screen.geometry()
         x = min(max(self.x(), avail.left()), avail.right() - self.width())
@@ -557,12 +563,33 @@ class PetWindow(QWidget):
         self.move(x, y)
         self._anchor_meeting_notice()
 
+    def _screen_for_geometry(self):
+        """选择窗口当前所在的屏幕，而不是固定使用主屏。"""
+        screens = QGuiApplication.screens()
+        if not screens:
+            return None
+        rect = self.geometry()
+        best = max(
+            screens,
+            key=lambda s: rect.intersected(s.availableGeometry()).width()
+            * rect.intersected(s.availableGeometry()).height(),
+        )
+        inter = rect.intersected(best.availableGeometry())
+        if not inter.isEmpty():
+            return best
+        cursor = QGuiApplication.screenAt(QCursor.pos())
+        return cursor or QGuiApplication.primaryScreen() or screens[0]
+
     def is_mostly_offscreen(self) -> bool:
         """窗口与可用桌面的交集面积是否过小（拖丢/多屏切换后常见）。"""
-        screen = QGuiApplication.primaryScreen()
-        if screen is None:
+        screens = QGuiApplication.screens()
+        if not screens:
             return False
-        inter = self.geometry().intersected(screen.availableGeometry())
+        rect = self.geometry()
+        inter = max(
+            (rect.intersected(s.availableGeometry()) for s in screens),
+            key=lambda r: r.width() * r.height(),
+        )
         if inter.isEmpty():
             return True
         area = inter.width() * inter.height()
@@ -576,6 +603,9 @@ class PetWindow(QWidget):
         覆盖反作弊的自动隐藏（直到用户再点隐藏或反作弊解除后重新命中）。
         """
         self._force_visible = True
+        # show() 不会还原最小化窗口；先恢复正常状态，避免托盘显示成功但用户仍看不见。
+        if self.isMinimized():
+            self.showNormal()
         if self.isHidden():
             self.show()
         if self.is_mostly_offscreen():
