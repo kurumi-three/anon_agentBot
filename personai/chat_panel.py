@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import re
 import threading
 import time
 
@@ -46,6 +47,20 @@ MERGE_MAX_HOLD_SECONDS = 12.0
 # 每条气泡独立停留一段时间，过期后淡出；历史数据和滚动位置仍保留。
 CHAT_BUBBLE_TIMEOUT_MS = 120_000
 CHAT_BUBBLE_FADE_MS = 900
+
+# 气泡显示前剥 markdown 记号用的正则。刻意**保留换行**:分条和段落是模型的
+# 表达结构,压成一行就全毁了(朗读才需要压行,见 voice.tts_text)。
+# 图片必须排在链接前面,否则 ![alt](url) 会先被链接规则吃掉一个 "!"。
+_MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
+_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_MD_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
+_MD_BOLD_RE = re.compile(r"\*\*(.+?)\*\*", re.S)
+_MD_STRIKE_RE = re.compile(r"~~(.+?)~~", re.S)
+_MD_ITALIC_STAR_RE = re.compile(r"(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)")
+_MD_ITALIC_UNDER_RE = re.compile(r"(?<![A-Za-z0-9_])_(?!\s)([^_\n]+?)(?<!\s)_(?![A-Za-z0-9_])")
+_MD_HEADING_RE = re.compile(r"^(\s{0,3})#{1,6}\s+", re.M)
+_MD_QUOTE_RE = re.compile(r"^(\s{0,3})>\s?", re.M)
+_MD_BULLET_RE = re.compile(r"^(\s*)[-*+]\s+", re.M)
 # 上发历史的默认条数上限:桌宠常驻跑几天,_messages 只增不减,全量上发会让
 # token 成本与首字延迟随聊天时长线性涨。UI 气泡与本地列表不受此限。
 DEFAULT_HISTORY_MAX_MESSAGES = 60
@@ -154,7 +169,10 @@ class _Bubble(QLabel):
     """
 
     def __init__(self, text: str, role: str) -> None:
-        super().__init__(text)
+        # 先以空文本初始化:下面的 setText override 要用到 _role,
+        # 而 super().__init__(text) 会在它赋值前就触发一次 setText。
+        super().__init__("")
+        self._role = role
         self.setWordWrap(True)
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
@@ -172,6 +190,55 @@ class _Bubble(QLabel):
                 "border-radius:14px; font-size:13px;"
                 "border:1px solid rgba(255,255,255,34);"
             )
+        self.setText(text)
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        """助手气泡在显示前剥掉 markdown 记号。
+
+        QLabel 只认 HTML 不认 markdown,所以 `**粗体**` 之类本来就会原样显示;
+        而 TextFormat 又必须锁死在 PlainText —— 模型偶尔会吐出 `<div>` 这类
+        尖括号内容,一旦按富文本解析就会吞内容。两相叠加的结果是满屏星号和
+        反引号,所以这里直接把记号去掉。
+
+        只处理助手:用户自己打的字原样保留,剥掉等于改了他的输入。
+        """
+        super().setText(clean_markdown_for_display(text) if self._role == "assistant" else text)
+
+
+def clean_markdown_for_display(text: str) -> str:
+    """把 markdown 记号剥成干净纯文本,**保留换行**。
+
+    和 voice.tts_text 同源但用途不同:朗读要把内容压成一行,气泡是视觉的,
+    分条和段落结构必须留着,否则模型辛苦分好的条全会挤成一坨。
+
+    代码块整体保留原样(包括其中的星号),只去掉围栏那一行;其余按行处理。
+    """
+    parts = re.split(r"(```.*?```)", str(text or ""), flags=re.S)
+    out: list[str] = []
+    for part in parts:
+        if part.startswith("```"):
+            inner = part[3:].rsplit("```", 1)[0]
+            # 去掉 ```python 这类语言标注行,代码本身一字不动
+            if "\n" in inner:
+                inner = inner.split("\n", 1)[1]
+            out.append(inner.rstrip("\n"))
+        else:
+            out.append(_clean_markdown_prose(part))
+    return "".join(out)
+
+
+def _clean_markdown_prose(text: str) -> str:
+    t = _MD_INLINE_CODE_RE.sub(r"\1", text)
+    t = _MD_IMAGE_RE.sub(r"\1", t)
+    t = _MD_LINK_RE.sub(r"\1", t)
+    t = _MD_BOLD_RE.sub(r"\1", t)
+    t = _MD_STRIKE_RE.sub(r"\1", t)
+    t = _MD_ITALIC_STAR_RE.sub(r"\1", t)
+    t = _MD_ITALIC_UNDER_RE.sub(r"\1", t)
+    t = _MD_HEADING_RE.sub(r"\1", t)   # ## 标题 → 标题
+    t = _MD_QUOTE_RE.sub(r"\1", t)     # > 引用 → 引用
+    t = _MD_BULLET_RE.sub(r"\1• ", t)  # - 条目 → • 条目
+    return t
 
 
 class ChatPanel(QWidget):
