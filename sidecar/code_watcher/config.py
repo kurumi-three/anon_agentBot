@@ -23,6 +23,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             ".claude",
             ".idea",  # PyCharm 自己不停写 workspace.xml,不是代码变更
             ".vscode",
+            "study",  # 学习资料,批量转换会刷出成百上千个文件事件
         ],
         "snapshot_interval_ms": 5000,
         "max_files": 20,

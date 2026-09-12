@@ -24,6 +24,7 @@ speech = { file = ["requirements-speech.txt"] }
 vision = { file = ["requirements-vision.txt"] }
 automation = { file = ["requirements-automation.txt"] }
 security = { file = ["requirements-security.txt"] }
+study = { file = ["requirements-study.txt"] }
 
 [tool.setuptools.packages.find]
 include = ["personai*", "sidecar*"]

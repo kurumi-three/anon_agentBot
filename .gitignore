@@ -41,3 +41,7 @@ release/
 
 # 大体量家具库（Kenney 等，开发时可本地解压；不进版本库）
 personai/assets/room_library/
+
+# 学习资料(个人内容,不进版本库;保留 README 说明)
+study/*
+!study/README.md
