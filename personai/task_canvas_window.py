@@ -231,6 +231,17 @@ class _TaskCanvasBridge(QObject):
             )
         )
 
+    @Slot(str, result=str)
+    def deleteSession(self, session_id: str) -> str:
+        """Remove an orphaned or finished session after UI confirmation."""
+        try:
+            ok = agent_session_service.delete_session(str(session_id or "").strip())
+            error = "" if ok else "未找到该会话记录"
+        except Exception as exc:  # noqa: BLE001
+            ok = False
+            error = str(exc)
+        return self._json({"ok": bool(ok), "error": error, "snapshot": self._snapshot()})
+
     @Slot(str, str, bool, int, result=str)
     def listSessions(
         self,

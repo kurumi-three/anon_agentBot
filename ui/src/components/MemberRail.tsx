@@ -17,6 +17,7 @@ import {
 } from '../lib/derive';
 import { phaseProgress, stageActivityLabel, type StageSync } from '../lib/stage';
 import { BubbleAvatar, PetAvatar } from './PetAvatar';
+import { SessionDiagnostics } from './SessionDiagnostics';
 
 type MemberView = {
   id: string;
@@ -66,6 +67,9 @@ export function MemberRail(props: {
   knowledgeBusyId: string | null;
   // 警告
   latestErrorMessage: string;
+  rawError: string;
+  onDeleteSession: (id: string) => void;
+  deleteBusy: boolean;
   controllerUnavailable: boolean;
   waitingInteraction: AgentPendingInteraction | null;
   interactionBusy: InteractionDecision | null;
@@ -231,10 +235,12 @@ export function MemberRail(props: {
   return (
     <aside className="member-rail">
       {/* ── 警告卡置顶 ── */}
+      <SessionDiagnostics card={card} rawError={props.rawError}
+        onDelete={props.onDeleteSession} deleteBusy={props.deleteBusy} bridgeReady={bridgeReady} />
       {card?.status === 'failed' && (
         <section className="rail-section warn-card failed">
-          <div className="warn-title">⚠️ 任务中断，需要处理</div>
-          <div className="warn-copy">{compact(latestErrorMessage, 120) || '这场任务没有正常完成。'}</div>
+          <div className="warn-title">重新发起</div>
+          <div className="warn-copy">检查上方诊断后，可将这份要求重新放回委托箱。</div>
           <button className="toolbar-btn tiny danger" onClick={onRetryAsTask} disabled={retryBusy}>
             {retryBusy ? '放回中…' : '重新放回委托箱'}
           </button>
@@ -249,7 +255,7 @@ export function MemberRail(props: {
           </button>
         </section>
       )}
-      {controllerUnavailable && (
+      {controllerUnavailable && card?.cancellable !== false && (
         <section className="rail-section warn-card">
           <div className="warn-title">实时控制器不可用</div>
           <div className="warn-copy">这场协作仍在运行，但暂时无法暂停或追加要求。</div>

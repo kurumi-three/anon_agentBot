@@ -3,8 +3,13 @@ import { sessionIsActive } from './derive';
 
 const attentionLabels: Record<string, string> = {
   failed: '执行失败',
+  provider_error: 'Provider 或模型请求失败',
+  network_error: '网络连接失败',
+  agent_error: 'Agent 运行失败',
+  execution_error: '执行异常',
   pending_interaction: '等待你的确认',
-  cancel_unavailable: '运行连接不可用',
+  cancel_unavailable: '未找到运行连接',
+  runtime_lost: '未找到运行连接',
   control_unavailable: '协作控制不可用',
 };
 
@@ -35,7 +40,10 @@ export function selectWorkspace(
         projected.messageVersion === session.latestVersion) {
       reasons.push(...projected.attentionReasons);
     } else {
-      if (session.status === 'failed') reasons.push('failed');
+      if (session.status === 'failed') {
+        reasons.push('failed');
+        if (session.errorReason) reasons.push(session.errorReason);
+      }
       if (Number(session.pendingInteractionCount || 0) > 0) reasons.push('pending_interaction');
       if (active && session.cancellable === false) reasons.push('cancel_unavailable');
       if (active && ['discussion', 'delegation'].includes(session.kind) &&
@@ -46,7 +54,7 @@ export function selectWorkspace(
     }
     facts.set(session.id, {
       sessionId: session.id, status: session.status, active,
-      terminal: ['completed', 'failed', 'cancelled'].includes(session.status),
+      terminal: ['completed', 'failed', 'cancelled', 'interrupted'].includes(session.status),
       location: active ? 'discussion_table' : 'archive',
       messageVersion: session.latestVersion, updatedAt: session.updated_at,
       needsAttention: reasons.length > 0, attentionReasons: reasons,

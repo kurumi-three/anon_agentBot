@@ -98,6 +98,8 @@ export type AgentSessionRecord = {
 };
 
 export type AgentSessionCard = AgentSessionRecord & {
+  error?: string;
+  errorReason?: 'provider_error' | 'network_error' | 'agent_error' | 'execution_error' | null;
   participants: AgentSessionParticipant[];
   participantCount: number;
   messageCount: number;

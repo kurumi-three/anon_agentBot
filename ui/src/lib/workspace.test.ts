@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentSessionCard, WorkspaceSnapshot } from '../types';
-import { selectWorkspace } from './workspace';
+import { selectWorkspace, workspaceAttentionLabel } from './workspace';
 
 const card = (id: string, status = 'running') => ({
   id, status, kind: 'discussion', latestVersion: 1,
@@ -8,6 +8,20 @@ const card = (id: string, status = 'running') => ({
 } as AgentSessionCard);
 
 describe('workspace projection', () => {
+  it('archives interrupted casual sessions without demanding user intervention', () => {
+    const item = { ...card('casual', 'interrupted'), kind: 'casual', cancellable: false };
+    const view = selectWorkspace([item]);
+    expect(view.running).toHaveLength(0);
+    expect(view.attention).toHaveLength(0);
+    expect(view.archive.map((item) => item.id)).toEqual(['casual']);
+    expect(view.facts.get('casual')?.terminal).toBe(true);
+  });
+  it('uses server error categories for archive cards without a projection', () => {
+    const failed = { ...card('failed', 'failed'), errorReason: 'network_error' as const };
+    expect(selectWorkspace([failed]).facts.get('failed')?.attentionReasons)
+      .toEqual(['failed', 'network_error']);
+    expect(workspaceAttentionLabel(['network_error'])).toBe('网络连接失败');
+  });
   it('moves completed sessions into the archive and ignores stale live previews', () => {
     const snapshot: WorkspaceSnapshot = {
       schemaVersion: 1, version: 'before',

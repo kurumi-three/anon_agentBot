@@ -25,6 +25,7 @@ export function SessionList(props: {
   workspaceFacts: ReadonlyMap<string, WorkspaceFact>;
   attentionSessions: AgentSessionCard[];
   onPickSession: (id: string) => void;
+  onDeleteSession: (id: string) => void;
   archiveOpen: boolean;
   onToggleArchive: () => void;
   archiveQuery: string;
@@ -58,6 +59,7 @@ export function SessionList(props: {
     workspaceFacts,
     attentionSessions,
     onPickSession,
+    onDeleteSession,
     archiveOpen,
     onToggleArchive,
     archiveQuery,
@@ -112,11 +114,11 @@ export function SessionList(props: {
           <div className="pane-group">
             <div className="pane-group-head">需要你处理 · {attentionSessions.length}</div>
             {attentionSessions.filter(matchSession).map((session) => (
-              <button
+              <div
                 key={session.id}
                 className={`convo-row failed ${focusedSessionId === session.id ? 'active' : ''}`.trim()}
-                onClick={() => onPickSession(session.id)}
               >
+                <button className="attention-pick" onClick={() => onPickSession(session.id)}>
                 <span className="convo-badge">⚠</span>
                 <span className="convo-main">
                   <span className="convo-title">{compact(session.title || session.topic, 14)}</span>
@@ -124,7 +126,11 @@ export function SessionList(props: {
                     {workspaceAttentionLabel(workspaceFacts.get(session.id)?.attentionReasons || [])}
                   </span>
                 </span>
-              </button>
+                </button>
+                <button className="row-action" aria-label={`删除会话：${session.title || session.topic}`}
+                  title="删除记录（需确认）" disabled={!bridgeReady}
+                  onClick={() => onDeleteSession(session.id)}>✕</button>
+              </div>
             ))}
           </div>
         )}
@@ -201,6 +207,7 @@ export function SessionList(props: {
                   <option value="completed">已完成</option>
                   <option value="failed">失败</option>
                   <option value="cancelled">已取消</option>
+                  <option value="interrupted">已中断</option>
                 </select>
                 <select
                   value={archiveKind}

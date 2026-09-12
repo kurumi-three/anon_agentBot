@@ -186,6 +186,54 @@ class AgentHostTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown agent session"):
             self.host.register_runtime("missing", cancel=lambda: None)
 
+    def test_startup_recovery_preserves_history_and_is_idempotent(self) -> None:
+        session = self.host.create_session(kind="casual", title="Office chat", topic="chat")
+        turn = self.host.start_turn(session["id"], "architect")
+        self.host.append_message(session["id"], role="assistant", kind="speaker", content="keep this")
+        agent_sessions.set_session_status(session["id"], "paused")
+        result = self.host.recover(stale_session_status="interrupted", local_only=True)
+        self.assertEqual(len(result["recovered"]), 1)
+        self.assertEqual(agent_sessions.get_session(session["id"])["status"], "interrupted")
+        self.assertEqual(agent_sessions.get_turn(turn["id"])["status"], "interrupted")
+        messages = agent_sessions.list_messages(session["id"])
+        self.assertEqual(messages[0]["content"], "keep this")
+        self.assertEqual(messages[-1]["kind"], "lifecycle")
+        self.assertEqual(self.host.recover(stale_session_status="interrupted", local_only=True)["recovered"], [])
+        self.assertEqual(agent_sessions.list_messages(session["id"]), messages)
+
+    def test_startup_skips_unknown_runtime_and_its_parent(self) -> None:
+        parent = self._create("External parent")
+        child = self.host.create_session(kind="agent-child", title="External", topic="external",
+                                         parent_session_id=parent["id"], runtime_kind="remote_custom")
+        result = self.host.recover(stale_session_status="interrupted", local_only=True)
+        self.assertEqual(result["recovered"], [])
+        self.assertEqual(set(result["skippedSessionIds"]), {parent["id"], child["id"]})
+
+    def test_live_child_protects_unbound_parent(self) -> None:
+        parent = self._create("Parent")
+        child = self.host.create_session(kind="agent-child", title="Child", topic="child",
+                                         parent_session_id=parent["id"], runtime_kind="chat_api")
+        self.host.register_runtime(child["id"], cancel=lambda: None)
+        self.assertEqual(self.host.recover(stale_session_status="interrupted", local_only=True)["recovered"], [])
+
+    def test_recovery_includes_hidden_records(self) -> None:
+        session = self._create("Hidden")
+        with agent_sessions._connect() as conn:
+            conn.execute("UPDATE agent_sessions SET archived_at = 'hidden' WHERE id = ?", (session["id"],))
+        self.host.recover(stale_session_status="interrupted", local_only=True)
+        self.assertEqual(agent_sessions.get_session(session["id"])["status"], "interrupted")
+
+    def test_recovery_candidate_query_has_no_ui_page_limit(self) -> None:
+        session = self._create("Template")
+        with agent_sessions._connect() as conn:
+            columns = [row[1] for row in conn.execute("PRAGMA table_info(agent_sessions)")]
+            names = ", ".join(columns)
+            values = ", ".join("?" if name == "id" else name for name in columns)
+            for index in range(501):
+                conn.execute(f"INSERT INTO agent_sessions ({names}) SELECT {values} FROM agent_sessions WHERE id = ?",
+                             (f"extra-{index}", session["id"]))
+        self.assertEqual(len(agent_sessions.list_recovery_candidates()), 502)
+
     def test_pending_interaction_can_be_responded_to_idempotently(self) -> None:
         session = self._create()
         responses = []

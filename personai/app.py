@@ -66,6 +66,18 @@ def run() -> int:
         )
         return 0
 
+    # Only recover after acquiring the data-directory lock and before any
+    # windows or background services can create new work.
+    from .agent_host import get_agent_host
+
+    try:
+        recovery = get_agent_host().recover(stale_session_status="interrupted", local_only=True)
+        _log.info("会话启动恢复：标记中断 %d 场，保留待核实 %d 场",
+                  len(recovery["recovered"]), len(recovery["skippedSessionIds"]))
+    except Exception:
+        _log.exception("会话启动恢复失败，本次停止启动以避免混入新任务")
+        return 1
+
     from .first_run import first_run_needed
 
     if first_run_needed():
@@ -92,6 +104,10 @@ def run() -> int:
     # 屏幕感知：后台线程截图 + vision 模型生成画面摘要，写 vision-context.json，
     # 由 context_provider 注入提示词。默认关闭，在「模型设置 → 屏幕感知」开启。
     vision_watcher = VisionWatcherService()
+    from .resource_monitor import ResourceMonitor
+
+    resource_monitor = ResourceMonitor()
+    resource_monitor.start()
 
     # 桌宠空间的能力协作运行管理；主桌宠仍然只有上面的 PetWindow 一个。
     workspace_manager = WorkspaceManager()
@@ -149,6 +165,7 @@ def run() -> int:
     lifecycle.add("书桌便签", desk_watcher.stop)
     lifecycle.add("环境感知", env.stop)
     lifecycle.add("屏幕感知", vision_watcher.stop)
+    lifecycle.add("资源诊断", resource_monitor.stop)
     lifecycle.add("代码监听", code_watcher.stop)
     lifecycle.add("Agent API", agent_api.stop)
     lifecycle.add("任务运行时", workspace_manager.shutdown)

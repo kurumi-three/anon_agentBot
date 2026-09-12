@@ -78,6 +78,7 @@ export function App() {
   const [discussionTarget, setDiscussionTarget] = useState('coordinator');
   const [controlBusy, setControlBusy] = useState<string | null>(null);
   const [cancelBusyId, setCancelBusyId] = useState<string | null>(null);
+  const [deleteBusyId, setDeleteBusyId] = useState<string | null>(null);
   const [retryBusyId, setRetryBusyId] = useState<string | null>(null);
   const [openKnowledgeId, setOpenKnowledgeId] = useState<string | null>(null);
   const [knowledgeBusyId, setKnowledgeBusyId] = useState<string | null>(null);
@@ -575,6 +576,32 @@ export function App() {
     },
     [bridge, runAction],
   );
+  const deleteSession = useCallback(async (sessionId: string) => {
+    if (!bridge || deleteBusyId) return;
+    const confirmed = window.confirm('确定删除这条会话记录吗？\n\n完整讨论记录、消息和轮次将一并删除，且无法恢复。');
+    if (!confirmed) return;
+    setDeleteBusyId(sessionId);
+    try {
+      const result = await bridge.deleteSession(sessionId);
+      applySnapshot(result.snapshot);
+      if (!result.ok) {
+        setMessage(result.error || '删除失败');
+        return;
+      }
+      setArchiveCatalog((items) => items.filter((item) => item.id !== sessionId));
+      setArchiveRequestRevision((value) => value + 1);
+      setPinnedSessionId((id) => id === sessionId ? null : id);
+      setDetail((current) => current?.session.id === sessionId ? null : current);
+      setMessage('已删除该会话');
+    } catch {
+      setMessage('删除请求失败，请检查桌宠空间连接后重试。');
+    } finally {
+      setDeleteBusyId(null);
+    }
+  }, [applySnapshot, bridge, deleteBusyId]);
+
+
+
 
   const removeKnowledgeCard = useCallback(
     async (cardId: string) => {
@@ -970,6 +997,7 @@ export function App() {
           workspaceFacts={workspace.facts}
           attentionSessions={attentionSessions}
           onPickSession={pinSession}
+          onDeleteSession={(id) => void deleteSession(id)}
           archiveOpen={archiveOpen}
           onToggleArchive={toggleArchive}
           archiveQuery={archiveQuery}
@@ -1061,6 +1089,11 @@ export function App() {
           onRemoveKnowledge={(id) => void removeKnowledgeCard(id)}
           knowledgeBusyId={knowledgeBusyId}
           latestErrorMessage={latestErrorMessage}
+          rawError={focusedCard?.error || (focusedDetail
+            ? [...focusedDetail.messages].reverse().find((item) => item.kind === 'error')?.content || ''
+            : '')}
+          onDeleteSession={(id) => void deleteSession(id)}
+          deleteBusy={deleteBusyId !== null}
           controllerUnavailable={Boolean(focusedMultiAgentActive && !focusedControllerAvailable)}
           waitingInteraction={waitingInteraction}
           interactionBusy={interactionBusy}
@@ -1079,6 +1112,7 @@ export function App() {
           onStartSoloTask={(id) => openTaskDialog([id])}
           onCloseProfile={() => setSelection(null)}
           onPickSession={pinSession}
+
           bridgeReady={Boolean(bridge)}
         />
       </div>
