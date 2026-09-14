@@ -30,6 +30,7 @@ MAX_DOC_CHARS = 1800
 SCORE_BODY_CHARS = 800
 
 _SPLIT_RE = re.compile(r"[\s,，/\\|:：;；._\-]+")
+_HEADING_RE = re.compile(r"^#{1,6}\s+(.+)$", re.MULTILINE)
 
 
 @dataclass
@@ -37,6 +38,11 @@ class KnowledgeDoc:
     title: str
     relative_path: str
     content: str
+    headings: str = ""  # 全文各级标题拼接，打分用：长文的主题词多在标题里
+
+    def __post_init__(self) -> None:
+        if not self.headings:
+            self.headings = " ".join(m.group(1).strip() for m in _HEADING_RE.finditer(self.content))
 
 
 def _knowledge_root(base_dir: Optional[Path] = None) -> Path:
@@ -52,20 +58,37 @@ def _read_title(file_name: str, content: str) -> str:
     return Path(file_name).stem
 
 
+# 缓存:每轮对话都会调 load_knowledge_docs,原先每次重读全部文件。
+# 按 (相对路径, mtime, size) 签名判断是否变过,没变直接复用。
+_Signature = tuple[tuple[str, int, int], ...]
+_cache: dict[str, tuple[_Signature, list[KnowledgeDoc]]] = {}
+
+
+def invalidate_cache() -> None:
+    _cache.clear()
+
+
 def load_knowledge_docs(base_dir: Optional[Path] = None) -> list[KnowledgeDoc]:
-    """递归加载 knowledge 下全部 .md。目录不存在返回 []。"""
+    """递归加载 knowledge 下全部 .md。目录不存在返回 []。签名未变时返回缓存。"""
     root = _knowledge_root(base_dir)
     if not root.is_dir():
         return []
-    docs: list[KnowledgeDoc] = []
     try:
-        paths = sorted(root.rglob("*.md"))
+        paths = [p for p in sorted(root.rglob("*.md")) if p.is_file()]
+        sig: _Signature = tuple(
+            (p.relative_to(root).as_posix(), p.stat().st_mtime_ns, p.stat().st_size)
+            for p in paths
+        )
     except OSError as e:
         _log.warning(f"扫描 knowledge 失败: {e}")
         return []
+    key = str(root.resolve())
+    cached = _cache.get(key)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+
+    docs: list[KnowledgeDoc] = []
     for path in paths:
-        if not path.is_file():
-            continue
         try:
             content = path.read_text("utf-8")
         except OSError as e:
@@ -76,6 +99,7 @@ def load_knowledge_docs(base_dir: Optional[Path] = None) -> list[KnowledgeDoc]:
         except ValueError:
             rel = path.name
         docs.append(KnowledgeDoc(_read_title(path.name, content), rel, content))
+    _cache[key] = (sig, docs)
     return docs
 
 
@@ -99,7 +123,8 @@ def _score_doc(doc: KnowledgeDoc, user_message: str) -> int:
         for part in _SPLIT_RE.split(term):
             if len(part) >= 2 and part in query:
                 score += 2
-    body = _normalize(doc.content[:SCORE_BODY_CHARS])
+    # 正文前缀 + 全文标题:长文的主题词多在后面的小标题里,只看前 800 字会漏
+    body = _normalize(doc.content[:SCORE_BODY_CHARS] + "\n" + doc.headings)
     # 从查询抽 token：英文词 + 连续中文 2-grams 太贵，改用「查询分词在正文」
     for part in _SPLIT_RE.split(query):
         if len(part) >= 2 and part in body:

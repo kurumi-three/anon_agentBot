@@ -278,18 +278,67 @@ def _truncate_doc(content: str) -> str:
     return trimmed[:MAX_DOC_CHARS].strip() + "\n..."
 
 
-def _format_docs(label: str, docs: list[PackDocument]) -> str:
+_CJK_BLOCK_RE = re.compile(r"[一-鿿]{2,}")
+_DOC_SCORE_HEAD_CHARS = 600
+
+
+def _score_doc(doc: PackDocument, query: str) -> int:
+    """单篇文档与本轮消息的相关度：标题重、正文前缀轻。query 已 normalize。"""
+    if not query:
+        return 0
+    score = 0
+    title = _normalize(doc.title)
+    if title and title in query:
+        score += 6
+    for part in _SPLIT_RE.split(title):
+        if len(part) >= 2 and part in query:
+            score += 2
+    body = _normalize(doc.content[:_DOC_SCORE_HEAD_CHARS])
+    for part in _SPLIT_RE.split(query):
+        if len(part) >= 2 and part in body:
+            score += 1
+    for block in _CJK_BLOCK_RE.findall(query):
+        if block in body or block in title:
+            score += 2
+        elif len(block) >= 4:
+            for i in range(0, len(block) - 1, 2):
+                if block[i : i + 2] in body:
+                    score += 1
+    return score
+
+
+def _select_docs(docs: list[PackDocument], user_message: str) -> list[PackDocument]:
+    """按本轮消息给包内文档排序再截前 N 篇。
+
+    原先按文件名顺序取前 N 篇：包里一旦超过 N 篇，靠后的永远注入不到。
+    现在有命中的按分数排前，没命中的按原顺序补位（包被选中说明主题相关，
+    通用文档仍值得带上），总数不变。
+    """
+    if len(docs) <= MAX_DOCS_PER_SECTION:
+        return docs
+    query = _normalize(user_message)
+    scored = sorted(
+        enumerate(docs),
+        key=lambda p: (-_score_doc(p[1], query), p[0]),
+    )
+    return [d for _, d in scored[:MAX_DOCS_PER_SECTION]]
+
+
+def _format_docs(label: str, docs: list[PackDocument], user_message: str = "") -> str:
     if not docs:
         return ""
     blocks = [
         f"### {d.title}\nSource: {d.relative_path}\n{_truncate_doc(d.content)}"
-        for d in docs[:MAX_DOCS_PER_SECTION]
+        for d in _select_docs(docs, user_message)
     ]
     return f"\n{label}:\n" + "\n\n".join(blocks)
 
 
-def format_packs_for_prompt(packs: list[LoadedPack]) -> str:
-    """把选中的 pack 渲染成可注入系统提示词的文本段。无 pack 时返回空串。"""
+def format_packs_for_prompt(packs: list[LoadedPack], user_message: str = "") -> str:
+    """把选中的 pack 渲染成可注入系统提示词的文本段。无 pack 时返回空串。
+
+    user_message 用于包内文档排序；不传则按文件名顺序（旧行为）。
+    """
     if not packs:
         return ""
     blocks = []
@@ -298,8 +347,8 @@ def format_packs_for_prompt(packs: list[LoadedPack]) -> str:
             f"## {pack.name}",
             f"Description: {pack.description}" if pack.description else "",
             f"Keywords: {', '.join(pack.keywords)}" if pack.keywords else "",
-            _format_docs("Knowledge", pack.knowledge),
-            _format_docs("Skills", pack.skills),
+            _format_docs("Knowledge", pack.knowledge, user_message),
+            _format_docs("Skills", pack.skills, user_message),
         ]
         blocks.append("\n".join(p for p in parts if p))
     return "\n".join(
@@ -319,4 +368,4 @@ def build_relevant_pack_prompt(
     """一步到位：加载 → 选相关 → 渲染。供对话链路直接调用。"""
     packs = load_packs(base_dir)
     relevant = select_relevant_packs(packs, user_message)
-    return format_packs_for_prompt(relevant)
+    return format_packs_for_prompt(relevant, user_message)

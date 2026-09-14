@@ -68,6 +68,29 @@ class KnowledgeLoaderTest(unittest.TestCase):
             "",
         )
 
+    def test_headings_beyond_body_prefix_count_for_scoring(self) -> None:
+        # 主题词只出现在 800 字之后的小标题里,原先打不到分
+        filler = "占位。" * 400
+        (self.root / "project-notes" / "long.md").write_text(
+            f"# 长笔记\n\n{filler}\n\n## 洛必达法则的适用条件\n\n正文。\n",
+            encoding="utf-8",
+        )
+        docs = load_knowledge_docs(self.root)
+        hit = select_relevant_docs(docs, "洛必达法则什么时候能用")
+        self.assertEqual([d.title for d in hit], ["长笔记"])
+
+    def test_cache_hit_until_file_changes(self) -> None:
+        from personai import knowledge_loader
+
+        knowledge_loader.invalidate_cache()
+        first = load_knowledge_docs(self.root)
+        self.assertIs(load_knowledge_docs(self.root), first)
+        (self.root / "assistant" / "new.md").write_text("# 新笔记\n\n内容\n", encoding="utf-8")
+        second = load_knowledge_docs(self.root)
+        self.assertIsNot(second, first)
+        self.assertEqual(len(second), 4)
+        knowledge_loader.invalidate_cache()
+
 
 if __name__ == "__main__":
     unittest.main()
