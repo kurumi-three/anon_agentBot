@@ -62,6 +62,30 @@ class BuiltinToolsTest(unittest.TestCase):
         self.assertTrue(result.ok)
         self.assertIn("a.py", result.content)
 
+    def test_search_workspace_ranks_by_matched_terms_and_caps_per_file(self) -> None:
+        (self.root / "personai" / "aaa.py").write_text(
+            "\n".join(f"alpha line {i}" for i in range(30)) + "\n", encoding="utf-8"
+        )
+        (self.root / "personai" / "zzz.py").write_text(
+            "alpha and beta together\nbeta alone\n", encoding="utf-8"
+        )
+        result = tool_search_workspace(
+            {"query": "alpha beta", "path": "personai", "max_hits": 10},
+            config=self.cfg,
+        )
+        self.assertTrue(result.ok)
+        lines = [l for l in result.content.splitlines() if ": " in l and l.split(":")[0].endswith(".py")]
+        # 命中两个词的 zzz.py 排在只命中 alpha 的 aaa.py 前面
+        self.assertTrue(lines[0].startswith("personai/zzz.py:1:"), lines)
+        # aaa.py 有 30 行命中,默认每文件只给 3 行,不会吃光名额
+        aaa_lines = [l for l in lines if l.startswith("personai/aaa.py")]
+        self.assertEqual(len(aaa_lines), 3)
+
+    def test_search_workspace_no_match(self) -> None:
+        result = tool_search_workspace({"query": "nothing-here"}, config=self.cfg)
+        self.assertTrue(result.ok)
+        self.assertIn("no matches", result.content)
+
 
 if __name__ == "__main__":
     unittest.main()

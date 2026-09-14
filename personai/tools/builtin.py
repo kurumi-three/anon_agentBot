@@ -31,6 +31,9 @@ _SKIP_DIR_NAMES = {
     "cdp-art-shots",
 }
 
+_SEARCH_PER_FILE_DEFAULT = 3
+_STUDY_DIR_NAME = "study"
+
 
 def _cfg(config: Optional[ToolsConfig] = None) -> ToolsConfig:
     return config or load_tools_config()
@@ -225,8 +228,18 @@ def tool_search_workspace(
         except OSError as exc:
             return _err(f"walk failed: {exc}")
 
-    hits: list[str] = []
-    q_lower = query.lower()
+    # 多词查询:空格分隔,每个词独立匹配(大小写不敏感)。原先只认整句子串,
+    # 「洛必达 条件」这种两个词就查不到。
+    terms = [t for t in query.lower().split() if t]
+    if not terms:
+        return _err("query is required")
+    per_file = int(args.get("per_file") or _SEARCH_PER_FILE_DEFAULT)
+    per_file = max(1, min(per_file, max_hits))
+
+    # 每个文件:命中的词数、命中行(按行内命中词数排序)。文件按「命中词数多 →
+    # 命中行多」排序,再各取前 per_file 行。这样高频词不会被字母序第一个
+    # 文件霸占全部名额,多词查询里同时命中所有词的文件也会排前面。
+    ranked: list[tuple[int, int, str, list[tuple[int, int, str]]]] = []
     for file_path in roots:
         try:
             rel = file_path.resolve().relative_to(cfg.workspace_root.resolve()).as_posix()
@@ -242,17 +255,144 @@ def tool_search_workspace(
             text = file_path.read_text("utf-8", errors="replace")
         except OSError:
             continue
+        matched_terms: set[str] = set()
+        lines: list[tuple[int, int, str]] = []  # (-命中词数, 行号, 片段)
         for i, line in enumerate(text.splitlines(), start=1):
-            if q_lower in line.lower():
-                snippet = line.strip()
-                if len(snippet) > 200:
-                    snippet = snippet[:200] + "…"
-                hits.append(f"{rel}:{i}: {snippet}")
-                if len(hits) >= max_hits:
-                    return _ok("\n".join(hits))
+            lowered = line.lower()
+            hit_terms = [t for t in terms if t in lowered]
+            if not hit_terms:
+                continue
+            matched_terms.update(hit_terms)
+            snippet = line.strip()
+            if len(snippet) > 200:
+                snippet = snippet[:200] + "…"
+            lines.append((-len(hit_terms), i, snippet))
+        if not lines:
+            continue
+        lines.sort()
+        ranked.append((-len(matched_terms), -len(lines), rel, lines[:per_file]))
+    ranked.sort()
+
+    hits: list[str] = []
+    total_files = len(ranked)
+    for _neg_terms, _neg_lines, rel, lines in ranked:
+        for _neg, i, snippet in sorted(lines, key=lambda p: p[1]):
+            hits.append(f"{rel}:{i}: {snippet}")
+            if len(hits) >= max_hits:
+                break
+        if len(hits) >= max_hits:
+            break
     if not hits:
         return _ok(f"no matches for {query!r} under {path}")
-    return _ok("\n".join(hits))
+    header = f"{total_files} 个文件命中，按相关度排序，每文件最多 {per_file} 行："
+    return _ok(header + "\n" + "\n".join(hits))
+
+
+def tool_search_study(
+    args: dict[str, Any],
+    *,
+    config: Optional[ToolsConfig] = None,
+) -> ToolResult:
+    """在 study/ 学习资料里做排序检索(BM25),返回带来源与行号的片段。"""
+    from .. import study_index
+
+    cfg = _cfg(config)
+    query = str(args.get("query") or "").strip()
+    if not query:
+        return _err("query is required")
+    subject = str(args.get("subject") or "").strip()
+    limit = int(args.get("limit") or 5)
+    limit = max(1, min(limit, 10))
+
+    try:
+        root = resolve_in_workspace(_STUDY_DIR_NAME, cfg, must_exist=True)
+    except PathSandboxError as exc:
+        return _err(
+            f"study/ 不可用：{exc}。需要目录存在且 tools.allowedPaths 包含 \"study/\"。"
+        )
+    if not root.is_dir():
+        return _err("study/ 不是目录")
+
+    try:
+        hits = study_index.search(query, root=root, subject=subject, limit=limit)
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"检索失败：{type(exc).__name__}: {exc}")
+    if not hits:
+        chunks = study_index.load_chunks(root)
+        if not chunks:
+            return _ok(
+                "study/ 里还没有任何资料。先用 tools/study_ingest.py 把 PDF/MD 转进来。"
+            )
+        scope = f"（科目 {subject}）" if subject else ""
+        return _ok(
+            f"study/{scope} 里没有与「{query}」相关的内容。"
+            "换几个更具体的术语再试，或者告诉用户教材里没找到。"
+        )
+    body = study_index.format_hits(hits, path_prefix=f"{_STUDY_DIR_NAME}/")
+    return _ok(
+        f"共 {len(hits)} 条命中（按相关度）。片段不够时用 read_file 读对应路径，"
+        "start_line 取冒号后的行号：\n\n" + body
+    )
+
+
+def tool_import_study_material(args: dict[str, Any]) -> ToolResult:
+    """把用户给的 PDF/MD 文件或目录转进 study/<集合>/<科目>/。
+
+    路径是用户机器上的任意位置（不受工具沙箱限制——这是用户主动提供的资料，
+    读它等价于用户自己复制文件），但只允许 .pdf/.md，且只会往 study/ 里写。
+    requires_confirmation 保证每次导入用户都点过头。
+    """
+    from .. import study_ingest
+
+    raw_path = str(args.get("path") or "").strip().strip('"').strip("'")
+    subject = str(args.get("subject") or "").strip()
+    if not raw_path:
+        return _err("path 不能为空：告诉我文件或文件夹在哪")
+    if not subject:
+        return _err("subject 不能为空：这份资料属于哪一科（数学/英语/计算机基础/英语四级…）")
+    collection = str(args.get("collection") or study_ingest.DEFAULT_COLLECTION).strip()
+    engine = str(args.get("engine") or study_ingest.ENGINE_AUTO).strip().lower()
+    if engine not in study_ingest.ENGINES:
+        engine = study_ingest.ENGINE_AUTO
+
+    target = Path(raw_path).expanduser()
+    if not target.exists():
+        return _err(f"找不到：{raw_path}")
+    files = study_ingest._collect(target)
+    if not files:
+        return _err(f"{raw_path} 下没有 .pdf 或 .md 文件（只支持这两种）")
+
+    try:
+        report = study_ingest.ingest_paths(
+            [target], subject=subject, collection=collection, engine=engine
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"导入失败：{type(exc).__name__}: {exc}")
+
+    try:
+        rel_out = report.out_dir.resolve().relative_to(study_ingest.get_app_root().resolve()).as_posix()
+    except ValueError:
+        rel_out = report.out_dir.as_posix()
+    lines = [f"已导入到 {rel_out}/，共 {len(report.notes)} 篇笔记："]
+    for name, count in report.converted:
+        used = report.engines.get(name)
+        tag = f"（引擎 {'MinerU' if used == study_ingest.ENGINE_MINERU else used}）" if used else ""
+        lines.append(f"  + {name} → {count} 篇{tag}")
+    for name, why in report.failed:
+        lines.append(f"  x {name}：{why}")
+    for warning in report.warnings:
+        lines.append(f"  ! {warning}")
+    if not report.converted:
+        return _err("\n".join(lines[1:]) or "没有文件转换成功")
+    lines.append("之后问相关内容我会先用 search_study 查这些资料。")
+    if report.used_pypdf_for_pdf:
+        lines.append(
+            "注意：这次 PDF 是用 pypdf 只抽文字层，公式、上下标、双栏排版可能乱码。"
+            "数学类资料建议安装 MinerU（tools/setup_mineru.ps1）后重新导入。"
+        )
+    if report.failed:
+        lines.append("失败的文件多半是扫描版（没有文字层），需要先 OCR。")
+    return _ok("\n".join(lines))
 
 
 def tool_search_knowledge(args: dict[str, Any]) -> ToolResult:
@@ -686,21 +826,96 @@ def register_builtin_tools(
     registry.register(
         ToolSpec(
             name="search_workspace",
-            description="在工作区文本文件中搜索子串（大小写不敏感），返回 path:line: snippet。",
+            description=(
+                "在工作区文本文件中搜索关键词（大小写不敏感；空格分隔多个词，"
+                "命中词越多的文件排越前），返回 path:line: snippet。"
+                "查学习资料优先用 search_study。"
+            ),
             parameters={
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "搜索文本"},
+                    "query": {"type": "string", "description": "关键词，空格分隔多个"},
                     "path": {
                         "type": "string",
                         "description": "搜索根目录，默认工作区根",
                     },
                     "max_hits": {"type": "integer", "description": "最多命中条数"},
+                    "per_file": {
+                        "type": "integer",
+                        "description": "每个文件最多返回几行，默认 3",
+                    },
                 },
                 "required": ["query"],
                 "additionalProperties": False,
             },
             handler=lambda args: tool_search_workspace(args, config=cfg),
+        ),
+        replace=True,
+    )
+    registry.register(
+        ToolSpec(
+            name="search_study",
+            description=(
+                "在 study/ 学习资料（教材、讲义、真题笔记）里按相关度检索，"
+                "返回最相关的几段原文，带文件路径、行号和来源页码。"
+                "用户问考试内容、概念定义、公式、例题时先用它查，再据原文回答并注明来源；"
+                "查不到就如实说教材里没有。query 写核心术语（如「洛必达法则 条件」），"
+                "不要整句照抄。subject 可按科目目录名过滤（如 数学、英语）。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "核心术语，可多个"},
+                    "subject": {
+                        "type": "string",
+                        "description": "科目/子目录名过滤，可选",
+                    },
+                    "limit": {"type": "integer", "description": "最多返回片段数，默认 5，最大 10"},
+                },
+                "required": ["query"],
+                "additionalProperties": False,
+            },
+            handler=lambda args: tool_search_study(args, config=cfg),
+        ),
+        replace=True,
+    )
+    registry.register(
+        ToolSpec(
+            name="import_study_material",
+            description=(
+                "把用户电脑上的 PDF 或 Markdown 资料（文件或整个文件夹）转成可检索的"
+                "学习笔记，存进 study/ 目录。用户说「把这个 PDF 给你」「导入这份教材」"
+                "「学一下这个文件夹的资料」并给出路径时调用。必须问清科目"
+                "（数学/英语/计算机基础/英语四级等）。导入后 search_study 就能查到。"
+                "每次导入需要用户确认。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "PDF/MD 文件或文件夹的完整路径",
+                    },
+                    "subject": {
+                        "type": "string",
+                        "description": "科目名，决定落到 study/<集合>/<科目>/ 哪个子目录",
+                    },
+                    "collection": {
+                        "type": "string",
+                        "description": "资料集合名，默认「专升本」；不同考试可分开",
+                    },
+                    "engine": {
+                        "type": "string",
+                        "enum": ["auto", "mineru", "pypdf"],
+                        "description": "PDF 解析引擎。默认 auto：装了 MinerU 就用（公式转 LaTeX），否则 pypdf 只抽文字层",
+                    },
+                },
+                "required": ["path", "subject"],
+                "additionalProperties": False,
+            },
+            handler=tool_import_study_material,
+            requires_confirmation=True,
+            risk="medium",
         ),
         replace=True,
     )
