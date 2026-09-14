@@ -28,6 +28,7 @@ _DEFAULT_ALLOWED = [
     "tools/",
     "roles/",
     "sidecar/",
+    "study/",
 ]
 
 _DEFAULT_DENIED = [
