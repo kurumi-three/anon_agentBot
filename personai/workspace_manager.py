@@ -18,7 +18,7 @@ from . import task_service
 from . import task_execution  # 新的 task-based 执行引擎
 from .agent_host import get_agent_host
 from .agent_runtime import RuntimeEvents, RuntimeLaunchError
-from .discussion import DiscussionEvents
+from .collaboration_events import DiscussionEvents
 
 
 def _member_ids(values: Optional[Iterable[object]]) -> list[str]:

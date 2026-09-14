@@ -1,9 +1,9 @@
-"""真实场景验证：task_execution vs discussion。
+"""真实场景验证：task_execution。
 
-手动跑，对比两种模式的行为差异。
+手动跑，验证顺序任务执行模式的行为。
 """
 from personai import task_execution
-from personai.discussion import DiscussionEvents
+from personai.collaboration_events import DiscussionEvents
 from personai import members as members_store
 import time
 

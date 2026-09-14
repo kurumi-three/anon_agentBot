@@ -6,7 +6,6 @@ import unittest
 
 from personai import member_profiles
 from personai.delegation import _worker_system, _workers_roster
-from personai.discussion import _participants_roster, _speaker_system
 
 
 class MemberProfilesTest(unittest.TestCase):
@@ -61,29 +60,6 @@ class MemberProfilesTest(unittest.TestCase):
         self.assertIn("职责：检查不可验证假设。", rendered)
         self.assertIn("工作方式：按严重程度列出问题，再给修正建议。", rendered)
         self.assertIn("适合介入：发布决策前；失败代价较高时", rendered)
-
-    def test_discussion_and_delegation_prompts_use_structured_profile(self) -> None:
-        member = {
-            "id": "reviewer",
-            "name": "审查帮手",
-            "description": "检查结论中的遗漏和风险。",
-            "instructions": "先列可复现问题，再说明影响。",
-            "callConditions": ["重要交付前"],
-        }
-
-        speaker = _speaker_system(member, "检查方案", [member])
-        worker = _worker_system(member, "交付方案")
-        discussion_roster = _participants_roster([member])
-        delegation_roster = _workers_roster([member])
-
-        for prompt in (speaker, worker):
-            self.assertIn("职责：检查结论中的遗漏和风险。", prompt)
-            self.assertIn("工作方式：先列可复现问题，再说明影响。", prompt)
-            self.assertIn("适合介入：重要交付前", prompt)
-            self.assertIn("不要扮演独立人格", prompt)
-        for roster in (discussion_roster, delegation_roster):
-            self.assertIn("检查结论中的遗漏和风险。", roster)
-            self.assertIn("适合介入：重要交付前", roster)
 
 
 if __name__ == "__main__":
