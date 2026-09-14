@@ -21,6 +21,15 @@ application at startup.
   pipeline.
 - `auto_play_galgame.py` runs the opt-in game automation loop.
 
+## Study materials
+
+- `study_ingest.py` converts PDF/Markdown study materials into `study/` notes
+  (the desktop pet can also do this via drag-and-drop or the
+  `import_study_material` tool; all three share `personai/study_ingest.py`).
+- `setup_mineru.ps1` installs MinerU into a separate `venv-mineru/`
+  (Python 3.11) so PDFs with formulas are parsed properly. Optional; without it
+  PDFs fall back to pypdf text extraction.
+
 ## Packaging
 
 - `build_portable.ps1` builds the Windows portable distribution.

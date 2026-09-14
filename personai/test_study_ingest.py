@@ -1,8 +1,8 @@
-"""study_ingest 的切分与命名逻辑。
+"""tools/study_ingest.py 命令行壳的切分与命名逻辑。
 
-tools/ 不是包，所以按路径加载模块。这里只测纯函数（命名清洗、按页切分、
-markdown 分节），不发网络请求也不依赖真实 PDF —— 真实 PDF 的抽取由
-pypdf 负责，测它意义不大。
+核心函数已迁到 personai/study_ingest.py（另有 test_study_ingest_core），
+这里保留原有用例，同时验证 tools/ 下的壳仍然把它们导出——外部脚本可能
+直接 import 这些名字。
 """
 from __future__ import annotations
 
