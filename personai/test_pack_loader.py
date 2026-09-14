@@ -189,6 +189,25 @@ class FormatPromptTest(PackLoaderTestBase):
         self.assertIn("报错手册", text)
         self.assertEqual(build_relevant_pack_prompt("聊聊别的", self.packs_dir), "")
 
+    def test_docs_beyond_cap_are_picked_by_relevance(self) -> None:
+        from personai.pack_loader import MAX_DOCS_PER_SECTION
+
+        # 文件名 a..e 排序,主题文档 e 排最后;原先按文件名取前 N 篇永远轮不到它
+        knowledge = {f"{c}.md": f"# 通用{c}\n无关内容" for c in "abcd"}
+        knowledge["e.md"] = "# 洛必达法则\n适用条件与常见错误"
+        self.assertGreater(len(knowledge), MAX_DOCS_PER_SECTION)
+        self.make_pack(
+            "math",
+            {"id": "math", "name": "数学", "keywords": ["数学", "极限"]},
+            knowledge=knowledge,
+        )
+        text = build_relevant_pack_prompt("数学 洛必达法则怎么用", self.packs_dir)
+        self.assertIn("### 洛必达法则", text)
+        # 没有问题时保持文件名顺序(旧行为)
+        plain = format_packs_for_prompt(load_packs(self.packs_dir))
+        self.assertNotIn("### 洛必达法则", plain)
+        self.assertIn("### 通用a", plain)
+
 
 if __name__ == "__main__":
     unittest.main()
