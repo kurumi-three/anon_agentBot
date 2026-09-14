@@ -12,7 +12,7 @@ import re
 import threading
 import time
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, Signal, QObject, QTimer
+from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, Qt, Signal, QObject, QTimer
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QGraphicsOpacityEffect,
@@ -40,6 +40,43 @@ _log = get_logger("chat_panel")
 USER_GRAD = "qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #667eea, stop:1 #764ba2)"
 ASSISTANT_BG = "#34343f"
 INPUT_BG = "#14141c"
+
+# 拖进聊天区的文件:只认学习资料能吃的类型。目录也收(整个文件夹的教材)。
+_DROP_SUFFIXES = frozenset({".pdf", ".md", ".markdown"})
+_IMPORT_SUBJECT_PLACEHOLDER = "？"
+
+
+def dropped_study_paths(urls: list) -> list[str]:
+    """从拖拽 mimeData 的 urls 里挑出本地 PDF/MD 文件或目录，其它一律忽略。"""
+    from pathlib import Path
+
+    picked: list[str] = []
+    for url in urls:
+        try:
+            if not url.isLocalFile():
+                continue
+            local = url.toLocalFile()
+        except AttributeError:
+            local = str(url)
+        if not local:
+            continue
+        p = Path(local)
+        if p.is_dir() or p.suffix.lower() in _DROP_SUFFIXES:
+            picked.append(str(p))
+    return picked
+
+
+def build_import_prompt(paths: list[str]) -> tuple[str, int, int]:
+    """拖入资料后预填进输入框的话。返回 (文本, 占位符起点, 占位符长度)。
+
+    不直接导入:科目得用户说,而且导入本身要经过工具确认。预填一句话、
+    把「？」选中,用户敲科目名回车就行——桌宠会调 import_study_material。
+    """
+    head = f"把这些资料导入学习库，科目是 {_IMPORT_SUBJECT_PLACEHOLDER}"
+    body = "\n".join(paths)
+    text = f"{head}\n{body}" if body else head
+    start = head.index(_IMPORT_SUBJECT_PLACEHOLDER)
+    return text, start, len(_IMPORT_SUBJECT_PLACEHOLDER)
 
 _SENT_END = "，。！？、,.!?;；:：…"
 # 续说合并的总封顶:一直断断续续说也不能无限攒下去,到点先发出去
@@ -127,6 +164,7 @@ class _Composer(QPlainTextEdit):
 
     send_requested = Signal()
     escape_pressed = Signal()  # 输入框里按 Esc:交给面板去收起聊天
+    files_dropped = Signal(list)  # 拖进来的 PDF/MD 路径,交给面板预填导入话术
 
     _MIN_H = 30
     _MAX_H = 84
@@ -136,9 +174,31 @@ class _Composer(QPlainTextEdit):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setPlaceholderText("和你的 AI 搭档说点什么…")
-        self.setToolTip("Enter 发送，Shift+Enter 换行，Esc 收起")
+        self.setToolTip("Enter 发送，Shift+Enter 换行，Esc 收起；拖入 PDF 可导入学习资料")
         self.setFixedHeight(self._MIN_H)
         self.textChanged.connect(self._auto_grow)
+
+    # QPlainTextEdit 默认会把拖进来的文件当文本插入一串 file:// 链接,
+    # 这里截下来交给面板走导入流程;不是资料文件的就按默认行为
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls() and dropped_study_paths(event.mimeData().urls()):
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls() and dropped_study_paths(event.mimeData().urls()):
+            event.acceptProposedAction()
+            return
+        super().dragMoveEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        paths = dropped_study_paths(event.mimeData().urls()) if event.mimeData().hasUrls() else []
+        if paths:
+            event.acceptProposedAction()
+            self.files_dropped.emit(paths)
+            return
+        super().dropEvent(event)
 
     def _auto_grow(self) -> None:
         # QPlainTextDocumentLayout 的 documentSize().height() 是**行数**,不是像素
@@ -304,6 +364,7 @@ class ChatPanel(QWidget):
         self._bubble_effects: dict[QWidget, QGraphicsOpacityEffect] = {}
         self._bubble_fade_timers: dict[QWidget, QTimer] = {}
         self._bubble_animations: dict[QWidget, QPropertyAnimation] = {}
+        self._history_browsing = False
         # 语音确认：worker 发来的待确认工具调用。{"box":…, "evt":…, "reprompted":bool}
         self._pending_confirm: dict | None = None
         self._confirm_timer = QTimer(self)
@@ -324,6 +385,9 @@ class ChatPanel(QWidget):
 
     def _build_ui(self) -> None:
         self.setStyleSheet("background:transparent;")
+        # 整个面板都收拖拽:消息区被 PetWindow 重挂到立绘上方后,拖到那里
+        # 也要能导入(dropEvent 在面板上处理)
+        self.setAcceptDrops(True)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
@@ -360,6 +424,11 @@ class ChatPanel(QWidget):
         # 滚动范围在 Qt 完成换行/布局后才更新，不能只依赖一次 singleShot。
         self.scroll.verticalScrollBar().rangeChanged.connect(self._scroll_range_changed)
         self.scroll.verticalScrollBar().valueChanged.connect(self._on_scroll_value_changed)
+        self.scroll.installEventFilter(self)
+        self.scroll.viewport().installEventFilter(self)
+        self.msg_container.installEventFilter(self)
+        self.scroll.verticalScrollBar().sliderPressed.connect(self._begin_history_browsing)
+        self.scroll.verticalScrollBar().sliderReleased.connect(self._end_history_browsing)
         # PetWindow 会把消息滚动区整体重挂到立绘上方。
         # 直接使用滚动区，聊天记录始终显示为可滚动的多条消息流。
         self.messages_area = self.scroll
@@ -434,6 +503,7 @@ class ChatPanel(QWidget):
         self.input = _Composer()
         self.input.send_requested.connect(self._send)
         self.input.escape_pressed.connect(self.collapse_requested.emit)
+        self.input.files_dropped.connect(self.handle_dropped_files)
         self.input.textChanged.connect(self._sync_send_enabled)
         self.input.setStyleSheet(
             "QPlainTextEdit{background:transparent; color:#f4f4f8;"
@@ -444,6 +514,9 @@ class ChatPanel(QWidget):
         self.mic_btn = QPushButton("🎙")
         self.mic_btn.setFixedSize(30, 30)
         self.mic_btn.setToolTip("点击开始说话；停顿约 1 秒自动识别，再点可提前结束")
+        # 不接键盘焦点:QPushButton 默认 StrongFocus,焦点落到它上面再按空格
+        # 就会开麦。开麦必须是鼠标点按钮这一个动作,别的按键都不该碰到它。
+        self.mic_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.mic_btn.clicked.connect(self._toggle_speech_input)
         self.mic_btn.setStyleSheet(
             "QPushButton{background:transparent;color:#8fd3ff;border:none;"
@@ -502,11 +575,37 @@ class ChatPanel(QWidget):
         )
         self._pending_confirm = {"box": box, "evt": evt, "reprompted": False}
         self._add_bubble(question, "assistant")
+        # 回复占位气泡「▍」在发消息时就建好了,排在问题上面;工具跑完最终回复
+        # 会填进那个占位——用户看到的顺序就成了「结果 → 可以吗? → 可以」,
+        # 像是问完才答。占位还空着就把它挪到问题后面,顺序才对得上时间线。
+        if self._cur_bubble is not None and not self._cur_text:
+            self._move_bubble_to_end(self._cur_bubble)
         self._scroll_to_bottom()
-        self._set_status("等待你回答：可以 / 不行（说出来或打字都行）")
+        _log.info(
+            "工具确认: 上一句来自%s, 打字模式=%s",
+            "语音" if self._last_input_via_voice else "打字",
+            self._text_input_active,
+        )
+        if self._last_input_via_voice:
+            self._set_status("等待你回答：可以 / 不行（说出来或打字都行）")
+        else:
+            self._set_status("等待你回答：在输入框打 可以 / 不行 后回车")
         self._sync_input_enabled()
+        # 发消息时输入框被禁用过,Qt 会把焦点挪到旁边的按钮上;
+        # 不拉回来的话用户敲的「可以」不进输入框,回车还会按到停止键
+        self.input.setFocus()
         self.confirm_speech_requested.emit(question)
         self._confirm_timer.start()
+
+    def _confirm_listens_by_voice(self) -> bool:
+        """确认回答要不要开麦听:只有这句请求本身是口述的才听。
+
+        原先只看「打字模式」标记,它在某些路径下会被清掉,结果打字发的
+        导入请求也会莫名开麦。改成看请求的来源:打字发的就等打字回答。
+        """
+        if self._text_input_active or not self._last_input_via_voice:
+            return False
+        return bool(load_app_config().get("speechInputEnabled", True))
 
     def _tick_confirm(self) -> None:
         """轮询：TTS 念完且没在录音时，开一段直录来听回答；worker 超时则收尾。
@@ -523,14 +622,13 @@ class ChatPanel(QWidget):
             self._set_status("确认超时，已按拒绝处理")
             return
         if (
-            self._text_input_active
-            or self._speech_suspended  # 桌宠还在念问题（无 barge-in 的暂停路径）
+            self._speech_suspended  # 桌宠还在念问题（无 barge-in 的暂停路径）
             or self._tts_speaking  # barge-in 路径:同样等它念完再听
             or self._speech_recognizing
         ):
             return
-        if not load_app_config().get("speechInputEnabled", True):
-            return  # 语音输入关着：等打字回答或超时
+        if not self._confirm_listens_by_voice():
+            return  # 打字发的请求 / 语音输入关着：等打字回答或超时
         speech = self._ensure_speech_input()
         if speech is None:
             return
@@ -542,8 +640,10 @@ class ChatPanel(QWidget):
             ):
                 self._speech_always_cycle = False
                 speech.cancel()
+                _log.info("工具确认开麦(替换常驻监听)")
                 speech.start_recording()
             return
+        _log.info("工具确认开麦(听「可以/不行」)")
         speech.start_recording()
 
     def _try_resolve_confirm(self, text: str) -> bool:
@@ -843,6 +943,7 @@ class ChatPanel(QWidget):
             return
         self._speech_always_cycle = False
         self.voice_recording_started.emit()
+        _log.info("手动开麦(麦克风按钮)")
         speech.start_recording()
 
     def _on_speech_recording_changed(self, recording: bool) -> None:
@@ -1016,6 +1117,10 @@ class ChatPanel(QWidget):
         effect = self._bubble_effects.get(bubble)
         if effect is None:
             return
+        if self._history_browsing:
+            return
+        if effect.opacity() <= 0.01 and duration != CHAT_BUBBLE_TIMEOUT_MS:
+            return
         old = self._bubble_animations.pop(bubble, None)
         if old is not None:
             old.stop()
@@ -1029,7 +1134,21 @@ class ChatPanel(QWidget):
         self._bubble_animations[bubble] = animation
         animation.start()
 
+    def _move_bubble_to_end(self, bubble: _Bubble) -> None:
+        """把某条气泡(连同它的对齐容器)挪到消息流末尾,不重建、不丢淡出效果。"""
+        wrapper = bubble.parentWidget()
+        if wrapper is None:
+            return
+        for i in range(self.msg_layout.count()):
+            item = self.msg_layout.itemAt(i)
+            if item is not None and item.widget() is wrapper:
+                self.msg_layout.takeAt(i)
+                self.msg_layout.addWidget(wrapper)
+                return
+
     def _fade_excess_bubbles(self) -> None:
+        if self._history_browsing:
+            return
         bubbles: list[_Bubble] = []
         for i in range(1, self.msg_layout.count()):
             item = self.msg_layout.itemAt(i)
@@ -1044,9 +1163,33 @@ class ChatPanel(QWidget):
         # 用户向上翻历史时，把透明气泡恢复出来；回到底部后再保持最近两条展示。
         bar = self.scroll.verticalScrollBar()
         if value < bar.maximum():
+            self._history_browsing = True
             self._restore_bubbles()
         else:
+            self._history_browsing = False
             self._fade_excess_bubbles()
+
+    def _begin_history_browsing(self) -> None:
+        self._history_browsing = True
+        self._restore_bubbles()
+
+    def _end_history_browsing(self) -> None:
+        bar = self.scroll.verticalScrollBar()
+        self._history_browsing = bar.value() < bar.maximum()
+        if not self._history_browsing:
+            self._fade_excess_bubbles()
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched in {self.scroll, self.scroll.viewport(), self.msg_container}:
+            if event.type() == QEvent.Type.Wheel:
+                delta = event.angleDelta().y() or event.pixelDelta().y()
+                if delta > 0:
+                    self._begin_history_browsing()
+                elif delta < 0:
+                    bar = self.scroll.verticalScrollBar()
+                    if bar.value() >= bar.maximum():
+                        self._end_history_browsing()
+        return super().eventFilter(watched, event)
 
     def _restore_bubbles(self) -> None:
         for bubble, effect in self._bubble_effects.items():
@@ -1068,6 +1211,16 @@ class ChatPanel(QWidget):
         if self._busy:
             return
         self._cancel_merge()
+        self._history_browsing = False
+        for timer in self._bubble_fade_timers.values():
+            timer.stop()
+            timer.deleteLater()
+        self._bubble_fade_timers.clear()
+        for animation in self._bubble_animations.values():
+            animation.stop()
+            animation.deleteLater()
+        self._bubble_animations.clear()
+        self._bubble_effects.clear()
         self._messages.clear()
         self._last_failed_user = None
         self._remove_error_action()
@@ -1093,6 +1246,39 @@ class ChatPanel(QWidget):
         if self._speech_input is not None:
             self._speech_input.cancel()
         self.mic_btn.setToolTip("当前使用文字输入；点击麦克风重新开启语音输入")
+
+    def handle_dropped_files(self, paths: list) -> None:
+        """拖入 PDF/MD:预填「导入学习库，科目是 ？」,选中问号等用户敲科目名。
+
+        面板自己、输入框、以及被 PetWindow 重挂到别处的消息区都会把拖拽
+        转到这里。正在等工具确认时不抢输入框(那一句得留给「可以/不行」)。
+        """
+        picked = [str(p) for p in paths if str(p).strip()]
+        if not picked or self._pending_confirm is not None:
+            return
+        text, start, length = build_import_prompt(picked)
+        self._select_text_input()
+        self.input.setPlainText(text)
+        cursor = self.input.textCursor()
+        cursor.setPosition(start)
+        cursor.setPosition(start + length, cursor.MoveMode.KeepAnchor)
+        self.input.setTextCursor(cursor)
+        self.input.setFocus()
+        self._set_status("填上科目名后回车，我会把资料转进学习库")
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls() and dropped_study_paths(event.mimeData().urls()):
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        paths = dropped_study_paths(event.mimeData().urls()) if event.mimeData().hasUrls() else []
+        if paths:
+            event.acceptProposedAction()
+            self.handle_dropped_files(paths)
+            return
+        super().dropEvent(event)
 
     def _send(self) -> None:
         if getattr(self, "_shutting_down", False):
@@ -1276,6 +1462,10 @@ class ChatPanel(QWidget):
                         timeout_s = load_selfconfig_config().confirm_timeout_seconds
                     except Exception:  # noqa: BLE001
                         timeout_s = 25.0
+                    # 25s 是按「口头答一句」定的;打字回答要切窗口、看清问题、敲字,
+                    # 给到至少 60s,否则用户还没打完就被判拒绝,模型接着就开始编
+                    if not self._last_input_via_voice:
+                        timeout_s = max(timeout_s, 60.0)
                     box: dict = {}
                     evt = threading.Event()
                     self._signals.confirm.emit(interaction, box, evt)
@@ -1287,7 +1477,9 @@ class ChatPanel(QWidget):
                         if time.monotonic() >= deadline:
                             box["expired"] = True
                             return rejected(
-                                f"等了 {int(timeout_s)} 秒没有听到明确回答，按拒绝处理"
+                                f"等了 {int(timeout_s)} 秒没有得到明确回答，操作没有执行。"
+                                "不要再次调用这个工具，也不要说已经完成；"
+                                "直接告诉用户你在等确认但没等到，需要的话让用户再说一次。"
                             )
                     approval = box.get("approval")
                     if not isinstance(approval, dict):
