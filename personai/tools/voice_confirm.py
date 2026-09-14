@@ -159,6 +159,15 @@ def build_confirm_question(interaction: dict[str, Any]) -> str:
         skill = str(args.get("name") or "").strip() or "一个新技能"
         return f"我想学会『{skill}』，学完会记进我的知识库，可以吗？"
 
+    if name == "import_study_material":
+        from pathlib import Path
+
+        raw = str(args.get("path") or "").strip().strip('"').strip("'")
+        target = Path(raw).name if raw else "这些资料"
+        subject = str(args.get("subject") or "").strip()
+        where = f"放进{subject}那一科" if subject else "放进学习库"
+        return f"我把「{target}」转成笔记{where}，可以吗？"
+
     if name == "create_scheduled_job":
         at = str(args.get("at") or "").strip()
         every = args.get("every_minutes")

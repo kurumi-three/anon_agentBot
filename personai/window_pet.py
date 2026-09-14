@@ -315,6 +315,8 @@ class PetWindow(QWidget):
         self.chat.confirm_speech_requested.connect(self.pet_comment)
         # 聊天框里的「收起」按钮 / Esc:隐藏聊天、回全身立绘
         self.chat.collapse_requested.connect(lambda: self.set_chat_visible(False))
+        # 把 PDF 拖到立绘/消息区任何位置都算「给桌宠资料」:由聊天面板预填导入话术
+        self.setAcceptDrops(True)
 
         # —— 单栏竖排：消息在上 → 立绘在中 → 输入条在底 ——
         # 参考图就是这个结构:消息从上往下流,立绘蹲在底部,输入条钉在最下面。
@@ -796,6 +798,27 @@ class PetWindow(QWidget):
             self._play_temporary_animation("waving", 900)
         else:
             self._play_temporary_animation("shy", 900)
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        from .chat_panel import dropped_study_paths
+
+        if event.mimeData().hasUrls() and dropped_study_paths(event.mimeData().urls()):
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        from .chat_panel import dropped_study_paths
+
+        paths = dropped_study_paths(event.mimeData().urls()) if event.mimeData().hasUrls() else []
+        if not paths:
+            super().dropEvent(event)
+            return
+        event.acceptProposedAction()
+        # 资料拖到收起的桌宠上:先把聊天展开,用户才看得见预填的那句话
+        if not self._chat_visible:
+            self.set_chat_visible(True)
+        self.chat.handle_dropped_files(paths)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)

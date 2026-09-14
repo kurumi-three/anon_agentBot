@@ -30,6 +30,8 @@ Python + PySide6 实现,Windows 优先、跨平台可移植。前身是 Electron
 - **反作弊防护**:命中内核级反作弊游戏时自动隐藏主桌宠并暂停截图,解除后恢复。
 - **长期记忆**:对话中自动抽取用户事实,`.personai/memory/long-term.json`。
 - **知识库与角色**:`knowledge/` 存用户知识(对话时按关键词命中注入提示词),
+  `study/` 存教材讲义等大体量资料(不注入,桌宠用 `search_study` 按 BM25 相关度
+  检索后引用;PDF 可拖给桌宠导入,带公式的资料建议装 MinerU,见 `study/README.md`),
   `roles/` 以 system / identity / soul / style 分层定义唯一主桌宠人设，
   `.personai/packs/` 挂载领域 Pack(示例:unity-dev、writing-assistant)。
   长期记忆中的「项目上下文」按当前活跃工作区隔离,切换项目不会串味。
