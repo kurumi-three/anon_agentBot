@@ -93,8 +93,6 @@ class TrayController(QObject):
         self._project_action.setEnabled(False)
         menu.addSeparator()
 
-        self._act_chat = menu.addAction("💬 打开聊天")
-        self._act_chat.triggered.connect(self._open_chat)
         act_meeting = menu.addAction("打开桌宠空间")
         act_meeting.triggered.connect(self._open_task_canvas)
         act_settings = menu.addAction("⚙ 设置")
@@ -149,7 +147,6 @@ class TrayController(QObject):
             self._project_action.setText(f"当前项目：{name}{suffix}")
 
         hidden = self._pet.isHidden()
-        self._act_chat.setText("💬 打开聊天" if hidden else "💬 聚焦聊天")
         # Qt 的 isHidden() 只反映 hide() 状态；窗口可能仍是 visible，
         # 但被全屏程序遮住、最小化或移到另一块屏幕。找回入口必须始终可用。
         self._act_show.setEnabled(True)
@@ -231,7 +228,7 @@ class TrayController(QObject):
             self._pet.hide()
 
     def _open_chat(self) -> None:
-        """对话框常驻在桌宠下方，这里只把窗口带到前台并聚焦输入。"""
+        """托盘图标双击：把桌宠带到前台并展开聊天（菜单里不再单列，桌宠右键有同款）。"""
         self._show_pet()
         self._pet.focus_chat()
         self._pet.raise_()

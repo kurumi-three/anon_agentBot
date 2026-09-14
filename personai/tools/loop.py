@@ -337,9 +337,9 @@ def run_tool_loop(
                     tool_result = ToolResult(
                         ok=False,
                         content="",
-                        error="User rejected the tool call: " + (
+                        error="User rejected the tool call, nothing was executed: " + (
                             response_content or "not approved"
-                        ),
+                        ) + " Do not claim it succeeded and do not retry unless the user asks again.",
                         name=call.name,
                         call_id=call.id,
                     )
