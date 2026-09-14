@@ -33,7 +33,7 @@ from typing import Any, Optional
 
 from . import agent_sessions, event_bus, member_profiles, prompt_protocols
 from .agent_collaboration import ChildRunRegistry, run_member_agent
-from .discussion import (  # 复用同一回调接口与命令收尾语义
+from .collaboration_events import (
     DiscussionEvents,
     _finish_command_ids,
     _finish_control_command,

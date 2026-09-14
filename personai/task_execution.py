@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from .agent_collaboration import run_member_agent
-from .discussion import DiscussionEvents
+from .collaboration_events import DiscussionEvents
 from .prompt_protocols import build_worker_prompt
 from .prompt_builder import build_delivery_system_prompt
 from .provider_client import ModelConfig, complete_chat
