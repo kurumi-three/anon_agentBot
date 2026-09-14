@@ -61,6 +61,78 @@ class ReplyInputTests(unittest.TestCase):
             self.panel.on_tts_state(False)
             self.assertTrue(self.panel._in_followup())
 
+    def test_mic_button_never_takes_keyboard_focus(self):
+        # 焦点落到麦克风按钮上再敲空格/回车会开麦。导入资料时用户在敲科目名,
+        # Tab 或点按钮边缘都可能把焦点带过去,所以按钮不接键盘焦点。
+        from PySide6.QtCore import Qt
+
+        self.assertEqual(self.panel.mic_btn.focusPolicy(), Qt.FocusPolicy.NoFocus)
+
+    def test_text_confirm_does_not_open_mic(self):
+        # 打字发的请求触发工具确认:等待回答期间不该开麦,用户会在输入框回答
+        import threading
+
+        self.panel._select_text_input()
+        speech = Mock()
+        speech.is_recording = False
+        self.panel._speech_input = speech
+        box: dict = {}
+        with patch("personai.chat_panel.load_app_config", return_value={"speechInputEnabled": True}):
+            self.panel._on_confirm_request({"name": "import_study_material"}, box, threading.Event())
+            self.panel._tick_confirm()
+        speech.start_recording.assert_not_called()
+        self.assertTrue(self.panel.input.hasFocus() or not self.panel.isVisible())
+        self.panel._clear_pending_confirm()
+
+    def test_typed_request_blocks_mic_even_if_text_flag_lost(self):
+        # 打字模式标记被别的路径清掉时,仍以「这句是打字发的」为准,不开麦
+        import threading
+
+        self.panel._text_input_active = False
+        self.panel._last_input_via_voice = False
+        speech = Mock()
+        speech.is_recording = False
+        self.panel._speech_input = speech
+        with patch("personai.chat_panel.load_app_config", return_value={"speechInputEnabled": True}):
+            self.panel._on_confirm_request({"name": "import_study_material"}, {}, threading.Event())
+            self.panel._tick_confirm()
+        speech.start_recording.assert_not_called()
+        self.assertIn("输入框", self.panel.status_label.text())
+        self.panel._clear_pending_confirm()
+
+    def test_voice_request_still_listens_for_answer(self):
+        import threading
+
+        self.panel._text_input_active = False
+        self.panel._last_input_via_voice = True
+        speech = Mock()
+        speech.is_recording = False
+        self.panel._speech_input = speech
+        with patch("personai.chat_panel.load_app_config", return_value={"speechInputEnabled": True}):
+            self.panel._on_confirm_request({"name": "import_study_material"}, {}, threading.Event())
+            self.panel._tick_confirm()
+        speech.start_recording.assert_called_once()
+        self.panel._clear_pending_confirm()
+
+    def test_confirm_question_lands_before_pending_reply_bubble(self):
+        # 时间线是「问 → 答 → 结果」,气泡顺序也必须是;占位气泡要挪到问题后面
+        import threading
+
+        from personai.chat_panel import _Bubble
+
+        self.panel._cur_text = ""
+        self.panel._cur_bubble = self.panel._add_bubble("▍", "assistant")
+        self.panel._on_confirm_request({"name": "import_study_material"}, {}, threading.Event())
+        bubbles = []
+        for i in range(1, self.panel.msg_layout.count()):
+            w = self.panel.msg_layout.itemAt(i).widget()
+            b = w.findChild(_Bubble) if w is not None else None
+            if b is not None:
+                bubbles.append(b)
+        self.assertIs(bubbles[-1], self.panel._cur_bubble)
+        self.assertIn("可以吗", bubbles[-2].text())
+        self.panel._clear_pending_confirm()
+
 
 class CaptureControlTests(unittest.TestCase):
     @classmethod
