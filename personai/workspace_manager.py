@@ -15,6 +15,7 @@ from . import member_profiles
 from . import members as members_store
 from . import prompt_protocols
 from . import task_service
+from . import task_execution  # 新的 task-based 执行引擎
 from .agent_host import get_agent_host
 from .agent_runtime import RuntimeEvents, RuntimeLaunchError
 from .discussion import DiscussionEvents
@@ -61,19 +62,31 @@ class _TaskCollaborationBridge(QObject):
         participants: list[dict],
         *,
         workspace_id: str = "",
+        use_task_execution: bool = True,  # 新参数：默认用 task-based
     ) -> None:
         events = DiscussionEvents(
             on_summary=self.sig_summary.emit,
             on_error=self.sig_error.emit,
             on_finished=self.sig_finished.emit,
         )
-        self._handle = delegation_engine.run_delegation(
-            topic,
-            participants,
-            events,
-            mode="default",
-            workspace_id=workspace_id,
-        )
+
+        if use_task_execution:
+            # 新引擎：顺序任务执行
+            self._handle = task_execution.run_task_execution(
+                topic,
+                participants,
+                events,
+                workspace_id=workspace_id,
+            )
+        else:
+            # 旧引擎：delegation（拆解式）
+            self._handle = delegation_engine.run_delegation(
+                topic,
+                participants,
+                events,
+                mode="default",
+                workspace_id=workspace_id,
+            )
 
     def cancel(self) -> None:
         if self._handle is not None:
