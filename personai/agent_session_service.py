@@ -4,9 +4,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
-from . import agent_sessions, event_bus
+from . import agent_evaluation, agent_sessions, event_bus
 from .agent_host import get_agent_host
 from .agent_runtime import (
     AgentTargetDisabled,
@@ -31,6 +31,7 @@ _COMMAND_ALIASES = {
 
 _SESSION_EVENT_TYPES = {
     "agent.session.created",
+    "agent.session.deleted",
     "agent.session.cancel_requested",
     "agent.session.control_dispatched",
     "agent.session.control_ready",
@@ -49,8 +50,11 @@ _SESSION_EVENT_TYPES = {
     "agent.handoff.created",
     "agent.handoff.updated",
     "agent.resource.shared",
+    "agent.evaluation.started",
+    "agent.evaluation.updated",
     "agent.command.created",
     "agent.command.updated",
+    "agent.tool.updated",
     "discussion.instruction.requested",
     "discussion.instruction.applied",
     "discussion.pause.requested",
@@ -124,6 +128,11 @@ def _card(session: dict) -> dict:
         limit=500,
     )
     command_stats = agent_sessions.session_command_stats(session_id)
+    evaluation = agent_evaluation.project(
+        agent_evaluation.get(session_id),
+        session=session,
+        latest_version=stats["latestVersion"],
+    )
     pending_interactions = get_agent_host().list_pending_interactions(
         root_session_id=root_session_id,
     )
@@ -156,6 +165,7 @@ def _card(session: dict) -> dict:
         "errorReason": _error_reason(latest_error),
         "cancellable": get_agent_host().has_runtime(session_id),
         "controllable": get_agent_host().can_control_session(session_id),
+        "evaluation": evaluation,
         **stats,
     }
 
@@ -259,6 +269,7 @@ def send_session_input(
     return {"ok": False, "reason": reason, "sessionId": normalized_id}
 
 
+@agent_sessions.read_snapshot()
 def list_session_cards(
     *,
     status: Optional[str] = None,
@@ -326,12 +337,21 @@ def delete_session(session_id: str) -> bool:
     host = get_agent_host()
     if host.has_runtime(target) or any(host.has_runtime(str(item.get("id") or "")) for item in related):
         raise RuntimeBusyError("会话仍在运行，请先停止后再删除。")
-    removed = agent_sessions.delete_session(target)
+    # 删除档案柜中的根记录时连同其讨论子会话一起删除；否则底层为避免
+    # 悬空引用会把子会话摘成新的根记录，下一次刷新又会重新出现在档案柜。
+    ids = [str(item.get("id") or "").strip() for item in related]
+    if target == root_id:
+        for child_id in reversed([item for item in ids if item and item != target]):
+            agent_sessions.delete_session(child_id)
+        removed = agent_sessions.delete_session(target)
+    else:
+        removed = agent_sessions.delete_session(target)
     if removed:
         event_bus.publish("agent.session.deleted", {"sessionId": target})
     return removed
 
 
+@agent_sessions.read_snapshot()
 def get_session_detail(
     session_id: str,
     *,
@@ -375,10 +395,22 @@ def get_session_detail(
     )
     stats = agent_sessions.message_stats(session_id)
     next_version = messages[-1]["version"] if messages else safe_after
+    evaluation_history = [
+        agent_evaluation.project(
+            item, session=session, latest_version=stats["latestVersion"],
+        )
+        for item in agent_evaluation.list_history(session_id)
+    ]
+    from . import tool_evidence
+    evidence_page = tool_evidence.page(session_id)
     return {
         "session": session,
         "cancellable": get_agent_host().has_runtime(session_id),
+        "harnessSpec": agent_sessions.get_harness_spec(session_id),
         "controllable": get_agent_host().can_control_session(session_id),
+        "evaluation": evaluation_history[0] if evaluation_history else None,
+        "evaluationHistory": evaluation_history,
+        "toolExecutions": evidence_page,
         "participants": participants,
         "turns": turns,
         "children": children,
@@ -408,6 +440,7 @@ def get_session_detail(
     }
 
 
+@agent_sessions.read_snapshot()
 def get_session_updates(
     session_id: str,
     *,
@@ -437,6 +470,154 @@ def get_session_updates(
     }
 
 
+def get_session_evaluation(session_id: str) -> Optional[dict]:
+    """Return the newest acceptance record, flagged stale if output moved on."""
+    return agent_evaluation.resolve(session_id)
+
+
+def list_session_evaluations(session_id: str) -> list[dict]:
+    """Return every acceptance record of a session, newest first."""
+    return agent_evaluation.resolve_history(session_id)
+
+
+def _latest_deliverable(session_id: str, latest_version: int) -> str:
+    """The text a reviewer judges: the final summary, else the last reply."""
+    if latest_version <= 0:
+        return ""
+    window = agent_sessions.list_messages(
+        session_id, after_version=max(0, latest_version - 50), limit=50,
+    )
+    for message in reversed(window):
+        if str(message.get("kind") or "") == "summary":
+            return str(message.get("content") or "").strip()
+    for message in reversed(window):
+        if (
+            str(message.get("role") or "") == "assistant"
+            and str(message.get("kind") or "") not in {"error", "lifecycle"}
+            and str(message.get("content") or "").strip()
+        ):
+            return str(message.get("content") or "").strip()
+    return ""
+
+
+def _clip(text: str, limit: int) -> str:
+    value = str(text or "").strip()
+    if len(value) <= limit:
+        return value
+    return value[: max(0, limit - 1)].rstrip() + "…"
+
+
+_VERDICT_LABELS = {
+    "accepted": "通过",
+    "rejected": "未通过",
+    "blocked": "受阻",
+    "evaluating": "验收中",
+}
+
+
+@agent_sessions.read_snapshot()
+def build_rework_request(session_id: str, *, note: str = "") -> dict:
+    """Compose a new delegation that carries the old ask, result and verdict.
+
+    Nothing is created here: the caller decides whether to make the task and
+    the user decides whether to start it. The source session is untouched.
+    """
+    normalized = str(session_id or "").strip()
+    session = agent_sessions.get_session(normalized)
+    if session is None:
+        return {"ok": False, "reason": "session_not_found", "sessionId": normalized}
+    if str(session.get("status") or "") in _ACTIVE_STATUSES:
+        return {"ok": False, "reason": "session_active", "sessionId": normalized}
+    spec = agent_sessions.get_harness_spec(normalized) or {}
+    objective = str(
+        spec.get("objective") or session.get("topic") or session.get("title") or ""
+    ).strip()
+    base_title = str(session.get("title") or spec.get("title") or objective[:40]).strip()
+    for prefix in ("返工：", "重试："):
+        if base_title.startswith(prefix):
+            base_title = base_title[len(prefix):].strip()
+    stats = agent_sessions.message_stats(normalized)
+    deliverable = _latest_deliverable(normalized, int(stats["latestVersion"]))
+    evaluation = agent_evaluation.project(
+        agent_evaluation.get(normalized),
+        session=session,
+        latest_version=stats["latestVersion"],
+    )
+    parts = [f"【原要求】\n{objective or '（未记录）'}"]
+    from .task_contract import normalize_contract, contract_prompt
+    contract = normalize_contract(spec.get("taskContract"))
+    if contract:
+        parts.append(contract_prompt(contract))
+    if deliverable:
+        parts.append(f"【上次交付结果】\n{_clip(deliverable, 1200)}")
+    verdict = str((evaluation or {}).get("status") or "")
+    if evaluation is not None and verdict in _VERDICT_LABELS:
+        lines = [f"结论：{_VERDICT_LABELS[verdict]}"]
+        summary = str(evaluation.get("summary") or "").strip()
+        if summary:
+            lines.append(summary)
+        labels = {
+            str(item.get("id") or ""): str(item.get("label") or "")
+            for item in evaluation.get("criteria") or []
+        }
+        for result in evaluation.get("results") or []:
+            if not isinstance(result, dict) or result.get("passed") is not False:
+                continue
+            label = str(result.get("label") or labels.get(str(result.get("id") or "")) or "").strip()
+            note_text = str(result.get("note") or "").strip()
+            if label:
+                lines.append(f"未满足：{label}" + (f"（{note_text}）" if note_text else ""))
+        parts.append("【验收意见】\n" + "\n".join(lines))
+    extra = str(note or "").strip()
+    if extra:
+        parts.append(f"【补充要求】\n{extra}")
+    parts.append("【本次要求】\n请针对验收意见逐条修正后重新交付，并说明每条意见的处理方式；已经通过的部分保持不变。")
+    return {
+        "ok": True,
+        "reason": "rework_ready",
+        "taskContract": contract,
+        "sessionId": normalized,
+        "title": f"返工：{base_title or '未命名委托'}",
+        "desc": "\n\n".join(parts),
+        "memberIds": [
+            str(item.get("id") or "").strip()
+            for item in agent_sessions.list_participants(normalized)
+            if str(item.get("id") or "").strip()
+        ],
+        "evaluationStatus": verdict,
+    }
+
+
+def begin_session_evaluation(
+    session_id: str,
+    *,
+    criteria: Optional[Iterable[Any]] = None,
+    evaluator_id: str = "",
+) -> dict:
+    """Create an evaluating record without changing execution status."""
+    return agent_evaluation.begin(
+        session_id, criteria=criteria, evaluator_id=evaluator_id,
+    )
+
+
+def update_session_evaluation(
+    session_id: str,
+    *,
+    status: str,
+    results: Optional[Iterable[Any]] = None,
+    summary: str = "",
+    evaluator_id: Optional[str] = None,
+) -> dict:
+    """Persist an evaluator decision separately from the runtime result."""
+    return agent_evaluation.update(
+        session_id,
+        status=status,
+        results=results,
+        summary=summary,
+        evaluator_id=evaluator_id,
+    )
+
+@agent_sessions.read_snapshot()
 def session_snapshot(*, recent_limit: int = 20) -> dict:
     """Return exact aggregate counts plus recent enriched sessions."""
     return {
@@ -525,6 +706,23 @@ def _workspace_attention_reasons(card: Mapping[str, Any]) -> list[str]:
     return reasons
 
 
+def acceptance_state(card: Mapping[str, Any]) -> str:
+    """Display projection of acceptance, independent of execution status.
+
+    ``pending``: execution completed, nobody has judged the current output.
+    ``stale``: the newest verdict judged an older output of this session.
+    Otherwise the record's own status, or "" when acceptance does not apply.
+    """
+    if str(card.get("status") or "") != "completed":
+        return ""
+    evaluation = card.get("evaluation")
+    if not isinstance(evaluation, Mapping):
+        return "pending"
+    if evaluation.get("stale"):
+        return "stale"
+    return str(evaluation.get("status") or "pending")
+
+
 def _workspace_fact(card: Mapping[str, Any]) -> dict[str, Any]:
     session_id = str(card.get("id") or "")
     status = str(card.get("status") or "")
@@ -535,6 +733,7 @@ def _workspace_fact(card: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "sessionId": session_id,
         "status": status,
+        "acceptance": acceptance_state(card),
         "active": active,
         "terminal": terminal,
         "needsAttention": bool(reasons),
@@ -571,6 +770,7 @@ def _workspace_artifact(
         "title": str(card.get("title") or card.get("topic") or "未命名讨论"),
         "topic": str(card.get("topic") or ""),
         "status": str(card.get("status") or ""),
+        "acceptance": acceptance_state(card),
         "participants": list(card.get("participants") or []),
         "participantCount": int(card.get("participantCount") or 0),
         "messageCount": int(card.get("messageCount") or 0),
@@ -590,6 +790,7 @@ def workspace_snapshot(*, recent_limit: int = 60) -> dict[str, Any]:
     return project_workspace(list_session_cards(limit=_limit(recent_limit)))
 
 
+@agent_sessions.read_snapshot()
 def project_workspace(cards: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Project the loaded window; version is an opaque token, not a cursor."""
     facts = [_workspace_fact(card) for card in cards]
@@ -647,7 +848,13 @@ def _workspace_event(event: Mapping[str, Any]) -> dict[str, Any]:
     if event_type == "agent.message.created":
         room_type = "workspace.message.created"
         invalidated = [f"discussion_table:{session_id}"] if session_id else []
-    elif event_type in {"agent.session.created", "agent.session.finished", "agent.session.status_changed"}:
+    elif event_type == "agent.tool.updated":
+        room_type = "workspace.tool.updated"
+        invalidated = [f"tool_executions:{session_id}"] if session_id else []
+    elif event_type in {
+        "agent.session.created", "agent.session.finished", "agent.session.status_changed",
+        "agent.evaluation.started", "agent.evaluation.updated",
+    }:
         room_type = "workspace.session.updated"
         invalidated = (
             [f"discussion_table:{session_id}", f"archive:{session_id}"]

@@ -38,7 +38,7 @@ feature_packages = {
     "live2d": ("live2d", "OpenGL", "numpy"),
     "speech": ("sherpa_onnx", "edge_tts", "pypinyin", "numpy"),
     "vision": ("mss", "PIL"),
-    "automation": ("mss", "PIL", "paddleocr", "paddle", "numpy"),
+    "automation": ("mss", "PIL", "rapidocr", "onnxruntime", "numpy"),
 }
 requested_features = {
     value.strip().lower()

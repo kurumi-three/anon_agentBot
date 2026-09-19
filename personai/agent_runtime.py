@@ -43,6 +43,7 @@ class RuntimeRequest:
     max_tokens: Optional[int] = None
     timeout: float = 60.0
     provider_session_id: str = ""
+    task_contract: Optional[dict[str, Any]] = None
 
 
 @dataclass
@@ -59,6 +60,8 @@ class RuntimeEvents:
     on_interaction: Optional[Callable[[dict[str, Any]], None]] = None
     on_error: Optional[Callable[[str], None]] = None
     on_finished: Optional[Callable[[str], None]] = None
+    # Unlike UI observers, evidence failures must stop before tool side effects.
+    on_tool_evidence: Optional[Callable[[dict[str, Any]], None]] = None
 
 
 @runtime_checkable

@@ -1,7 +1,7 @@
 """桌宠空间的无界面任务运行协调器。
 
-主桌宠窗口只有一个；能力帮手不会生成独立桌面宠物。这里仅维护委托与能力绑定，
-并把单 Agent 或多 Agent 执行交给 AgentHost / delegation 引擎。所有可见进度由
+新委托统一交给当前桌宠，历史成员绑定仅为兼容保留。
+执行经 HarnessRuntime 交给 AgentHost。所有可见进度由
 Agent Session、Task Event 和桌宠空间 React 界面消费。
 """
 from __future__ import annotations
@@ -10,15 +10,15 @@ from typing import Callable, Iterable, Optional
 
 from PySide6.QtCore import QObject, Signal
 
-from . import delegation as delegation_engine
 from . import member_profiles
 from . import members as members_store
 from . import prompt_protocols
 from . import task_service
-from . import task_execution  # 新的 task-based 执行引擎
+from .agent_harness import HarnessController, HarnessRuntime, HarnessSpec
 from .agent_host import get_agent_host
 from .agent_runtime import RuntimeEvents, RuntimeLaunchError
 from .collaboration_events import DiscussionEvents
+from .assistant_identity import ASSISTANT_ID, assistant_identity
 
 
 def _member_ids(values: Optional[Iterable[object]]) -> list[str]:
@@ -50,7 +50,8 @@ class _TaskCollaborationBridge(QObject):
         self._on_finished_cb = on_finished_cb
         self._summary_target = summary_target
         self._error_target = error_target
-        self._handle = None
+        self._harness = HarnessRuntime()
+        self._session_id = ""
 
         self.sig_summary.connect(self._on_summary)
         self.sig_error.connect(self._on_error)
@@ -70,27 +71,24 @@ class _TaskCollaborationBridge(QObject):
             on_finished=self.sig_finished.emit,
         )
 
-        if use_task_execution:
-            # 新引擎：顺序任务执行
-            self._handle = task_execution.run_task_execution(
-                topic,
-                participants,
-                events,
-                workspace_id=workspace_id,
+        try:
+            result = self._harness.start(
+                HarnessSpec(
+                    objective=topic,
+                    strategy="sequential" if use_task_execution else "delegation",
+                    workspace_id=workspace_id,
+                    participant_ids=tuple(str(member["id"]) for member in participants),
+                ),
+                collaboration_events=events,
             )
-        else:
-            # 旧引擎：delegation（拆解式）
-            self._handle = delegation_engine.run_delegation(
-                topic,
-                participants,
-                events,
-                mode="default",
-                workspace_id=workspace_id,
-            )
+            self._session_id = result["sessionId"]
+        except Exception as exc:
+            self.sig_error.emit(str(exc))
+            self.sig_finished.emit()
 
     def cancel(self) -> None:
-        if self._handle is not None:
-            self._handle.cancel()
+        if self._session_id:
+            self._harness.cancel(self._session_id)
 
     def _on_summary(self, text: str) -> None:
         self._summary_target(text)
@@ -99,7 +97,7 @@ class _TaskCollaborationBridge(QObject):
         self._error_target(message)
 
     def _on_finished(self) -> None:
-        self._handle = None
+        self._session_id = ""
         if self._on_finished_cb:
             self._on_finished_cb(self)
 
@@ -125,6 +123,7 @@ class _TaskRunBridge(QObject):
         self._on_error = on_error
         self._on_finished_cb = on_finished_cb
         self._host = get_agent_host()
+        self._harness = HarnessRuntime(controller=HarnessController(host=self._host))
         self._session_id = ""
         self._did_finish = False
 
@@ -134,6 +133,26 @@ class _TaskRunBridge(QObject):
 
     def start(self, task: dict) -> None:
         member = self._member
+        if member.get("id") == ASSISTANT_ID:
+            title = str(task.get("title") or "").strip()
+            description = str(task.get("desc") or "").strip()
+            content = title + (("\n\n" + description) if description else "")
+            try:
+                result = self._harness.start(
+                    HarnessSpec(objective=content or "未命名任务", title=title,
+                                workspace_id=str(task.get("id") or ""),
+                                task_contract=task.get("taskContract")),
+                    runtime_events=RuntimeEvents(
+                        on_message=self.sig_done.emit, on_error=self.sig_error.emit,
+                        on_finished=self.sig_finished.emit,
+                    ),
+                )
+                self._session_id = str(result.get("sessionId") or "")
+            except RuntimeLaunchError:
+                return
+            except Exception as exc:
+                self.sig_error.emit(str(exc))
+            return
         name = str(member.get("name") or "")
         work_profile = member_profiles.member_work_prompt(
             member,
@@ -167,17 +186,15 @@ class _TaskRunBridge(QObject):
             on_finished=self.sig_finished.emit,
         )
         try:
-            result = self._host.start_agent(
-                target["id"],
-                content=content,
-                system_prompt=system,
-                title=title,
-                workspace_id=str(task.get("id") or ""),
-                kind="task",
-                mode="default",
-                max_tokens=800,
-                timeout=60.0,
-                events=runtime_events,
+            result = self._harness.start(
+                HarnessSpec(
+                    objective=content,
+                    target_id=target["id"],
+                    system_prompt=system,
+                    title=title,
+                    workspace_id=str(task.get("id") or ""),
+                ),
+                runtime_events=runtime_events,
             )
             self._session_id = str(result.get("sessionId") or "")
         except RuntimeLaunchError:
@@ -188,7 +205,7 @@ class _TaskRunBridge(QObject):
 
     def cancel(self) -> None:
         if self._session_id:
-            self._host.cancel_session(self._session_id)
+            self._harness.cancel(self._session_id)
 
     def _on_thread_done(self, full: str) -> None:
         self._on_done(full)
@@ -225,8 +242,8 @@ class WorkspaceManager(QObject):
             if str(task.get("id") or "")
         }
 
-    def create_canvas_task(self, title: str = "", desc: str = "") -> dict:
-        task = task_service.create_task(title, desc, source="desktop")
+    def create_canvas_task(self, title: str = "", desc: str = "", *, task_contract: Optional[dict] = None) -> dict:
+        task = task_service.create_task(title, desc, source="desktop", task_contract=task_contract)
         self._task_links[task["id"]] = []
         return task
 
@@ -236,6 +253,7 @@ class WorkspaceManager(QObject):
 
     def task_overview(self) -> list[dict]:
         out: list[dict] = []
+        assistant = assistant_identity()
         for task in task_service.list_tasks():
             task_id = str(task.get("id") or "")
             links = self._task_links.setdefault(
@@ -251,6 +269,8 @@ class WorkspaceManager(QObject):
                 self._task_links[task_id] = valid_links
                 links = valid_links
             item = dict(task)
+            item["assistantId"] = ASSISTANT_ID
+            item["assistantName"] = assistant["name"]
             item["running"] = task_id in self._task_bridges
             item["status"] = (
                 "running"
@@ -313,16 +333,9 @@ class WorkspaceManager(QObject):
         task = task_service.get_task(task_id)
         if task is None:
             return False
-        links = [
-            member_id
-            for member_id in self._task_links.setdefault(
-                task_id,
-                _member_ids(task.get("memberIds")),
-            )
-            if members_store.get_member(member_id) is not None
-        ]
-        if not links:
-            return False
+        # New desktop runs belong to the pet, including retries of old tasks.
+        # Historical sessions and participant records remain intact.
+        links = [ASSISTANT_ID]
 
         def on_done(text: str) -> None:
             task_service.complete_task(
@@ -340,45 +353,11 @@ class WorkspaceManager(QObject):
                 source="desktop",
             )
 
-        if len(links) == 1:
-            member = members_store.get_member(links[0])
-            if member is None:
-                return False
-            bridge = _TaskRunBridge(
-                member,
-                on_done,
-                on_error,
-                self._on_task_bridge_finished,
-            )
-            self._register_task_bridge(task_id, bridge)
-            bridge.start(task)
-            return True
-
-        participants = [
-            member
-            for member in (
-                members_store.get_member(member_id) for member_id in links
-            )
-            if member is not None
-        ]
-        if not participants:
-            return False
-        topic = (
-            str(task.get("title") or "")
-            + (
-                "\n" + str(task.get("desc") or "")
-                if str(task.get("desc") or "")
-                else ""
-            )
-        ) or "未命名任务"
-        bridge = _TaskCollaborationBridge(
-            set(links),
-            self._on_task_bridge_finished,
-            summary_target=on_done,
-            error_target=on_error,
+        bridge = _TaskRunBridge(
+            assistant_identity(), on_done, on_error, self._on_task_bridge_finished,
         )
         self._register_task_bridge(task_id, bridge)
-        bridge.start(topic, participants, workspace_id=task_id)
+        bridge.start(task)
         return True
 
     def _register_task_bridge(self, task_id: str, bridge: object) -> None:
@@ -387,7 +366,7 @@ class WorkspaceManager(QObject):
         self._task_bridges[task_id] = bridge
         task_service.mark_running(
             task_id,
-            member_ids=self._task_links.get(task_id, []),
+            member_ids=[ASSISTANT_ID],
             source="desktop",
         )
 

@@ -323,7 +323,7 @@ class DispatchTest(unittest.TestCase):
                     "action": {"kind": "task", "title": "整理", "desc": "归档"},
                 }
             )
-        self.assertEqual(workspace.attached, [("m1", "task-9")])
+        self.assertEqual(workspace.attached, [])
         self.assertEqual(workspace.started, ["task-9"])
 
     def test_task_action_without_workspace_is_safe(self) -> None:

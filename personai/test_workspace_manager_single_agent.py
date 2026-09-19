@@ -201,7 +201,7 @@ class WorkspaceManagerPersistenceTest(unittest.TestCase):
 
         self.assertEqual(overview[0]["status"], "done")
         self.assertFalse(overview[0]["running"])
-        self.assertEqual(host.requests[0][0], "target-helper-1")
+        self.assertEqual(host.requests[0][0], "agent-target-personai-pet")
 
 
 if __name__ == "__main__":

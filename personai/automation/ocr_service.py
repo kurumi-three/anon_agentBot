@@ -1,16 +1,19 @@
-"""OCR 文字识别服务（PaddleOCR，兼容 2.x / 3.x）。
+"""OCR 文字识别服务（RapidOCR，onnxruntime 后端）。
 
 懒加载模型、缓存结果、输出结构化文本 + 边界框。
 
-为什么要兼容两代 API：PaddleOCR 3.x 移除了 2.x 的 `use_angle_cls` / `show_log` /
-`use_gpu` 构造参数，`ocr()` 也不再吃 `cls=`，返回结构从
-`[[[bbox], (text, conf)], ...]` 变成 `[{"rec_texts": [...], "rec_scores": [...],
-"rec_polys": [...]}]`。这里两种都探测、两种都解析，装哪个版本都能跑。
+为什么是 RapidOCR：它用的就是 PaddleOCR 的 PP-OCR 检测/识别模型导出的 ONNX，
+中英混合同一套权重，但只依赖 onnxruntime（约 50 MB），不用把整个 Paddle
+深度学习框架（含 pandas/paddlex，近 700 MB）打进包；启动更快，也没有
+Paddle 3.x 的 oneDNN 崩溃。
+
+同时兼容两代包：`rapidocr`（3.x，随包带 PP-OCRv6 小模型，返回
+RapidOCROutput 对象，支持线程数配置）和旧的 `rapidocr_onnxruntime`
+（1.x，返回 `[[box, text, score], ...]` 列表）。装哪个都能跑。
 """
 from __future__ import annotations
 
 import hashlib
-import inspect
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Optional
@@ -24,6 +27,19 @@ _instance: Optional["OCRService"] = None
 
 # 缓存帧数上限：识别结果按图片内容哈希缓存，避免同一画面反复推理
 _CACHE_MAX = 10
+
+# 留出 CPU 给桌宠和游戏；只限制单次推理的并行度，不是整个进程的线程上限。
+OCR_CPU_THREADS = 2
+
+# 3.x 的构造参数。galgame 文字基本水平，方向分类整段关掉省一次模型加载。
+# engine_type 等枚举字段不能在 params 里传（会报 Enum 类型错误），只能靠
+# config.yaml 默认值，好在默认就是 onnxruntime + PP-OCRv6 小模型（随包自带）。
+RAPIDOCR_PARAMS: dict[str, Any] = {
+    "Global.use_cls": False,
+    "Global.log_level": "warning",
+    "EngineConfig.onnxruntime.intra_op_num_threads": OCR_CPU_THREADS,
+    "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+}
 
 
 def _bbox_from_points(points: Any) -> Optional[tuple[int, int, int, int]]:
@@ -41,81 +57,69 @@ def _bbox_from_points(points: Any) -> Optional[tuple[int, int, int, int]]:
 
 
 def _parse_v3_result(raw: Any) -> list[OCRResult]:
-    """解析 3.x 的 dict 结构（rec_texts / rec_scores / rec_polys）。"""
-    out: list[OCRResult] = []
-    pages = raw if isinstance(raw, list) else [raw]
-    for page in pages:
-        # 3.x 的元素可能是 dict，也可能是带 .json / .res 的结果对象
-        data = page
-        if not isinstance(data, dict):
-            for attr in ("res", "json"):
-                candidate = getattr(page, attr, None)
-                if isinstance(candidate, dict):
-                    data = candidate
-                    break
-        if not isinstance(data, dict):
-            continue
-        # 有的版本把内容再包一层 {"res": {...}}
-        if "rec_texts" not in data and isinstance(data.get("res"), dict):
-            data = data["res"]
+    """解析 rapidocr 3.x 的 RapidOCROutput（boxes / txts / scores 三个并列序列）。
 
-        texts = data.get("rec_texts")
-        if not isinstance(texts, list):
-            continue
-        scores = data.get("rec_scores") or []
-        polys = data.get("rec_polys")
-        if not isinstance(polys, list) or not polys:
-            polys = data.get("dt_polys") or []
-
-        for idx, text in enumerate(texts):
-            value = str(text or "").strip()
-            if not value:
-                continue
-            try:
-                conf = float(scores[idx])
-            except (IndexError, TypeError, ValueError):
-                conf = 0.0
-            bbox = (0, 0, 0, 0)
-            if idx < len(polys):
-                parsed = _bbox_from_points(polys[idx])
-                if parsed is not None:
-                    bbox = parsed
-            out.append(OCRResult(text=value, confidence=conf, bbox=bbox))
-    return out
-
-
-def _parse_v2_result(raw: Any) -> list[OCRResult]:
-    """解析 2.x 的嵌套列表结构 [[[bbox], (text, conf)], ...]。
-
-    3.x 的 OCRResult 对象既不是 list 也不是「line[0]/line[1]」结构；
-    若误入此函数，必须安静返回空，绝不能 KeyError 把上层打崩。
+    没检测到文字时三个属性都是 None；对象不认识时安静返回空，交给 v1 解析。
     """
+    txts = getattr(raw, "txts", None)
+    if txts is None or isinstance(raw, (list, tuple)):
+        return []
+    boxes = getattr(raw, "boxes", None)
+    scores = getattr(raw, "scores", None)
+    boxes_list = list(boxes) if boxes is not None else []
+    scores_list = list(scores) if scores is not None else []
     out: list[OCRResult] = []
-    if not isinstance(raw, list) or not raw:
-        return out
-    # 2.x 外层按图片分页，单图取第一页；若第一页根本不是 list，多半是 3.x 对象
-    first = raw[0]
-    if not isinstance(first, list):
-        return out
-    lines = first
-    for line in lines:
-        if not isinstance(line, (list, tuple)) or len(line) < 2:
+    for idx, text in enumerate(txts):
+        value = str(text or "").strip()
+        if not value:
             continue
         try:
-            points, payload = line[0], line[1]
-            text = str(payload[0] or "").strip()
-            conf = float(payload[1])
-        except (TypeError, ValueError, IndexError, KeyError):
-            continue
-        if not text:
-            continue
-        bbox = _bbox_from_points(points) or (0, 0, 0, 0)
-        out.append(OCRResult(text=text, confidence=conf, bbox=bbox))
+            conf = float(scores_list[idx])
+        except (IndexError, TypeError, ValueError):
+            conf = 0.0
+        bbox = (0, 0, 0, 0)
+        if idx < len(boxes_list):
+            parsed = _bbox_from_points(boxes_list[idx])
+            if parsed is not None:
+                bbox = parsed
+        out.append(OCRResult(text=value, confidence=conf, bbox=bbox))
     return out
+
+
+def _parse_v1_result(raw: Any) -> list[OCRResult]:
+    """解析 rapidocr_onnxruntime 1.x 的列表结构 [[box, text, score], ...]。
+
+    分数在 1.x 里是字符串；无结果时整个 raw 是 None。
+    """
+    out: list[OCRResult] = []
+    if not isinstance(raw, (list, tuple)):
+        return out
+    for line in raw:
+        if not isinstance(line, (list, tuple)) or len(line) < 3:
+            continue
+        points, text, score = line[0], line[1], line[2]
+        value = str(text or "").strip()
+        if not value:
+            continue
+        try:
+            conf = float(score)
+        except (TypeError, ValueError):
+            conf = 0.0
+        bbox = _bbox_from_points(points) or (0, 0, 0, 0)
+        out.append(OCRResult(text=value, confidence=conf, bbox=bbox))
+    return out
+
+
+def parse_ocr_output(raw: Any) -> list[OCRResult]:
+    """两代返回结构都能吃；认不出来就是空，绝不抛。"""
+    results = _parse_v3_result(raw)
+    if not results:
+        results = _parse_v1_result(raw)
+    return results
 
 
 class OCRService:
-    """OCR 服务（懒加载；下载大小由安装版本及所选模型决定）。"""
+    """OCR 服务（懒加载；模型随 rapidocr 包自带，首次加载不联网）。"""
 
     def __init__(self) -> None:
         self._ocr: Any = None
@@ -130,63 +134,30 @@ class OCRService:
         if self._load_failed:
             return False
 
+        engine_cls: Any = None
+        legacy = False
         try:
-            from paddleocr import PaddleOCR
-        except ImportError as exc:
-            _log.warning("PaddleOCR 未安装，OCR 能力不可用: %s", exc)
-            self._load_failed = True
-            return False
-
-        # 只传当前版本真正接受的参数：3.x 已移除 use_angle_cls/show_log/use_gpu。
-        # 注意 3.x 的 __init__ 末尾是 **kwargs，很多开关（如 enable_mkldnn）并不出现在
-        # 形参表里而是被 kwargs 吞掉——所以「接受」= 显式形参 或 存在 **kwargs。
-        accepted: set[str] = set()
-        takes_var_kwargs = False
-        try:
-            sig = inspect.signature(PaddleOCR.__init__)
-            accepted = set(sig.parameters)
-            takes_var_kwargs = any(
-                p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-            )
-        except (TypeError, ValueError):
-            pass
-
-        def accepts(name: str) -> bool:
-            return name in accepted or takes_var_kwargs
-
-        kwargs: dict[str, Any] = {}
-        if accepts("lang"):
-            kwargs["lang"] = "ch"  # 中英混合
-        # galgame 文字基本水平，方向分类相关的模型可全关：省掉两次模型加载与推理
-        if "use_angle_cls" in accepted:  # 仅 2.x 有，且不能靠 **kwargs 猜
-            kwargs["use_angle_cls"] = False
-        if "use_textline_orientation" in accepted:
-            kwargs["use_textline_orientation"] = False
-        if "use_doc_orientation_classify" in accepted:
-            kwargs["use_doc_orientation_classify"] = False
-        if "use_doc_unwarping" in accepted:
-            kwargs["use_doc_unwarping"] = False
-        if "show_log" in accepted:
-            kwargs["show_log"] = False
-        if "use_gpu" in accepted:
-            kwargs["use_gpu"] = False
-        # 必须关 oneDNN：paddlepaddle 3.3 + PaddleOCR 3.7 的默认 oneDNN 路径在
-        # 检测模型上抛 "ConvertPirAttribute2RuntimeAttribute not support
-        # [pir::ArrayAttribute<pir::DoubleAttribute>]"，整个识别直接失败。
-        # 关掉后走普通 CPU 后端，实测可正常识别（本来就是秒级轮询，速度够用）。
-        if accepts("enable_mkldnn"):
-            kwargs["enable_mkldnn"] = False
-        # 留出 CPU 给桌宠和游戏；影响单次 OCR 延迟，不代表整个进程只有两线程。
-        if accepts("cpu_threads"):
-            kwargs["cpu_threads"] = 2
+            from rapidocr import RapidOCR as engine_cls  # 3.x
+        except ImportError:
+            try:
+                from rapidocr_onnxruntime import RapidOCR as engine_cls  # 1.x
+                legacy = True
+            except ImportError as exc:
+                _log.warning("RapidOCR 未安装，OCR 能力不可用: %s", exc)
+                self._load_failed = True
+                return False
 
         try:
-            _log.info("加载 PaddleOCR 模型（首次会下载模型文件）...")
-            self._ocr = PaddleOCR(**kwargs)
-            _log.info("PaddleOCR 就绪")
+            _log.info("加载 RapidOCR 模型...")
+            if legacy:
+                # 1.x 没有线程数开关；只能关掉方向分类省一次推理。
+                self._ocr = engine_cls(use_angle_cls=False, print_verbose=False)
+            else:
+                self._ocr = engine_cls(params=dict(RAPIDOCR_PARAMS))
+            _log.info("RapidOCR 就绪")
             return True
         except Exception as exc:  # noqa: BLE001
-            _log.warning("PaddleOCR 加载失败，OCR 能力降级为不可用: %s", exc)
+            _log.warning("RapidOCR 加载失败，OCR 能力降级为不可用: %s", exc)
             self._load_failed = True
             self._ocr = None
             return False
@@ -198,25 +169,11 @@ class OCRService:
     # ── 识别 ──
 
     def _run_ocr(self, img_input: Any) -> Any:
-        """调用底层 OCR，屏蔽 2.x/3.x 的方法差异。"""
-        # 3.x 推荐 predict()；2.x 只有 ocr()
-        predict = getattr(self._ocr, "predict", None)
-        if callable(predict):
-            try:
-                return predict(img_input)
-            except Exception as exc:  # noqa: BLE001
-                _log.debug("predict() 失败，回退 ocr(): %s", exc)
-
-        ocr_fn = getattr(self._ocr, "ocr", None)
-        if not callable(ocr_fn):
-            raise RuntimeError("PaddleOCR 实例既无 predict 也无 ocr 方法")
-        try:
-            accepted = set(inspect.signature(ocr_fn).parameters)
-        except (TypeError, ValueError):
-            accepted = set()
-        if "cls" in accepted:
-            return ocr_fn(img_input, cls=False)
-        return ocr_fn(img_input)
+        """调用底层引擎；1.x 返回 (result, elapse) 元组，3.x 返回结果对象。"""
+        raw = self._ocr(img_input)
+        if isinstance(raw, tuple) and len(raw) == 2 and not hasattr(raw, "txts"):
+            return raw[0]
+        return raw
 
     def extract_text(
         self,
@@ -253,9 +210,7 @@ class OCRService:
             _log.warning("OCR 识别失败: %s", exc)
             return []
 
-        results = _parse_v3_result(raw)
-        if not results:
-            results = _parse_v2_result(raw)
+        results = parse_ocr_output(raw)
 
         if min_confidence > 0:
             results = [r for r in results if r.confidence >= min_confidence]

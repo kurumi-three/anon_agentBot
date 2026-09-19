@@ -5,12 +5,31 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from personai import members
 from personai.agent_targets import AgentTargetCatalog
 
 
 class AgentTargetCatalogTest(unittest.TestCase):
+    def test_pet_target_needs_no_members_and_survives_role_rename(self) -> None:
+        from personai.assistant_identity import ASSISTANT_TARGET_ID
+
+        role = SimpleNamespace(card=SimpleNamespace(name="My Pet", id="my-role"))
+        with (
+            patch.object(members, "list_members", side_effect=AssertionError("must not seed helpers")),
+            patch("personai.assistant_identity.load_default_role", return_value=role),
+        ):
+            targets = self.catalog.list_targets()
+            self.assertEqual(len(targets), 1)
+            self.assertEqual(targets[0]["id"], ASSISTANT_TARGET_ID)
+            self.assertEqual(targets[0]["name"], "My Pet")
+            self.assertEqual(targets[0]["providerId"], "")
+            role.card.name = "Renamed Pet"
+            self.assertEqual(self.catalog.get_target(ASSISTANT_TARGET_ID)["name"], "Renamed Pet")
+        self.assertFalse((Path(self._tmp.name) / "discussion-members.json").exists())
+
     def setUp(self) -> None:
         self._old_data_dir = os.environ.get("PERSONAI_DATA_DIR")
         self._tmp = tempfile.TemporaryDirectory()

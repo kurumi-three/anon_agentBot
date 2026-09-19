@@ -57,4 +57,27 @@ describe('workspace projection', () => {
     expect(view.attention.map((item) => item.id)).toEqual(['old', 'waiting']);
     expect(view.facts.get('waiting')?.attentionReasons).toEqual(['pending_interaction']);
   });
+
+  it('lists completed sessions awaiting acceptance, including stale verdicts', () => {
+    const verdict = (status: string, stale: boolean) => ({
+      id: 'e', session_id: 's', status, criteria: [], results: [], summary: '',
+      evaluator_id: '', execution_version: 1, execution_completed_at: '',
+      created_at: '', updated_at: '', stale,
+    });
+    const view = selectWorkspace([
+      card('fresh', 'completed'),
+      { ...card('judged', 'completed'), evaluation: verdict('accepted', false) },
+      { ...card('rerun', 'completed'), evaluation: verdict('accepted', true) },
+      { ...card('failed', 'failed'), evaluation: verdict('rejected', false) },
+      card('live'),
+    ]);
+    expect(view.awaitingAcceptance.map((item) => item.id)).toEqual(['fresh', 'rerun']);
+    expect(view.facts.get('judged')?.acceptance).toBe('accepted');
+    expect(view.facts.get('rerun')?.acceptance).toBe('stale');
+    expect(view.facts.get('failed')?.acceptance).toBe('');
+    expect(view.facts.get('live')?.acceptance).toBe('');
+    // 验收不改变归档/运行归属，也不算「需要处理」的告警。
+    expect(view.archive.map((item) => item.id)).toEqual(['fresh', 'judged', 'rerun', 'failed']);
+    expect(view.attention.map((item) => item.id)).toEqual(['failed']);
+  });
 });

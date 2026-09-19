@@ -5,6 +5,7 @@ import json
 import sqlite3
 import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
@@ -13,6 +14,7 @@ from . import event_bus
 from .config import get_personai_dir
 
 _write_lock = threading.Lock()
+_read_local = threading.local()
 
 
 def _now_iso() -> str:
@@ -27,13 +29,24 @@ class _ClosingConnection(sqlite3.Connection):
     """Commit or roll back on context exit, then release the file handle."""
 
     def __exit__(self, exc_type, exc_value, traceback):
+        if getattr(_read_local, "connection", None) is self:
+            # The outer read_snapshot owns this transaction and file handle.
+            return False
         try:
             return super().__exit__(exc_type, exc_value, traceback)
         finally:
             self.close()
 
 
+def snapshot_connection() -> Optional[sqlite3.Connection]:
+    """Borrow the current thread's read transaction; callers must not close it."""
+    return getattr(_read_local, "connection", None)
+
+
 def _connect() -> sqlite3.Connection:
+    shared = getattr(_read_local, "connection", None)
+    if shared is not None:
+        return shared
     path = _db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=10.0, factory=_ClosingConnection)
@@ -59,6 +72,12 @@ def _connect() -> sqlite3.Connection:
             updated_at TEXT NOT NULL,
             completed_at TEXT,
             archived_at TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_harness_specs (
+            session_id TEXT PRIMARY KEY,
+            spec_json TEXT NOT NULL,
+            FOREIGN KEY (session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE
         );
 
         CREATE TABLE IF NOT EXISTS agent_session_participants (
@@ -151,6 +170,31 @@ def _connect() -> sqlite3.Connection:
             FOREIGN KEY (session_id)
                 REFERENCES agent_sessions(id) ON DELETE CASCADE
         );
+
+        CREATE TABLE IF NOT EXISTS agent_tool_executions (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            id TEXT NOT NULL UNIQUE,
+            session_id TEXT NOT NULL,
+            turn_id TEXT,
+            call_id TEXT NOT NULL,
+            tool_name TEXT NOT NULL,
+            round_number INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            arguments_json TEXT NOT NULL DEFAULT '{}',
+            result_summary TEXT NOT NULL DEFAULT '',
+            error TEXT NOT NULL DEFAULT '',
+            executed INTEGER,
+            duration_ms INTEGER,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            completed_at TEXT,
+            FOREIGN KEY (session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE,
+            FOREIGN KEY (turn_id) REFERENCES agent_turns(id) ON DELETE SET NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_tool_executions_session
+            ON agent_tool_executions(session_id, sequence);
+        CREATE INDEX IF NOT EXISTS idx_tool_executions_turn
+            ON agent_tool_executions(turn_id, status);
 
         CREATE INDEX IF NOT EXISTS idx_agent_sessions_status
             ON agent_sessions(status, updated_at);
@@ -249,6 +293,28 @@ def _connect() -> sqlite3.Connection:
     return conn
 
 
+@contextmanager
+def read_snapshot():
+    """Reuse one read-only transaction for a group of related queries.
+
+    Nested service reads share the same connection on this thread. Writers on
+    other threads still get their own connections; no connection is cached
+    beyond the scope. query_only prevents an accidental write inside a read.
+    """
+    if getattr(_read_local, "connection", None) is not None:
+        yield
+        return
+    conn = _connect()
+    try:
+        conn.execute("PRAGMA query_only = ON")
+        conn.execute("BEGIN")
+        _read_local.connection = conn
+        yield
+    finally:
+        _read_local.connection = None
+        conn.close()
+
+
 def _row(row: Optional[sqlite3.Row]) -> Optional[dict]:
     return dict(row) if row is not None else None
 
@@ -267,10 +333,15 @@ def create_session(
     parent_turn_id: str = "",
     root_session_id: str = "",
     handoff_id: str = "",
+    harness_spec: Optional[dict] = None,
 ) -> dict:
     session_id = f"agent-session-{uuid.uuid4().hex[:16]}"
     now = _now_iso()
     participant_list = list(participants or [])
+    spec_json = (
+        json.dumps(harness_spec, ensure_ascii=False, allow_nan=False)
+        if harness_spec is not None else None
+    )
     normalized_parent_id = str(parent_session_id or "").strip()
     normalized_root_id = str(root_session_id or "").strip()
     if normalized_parent_id and not normalized_root_id:
@@ -308,6 +379,11 @@ def create_session(
                 now,
             ),
         )
+        if spec_json is not None:
+            conn.execute(
+                "INSERT INTO agent_harness_specs (session_id, spec_json) VALUES (?, ?)",
+                (session_id, spec_json),
+            )
         for index, participant in enumerate(participant_list):
             agent_id = str(participant.get("id") or "").strip()
             if not agent_id:
@@ -342,6 +418,16 @@ def get_session(session_id: str) -> Optional[dict]:
             (str(session_id or "").strip(),),
         ).fetchone()
     return _row(row)
+
+
+def get_harness_spec(session_id: str) -> Optional[dict]:
+    """Immutable launch input saved atomically with its session, if present."""
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT spec_json FROM agent_harness_specs WHERE session_id = ?",
+            (str(session_id or "").strip(),),
+        ).fetchone()
+    return json.loads(row["spec_json"]) if row is not None else None
 
 
 def list_recovery_candidates() -> list[dict]:
@@ -1128,6 +1214,7 @@ def list_session_commands(
     session_id: str,
     *,
     status: Optional[str] = None,
+    statuses: Optional[Iterable[str]] = None,
     limit: int = 100,
 ) -> list[dict]:
     clauses = ["session_id = ?"]
@@ -1135,6 +1222,12 @@ def list_session_commands(
     if status:
         clauses.append("status = ?")
         values.append(str(status).strip())
+    if statuses is not None:
+        selected = tuple(str(item).strip() for item in statuses if str(item).strip())
+        if not selected:
+            return []
+        clauses.append("status IN (" + ",".join("?" for _ in selected) + ")")
+        values.extend(selected)
     values.append(max(1, min(int(limit), 500)))
     with _connect() as conn:
         rows = conn.execute(

@@ -94,6 +94,7 @@ class AgentHost:
         parent_turn_id: str = "",
         root_session_id: str = "",
         handoff_id: str = "",
+        harness_spec: Optional[dict] = None,
     ) -> dict:
         session = self._store.create_session(
             kind=kind,
@@ -108,6 +109,7 @@ class AgentHost:
             parent_turn_id=parent_turn_id,
             root_session_id=root_session_id,
             handoff_id=handoff_id,
+            **({"harness_spec": harness_spec} if harness_spec is not None else {}),
         )
         content = str(initial_content or "")
         if not content:
@@ -621,6 +623,7 @@ class AgentHost:
         max_tokens: Optional[int] = None,
         timeout: float = 60.0,
         events: Optional[RuntimeEvents] = None,
+        harness_spec: Optional[dict] = None,
     ) -> dict:
         target = self._require_target(target_id)
         runtime_kind = str(target.get("runtimeKind") or "").strip()
@@ -673,6 +676,7 @@ class AgentHost:
             parent_turn_id=normalized_parent_turn_id,
             root_session_id=normalized_root_id,
             handoff_id=str(handoff_id or "").strip(),
+            harness_spec=harness_spec,
         )
         return self._submit_runtime_turn(
             session,
@@ -1379,6 +1383,17 @@ class AgentHost:
             )
             safe_callback(downstream.on_interaction, payload)
 
+        def on_tool_evidence(evidence: dict[str, Any]) -> None:
+            # Serialize with generation settlement so a late callback cannot
+            # insert a new running row after cancellation or a replacement turn.
+            with state_lock:
+                if state["closed"] or not is_current():
+                    return
+                if self._store is agent_sessions:
+                    from . import tool_evidence
+                    tool_evidence.record(session_id, turn_id, evidence)
+            safe_callback(downstream.on_tool_evidence, evidence)
+
         def on_error(message: str) -> None:
             value = str(message or "runtime failed")
             with state_lock:
@@ -1442,6 +1457,12 @@ class AgentHost:
                     pass
                 safe_callback(downstream.on_error, value)
             persistence_error = ""
+            if self._store is agent_sessions:
+                try:
+                    from . import tool_evidence
+                    tool_evidence.settle(session_id, turn_id=turn_id, reason=normalized)
+                except Exception as exc:  # Evidence cleanup must not strand the session.
+                    persistence_error = str(exc)
             try:
                 self._store.finish_turn(turn_id, normalized)
                 # Keep the binding installed until both writes finish. A new
@@ -1472,10 +1493,14 @@ class AgentHost:
             on_delta=on_delta,
             on_message=on_message,
             on_interaction=on_interaction,
+            on_tool_evidence=on_tool_evidence,
             on_error=on_error,
             on_finished=finalize,
         )
+        spec_reader = getattr(self._store, "get_harness_spec", None)
+        launch_spec = (spec_reader(session_id) or {}) if callable(spec_reader) else {}
         request = RuntimeRequest(
+            task_contract=launch_spec.get("taskContract"),
             session_id=session_id,
             turn_id=turn_id,
             target=dict(target),
@@ -1531,10 +1556,15 @@ class AgentHost:
             adapter.cancel(handle)
 
         runtime_responder = getattr(handle, "respond_interaction", None)
+        bind_controls = getattr(handle, "bind_session_controls", None)
+        if callable(bind_controls):
+            bind_controls(self._store)
+        runtime_control = getattr(handle, "control", None)
 
         self.register_runtime(
             session_id,
             cancel=cancel_runtime,
+            control=runtime_control if callable(runtime_control) else None,
             respond_interaction=(
                 runtime_responder if callable(runtime_responder) else None
             ),
@@ -1759,6 +1789,9 @@ class AgentHost:
                 if turn_id:
                     self._store.finish_turn(turn_id, "interrupted")
             self._store.finish_session(session_id, terminal_status)
+            if self._store is agent_sessions:
+                from . import tool_evidence
+                tool_evidence.settle(session_id, reason="runtime_lost")
             if terminal_status == "interrupted":
                 self._store.append_message(
                     session_id, role="system", kind="lifecycle",

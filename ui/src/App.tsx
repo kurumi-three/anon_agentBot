@@ -7,11 +7,14 @@ import type {
   InteractionDecision,
   Selection,
   Snapshot,
+  TaskContract,
 } from './types';
 import {
+  acceptanceState,
   clientSubmitId,
   deriveStage,
   discussionControlMessage,
+  evaluationActionMessage,
   friendlySessionError,
   emptyLiveRuns,
   runtimeEventReducer,
@@ -30,9 +33,12 @@ import {
 } from './lib/session-read-state';
 import { SessionList } from './components/SessionList';
 import { ChatView } from './components/ChatView';
+import { ToolExecutionPanel } from './components/ToolExecutionPanel';
 import { Composer, type ComposerMode } from './components/Composer';
 import { MemberRail } from './components/MemberRail';
 import { TaskComposerDialog } from './components/TaskComposerDialog';
+import { TaskContractPanel } from './components/TaskContractPanel';
+import type { EvaluationVerdict } from './components/EvaluationPanel';
 
 const emptySnapshot: Snapshot = {
   helpers: [],
@@ -66,6 +72,13 @@ export function App() {
   const [message, setMessage] = useState('连接中…');
   const [query, setQuery] = useState('');
   const [archiveCatalog, setArchiveCatalog] = useState<AgentSessionCard[]>([]);
+  const [deletedSessionIds, setDeletedSessionIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [selectedArchiveIds, setSelectedArchiveIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [archiveBulkMode, setArchiveBulkMode] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiveLoading, setArchiveLoading] = useState(false);
   const [archiveRequestRevision, setArchiveRequestRevision] = useState(0);
@@ -84,9 +97,13 @@ export function App() {
   const [knowledgeBusyId, setKnowledgeBusyId] = useState<string | null>(null);
   const [taskDialogOpen, setTaskDialogOpen] = useState(false);
   const [taskDialogBusy, setTaskDialogBusy] = useState(false);
-  const [taskDialogInitialMemberIds, setTaskDialogInitialMemberIds] = useState<string[]>([]);
+  const [taskDialogError, setTaskDialogError] = useState('');
+  const assistant = snapshot.assistant || {
+    id: 'pet', name: '桌宠', tint: '#d9a94b',
+  };
   const [readState, setReadState] = useState(loadSessionReadState);
   const [interactionBusy, setInteractionBusy] = useState<InteractionDecision | null>(null);
+  const [evaluationBusy, setEvaluationBusy] = useState<string | null>(null);
 
   const applySnapshot = useCallback((next: Snapshot) => {
     setSnapshot(next);
@@ -133,10 +150,16 @@ export function App() {
         'discussion.instruction.applied': '新要求已进入当前协作',
         'discussion.agent.retrying': '正在让指定能力帮手补充一轮',
         'discussion.reconverging': '主桌宠正在重新整理交付',
+        'agent.evaluation.started': '已开始验收',
+        'agent.evaluation.updated': '验收结论已更新',
       };
       if (controlMessages[event.type]) setMessage(controlMessages[event.type]);
+      const toolProgress = event.type === 'agent.runtime.interaction' &&
+        (event.payload.interaction as { type?: string } | undefined)?.type === 'tool_call';
       if (
+        !toolProgress &&
         event.type !== 'agent.runtime.delta' &&
+        event.type !== 'agent.tool.updated' &&
         event.type !== 'agent.message.created'
       ) {
         setDetailRevision((value) => value + 1);
@@ -148,10 +171,10 @@ export function App() {
     const merged = new Map<string, AgentSessionCard>();
     for (const session of archiveCatalog) merged.set(session.id, session);
     for (const session of snapshot.agentSessions.sessions) merged.set(session.id, session);
-    return Array.from(merged.values()).sort((a, b) =>
+    return Array.from(merged.values()).filter((session) => !deletedSessionIds.has(session.id)).sort((a, b) =>
       b.updated_at.localeCompare(a.updated_at),
     );
-  }, [archiveCatalog, snapshot.agentSessions.sessions]);
+  }, [archiveCatalog, deletedSessionIds, snapshot.agentSessions.sessions]);
   useEffect(() => {
     setReadState((current) => initializeSessionReadState(current, sessions));
   }, [sessions]);
@@ -192,14 +215,23 @@ export function App() {
   const runningSessions = workspace.running;
   const archivedSessions = workspace.archive;
   const attentionSessions = workspace.attention;
+  const awaitingAcceptance = workspace.awaitingAcceptance;
   const waitingAttentionSession = attentionSessions.find(
     (session) => sessionIsActive(session.status),
   ) || null;
   const filteredArchivedSessions = useMemo(() => {
     const q = archiveQuery.trim().toLowerCase();
     const globalQuery = query.trim().toLowerCase();
+    // "acceptance:xxx" 按验收状态筛，其余按执行状态筛。
+    const acceptanceFilter = archiveStatus.startsWith('acceptance:')
+      ? archiveStatus.slice('acceptance:'.length)
+      : '';
     return archivedSessions.filter((session) => {
-      if (archiveStatus !== 'all' && session.status !== archiveStatus) return false;
+      if (acceptanceFilter) {
+        if (acceptanceState(session) !== acceptanceFilter) return false;
+      } else if (archiveStatus !== 'all' && session.status !== archiveStatus) {
+        return false;
+      }
       if (archiveKind !== 'all' && session.kind !== archiveKind) return false;
       if (
         globalQuery &&
@@ -267,7 +299,9 @@ export function App() {
     void bridge
       .listSessions('', '', false, 200)
       .then((items) => {
-        if (!disposed) setArchiveCatalog(items);
+        if (!disposed) {
+          setArchiveCatalog(items.filter((item) => !deletedSessionIds.has(item.id)));
+        }
       })
       .catch(() => {
         if (!disposed) setMessage('档案柜读取失败，请稍后重试');
@@ -278,7 +312,7 @@ export function App() {
     return () => {
       disposed = true;
     };
-  }, [archiveRequestRevision, bridge]);
+  }, [archiveRequestRevision, bridge, deletedSessionIds]);
 
   // 首次进入、状态或会话树变化时重拉完整详情。
   useEffect(() => {
@@ -319,6 +353,9 @@ export function App() {
     focusedCard?.pendingCommandCount,
     focusedCard?.pendingInteractionCount,
     focusedCard?.controllable,
+    focusedCard?.evaluation?.id,
+    focusedCard?.evaluation?.status,
+    focusedCard?.evaluation?.stale,
     detailRevision,
   ]);
 
@@ -488,8 +525,21 @@ export function App() {
   );
   const focusedDetail =
     detail && detail.session.id === focusedCard?.id ? detail : null;
+  // 验收看的是"当前产出"：卡片上的记录带 stale 标记，详情里带历史。
+  const focusedEvaluation = focusedCard?.evaluation ?? focusedDetail?.evaluation ?? null;
+  const focusedEvaluationHistory = focusedDetail?.evaluationHistory || [];
+  const focusedDeliverable = useMemo(() => {
+    if (!focusedDetail) return '';
+    const sorted = [...focusedDetail.messages].sort((a, b) => b.version - a.version);
+    const summary = sorted.find((item) => item.kind === 'summary');
+    if (summary) return summary.content || '';
+    const reply = sorted.find(
+      (item) => item.role === 'assistant' && !['error', 'lifecycle'].includes(item.kind) && item.content,
+    );
+    return reply?.content || '';
+  }, [focusedDetail]);
   const focusedControllerAvailable = Boolean(
-    focusedMultiAgentActive &&
+    focusedCard && sessionIsActive(focusedCard.status) &&
       focusedCard?.controllable !== false &&
       focusedDetail?.controllable !== false,
   );
@@ -507,10 +557,10 @@ export function App() {
       return focusedControllerAvailable ? 'discussion' : 'blocked';
     }
     if (
-      focusedCard.status === 'running' &&
+      sessionIsActive(focusedCard.status) &&
       ['agent', 'task'].includes(focusedCard.kind)
     ) {
-      return 'agent-live';
+      return focusedControllerAvailable ? 'agent-live' : 'blocked';
     }
     if (canContinueFocusedSession) return 'continue';
     if (!sessionIsActive(focusedCard.status)) return 'archived';
@@ -523,38 +573,16 @@ export function App() {
   ]);
 
   // ── 动作 ──
-  const addHelper = useCallback(async () => {
-    if (!bridge) return;
-    await runAction(() => bridge.addHelper());
-    setMessage('帮手名单已更新');
-  }, [bridge, runAction]);
-
-  const editHelper = useCallback(
-    async (id: string) => {
-      if (!bridge) return;
-      await runAction(() => bridge.editHelper(id));
-      setMessage('帮手配置已更新');
-    },
-    [bridge, runAction],
-  );
-
   const startTask = useCallback(
     async (taskId: string) => {
       if (!bridge) return;
       const task = snapshot.tasks.find((t) => t.id === taskId);
-      if (!task?.linkedMembers?.length) {
-        setMessage('先选择至少一个能力帮手处理这个委托');
-        return;
-      }
+      if (!task) return;
       await runAction(() => bridge.startTask(taskId));
       setFollowLatest(true);
       setPinnedSessionId(null); // 回到自动锁定，聚焦新会话。
       setSelection(null);
-      setMessage(
-        task.linkedMembers.length === 1
-          ? '委托已开始执行'
-          : '多 Agent 协作已开始',
-      );
+      setMessage('桌宠已开始执行委托');
     },
     [bridge, runAction, snapshot.tasks],
   );
@@ -589,12 +617,75 @@ export function App() {
         return;
       }
       setArchiveCatalog((items) => items.filter((item) => item.id !== sessionId));
+      setDeletedSessionIds((ids) => {
+        const next = new Set(ids);
+        next.add(sessionId);
+        return next;
+      });
+      setSelectedArchiveIds((ids) => {
+        const next = new Set(ids);
+        next.delete(sessionId);
+        return next;
+      });
+      setArchiveBulkMode(false);
       setArchiveRequestRevision((value) => value + 1);
       setPinnedSessionId((id) => id === sessionId ? null : id);
       setDetail((current) => current?.session.id === sessionId ? null : current);
       setMessage('已删除该会话');
     } catch {
       setMessage('删除请求失败，请检查桌宠空间连接后重试。');
+    } finally {
+      setDeleteBusyId(null);
+    }
+  }, [applySnapshot, bridge, deleteBusyId]);
+
+  const deleteSelectedSessions = useCallback(async (sessionIds: string[]) => {
+    if (!bridge || deleteBusyId || !sessionIds.length) return;
+    const ids = Array.from(new Set(sessionIds));
+    const confirmed = window.confirm(
+      `确定删除选中的 ${ids.length} 条会话记录吗？\n\n完整讨论记录、消息和轮次将一并删除，且无法恢复。运行中的会话不会被删除。`,
+    );
+    if (!confirmed) return;
+    setDeleteBusyId('__bulk__');
+    const deleted: string[] = [];
+    let failed = 0;
+    let lastSnapshot: Snapshot | null = null;
+    try {
+      for (const id of ids) {
+        try {
+          const result = await bridge.deleteSession(id);
+          lastSnapshot = result.snapshot;
+          if (result.ok) deleted.push(id);
+          else failed += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+      if (lastSnapshot) applySnapshot(lastSnapshot);
+      if (deleted.length) {
+        setArchiveCatalog((items) => items.filter((item) => !deleted.includes(item.id)));
+        setDeletedSessionIds((current) => {
+          const next = new Set(current);
+          deleted.forEach((id) => next.add(id));
+          return next;
+        });
+        setPinnedSessionId((id) => (id && deleted.includes(id) ? null : id));
+        setDetail((current) =>
+          current && deleted.includes(current.session.id) ? null : current,
+        );
+      }
+      setSelectedArchiveIds((current) => {
+        const next = new Set(current);
+        deleted.forEach((id) => next.delete(id));
+        return next;
+      });
+      if (deleted.length || failed === 0) setArchiveBulkMode(false);
+      setArchiveRequestRevision((value) => value + 1);
+      setMessage(
+        failed
+          ? `已删除 ${deleted.length} 条，${failed} 条未删除（可能仍在运行）`
+          : `已删除 ${deleted.length} 条会话记录`,
+      );
     } finally {
       setDeleteBusyId(null);
     }
@@ -747,7 +838,7 @@ export function App() {
     if (!bridge || !focusedCard || continueBusy) return;
     const content = continueDraft.trim();
     if (!content) {
-      setMessage('先写下要追加给这位能力帮手的要求');
+      setMessage('先写下要追加的要求');
       return;
     }
     setContinueBusy(true);
@@ -775,7 +866,7 @@ export function App() {
     if (!bridge || !focusedCard || controlBusy) return;
     const content = discussionDraft.trim();
     if (!content) {
-      setMessage('先写下要追加到当前协作中的要求');
+      setMessage('先写下要追加到当前任务中的要求');
       return;
     }
     setControlBusy('append');
@@ -783,7 +874,7 @@ export function App() {
       const response = await bridge.appendDiscussionInstruction(
         focusedCard.id,
         content,
-        discussionTarget,
+        ['agent', 'task'].includes(focusedCard.kind) ? 'coordinator' : discussionTarget,
         clientSubmitId(),
       );
       applySnapshot(response.snapshot);
@@ -794,7 +885,7 @@ export function App() {
         setDetailRevision((value) => value + 1);
       }
     } catch {
-      setMessage('追加协作要求失败，请稍后重试');
+      setMessage('追加要求失败，请稍后重试');
     } finally {
       setControlBusy(null);
     }
@@ -822,7 +913,7 @@ export function App() {
         setDetailRevision((value) => value + 1);
       }
     } catch {
-      setMessage(resume ? '继续协作失败，请稍后重试' : '暂停协作失败，请稍后重试');
+      setMessage(resume ? '继续执行失败，请稍后重试' : '暂停执行失败，请稍后重试');
     } finally {
       setControlBusy(null);
     }
@@ -878,65 +969,154 @@ export function App() {
     if (!bridge || !focusedCard || retryBusyId) return;
     setRetryBusyId(focusedCard.id);
     try {
-      const before = new Set(snapshot.tasks.map((task) => task.id));
-      let next = await bridge.createTask(
+      const sourceDetail = await bridge.sessionDetail(focusedCard.id);
+      if (!sourceDetail) { setMessage('无法读取原任务约定，请稍后重试'); return; }
+      const response = await bridge.createConfirmedTask(
         `重试：${(focusedCard.title || focusedCard.topic || '未命名讨论').replace(/^重试：/, '')}`,
         focusedCard.topic || '基于历史讨论重新执行，并优先处理上次失败或取消的位置。',
+        sourceDetail.harnessSpec?.taskContract || {},
       );
-      const created = next.tasks.find((task) => !before.has(task.id));
-      if (!created) {
-        setMessage('没有找到新建的重试委托，请稍后重试');
+      if (!response.result.ok) {
+        setMessage(response.result.error || '没有找到新建的重试委托，请稍后重试');
         return;
       }
-      for (const participant of focusedCard.participants) {
-        if (!snapshot.helpers.some((helper) => helper.id === participant.id)) continue;
-        next = await bridge.attachHelperToTask(participant.id, created.id);
-      }
-      applySnapshot(next);
+      applySnapshot(response.snapshot);
       setMessage('已把这场记录放回委托箱，确认后即可重新开始');
     } catch {
-      setMessage('重新创建委托失败，请稍后重试');
+      setMessage('创建结果未确认，请先查看委托箱，避免重复创建。');
     } finally {
       setRetryBusyId(null);
     }
   }, [applySnapshot, bridge, focusedCard, retryBusyId, snapshot.helpers, snapshot.tasks]);
 
-  // 发起委托:createTask → attach×n → startTask(顺序复用现有 bridge)
+  // ── 验收：开始 → 逐条核对 → 通过/未通过/受阻 → (未通过时)带意见返工 ──
+  const beginEvaluation = useCallback(
+    async (criteria: string[]) => {
+      if (!bridge || !focusedCard || evaluationBusy) return;
+      setEvaluationBusy('begin');
+      try {
+        const response = await bridge.beginEvaluation(focusedCard.id, criteria);
+        applySnapshot(response.snapshot);
+        setMessage(evaluationActionMessage(response.result.reason));
+        if (response.result.ok) {
+          setPinnedSessionId(focusedCard.id);
+          setDetailRevision((value) => value + 1);
+        }
+      } catch {
+        setMessage('开始验收失败，请稍后重试');
+      } finally {
+        setEvaluationBusy(null);
+      }
+    },
+    [applySnapshot, bridge, evaluationBusy, focusedCard],
+  );
+
+  const submitEvaluation = useCallback(
+    async (
+      verdict: EvaluationVerdict,
+      results: Array<Record<string, unknown>>,
+      summary: string,
+    ) => {
+      if (!bridge || !focusedCard || evaluationBusy) return;
+      setEvaluationBusy(verdict);
+      try {
+        const response = await bridge.submitEvaluation(
+          focusedCard.id,
+          verdict,
+          results,
+          summary,
+        );
+        applySnapshot(response.snapshot);
+        setMessage(evaluationActionMessage(response.result.reason));
+        if (response.result.ok || response.result.reason === 'evaluation_stale') {
+          setDetailRevision((value) => value + 1);
+        }
+      } catch {
+        setMessage('记录验收结论失败，请稍后重试');
+      } finally {
+        setEvaluationBusy(null);
+      }
+    },
+    [applySnapshot, bridge, evaluationBusy, focusedCard],
+  );
+
+  const reworkFromEvaluation = useCallback(
+    async (note: string) => {
+      if (!bridge || !focusedCard || evaluationBusy) return;
+      setEvaluationBusy('rework');
+      try {
+        const response = await bridge.createReworkTask(focusedCard.id, note);
+        applySnapshot(response.snapshot);
+        setMessage(evaluationActionMessage(response.result.reason));
+      } catch {
+        setMessage('生成返工委托失败，请稍后重试');
+      } finally {
+        setEvaluationBusy(null);
+      }
+    },
+    [applySnapshot, bridge, evaluationBusy, focusedCard],
+  );
+
+  const autoReview = useCallback(async () => {
+    if (!bridge || !focusedCard || evaluationBusy) return;
+    setEvaluationBusy('auto');
+    try {
+      const response = await bridge.autoReview(focusedCard.id);
+      applySnapshot(response.snapshot);
+      setMessage(evaluationActionMessage(response.result.reason));
+      if (response.result.ok) {
+        setPinnedSessionId(focusedCard.id);
+        setDetailRevision((value) => value + 1);
+      }
+    } catch {
+      setMessage('提交自动验收失败，请稍后重试');
+    } finally {
+      setEvaluationBusy(null);
+    }
+  }, [applySnapshot, bridge, evaluationBusy, focusedCard]);
+
+  const openAwaitingAcceptance = useCallback(() => {
+    const target = awaitingAcceptance[0];
+    if (target) {
+      setFollowLatest(false);
+      setPinnedSessionId(target.id);
+      setSelectedSessionId(target.id);
+      setSelection(null);
+    }
+    setArchiveOpen(true);
+    setArchiveRequestRevision((value) => value + 1);
+    setArchiveStatus('acceptance:pending');
+    setMessage('已按「待验收」筛选档案柜');
+  }, [awaitingAcceptance]);
+
+  // New delegations start directly with the pet, without a helper binding.
   const submitTaskDialog = useCallback(
-    async (title: string, desc: string, memberIds: string[]) => {
+    async (title: string, desc: string, contract: TaskContract) => {
       if (!bridge || taskDialogBusy) return;
       setTaskDialogBusy(true);
+      setTaskDialogError('');
       try {
-        const before = new Set(snapshot.tasks.map((task) => task.id));
-        let next = await bridge.createTask(title, desc);
-        const created = next.tasks.find((task) => !before.has(task.id));
-        if (!created) {
-          applySnapshot(next);
-          setMessage('委托创建失败，请稍后重试');
+        const response = await bridge.createConfirmedTask(title, desc, contract);
+        applySnapshot(response.snapshot);
+        if (!response.result.ok || !response.result.taskId) {
+          setTaskDialogError(response.result.error || '委托创建失败，请稍后重试');
           return;
         }
-        for (const memberId of memberIds) {
-          next = await bridge.attachHelperToTask(memberId, created.id);
-        }
-        next = await bridge.startTask(created.id);
+        const next = await bridge.startTask(response.result.taskId);
         applySnapshot(next);
         setTaskDialogOpen(false);
-        setTaskDialogInitialMemberIds([]);
         setFollowLatest(true);
         setPinnedSessionId(null); // 聚焦新会话。
         setSelection(null);
-        setMessage(
-          memberIds.length === 1
-            ? '委托已下达，能力帮手开始执行'
-            : '委托已下达，多 Agent 协作开始',
-        );
+        setMessage('委托已交给桌宠，执行进度会在这里更新');
       } catch {
-        setMessage('发起委托失败，请稍后重试');
+        setMessage('发起结果未确认，请先查看委托箱和工作动态。');
+        setTaskDialogError('发起结果未确认，请先查看委托箱和工作动态，避免重复创建。');
       } finally {
         setTaskDialogBusy(false);
       }
     },
-    [applySnapshot, bridge, snapshot.tasks, taskDialogBusy],
+    [applySnapshot, bridge, taskDialogBusy],
   );
 
   const pickHelper = useCallback((id: string) => {
@@ -945,8 +1125,8 @@ export function App() {
     );
   }, []);
 
-  const openTaskDialog = useCallback((memberIds: string[] = []) => {
-    setTaskDialogInitialMemberIds(memberIds);
+  const openTaskDialog = useCallback(() => {
+    setTaskDialogError('');
     setTaskDialogOpen(true);
   }, []);
 
@@ -960,19 +1140,21 @@ export function App() {
       <header className="topbar">
         <div className="brand-block">
           <div className="brand">桌宠空间</div>
-          <div className="brand-sub">一位主桌宠 · 多能力协作</div>
+          <div className="brand-sub">{assistant.name} · 委托与工作动态</div>
         </div>
         <div className="summary">{message}</div>
         <div className="topbar-spacer" />
         <span className="topbar-stat">{runningSessions.length} 场进行中</span>
+        {awaitingAcceptance.length > 0 && (
+          <button className="topbar-stat review" onClick={openAwaitingAcceptance}>
+            ☑ {awaitingAcceptance.length} 场待验收
+          </button>
+        )}
         {attentionSessions.length > 0 && (
           <button className="topbar-stat attention" onClick={openAttention}>
             ⚠ {attentionSessions.length} 场需处理
           </button>
         )}
-        <button className="toolbar-btn" onClick={addHelper} disabled={!bridge}>
-          新增帮手
-        </button>
         <button
           className="toolbar-btn primary"
           onClick={() => openTaskDialog()}
@@ -989,6 +1171,33 @@ export function App() {
           onQuery={setQuery}
           runningSessions={runningSessions}
           visibleArchivedSessions={visibleArchivedSessions}
+          selectedArchiveIds={selectedArchiveIds}
+          archiveBulkMode={archiveBulkMode}
+          onToggleArchiveSelection={(id) => setSelectedArchiveIds((current) => {
+            const next = new Set(current);
+            if (next.has(id)) next.delete(id); else next.add(id);
+            return next;
+          })}
+          onSelectAllArchived={() => setSelectedArchiveIds((current) => {
+            const visibleIds = filteredArchivedSessions.map((session) => session.id);
+            const allSelected = visibleIds.length > 0 && visibleIds.every((id) => current.has(id));
+            return allSelected ? new Set() : new Set(visibleIds);
+          })}
+          onEnterBulkDelete={(id) => {
+            setArchiveBulkMode(true);
+            setArchiveOpen(true);
+            setSelectedArchiveIds((current) => {
+              const next = new Set(current);
+              next.add(id);
+              return next;
+            });
+          }}
+          onExitBulkDelete={() => {
+            setArchiveBulkMode(false);
+            setSelectedArchiveIds(new Set());
+          }}
+          onDeleteSelected={() => void deleteSelectedSessions(Array.from(selectedArchiveIds))}
+          bulkDeleteBusy={deleteBusyId === '__bulk__'}
           archivedTotal={archivedSessions.length}
           filteredTotal={filteredArchivedSessions.length}
           focusedSessionId={focusedSessionId}
@@ -1012,14 +1221,16 @@ export function App() {
           onStartTask={(id) => void startTask(id)}
           onStopTask={(id) => void stopTask(id)}
           onRemoveTask={(id) => void removeTask(id)}
-          helpers={snapshot.helpers}
-          selection={selection}
-          onPickHelper={pickHelper}
+          assistantName={assistant.name}
           onOpenComposer={() => openTaskDialog()}
         />
 
         <div className="chat-column">
           <ChatView
+            executionPanel={focusedCard && <>
+              <TaskContractPanel key={`contract-${focusedCard.id}`} contract={focusedDetail?.harnessSpec?.taskContract} />
+              <ToolExecutionPanel key={focusedCard.id} sessionId={focusedCard.id} bridge={bridge} />
+            </>}
             card={focusedCard}
             items={chatItems}
             stage={stageState}
@@ -1039,7 +1250,6 @@ export function App() {
             onRetryAsTask={() => void retryAsTask()}
             retryBusy={retryBusyId === focusedCard?.id}
             onOpenComposer={() => openTaskDialog()}
-            onAddHelper={() => void addHelper()}
             bridgeReady={Boolean(bridge)}
             unreadCount={
               focusedSessionId ? Number(unreadBySession[focusedSessionId] || 0) : 0
@@ -1072,10 +1282,9 @@ export function App() {
           card={focusedCard}
           stage={stageState}
           coordinator={{
-            id: '__coordinator__',
-            name: '主桌宠',
-            tint: '#d9a94b',
-            isCoordinator: true,
+            id: assistant.id,
+            name: assistant.name,
+            tint: assistant.tint,
           }}
           members={members}
           helpers={snapshot.helpers}
@@ -1102,14 +1311,23 @@ export function App() {
           }
           onRetryAsTask={() => void retryAsTask()}
           retryBusy={retryBusyId === focusedCard?.id}
+          evaluation={focusedEvaluation}
+          taskContract={focusedDetail?.harnessSpec?.taskContract}
+          evaluationHistory={focusedEvaluationHistory}
+          deliverable={focusedDeliverable}
+          evaluationBusy={evaluationBusy}
+          onBeginEvaluation={(criteria) => void beginEvaluation(criteria)}
+          onSubmitEvaluation={(verdict, results, summary) =>
+            void submitEvaluation(verdict, results, summary)
+          }
+          onRework={(note) => void reworkFromEvaluation(note)}
+          onAutoReview={() => void autoReview()}
           canControl={focusedControllerAvailable}
           controlBusy={controlBusy}
           onRetryAgent={(agentId) => void retryDiscussionAgent(agentId)}
           onPickMember={pickHelper}
           profileHelper={selectedHelper}
           profileSessions={selectedHelperSessions}
-          onEditHelper={(id) => void editHelper(id)}
-          onStartSoloTask={(id) => openTaskDialog([id])}
           onCloseProfile={() => setSelection(null)}
           onPickSession={pinSession}
 
@@ -1119,11 +1337,11 @@ export function App() {
 
       <TaskComposerDialog
         open={taskDialogOpen}
-        helpers={snapshot.helpers}
-        initialMemberIds={taskDialogInitialMemberIds}
+        assistantName={assistant.name}
         busy={taskDialogBusy}
+        error={taskDialogError}
         onClose={() => setTaskDialogOpen(false)}
-        onSubmit={(title, desc, memberIds) => void submitTaskDialog(title, desc, memberIds)}
+        onSubmit={(title, desc, contract) => void submitTaskDialog(title, desc, contract)}
       />
     </div>
   );

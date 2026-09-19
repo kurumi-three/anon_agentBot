@@ -120,14 +120,14 @@ def _unique_id(base: str, existing: set[str]) -> str:
     return wid
 
 
-def list_members() -> list[dict]:
+def list_members(*, seed_defaults: bool = True) -> list[dict]:
     """返回帮手列表，并把旧 persona 记录迁移为结构化工作配置。
 
     若从未配置过任何帮手，自动播下一组中性默认帮手并落盘，保证委托开箱即用。
     """
     with _save_lock:
         store = _load()
-        if not store["members"]:
+        if not store["members"] and seed_defaults:
             seed_default_members()
             store = _load()
         changed = _migrate_legacy_defaults(store)

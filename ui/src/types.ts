@@ -25,7 +25,13 @@ export type LinkedMember = {
 
 export type TaskStatus = 'pending' | 'running' | 'done' | 'error' | string;
 
+export type TaskContract = { scope?: string; constraints?: string; acceptanceCriteria?: string[] };
+export type ConfirmedTaskResponse = { result: { ok: boolean; taskId?: string; error?: string }; snapshot: Snapshot };
+
 export type Task = {
+  taskContract?: TaskContract;
+  assistantId?: string;
+  assistantName?: string;
   id: string;
   title: string;
   desc: string;
@@ -97,6 +103,78 @@ export type AgentSessionRecord = {
   completed_at?: string | null;
 };
 
+// 独立验收记录：与执行状态分开。stale = 会话在这次判定之后又产生了新产出。
+export type EvaluationStatus = 'evaluating' | 'accepted' | 'rejected' | 'blocked' | string;
+
+export type EvaluationCriterion = {
+  id: string;
+  label: string;
+  required: boolean;
+};
+
+export type EvaluationResult = {
+  id?: string;
+  label?: string;
+  passed?: boolean;
+  note?: string;
+  [key: string]: unknown;
+};
+
+export type SessionEvaluation = {
+  id: string;
+  session_id: string;
+  status: EvaluationStatus;
+  criteria: EvaluationCriterion[];
+  results: EvaluationResult[];
+  summary: string;
+  evaluator_id: string;
+  execution_version: number;
+  execution_completed_at: string;
+  created_at: string;
+  updated_at: string;
+  completed_at?: string | null;
+  currentVersion?: number;
+  stale?: boolean;
+};
+
+// 卡片上的验收显示态：pending=待验收，stale=旧结论已过期，其余同记录状态。
+export type AcceptanceState =
+  | ''
+  | 'pending'
+  | 'evaluating'
+  | 'accepted'
+  | 'rejected'
+  | 'blocked'
+  | 'stale';
+
+export type EvaluationResponse = {
+  result: {
+    ok: boolean;
+    reason: string;
+    sessionId: string;
+    executionStatus?: string;
+    evaluation?: SessionEvaluation | null;
+  };
+  snapshot: Snapshot;
+};
+
+export type ReworkRequest = {
+  taskContract?: TaskContract;
+  ok: boolean;
+  reason: string;
+  sessionId: string;
+  title?: string;
+  desc?: string;
+  memberIds?: string[];
+  evaluationStatus?: string;
+  taskId?: string;
+};
+
+export type ReworkResponse = {
+  result: ReworkRequest;
+  snapshot: Snapshot;
+};
+
 export type AgentSessionCard = AgentSessionRecord & {
   error?: string;
   errorReason?: 'provider_error' | 'network_error' | 'agent_error' | 'execution_error' | null;
@@ -116,6 +194,7 @@ export type AgentSessionCard = AgentSessionRecord & {
   pendingCommandCount?: number;
   pendingInteractionCount?: number;
   controllable?: boolean;
+  evaluation?: SessionEvaluation | null;
 };
 
 export type AgentSessionMessage = {
@@ -227,10 +306,41 @@ export type AgentSessionSnapshot = {
   sessions: AgentSessionCard[];
 };
 
+export type ToolExecution = {
+  id: string;
+  sequence: number;
+  session_id: string;
+  turn_id: string | null;
+  call_id: string;
+  tool_name: string;
+  round_number: number;
+  status: 'pending' | 'waiting' | 'running' | 'completed' | 'failed' | 'rejected' | 'skipped' | 'cancelled' | 'interrupted';
+  arguments: unknown;
+  result_summary: string;
+  error: string;
+  executed: boolean | null;
+  duration_ms: number | null;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+};
+
+export type ToolExecutionPage = {
+  sessionId: string;
+  items: ToolExecution[];
+  total: number;
+  hasMore: boolean;
+  nextBefore: number;
+};
+
 export type AgentSessionDetail = {
+  harnessSpec?: { objective?: string; taskContract?: TaskContract } | null;
+  toolExecutions?: ToolExecutionPage;
   session: AgentSessionRecord;
   cancellable?: boolean;
   controllable?: boolean;
+  evaluation?: SessionEvaluation | null;
+  evaluationHistory?: SessionEvaluation[];
   participants: AgentSessionParticipant[];
   turns: AgentSessionTurn[];
   commands: AgentSessionCommand[];
@@ -353,6 +463,7 @@ export type KnowledgeCard = {
 export type WorkspaceFact = {
   sessionId: string;
   status: AgentSessionStatus;
+  acceptance?: AcceptanceState;
   active: boolean;
   terminal: boolean;
   needsAttention: boolean;
@@ -370,6 +481,7 @@ export type WorkspaceArtifact = {
   title?: string;
   topic?: string;
   status?: AgentSessionStatus;
+  acceptance?: AcceptanceState;
   participants?: AgentSessionParticipant[];
   participantCount?: number;
   messageCount?: number;
@@ -400,6 +512,14 @@ export type WorkspaceSnapshot = {
 };
 
 export type Snapshot = {
+  assistant?: {
+    id: string;
+    name: string;
+    roleId: string;
+    targetId: string;
+    description: string;
+    tint?: string;
+  };
   schemaVersion?: number;
   helpers: Helper[];
   agentTargets?: AgentTarget[];

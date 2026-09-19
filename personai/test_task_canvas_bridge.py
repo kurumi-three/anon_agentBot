@@ -103,8 +103,31 @@ class TaskCanvasBridgeTest(unittest.TestCase):
             client_submit_id="submit-1",
         )
         self.assertEqual(response, {
-            "result": {**result, "commandType": "input"}, "snapshot": snapshot,
+            "result": {**result, "commandType": "input", "clientSubmitId": "submit-1"},
+            "snapshot": snapshot,
         })
+
+    def test_tool_evidence_paging_and_event_do_not_refresh_whole_workspace(self) -> None:
+        bridge = _TaskCanvasBridge(_FakeManager(), _FakeWindow())
+        self.addCleanup(bridge._cleanup)
+        events = []
+        bridge.agentEvent.connect(events.append)
+        page = {'sessionId': 'one', 'items': [], 'total': 0, 'hasMore': False, 'nextBefore': 0}
+        with patch.object(bridge._harness, 'tool_executions', return_value=page) as query:
+            self.assertEqual(json.loads(bridge.toolExecutions('one', 20, 10)), page)
+        query.assert_called_once_with('one', before=20, limit=10)
+        with patch.object(bridge._harness, 'tool_executions', side_effect=OSError('unavailable')):
+            self.assertIsNone(json.loads(bridge.toolExecutions('one', 20, 10)))
+        with patch.object(bridge, '_publish_snapshot') as refresh:
+            bridge._publish_session_event(json.dumps({'type': 'agent.tool.updated', 'payload': {}}))
+            bridge._publish_session_event(json.dumps({'type': 'agent.runtime.interaction',
+                'payload': {'interaction': {'type': 'tool_call', 'status': 'running'}}}))
+        self.assertEqual(len(events), 2)
+        refresh.assert_not_called()
+        with patch.object(bridge, '_publish_snapshot') as refresh:
+            bridge._publish_session_event(json.dumps({'type': 'agent.runtime.interaction',
+                'payload': {'interaction': {'type': 'confirmation', 'status': 'waiting'}}}))
+        refresh.assert_called_once()
 
     def test_discussion_control_slots_forward_arguments_and_snapshot(self) -> None:
         window = _FakeWindow()
@@ -204,6 +227,7 @@ class TaskCanvasBridgeTest(unittest.TestCase):
                 {"result": {
                     **results[name], "sessionId": "session-1",
                     "commandType": command_types[name],
+                    "clientSubmitId": f"{name}-1",
                 }, "snapshot": snapshot},
             )
 

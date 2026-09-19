@@ -2,7 +2,7 @@ import type { AgentSessionCard } from '../types';
 
 export type ComposerMode =
   | 'discussion' // 进行中多 Agent 协作：工具行 + 追加要求
-  | 'agent-live' // 单 Agent 正在执行:提示条
+  | 'agent-live' // 桌宠执行中：追加要求、暂停与继续
   | 'continue' // 单 Agent 已结束:续问
   | 'archived' // 已归档多 Agent：重新放回委托箱
   | 'blocked' // 进行中但控制器不可用
@@ -57,16 +57,8 @@ export function Composer(props: {
     return (
       <footer className="composer">
         <div className="composer-hint warning">
-          实时协作控制器当前不可用，只能查看进度；可在需要时停止会话。
+          当前任务控制暂时不可用，可查看进度或停止执行。
         </div>
-      </footer>
-    );
-  }
-
-  if (mode === 'agent-live') {
-    return (
-      <footer className="composer">
-        <div className="composer-hint">能力帮手正在执行，当前要求完成后可以继续追加。</div>
       </footer>
     );
   }
@@ -97,7 +89,7 @@ export function Composer(props: {
           <textarea
             value={continueDraft}
             onChange={(e) => onContinueDraft(e.target.value)}
-            placeholder="补充下一步、修正方向,或让这位 Agent 继续处理…(Ctrl+Enter 发送)"
+            placeholder="补充下一步、修正方向，或让桌宠继续处理…(Ctrl+Enter 发送)"
             onKeyDown={(e) => {
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                 e.preventDefault();
@@ -117,7 +109,8 @@ export function Composer(props: {
     );
   }
 
-  // discussion
+  // Live controls share the same durable Inbox for pet tasks and old discussions.
+  const single = mode === 'agent-live';
   const paused = ['pausing', 'paused'].includes(card.status);
   return (
     <footer className="composer">
@@ -126,25 +119,25 @@ export function Composer(props: {
           className="tool-chip"
           onClick={onTogglePause}
           disabled={Boolean(controlBusy)}
-          title={paused ? '继续协作' : '在安全检查点暂停'}
+          title={paused ? '继续执行' : '等待当前模型请求或工具操作结束后暂停'}
         >
           {controlBusy === 'pause'
             ? '⏸ 请求中…'
             : controlBusy === 'resume'
               ? '▶ 请求中…'
               : paused
-                ? '▶ 继续协作'
+                ? '▶ 继续执行'
                 : '⏸ 暂停'}
         </button>
-        <button
+        {!single && <button
           className="tool-chip"
           onClick={onReconverge}
           disabled={Boolean(controlBusy)}
           title="让主桌宠根据当前内容重新整理交付"
         >
           {controlBusy === 'reconverge' ? '🎯 请求中…' : '🎯 重新整理交付'}
-        </button>
-        <label className="tool-target">
+        </button>}
+        {!single && <label className="tool-target">
           <span>发送给</span>
           <select
             value={discussionTarget}
@@ -159,11 +152,18 @@ export function Composer(props: {
               </option>
             ))}
           </select>
-        </label>
+        </label>}
         {pendingControlCount > 0 && (
-          <span className="pending-chip">{pendingControlCount} 条指令等待检查点</span>
+          <span className="pending-chip">已收到 {pendingControlCount} 条指令，等待处理</span>
         )}
       </div>
+      {single && <div className="composer-hint" role="status">
+        {card.status === 'paused'
+          ? '已暂停。可以先补充要求，点击继续后处理。'
+          : card.status === 'pausing'
+            ? '准备暂停：等待当前模型请求或工具操作结束，已执行的操作会保留。'
+            : '执行中也可追加要求；当前步骤结束后，会按新要求继续处理。'}
+      </div>}
       <form
         className="composer-form"
         onSubmit={(e) => {
@@ -176,7 +176,7 @@ export function Composer(props: {
           onChange={(e) => onDiscussionDraft(e.target.value)}
           placeholder={
             paused
-              ? '协作已暂停，可先补充要求，继续后生效…(Ctrl+Enter 发送)'
+              ? '可先补充要求，继续后生效…(Ctrl+Enter 发送)'
               : '追加要求,会在安全检查点生效…(Ctrl+Enter 发送)'
           }
           disabled={Boolean(controlBusy)}

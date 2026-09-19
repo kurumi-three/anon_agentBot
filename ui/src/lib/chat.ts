@@ -210,7 +210,9 @@ export function buildChatItems(args: {
       ...item,
       type: 'activity',
       tone: activityTone(item.status),
-      statusLabel: activityStatusLabel(item.status),
+      statusLabel: item.activityKind === 'command' && item.status === 'completed'
+        ? '已应用' : item.activityKind === 'command' && item.status === 'pending'
+          ? '已收到，等待处理' : activityStatusLabel(item.status),
     });
   };
 
@@ -266,9 +268,9 @@ export function buildChatItems(args: {
   }
 
   const commandLabels: Record<string, string> = {
-    append_instruction: '追加协作要求',
-    pause: '请求暂停协作',
-    resume: '请求继续协作',
+    append_instruction: '追加要求',
+    pause: '请求暂停',
+    resume: '请求继续',
     retry_agent: '安排 Agent 补充一轮',
     reconverge: '请求重新整理交付',
   };
@@ -276,6 +278,7 @@ export function buildChatItems(args: {
   for (const command of detail.commands) {
     if (
       command.command_type === 'append_instruction' &&
+      !['agent', 'task'].includes(card.kind) &&
       command.status === 'completed' &&
       typeof command.result?.messageId === 'string' &&
       messageIds.has(command.result.messageId)
@@ -285,11 +288,11 @@ export function buildChatItems(args: {
     activity({
       id: `command:${command.id}`,
       activityKind: 'command',
-      title: commandLabels[command.command_type] || '协作控制指令',
+      title: commandLabels[command.command_type] || '任务控制指令',
       detail:
         command.status === 'failed'
           ? friendlySessionError(command.error)
-          : compact(command.content || '已交给协调者处理', 160),
+          : compact(command.content || '已交给桌宠处理', 160),
       status: command.status,
       time: command.created_at,
     });

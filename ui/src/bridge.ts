@@ -9,10 +9,14 @@ import type {
   AgentSessionTurn,
   AgentTarget,
   DiscussionControlResponse,
+  EvaluationResponse,
   Helper,
   InteractionResponse,
   KnowledgeCard,
+  ReworkRequest,
+  ReworkResponse,
   SessionCancelResponse,
+  SessionEvaluation,
   SessionInputResponse,
   Snapshot,
   Task,
@@ -24,16 +28,21 @@ type NativeSignal = {
   disconnect?(callback: NativeCallback): void;
 };
 
+import type { ToolExecutionPage, TaskContract, ConfirmedTaskResponse } from './types';
+import { originalCriteria, taskContractDraft } from './lib/task-contract';
+
 type NativeBridge = {
   snapshotChanged?: NativeSignal;
   agentEvent?: NativeSignal;
   snapshot(callback: NativeCallback): void;
   createTask(title: string, desc: string, callback: NativeCallback): void;
+  createConfirmedTask(title: string, desc: string, contractJson: string, callback: NativeCallback): void;
   startTask(taskId: string, callback: NativeCallback): void;
   stopTask(taskId: string, callback: NativeCallback): void;
   removeTask(taskId: string, callback: NativeCallback): void;
   deleteSession(sessionId: string, callback: NativeCallback): void;
   sessionDetail(sessionId: string, callback: NativeCallback): void;
+  toolExecutions(sessionId: string, before: number, limit: number, callback: NativeCallback): void;
   sessionUpdates(
     sessionId: string,
     afterVersion: number,
@@ -94,6 +103,17 @@ type NativeBridge = {
   addHelper(callback: NativeCallback): void;
   editHelper(memberId: string, callback: NativeCallback): void;
   removeKnowledge(cardId: string, callback: NativeCallback): void;
+  beginEvaluation(sessionId: string, criteriaJson: string, callback: NativeCallback): void;
+  submitEvaluation(
+    sessionId: string,
+    status: string,
+    resultsJson: string,
+    summary: string,
+    callback: NativeCallback,
+  ): void;
+  reworkRequest(sessionId: string, note: string, callback: NativeCallback): void;
+  createReworkTask(sessionId: string, note: string, callback: NativeCallback): void;
+  autoReview(sessionId: string, callback: NativeCallback): void;
 };
 
 declare global {
@@ -124,6 +144,7 @@ function parseSnapshot(payload: string): Snapshot {
       schemaVersion:
         typeof parsed.schemaVersion === 'number' ? parsed.schemaVersion : 1,
       helpers: Array.isArray(parsed.helpers) ? parsed.helpers : [],
+      assistant: parsed.assistant,
       agentTargets: Array.isArray(parsed.agentTargets) ? parsed.agentTargets : [],
       tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
       agentSessions: {
@@ -265,6 +286,13 @@ const sampleAgentTargets: AgentTarget[] = sampleHelpers.map((helper) => ({
   tint: helper.tint || '',
 }));
 
+sampleAgentTargets.unshift({
+  id: 'agent-target-personai-pet', memberId: 'pet', name: '桌宠', runtimeKind: 'chat_api',
+  providerId: '', defaultModel: 'mock-preview', enabled: true,
+  capabilities: { streaming: true, cancel: true, multiTurn: true, resume: true },
+  avatar: {}, tint: '#d9a94b',
+});
+
 let sampleTasks: Task[] = [
   {
     id: 'task-preview',
@@ -278,11 +306,13 @@ let sampleTasks: Task[] = [
 ];
 
 type MockSession = AgentSessionCard & {
+  _taskContract?: TaskContract;
   _messages: AgentSessionMessage[];
   _turns: AgentSessionTurn[];
   _commands?: AgentSessionCommand[];
   _retryQueue?: Array<{ agentId: string; commandId: string }>;
   _reconvergeCommandIds?: string[];
+  _evaluations?: SessionEvaluation[];
 };
 
 function nowIso(): string {
@@ -483,6 +513,8 @@ function createMockBridge(): NativeBridge {
 
   const currentSnapshot = (): Snapshot => ({
     schemaVersion: 2,
+    assistant: { id: 'pet', name: '桌宠', roleId: '', targetId: 'agent-target-personai-pet',
+      description: '你的桌宠助手', tint: '#d9a94b' },
     helpers: sampleHelpers,
     agentTargets: sampleAgentTargets,
     tasks: sampleTasks,
@@ -590,6 +622,7 @@ function createMockBridge(): NativeBridge {
       _commands,
       _retryQueue,
       _reconvergeCommandIds,
+      _evaluations,
       ...card
     } = s;
     void _messages;
@@ -597,7 +630,64 @@ function createMockBridge(): NativeBridge {
     void _commands;
     void _retryQueue;
     void _reconvergeCommandIds;
-    return card;
+    void _evaluations;
+    return { ...card, evaluation: projectEvaluation(s) };
+  }
+
+  // ── 验收(mock):记录绑定 latestVersion + completed_at;会话再跑一轮即 stale ──
+  function projectEvaluation(s: MockSession): SessionEvaluation | null {
+    const latest = (s._evaluations || [])[0];
+    if (!latest) return null;
+    return {
+      ...latest,
+      currentVersion: s.latestVersion,
+      stale:
+        s.status !== 'completed' ||
+        latest.execution_version !== s.latestVersion ||
+        latest.execution_completed_at !== (s.completed_at || ''),
+    };
+  }
+
+  function respondEvaluation(
+    callback: NativeCallback,
+    result: EvaluationResponse['result'],
+  ): void {
+    const response: EvaluationResponse = { result, snapshot: currentSnapshot() };
+    callback(asJson(response));
+    publish();
+  }
+
+  function buildRework(s: MockSession, note: string): ReworkRequest {
+    const evaluation = projectEvaluation(s);
+    const deliverable =
+      [...s._messages].reverse().find((m) => m.kind === 'summary')?.content ||
+      [...s._messages].reverse().find((m) => m.role === 'assistant')?.content ||
+      '';
+    const verdictLabels: Record<string, string> = {
+      accepted: '通过', rejected: '未通过', blocked: '受阻', evaluating: '验收中',
+    };
+    const parts = [`【原要求】\n${s.topic || s.title || '（未记录）'}`];
+    if (deliverable) parts.push(`【上次交付结果】\n${deliverable}`);
+    if (evaluation && verdictLabels[evaluation.status]) {
+      const lines = [`结论：${verdictLabels[evaluation.status]}`];
+      if (evaluation.summary) lines.push(evaluation.summary);
+      for (const r of evaluation.results) {
+        if (r.passed === false && r.label) lines.push(`未满足：${r.label}${r.note ? `（${r.note}）` : ''}`);
+      }
+      parts.push(`【验收意见】\n${lines.join('\n')}`);
+    }
+    if (note.trim()) parts.push(`【补充要求】\n${note.trim()}`);
+    parts.push('【本次要求】\n请针对验收意见逐条修正后重新交付，并说明每条意见的处理方式；已经通过的部分保持不变。');
+    return {
+      ok: true,
+      reason: 'rework_ready',
+      taskContract: s._taskContract,
+      sessionId: s.id,
+      title: `返工：${(s.title || s.topic || '未命名委托').replace(/^(返工|重试)：/, '')}`,
+      desc: parts.join('\n\n'),
+      memberIds: s.participants.map((p) => p.id),
+      evaluationStatus: evaluation?.status || '',
+    };
   }
 
   function bump(s: MockSession) {
@@ -655,13 +745,36 @@ function createMockBridge(): NativeBridge {
     });
     publish();
 
-    const timer = setTimeout(() => {
+    const advance = (): void => {
+      if (!sessionIsActive(session.status)) return;
+      if (session.status === 'pausing') {
+        session.status = 'paused';
+        commandsFor(session).filter(c => c.command_type === 'pause' && c.status === 'pending')
+          .forEach(c => finishMockCommand(session, c.id, 'completed', { status: 'paused' }));
+        bump(session);
+        publish();
+      }
+      if (session.status === 'paused') {
+        simTimers.push(setTimeout(advance, 250));
+        return;
+      }
+      commandsFor(session).filter(c => c.command_type === 'append_instruction' && c.status === 'pending')
+        .forEach(command => {
+          const message: AgentSessionMessage = {
+            id: `msg-${session.id}-${session._messages.length + 1}`,
+            session_id: session.id, turn_id: turn.id, version: session._messages.length + 1,
+            role: 'user', kind: 'instruction', status: 'completed', agent_id: '',
+            content: command.content, created_at: nowIso(),
+          };
+          session._messages.push(message);
+          finishMockCommand(session, command.id, 'completed', { messageId: message.id });
+        });
       const text = speakerLine(participant, 0);
       session._messages.push({
-        id: `msg-${session.id}-2`,
+        id: `msg-${session.id}-${session._messages.length + 1}`,
         session_id: session.id,
         turn_id: turn.id,
-        version: 2,
+        version: session._messages.length + 1,
         agent_id: participant.id,
         role: 'assistant',
         kind: 'assistant',
@@ -673,6 +786,7 @@ function createMockBridge(): NativeBridge {
       turn.completed_at = nowIso();
       session.status = 'completed';
       session.cancellable = false;
+      session.controllable = false;
       session.completed_at = turn.completed_at;
       updateRunCounts(session);
       bump(session);
@@ -695,8 +809,8 @@ function createMockBridge(): NativeBridge {
         persistenceError: '',
       });
       publish();
-    }, 900);
-    simTimers.push(timer);
+    };
+    simTimers.push(setTimeout(advance, 3000));
   }
 
   // 模拟一场讨论逐轮推进
@@ -1090,15 +1204,28 @@ function createMockBridge(): NativeBridge {
       ];
       callback(snapshotStr());
     },
+    createConfirmedTask(title, desc, contractJson, callback) {
+      try {
+        const input = JSON.parse(contractJson) as TaskContract;
+        const contract = taskContractDraft(input.scope || '', input.constraints || '', (input.acceptanceCriteria || []).join('\n'));
+        if (!(title.trim() || desc.trim())) throw new Error('请填写任务目标');
+        const id = `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        sampleTasks = [...sampleTasks, { id, title, desc, taskContract: contract, status: 'pending', running: false }];
+        callback(asJson({ result: { ok: true, taskId: id }, snapshot: currentSnapshot() }));
+      } catch (error) {
+        callback(asJson({ result: { ok: false, error: error instanceof Error ? error.message : '任务确认无效' }, snapshot: currentSnapshot() }));
+      }
+    },
     startTask(taskId, callback) {
       const task = sampleTasks.find((t) => t.id === taskId);
-      const linked = task?.linkedMembers?.length ? task.linkedMembers : sampleHelpers;
+      const linked = [{ id: 'pet', name: '桌宠' }];
       const singleAgent = linked.length === 1;
-      const singleTargetId = singleAgent ? targetIdForMember(linked[0].id) : '';
+      const singleTargetId = 'agent-target-personai-pet';
       sampleTasks = sampleTasks.map((t) =>
         t.id === taskId ? { ...t, running: true, status: 'running' } : t,
       );
       const session: MockSession = {
+        _taskContract: task?.taskContract,
         id: `session-${Date.now()}`,
         workspace_id: taskId,
         agent_target_id: singleTargetId,
@@ -1134,7 +1261,7 @@ function createMockBridge(): NativeBridge {
         cancellable: true,
         commandCount: 0,
         pendingCommandCount: 0,
-        controllable: !singleAgent,
+        controllable: true,
         _turns: [],
         _messages: [],
         _commands: [],
@@ -1221,10 +1348,13 @@ function createMockBridge(): NativeBridge {
         _commands,
         _retryQueue,
         _reconvergeCommandIds,
+        _evaluations,
+        _taskContract,
         participants,
         participantCount,
         messageCount,
         latestVersion,
+        evaluation: _cardEvaluation,
         ...session
       } = s;
       void participantCount;
@@ -1232,10 +1362,19 @@ function createMockBridge(): NativeBridge {
       void latestVersion;
       void _retryQueue;
       void _reconvergeCommandIds;
+      void _cardEvaluation;
+      const evaluationHistory = (_evaluations || []).map((item) => ({
+        ...item,
+        currentVersion: s.latestVersion,
+        stale: projectEvaluation({ ...s, _evaluations: [item] })?.stale ?? false,
+      }));
       const detail: AgentSessionDetail = {
+        harnessSpec: { objective: s.topic || s.title, taskContract: _taskContract },
         session,
         cancellable: s.cancellable,
         controllable: s.controllable,
+        evaluation: evaluationHistory[0] || null,
+        evaluationHistory,
         participants,
         turns: _turns,
         commands: _commands || [],
@@ -1259,6 +1398,9 @@ function createMockBridge(): NativeBridge {
         },
       };
       callback(asJson(detail));
+    },
+    toolExecutions(sessionId, _before, _limit, callback) {
+      callback(asJson({ sessionId, items: [], total: 0, hasMore: false, nextBefore: 0 }));
     },
     sessionUpdates(sessionId, afterVersion, limit, callback) {
       const s = mockSessions.find((item) => item.id === sessionId);
@@ -1513,7 +1655,7 @@ function createMockBridge(): NativeBridge {
         return;
       }
       if (
-        !['discussion', 'delegation'].includes(found.kind) ||
+        !['discussion', 'delegation', 'agent', 'task'].includes(found.kind) ||
         Boolean(found.parent_session_id)
       ) {
         respondControl(callback, {
@@ -1568,6 +1710,13 @@ function createMockBridge(): NativeBridge {
         sessionId,
         command,
       });
+      if (['agent', 'task'].includes(found.kind)) {
+        respondControl(callback, {
+          ok: true, reason: 'instruction_queued', sessionId,
+          duplicate: false, commandId: command.id, command,
+        });
+        return;
+      }
       const message: AgentSessionMessage = {
         id: `msg-${found.id}-${found._messages.length + 1}`,
         session_id: found.id,
@@ -1852,6 +2001,200 @@ function createMockBridge(): NativeBridge {
       callback(snapshotStr());
       publish();
     },
+    beginEvaluation(sessionId, criteriaJson, callback) {
+      const found = mockSessions.find((s) => s.id === sessionId);
+      if (!found) {
+        respondEvaluation(callback, { ok: false, reason: 'session_not_found', sessionId });
+        return;
+      }
+      const current = projectEvaluation(found);
+      if (current && !current.stale) {
+        respondEvaluation(callback, {
+          ok: true, reason: 'already_started', sessionId, evaluation: current,
+        });
+        return;
+      }
+      if (found.status !== 'completed') {
+        respondEvaluation(callback, {
+          ok: false, reason: 'execution_not_completed', sessionId,
+          executionStatus: found.status,
+        });
+        return;
+      }
+      const extraCriteria = parseJson<Array<string | { id?: string; label?: string; required?: boolean }>>(
+        criteriaJson, [],
+      )
+        .map((raw, i) =>
+          typeof raw === 'string'
+            ? { id: `criterion-${i + 1}`, label: raw.trim(), required: true }
+            : { id: raw.id || `criterion-${i + 1}`, label: (raw.label || '').trim(), required: raw.required ?? true },
+        )
+        .filter((c) => c.label);
+      const baseline = originalCriteria(found._taskContract);
+      const criteria = [...baseline, ...extraCriteria.filter((c) => !baseline.some((b) => b.label === c.label))];
+      const now = nowIso();
+      found._evaluations = [
+        {
+          id: `mock-evaluation-${Date.now()}`,
+          session_id: sessionId,
+          status: 'evaluating',
+          criteria,
+          results: [],
+          summary: '',
+          evaluator_id: 'desktop-user',
+          execution_version: found.latestVersion,
+          execution_completed_at: found.completed_at || '',
+          created_at: now,
+          updated_at: now,
+          completed_at: null,
+        },
+        ...(found._evaluations || []),
+      ];
+      found.updated_at = now;
+      publishAgentEvent('agent.evaluation.started', { sessionId });
+      respondEvaluation(callback, {
+        ok: true, reason: 'evaluation_started', sessionId, evaluation: projectEvaluation(found),
+      });
+    },
+    submitEvaluation(sessionId, status, resultsJson, summary, callback) {
+      const found = mockSessions.find((s) => s.id === sessionId);
+      if (!found) {
+        respondEvaluation(callback, { ok: false, reason: 'session_not_found', sessionId });
+        return;
+      }
+      const current = projectEvaluation(found);
+      if (!current) {
+        respondEvaluation(callback, { ok: false, reason: 'evaluation_not_started', sessionId });
+        return;
+      }
+      if (current.stale) {
+        respondEvaluation(callback, {
+          ok: false, reason: 'evaluation_stale', sessionId, evaluation: current,
+        });
+        return;
+      }
+      if (!['evaluating', 'accepted', 'rejected', 'blocked'].includes(status)) {
+        respondEvaluation(callback, { ok: false, reason: 'invalid_evaluation_status', sessionId });
+        return;
+      }
+      const now = nowIso();
+      const record = (found._evaluations || [])[0];
+      record.status = status;
+      record.results = parseJson(resultsJson, []);
+      record.summary = summary.trim();
+      record.updated_at = now;
+      record.completed_at = status === 'evaluating' ? null : now;
+      found.updated_at = now;
+      publishAgentEvent('agent.evaluation.updated', { sessionId });
+      respondEvaluation(callback, {
+        ok: true, reason: 'evaluation_updated', sessionId, evaluation: projectEvaluation(found),
+      });
+    },
+    reworkRequest(sessionId, note, callback) {
+      const found = mockSessions.find((s) => s.id === sessionId);
+      if (!found) {
+        callback(asJson({ ok: false, reason: 'session_not_found', sessionId }));
+        return;
+      }
+      callback(asJson(buildRework(found, note)));
+    },
+    createReworkTask(sessionId, note, callback) {
+      const found = mockSessions.find((s) => s.id === sessionId);
+      if (!found) {
+        callback(asJson({ result: { ok: false, reason: 'session_not_found', sessionId }, snapshot: currentSnapshot() }));
+        return;
+      }
+      const request = buildRework(found, note);
+      const id = `task-${Date.now()}`;
+      const linkedMembers = sampleHelpers
+        .filter((h) => (request.memberIds || []).includes(h.id))
+        .map((h) => ({ id: h.id, name: h.name, tint: h.tint }));
+      sampleTasks = [
+        ...sampleTasks,
+        {
+          id,
+          title: request.title || '返工',
+          taskContract: request.taskContract,
+          desc: request.desc || '',
+          status: 'pending',
+          linkedCount: linkedMembers.length,
+          linkedMembers,
+          running: false,
+        },
+      ];
+      const response: ReworkResponse = {
+        result: { ...request, reason: 'rework_task_created', taskId: id },
+        snapshot: currentSnapshot(),
+      };
+      callback(asJson(response));
+      publish();
+    },
+    autoReview(sessionId, callback) {
+      // mock：模拟独立评审节点延迟 900ms 后写入结论（evaluator=auto-reviewer）。
+      const found = mockSessions.find((s) => s.id === sessionId);
+      if (!found) {
+        respondEvaluation(callback, { ok: false, reason: 'session_not_found', sessionId });
+        return;
+      }
+      if (found.status !== 'completed') {
+        respondEvaluation(callback, {
+          ok: false, reason: 'execution_not_completed', sessionId, executionStatus: found.status,
+        });
+        return;
+      }
+      const current = projectEvaluation(found);
+      if (
+        current && !current.stale &&
+        ['accepted', 'rejected', 'blocked'].includes(current.status) &&
+        current.evaluator_id !== 'auto-reviewer'
+      ) {
+        respondEvaluation(callback, {
+          ok: false, reason: 'already_judged_by_user', sessionId, evaluation: current,
+        });
+        return;
+      }
+      const now = nowIso();
+      const criteria = current && !current.stale ? current.criteria : originalCriteria(found._taskContract);
+      if (!current || current.stale) {
+        found._evaluations = [
+          {
+            id: `mock-evaluation-${Date.now()}`, session_id: sessionId, status: 'evaluating',
+            criteria, results: [], summary: '', evaluator_id: 'auto-reviewer',
+            execution_version: found.latestVersion, execution_completed_at: found.completed_at || '',
+            created_at: now, updated_at: now, completed_at: null,
+          },
+          ...(found._evaluations || []),
+        ];
+      } else {
+        const record = (found._evaluations || [])[0];
+        record.status = 'evaluating';
+        record.evaluator_id = 'auto-reviewer';
+        record.updated_at = now;
+      }
+      found.updated_at = now;
+      publishAgentEvent('agent.evaluation.started', { sessionId });
+      respondEvaluation(callback, { ok: true, reason: 'review_started', sessionId });
+      const timer = setTimeout(() => {
+        const record = (found._evaluations || [])[0];
+        if (!record || record.evaluator_id !== 'auto-reviewer') return;
+        const deliverable =
+          [...found._messages].reverse().find((m) => m.kind === 'summary' || m.role === 'assistant')?.content || '';
+        const passed = deliverable.length > 20;
+        record.results = criteria.length
+          ? criteria.map((c) => ({ id: c.id, label: c.label, passed, note: passed ? '交付文本中有对应内容。' : '交付过短，无法确认。' }))
+          : [{ id: 'auto-1', label: '结果可直接使用', passed, note: passed ? '有明确结论。' : '内容不足。' }];
+        record.status = passed ? 'accepted' : 'rejected';
+        record.summary = passed
+          ? '自动验收：交付结果有明确结论，可以直接使用。'
+          : '自动验收：交付内容过短，建议补充后重新交付。';
+        record.updated_at = nowIso();
+        record.completed_at = record.updated_at;
+        found.updated_at = record.updated_at;
+        publishAgentEvent('agent.evaluation.updated', { sessionId });
+        publish();
+      }, 900);
+      simTimers.push(timer);
+    },
   };
 }
 
@@ -1867,6 +2210,7 @@ export type TaskBridgeClient = {
   subscribeAgentEvents(listener: (event: AgentEvent) => void): () => void;
   snapshot(): Promise<Snapshot>;
   sessionDetail(sessionId: string): Promise<AgentSessionDetail | null>;
+  toolExecutions(sessionId: string, before?: number, limit?: number): Promise<ToolExecutionPage | null>;
   sessionUpdates(
     sessionId: string,
     afterVersion: number,
@@ -1915,6 +2259,7 @@ export type TaskBridgeClient = {
     clientSubmitId: string,
   ): Promise<DiscussionControlResponse>;
   createTask(title: string, desc: string): Promise<Snapshot>;
+  createConfirmedTask(title: string, desc: string, contract: TaskContract): Promise<ConfirmedTaskResponse>;
   startTask(taskId: string): Promise<Snapshot>;
   stopTask(taskId: string): Promise<Snapshot>;
   removeTask(taskId: string): Promise<Snapshot>;
@@ -1923,6 +2268,19 @@ export type TaskBridgeClient = {
   addHelper(): Promise<Snapshot>;
   editHelper(memberId: string): Promise<Snapshot>;
   removeKnowledge(cardId: string): Promise<Snapshot>;
+  beginEvaluation(
+    sessionId: string,
+    criteria: Array<string | { id?: string; label: string; required?: boolean }>,
+  ): Promise<EvaluationResponse>;
+  submitEvaluation(
+    sessionId: string,
+    status: string,
+    results: Array<Record<string, unknown>>,
+    summary: string,
+  ): Promise<EvaluationResponse>;
+  reworkRequest(sessionId: string, note: string): Promise<ReworkRequest>;
+  createReworkTask(sessionId: string, note: string): Promise<ReworkResponse>;
+  autoReview(sessionId: string): Promise<EvaluationResponse>;
 };
 
 function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBridgeClient {
@@ -1963,6 +2321,8 @@ function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBridgeClie
   return {
     native,
     snapshot: () => call('snapshot'),
+    toolExecutions: (sessionId, before = 0, limit = 100) =>
+      callJson<ToolExecutionPage | null>('toolExecutions', null, sessionId, before, limit),
     subscribe,
     subscribeAgentEvents,
     sessionDetail: (sessionId) =>
@@ -2087,6 +2447,9 @@ function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBridgeClie
         clientSubmitId,
       ),
     createTask: (title, desc) => call('createTask', title, desc),
+    createConfirmedTask: (title, desc, contract) => callJson<ConfirmedTaskResponse>('createConfirmedTask',
+      { result: { ok: false, error: '创建结果未确认，请先查看委托箱，避免重复创建。' }, snapshot: parseSnapshot('{}') },
+      title, desc, JSON.stringify(contract)),
     startTask: (taskId) => call('startTask', taskId),
     stopTask: (taskId) => call('stopTask', taskId),
     removeTask: (taskId) => call('removeTask', taskId),
@@ -2095,6 +2458,49 @@ function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBridgeClie
     addHelper: () => call('addHelper'),
     editHelper: (memberId) => call('editHelper', memberId),
     removeKnowledge: (cardId) => call('removeKnowledge', cardId),
+    beginEvaluation: (sessionId, criteria) =>
+      callJson(
+        'beginEvaluation',
+        {
+          result: { ok: false, reason: 'invalid_response', sessionId },
+          snapshot: parseSnapshot('{}'),
+        },
+        sessionId,
+        JSON.stringify(criteria),
+      ),
+    submitEvaluation: (sessionId, status, results, summary) =>
+      callJson(
+        'submitEvaluation',
+        {
+          result: { ok: false, reason: 'invalid_response', sessionId },
+          snapshot: parseSnapshot('{}'),
+        },
+        sessionId,
+        status,
+        JSON.stringify(results),
+        summary,
+      ),
+    reworkRequest: (sessionId, note) =>
+      callJson('reworkRequest', { ok: false, reason: 'invalid_response', sessionId }, sessionId, note),
+    createReworkTask: (sessionId, note) =>
+      callJson(
+        'createReworkTask',
+        {
+          result: { ok: false, reason: 'invalid_response', sessionId },
+          snapshot: parseSnapshot('{}'),
+        },
+        sessionId,
+        note,
+      ),
+    autoReview: (sessionId) =>
+      callJson(
+        'autoReview',
+        {
+          result: { ok: false, reason: 'invalid_response', sessionId },
+          snapshot: parseSnapshot('{}'),
+        },
+        sessionId,
+      ),
   };
 }
 

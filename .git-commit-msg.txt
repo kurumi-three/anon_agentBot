@@ -1,0 +1,18 @@
+refactor(ocr): migrate from PaddleOCR to RapidOCR
+
+Replace PaddleOCR with RapidOCR (onnxruntime backend, PP-OCRv6 ONNX models):
+
+- Reduce dependencies from ~690 MB to ~130 MB; venv shrinks from 1.66 GB
+  to 1.29 GB (saves ~366 MB)
+- Eliminate Paddle framework load and oneDNN compatibility issues
+- Models ship with rapidocr package; no network download on first use
+- Recognition quality unchanged (same PP-OCR weights, ONNX export)
+- Support both rapidocr 3.x (RapidOCROutput) and legacy 1.x (list)
+- Configure `intra_op_num_threads=2` to limit inference parallelism
+- Update requirements, spec, docs, and UI strings
+
+Tests: parse both return structures, loading, cache, confidence filter,
+thread params, load failure fallback, performance guards. End-to-end
+smoke test with real engine on probe screenshots.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>

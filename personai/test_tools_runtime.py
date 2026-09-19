@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 from threading import Event
 from unittest.mock import patch
 
@@ -138,6 +139,7 @@ class ChatApiToolsRuntimeTest(unittest.TestCase):
         interactions = []
 
         def complete(_messages, **_kwargs):
+            self.assertIn("PET ROLE AND MEMORY", _messages[0]["content"])
             state["count"] += 1
             if state["count"] == 1:
                 return ChatCompletionResult(
@@ -156,9 +158,12 @@ class ChatApiToolsRuntimeTest(unittest.TestCase):
             resolve_default=lambda _mode: object(),
             tools_enabled=True,
         )
-        with patch("personai.tools.registry.get_default_registry", return_value=registry):
+        with (
+            patch("personai.tools.registry.get_default_registry", return_value=registry),
+            patch("personai.prompt_builder.build_system_prompt", return_value="PET ROLE AND MEMORY"),
+        ):
             handle = adapter.create(
-                _request(),
+                replace(_request(), target={"assistantId": "pet"}),
                 RuntimeEvents(on_interaction=on_interaction),
             )
             handle.start()

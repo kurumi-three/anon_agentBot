@@ -62,7 +62,7 @@ class PageSmokeTest(unittest.TestCase):
             }
         )
         self.assertTrue(page._rows["tools.webAccess.enabled"].switch.isChecked())
-        self.assertFalse(page._rows["petChat.enabled"].switch.isChecked())
+        self.assertNotIn("petChat.enabled", page._rows)
         # 未配置的项落默认值
         self.assertFalse(page._rows["tools.learnSkill.enabled"].switch.isChecked())
         self.assertTrue(page._rows["deskNotes.enabled"].switch.isChecked())

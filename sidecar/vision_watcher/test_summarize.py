@@ -55,7 +55,7 @@ class LoadModelProvidersSecretTest(unittest.TestCase):
     """磁盘 JSON 故意不存明文密钥,必须从安全存储灌回来。
 
     只 json.load 的旧实现让每轮都判定「缺 apiKey」→ 明明配了 vision 模型却
-    一路降级到本地 OCR,启动时白白加载 PaddleOCR(桌宠打开很卡的主因之一)。
+    一路降级到本地 OCR,启动时白白加载 OCR 模型(桌宠打开很卡的主因之一)。
     """
 
     def setUp(self) -> None:

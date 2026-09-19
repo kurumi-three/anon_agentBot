@@ -1,121 +1,75 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Helper } from '../types';
-import { PetAvatar } from './PetAvatar';
+import type { TaskContract } from '../types';
+import { taskContractDraft } from '../lib/task-contract';
 
-// 发起委托：标题 + 内容 + 能力帮手多选 + 开始。
-// (createTask → attach×n → startTask,顺序复用现有 bridge)
+// Every new delegation belongs to the desktop pet; no helper setup is required.
 export function TaskComposerDialog(props: {
   open: boolean;
-  helpers: Helper[];
-  initialMemberIds?: string[];
+  assistantName: string;
   busy: boolean;
   onClose: () => void;
-  onSubmit: (title: string, desc: string, memberIds: string[]) => void;
+  onSubmit: (title: string, desc: string, contract: TaskContract) => void;
+  error?: string;
 }) {
-  const {
-    open,
-    helpers,
-    initialMemberIds = [],
-    busy,
-    onClose,
-    onSubmit,
-  } = props;
+  const { open, assistantName, busy, onClose, onSubmit } = props;
   const [title, setTitle] = useState('');
   const [desc, setDesc] = useState('');
-  const [selected, setSelected] = useState<string[]>([]);
-  const initialMemberKey = initialMemberIds.join('|');
+  const [scope, setScope] = useState('');
+  const [constraints, setConstraints] = useState('');
+  const [criteria, setCriteria] = useState('');
+  const [expanded, setExpanded] = useState(false);
   const previousOpenRef = useRef(false);
-  const previousInitialMemberKeyRef = useRef('');
-
-  // 只在真正打开或切换单独委派对象时重置草稿；快照刷新不能打断输入。
   useEffect(() => {
-    if (!open) {
-      previousOpenRef.current = false;
-      return;
-    }
-    const shouldReset =
-      !previousOpenRef.current ||
-      previousInitialMemberKeyRef.current !== initialMemberKey;
-    if (shouldReset) {
+    if (open && !previousOpenRef.current) {
       setTitle('');
       setDesc('');
-      setSelected(initialMemberIds);
+      setScope(''); setConstraints(''); setCriteria(''); setExpanded(false);
     }
-    previousOpenRef.current = true;
-    previousInitialMemberKeyRef.current = initialMemberKey;
-  }, [initialMemberIds, initialMemberKey, open]);
-
+    previousOpenRef.current = open;
+  }, [open]);
   if (!open) return null;
-
-  const toggle = (id: string) => {
-    setSelected((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-    );
-  };
-
-  const availableSelected = selected.filter((id) =>
-    helpers.some((helper) => helper.id === id),
-  );
-  const canStart = Boolean(
-    (title.trim() || desc.trim()) && availableSelected.length && !busy,
-  );
-  const soloHelper =
-    initialMemberIds.length === 1
-      ? helpers.find((helper) => helper.id === initialMemberIds[0])
-      : null;
+  let contract: TaskContract = {};
+  let validationError = '';
+  try { contract = taskContractDraft(scope, constraints, criteria); }
+  catch (error) { validationError = error instanceof Error ? error.message : '请检查任务确认内容'; }
 
   return (
     <div className="dialog-mask" onClick={busy ? undefined : onClose}>
-      <div className="dialog" onClick={(e) => e.stopPropagation()}>
+      <div className="dialog" role="dialog" aria-modal="true" aria-label="发起委托"
+        onClick={(event) => event.stopPropagation()}>
         <div className="dialog-head">
-          <span>
-            {soloHelper ? `交给 ${soloHelper.name} 单独处理` : '＋ 发起委托'}
-          </span>
-          <button className="row-action" onClick={onClose} disabled={busy}>
-            关闭
-          </button>
+          <span>交给 {assistantName}</span>
+          <button className="row-action" onClick={onClose} disabled={busy}>关闭</button>
         </div>
-        <input
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          placeholder="委托标题,例如:整理本地模型接入方案"
-          autoFocus
-        />
-        <textarea
-          value={desc}
-          onChange={(e) => setDesc(e.target.value)}
-          placeholder="委托内容、边界、期望结果。写给帮手看。"
-        />
-        <div className="dialog-label">选择能力帮手（{selected.length}）</div>
-        <div className="member-chips">
-          {helpers.map((h) => (
-            <button
-              key={h.id}
-              type="button"
-              className={`member-chip ${selected.includes(h.id) ? 'selected' : ''}`.trim()}
-              onClick={() => toggle(h.id)}
-            >
-              <PetAvatar helper={h} helpers={helpers} />
-              <span>{h.name}</span>
-            </button>
-          ))}
-          {!helpers.length && (
-            <div className="empty-copy compact-empty">还没有帮手,先在顶栏新增一个。</div>
-          )}
+        <input value={title} disabled={busy} onChange={(event) => setTitle(event.target.value)}
+          placeholder="委托标题，例如：整理本地模型接入方案" aria-label="委托标题" autoFocus />
+        <textarea value={desc} disabled={busy} onChange={(event) => setDesc(event.target.value)}
+          placeholder="告诉桌宠你要做什么、限制条件和期望结果。" aria-label="委托内容" />
+        <details className="task-confirmation" open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)}>
+          <summary>执行前任务确认（可选）{contract.acceptanceCriteria?.length ? ` · ${contract.acceptanceCriteria.length} 条验收条件` : ''}</summary>
+          <label>操作范围
+            <textarea aria-label="操作范围" value={scope} disabled={busy} maxLength={2000}
+              onChange={(event) => setScope(event.target.value)} placeholder="例如：只处理指定项目的 docs 目录" />
+          </label>
+          <label>限制要求
+            <textarea aria-label="限制要求" value={constraints} disabled={busy} maxLength={2000}
+              onChange={(event) => setConstraints(event.target.value)} placeholder="例如：不改源码，不删除原文件" />
+          </label>
+          <label>验收条件（一行一条）
+            <textarea aria-label="验收条件" value={criteria} disabled={busy} maxLength={10020}
+              onChange={(event) => setCriteria(event.target.value)} placeholder={'包含安装步骤\n包含启动说明\n包含常见问题说明'} />
+          </label>
+          <small>点击开始后与任务一起保存，供执行、验收和返工复用。上述范围不是沙箱；需要授权的工具仍会单独询问。</small>
+        </details>
+        {(validationError || props.error) && <p role="alert" className="warn-copy">{validationError || props.error}</p>}
+        <div className="empty-copy compact-empty">
+          使用当前桌宠的人设和记忆。桌宠会按需调用已启用的工具，需要确认时在工作动态中询问你。
         </div>
         <div className="dialog-actions">
-          <button
-            className="toolbar-btn primary full"
-            disabled={!canStart}
-            onClick={() => onSubmit(title.trim(), desc.trim(), availableSelected)}
-          >
-            {busy
-              ? '正在开始…'
-              : selected.length > 1
-                ? '开始多 Agent 协作'
-                : soloHelper
-                  ? '开始单独执行'
-                  : '开始'}
+          <button className="toolbar-btn primary full"
+            disabled={busy || Boolean(validationError) || !(title.trim() || desc.trim())}
+            onClick={() => onSubmit(title.trim(), desc.trim(), contract)}>
+            {busy ? '正在开始…' : '开始执行'}
           </button>
         </div>
       </div>

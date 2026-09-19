@@ -1,4 +1,4 @@
-"""Durable, headless controls for live multi-Agent discussion Sessions."""
+"""Durable, headless controls for live assistant and discussion sessions."""
 from __future__ import annotations
 
 from typing import Optional
@@ -90,8 +90,10 @@ def _session_error(session_id: str) -> tuple[Optional[dict], Optional[dict]]:
             reason="session_not_found",
             session_id=normalized_id,
         )
+    single = (session.get("kind") in {"agent", "task"}
+              and session.get("runtime_kind") == "chat_api")
     if (
-        str(session.get("kind") or "") not in {"discussion", "delegation"}
+        not single and str(session.get("kind") or "") not in {"discussion", "delegation"}
         or str(session.get("parent_session_id") or "").strip()
     ):
         return None, _result(
@@ -113,6 +115,12 @@ def _submit_command(
 ) -> dict:
     session_id = str(session.get("id") or "")
     previous_status = str(session.get("status") or "")
+    if session.get("kind") in {"agent", "task"}:
+        if command_type not in {"append_instruction", "pause", "resume"}:
+            return _result(ok=False, reason="unsupported_command", session_id=session_id)
+        # Only the live runtime may project pausing. A completion racing this
+        # request must not resurrect a terminal session through a stale write.
+        session_status = ""
     try:
         command = agent_sessions.create_session_command(
             session_id,

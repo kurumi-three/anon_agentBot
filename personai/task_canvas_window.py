@@ -9,17 +9,17 @@ import json
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QDialog, QVBoxLayout
 
 from . import (
-    agent_session_service,
     decision_cards,
     event_bus,
 )
 from . import members as members_store
+from .agent_harness import HarnessRuntime
 from .agent_host import get_agent_host
 from .member_edit_dialog import MemberEditDialog
 
@@ -86,13 +86,21 @@ class _TaskCanvasBridge(QObject):
         super().__init__(window)
         self._manager = manager
         self._window = window
+        self._harness = HarnessRuntime()
+        self._snapshot_timer = QTimer(self)
+        self._snapshot_timer.setSingleShot(True)
+        self._snapshot_timer.setInterval(150)
+        self._snapshot_timer.timeout.connect(self._flush_snapshot)
+        self._snapshot_active = True
+        self._snapshot_pending = False
         manager_changed = getattr(manager, "canvas_changed", None)
         if manager_changed is not None:
-            manager_changed.connect(self._publish_snapshot)
+            manager_changed.connect(self._publish_snapshot_now)
         self._sessionEventReceived.connect(self._publish_session_event)
-        self._taskEventReceived.connect(self._publish_snapshot)
-        self._unsubscribe_sessions = agent_session_service.subscribe_session_events(
-            lambda event: self._sessionEventReceived.emit(self._json(event))
+        self._taskEventReceived.connect(self._publish_snapshot_now)
+        self._unsubscribe_sessions = self._harness.subscribe(
+            None, lambda event: self._sessionEventReceived.emit(self._json(event)),
+            raw=True,
         )
         self._unsubscribe_tasks = event_bus.subscribe(
             lambda _event: self._taskEventReceived.emit(),
@@ -107,8 +115,10 @@ class _TaskCanvasBridge(QObject):
         # 隐藏期间也要继续收更新,否则重开后是陈旧画面。退订在 _teardown_web。
 
     def _snapshot(self) -> dict:
+        from .assistant_identity import ASSISTANT_TARGET_ID, assistant_identity
+
         helpers = []
-        for helper in members_store.list_members():
+        for helper in members_store.list_members(seed_defaults=False):
             item = dict(helper)
             avatar = item.get("avatar")
             if isinstance(avatar, dict):
@@ -121,17 +131,18 @@ class _TaskCanvasBridge(QObject):
             helpers.append(item)
         tasks = self._manager.task_overview() if self._manager is not None else []
         try:
-            agent_targets = get_agent_host().list_agent_targets()
+            agent_targets = [get_agent_host().get_agent_target(ASSISTANT_TARGET_ID)]
         except Exception:  # noqa: BLE001
             agent_targets = []
-        sessions = agent_session_service.session_snapshot(recent_limit=60)
+        overview = self._harness.overview(recent_limit=60)
         return {
             "schemaVersion": 2,
+            "assistant": assistant_identity(),
             "helpers": helpers,
             "agentTargets": agent_targets,
             "tasks": tasks,
-            "agentSessions": sessions,
-            "workspace": agent_session_service.project_workspace(sessions["sessions"]),
+            "agentSessions": {"counts": overview["counts"], "sessions": overview["sessions"]},
+            "workspace": overview["workspace"],
             "knowledge": decision_cards.list_cards(limit=30),
         }
 
@@ -154,7 +165,31 @@ class _TaskCanvasBridge(QObject):
 
     @Slot()
     def _publish_snapshot(self) -> None:
+        self._snapshot_pending = True
+        if self._snapshot_active and not self._snapshot_timer.isActive():
+            self._snapshot_timer.start()
+
+    @Slot()
+    def _publish_snapshot_now(self) -> None:
+        """Immediate path for explicit UI actions; event bursts use debounce."""
+        self._snapshot_pending = False
+        self._snapshot_timer.stop()
+        if self._snapshot_active:
+            self.snapshotChanged.emit(self.snapshot())
+
+    @Slot()
+    def _flush_snapshot(self) -> None:
+        if not self._snapshot_active or not self._snapshot_pending:
+            return
+        self._snapshot_pending = False
         self.snapshotChanged.emit(self.snapshot())
+
+    def set_snapshot_active(self, active: bool) -> None:
+        self._snapshot_active = active
+        if active:
+            self._publish_snapshot()
+        else:
+            self._snapshot_timer.stop()
 
     @Slot(str)
     def _publish_session_event(self, event_json: str) -> None:
@@ -164,6 +199,12 @@ class _TaskCanvasBridge(QObject):
         except (TypeError, json.JSONDecodeError):
             return
         event_type = str(event.get("type") or "") if isinstance(event, dict) else ""
+        if event_type == "agent.tool.updated":
+            return  # The selected execution panel consumes this bounded update.
+        if event_type == "agent.runtime.interaction":
+            interaction = (event.get("payload") or {}).get("interaction") or {}
+            if interaction.get("type") == "tool_call":
+                return  # Legacy live progress is not a structural session change.
         if (
             not event_type.startswith("agent.runtime.")
             or event_type == "agent.runtime.interaction"
@@ -172,6 +213,9 @@ class _TaskCanvasBridge(QObject):
 
     @Slot(int)
     def _cleanup(self, _result: int = 0) -> None:
+        self._snapshot_timer.stop()
+        self._snapshot_active = False
+        self._snapshot_pending = False
         for attribute in ("_unsubscribe_sessions", "_unsubscribe_tasks", "_unsubscribe_knowledge"):
             unsubscribe = getattr(self, attribute, None)
             if unsubscribe is not None:
@@ -182,7 +226,7 @@ class _TaskCanvasBridge(QObject):
                     pass
 
     def _full_session_detail(self, session_id: str) -> dict | None:
-        detail = agent_session_service.get_session_detail(
+        detail = self._harness.detail(
             session_id,
             message_limit=500,
             turn_limit=500,
@@ -191,7 +235,7 @@ class _TaskCanvasBridge(QObject):
             return None
         while detail["paging"]["hasMore"]:
             after_version = int(detail["paging"]["nextVersion"])
-            updates = agent_session_service.get_session_updates(
+            updates = self._harness.messages(
                 session_id,
                 after_version=after_version,
                 limit=500,
@@ -217,6 +261,13 @@ class _TaskCanvasBridge(QObject):
         return self._json(self._full_session_detail(session_id))
 
     @Slot(str, int, int, result=str)
+    def toolExecutions(self, session_id: str, before: int, limit: int) -> str:
+        try:
+            return self._json(self._harness.tool_executions(session_id, before=before, limit=limit))
+        except Exception:  # Qt exceptions do not reject the JavaScript callback.
+            return self._json(None)  # The panel shows an explicit retryable read error.
+
+    @Slot(str, int, int, result=str)
     def sessionUpdates(
         self,
         session_id: str,
@@ -224,7 +275,7 @@ class _TaskCanvasBridge(QObject):
         limit: int,
     ) -> str:
         return self._json(
-            agent_session_service.get_session_updates(
+            self._harness.messages(
                 session_id,
                 after_version=after_version,
                 limit=limit,
@@ -235,7 +286,7 @@ class _TaskCanvasBridge(QObject):
     def deleteSession(self, session_id: str) -> str:
         """Remove an orphaned or finished session after UI confirmation."""
         try:
-            ok = agent_session_service.delete_session(str(session_id or "").strip())
+            ok = self._harness.delete(str(session_id or "").strip())
             error = "" if ok else "未找到该会话记录"
         except Exception as exc:  # noqa: BLE001
             ok = False
@@ -251,7 +302,7 @@ class _TaskCanvasBridge(QObject):
         limit: int,
     ) -> str:
         return self._json(
-            agent_session_service.list_session_cards(
+            self._harness.list_runs(
                 status=status,
                 kind=kind,
                 include_children=include_children,
@@ -261,7 +312,7 @@ class _TaskCanvasBridge(QObject):
 
     @Slot(str, result=str)
     def cancelSession(self, session_id: str) -> str:
-        result = agent_session_service.dispatch_session_command(session_id, "cancel")
+        result = self._harness.cancel(session_id)
         return self._json({"result": result, "snapshot": self._snapshot()})
 
     @Slot(str, str, str, result=str)
@@ -271,9 +322,9 @@ class _TaskCanvasBridge(QObject):
         content: str,
         client_submit_id: str,
     ) -> str:
-        result = agent_session_service.dispatch_session_command(
+        result = self._harness.send(
             session_id,
-            "input",
+            command_type="input",
             content=content,
             client_submit_id=client_submit_id,
         )
@@ -288,7 +339,7 @@ class _TaskCanvasBridge(QObject):
         content: str,
         client_submit_id: str,
     ) -> str:
-        result = agent_session_service.respond_session_interaction(
+        result = self._harness.respond_interaction(
             session_id,
             interaction_id,
             decision,
@@ -305,9 +356,9 @@ class _TaskCanvasBridge(QObject):
         target: str,
         client_submit_id: str,
     ) -> str:
-        result = agent_session_service.dispatch_session_command(
+        result = self._harness.send(
             session_id,
-            "append_instruction",
+            command_type="append_instruction",
             content=content,
             target=target,
             client_submit_id=client_submit_id,
@@ -316,18 +367,18 @@ class _TaskCanvasBridge(QObject):
 
     @Slot(str, str, result=str)
     def pauseDiscussion(self, session_id: str, client_submit_id: str) -> str:
-        result = agent_session_service.dispatch_session_command(
+        result = self._harness.send(
             session_id,
-            "pause",
+            command_type="pause",
             client_submit_id=client_submit_id,
         )
         return self._json({"result": result, "snapshot": self._snapshot()})
 
     @Slot(str, str, result=str)
     def resumeDiscussion(self, session_id: str, client_submit_id: str) -> str:
-        result = agent_session_service.dispatch_session_command(
+        result = self._harness.send(
             session_id,
-            "resume",
+            command_type="resume",
             client_submit_id=client_submit_id,
         )
         return self._json({"result": result, "snapshot": self._snapshot()})
@@ -339,9 +390,9 @@ class _TaskCanvasBridge(QObject):
         agent_id: str,
         client_submit_id: str,
     ) -> str:
-        result = agent_session_service.dispatch_session_command(
+        result = self._harness.send(
             session_id,
-            "retry_agent",
+            command_type="retry_agent",
             agent_id=agent_id,
             client_submit_id=client_submit_id,
         )
@@ -353,18 +404,98 @@ class _TaskCanvasBridge(QObject):
         session_id: str,
         client_submit_id: str,
     ) -> str:
-        result = agent_session_service.dispatch_session_command(
+        result = self._harness.send(
             session_id,
-            "reconverge",
+            command_type="reconverge",
             client_submit_id=client_submit_id,
         )
         return self._json({"result": result, "snapshot": self._snapshot()})
+
+    @Slot(str, str, result=str)
+    def beginEvaluation(self, session_id: str, criteria_json: str) -> str:
+        """Open acceptance for the current completed output (idempotent)."""
+        criteria = self._decode_list(criteria_json)
+        result = self._harness.begin_evaluation(
+            session_id, criteria=criteria, evaluator_id="desktop-user",
+        )
+        return self._json({"result": result, "snapshot": self._snapshot()})
+
+    @Slot(str, str, str, str, result=str)
+    def submitEvaluation(
+        self,
+        session_id: str,
+        status: str,
+        results_json: str,
+        summary: str,
+    ) -> str:
+        """Record the user's verdict; refused when the output moved on."""
+        result = self._harness.submit_evaluation(
+            session_id,
+            status=status,
+            results=self._decode_list(results_json),
+            summary=summary,
+            evaluator_id="desktop-user",
+        )
+        return self._json({"result": result, "snapshot": self._snapshot()})
+
+    @Slot(str, result=str)
+    def autoReview(self, session_id: str) -> str:
+        """Ask the automatic reviewer to judge the current output in the background.
+
+        The verdict arrives through agent.evaluation.updated, which refreshes
+        the snapshot; the user can re-judge afterwards.
+        """
+        from .services.auto_review_service import request_review
+
+        result = request_review(str(session_id or "").strip(), source="desktop")
+        return self._json({"result": result, "snapshot": self._snapshot()})
+
+    @Slot(str, str, result=str)
+    def reworkRequest(self, session_id: str, note: str) -> str:
+        """Preview the follow-up delegation without creating anything."""
+        return self._json(self._harness.rework_request(session_id, note=note))
+
+    @Slot(str, str, result=str)
+    def createReworkTask(self, session_id: str, note: str) -> str:
+        """Create a rework delegation in the inbox; the user starts it."""
+        request = self._harness.rework_request(session_id, note=note)
+        if not request.get("ok") or self._manager is None:
+            return self._json({"result": request, "snapshot": self._snapshot()})
+        task = self._manager.create_canvas_task(request["title"], request["desc"],
+            **({"task_contract": request["taskContract"]} if request.get("taskContract") else {}))
+        task_id = str(task.get("id") or "")
+        result = {**request, "reason": "rework_task_created", "taskId": task_id}
+        return self._json({"result": result, "snapshot": self._snapshot()})
+
+    @staticmethod
+    def _decode_list(raw: str) -> list:
+        try:
+            value = json.loads(raw or "[]")
+        except (TypeError, json.JSONDecodeError):
+            return []
+        return value if isinstance(value, list) else []
 
     @Slot(str, str, result=str)
     def createTask(self, title: str, desc: str) -> str:
         if self._manager is not None:
             self._manager.create_canvas_task(title, desc)
         return self.snapshot()
+
+    @Slot(str, str, str, result=str)
+    def createConfirmedTask(self, title: str, desc: str, contract_json: str) -> str:
+        """Validate before creating anything. This does not start execution or grant permissions."""
+        try:
+            from .task_contract import normalize_contract
+            contract = normalize_contract(json.loads(contract_json))
+            if not (title.strip() or desc.strip()):
+                raise ValueError("请填写任务目标")
+            if self._manager is None:
+                raise ValueError("桌宠空间尚未就绪")
+            task = self._manager.create_canvas_task(title, desc, task_contract=contract)
+            result = {"ok": True, "taskId": task["id"]}
+        except (ValueError, TypeError) as exc:
+            result = {"ok": False, "error": str(exc)}
+        return self._json({"result": result, "snapshot": self._snapshot()})
 
     @Slot(str, result=str)
     def startTask(self, task_id: str) -> str:
@@ -465,6 +596,16 @@ class TaskCanvasWindow(QDialog):
         隐藏期间事件订阅保持,画面不会陈旧。
         """
         super().reject()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self.bridge is not None:
+            self.bridge.set_snapshot_active(True)
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        if self.bridge is not None:
+            self.bridge.set_snapshot_active(False)
 
     def _teardown_web(self) -> None:
         """同步拆掉 WebEngine：停掉加载、断开 channel，再删 page/view。

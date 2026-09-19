@@ -1,7 +1,7 @@
 """设置中心 · 能力开关页。
 
 把散落在 app-config.json 里的能力开关做成可点的 UI——此前只能手改 JSON：
-桌宠工具（联网/UI 自动化/自助权限/自学技能）、桌宠空间（书桌笺/互聊）、
+桌宠工具（联网/UI 自动化/自助权限/自学技能）、桌宠空间（书桌笺/验收）、
 语音（打断朗读/免唤醒续聊）、其他（反作弊自动隐藏/视觉模型）。
 
 改动即存（原子写 app-config）；tools.* 的开关顺手让工具表失效，
@@ -129,10 +129,10 @@ class CapabilitiesPage(QWidget):
             "往 .personai/desk/ 丢便签自动变任务卡并开工，结果写回文件。",
         ),
         (
-            "petChat.enabled",
-            True,
-            "桌宠互聊",
-            "空闲时两个帮手自发闲聊（约 45 分钟一场、每天最多 8 场，不落决策卡）。",
+            "autoReview.enabled",
+            False,
+            "自动验收",
+            "委托执行完成后先让独立评审节点审一遍（额外一次模型调用）；结论进验收记录，你随时可改判。",
         ),
         (
             "speechBargeInEnabled",
@@ -194,7 +194,7 @@ class CapabilitiesPage(QWidget):
 
         groups = (
             ("capsToolsPanel", "桌宠工具", ("tools.webAccess.enabled", "tools.uiAutomation.enabled", "tools.selfConfig.enabled", "tools.learnSkill.enabled")),
-            ("capsSpacePanel", "桌宠空间", ("deskNotes.enabled", "petChat.enabled", "scheduler.enabled", "notifications.enabled")),
+            ("capsSpacePanel", "桌宠空间", ("deskNotes.enabled", "autoReview.enabled", "scheduler.enabled", "notifications.enabled")),
             ("capsVoicePanel", "语音", ("speechBargeInEnabled",)),
             ("capsMiscPanel", "其他", ("antiCheatAutoHidePet",)),
         )
