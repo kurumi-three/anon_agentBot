@@ -16,7 +16,7 @@ def load_model_providers() -> list[dict[str, Any]]:
 
     磁盘上的 JSON 故意不存明文密钥（见 personai.settings_store）。
     以前这里只 json.load，结果每轮都判定「缺 apiKey」→ 误走本地 OCR →
-    启动时加载 PaddleOCR，把桌宠卡死。密钥只进返回的 dict，不写日志。
+    启动时加载本地 OCR 模型，把桌宠卡死。密钥只进返回的 dict，不写日志。
     """
     config_path = get_base_dir() / "model-providers.json"
 

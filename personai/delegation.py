@@ -803,6 +803,7 @@ def run_delegation(
     max_steps: int = DEFAULT_MAX_STEPS,
     mode: str = "default",
     workspace_id: str = "",
+    harness_spec: Optional[dict] = None,
 ) -> Delegation:
     """启动一次委托分工，立即返回 Delegation 句柄（可 cancel）；编排在后台线程跑。"""
     from .discussion_sessions import create_persisted_events
@@ -813,6 +814,7 @@ def run_delegation(
         events=events,
         kind="delegation",
         workspace_id=workspace_id,
+        harness_spec=harness_spec,
     )
     # 知识闭环:开场前检索历史决策卡,注入协调器/帮手/汇总的 system prompt。
     from . import decision_cards

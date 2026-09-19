@@ -101,16 +101,16 @@ class PerformanceGuardTests(unittest.TestCase):
         import sys
         from types import ModuleType
         from personai.automation.ocr_service import OCRService
-        module = ModuleType("paddleocr")
+        module = ModuleType("rapidocr")
         supplied = {}
         class FakeOCR:
-            def __init__(self, **kwargs):
-                supplied.update(kwargs)
-        module.PaddleOCR = FakeOCR
-        with patch.dict(sys.modules, {"paddleocr": module}):
+            def __init__(self, config_path=None, params=None):
+                supplied.update(params or {})
+        module.RapidOCR = FakeOCR
+        with patch.dict(sys.modules, {"rapidocr": module}):
             self.assertTrue(OCRService()._ensure_loaded())
-        self.assertEqual(supplied["cpu_threads"], 2)
-        self.assertFalse(supplied["enable_mkldnn"])
+        self.assertEqual(supplied.get("EngineConfig.onnxruntime.intra_op_num_threads"), 2)
+        self.assertEqual(supplied.get("Global.use_cls"), False)
 
     def test_missing_provider_never_loads_ocr_by_default(self):
         # Exercise both explicit invalid selection and automatic selection.

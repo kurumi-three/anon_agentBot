@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Optional
 
 from .config import atomic_write_json, get_personai_dir
+from .task_contract import normalize_contract
 
 # 可持久化的任务状态(running 是纯运行时状态,故不在此列)
 _PERSISTED_STATUSES = {"pending", "done", "error"}
@@ -84,6 +85,7 @@ def _normalize(task) -> Optional[dict]:
         "id": str(task["id"]),
         "title": str(task.get("title") or ""),
         "desc": str(task.get("desc") or ""),
+        **({"taskContract": normalize_contract(task["taskContract"])} if task.get("taskContract") else {}),
         "status": status,
         "result": str(task.get("result") or ""),
         "memberIds": _coerce_member_ids(task.get("memberIds")),
@@ -120,13 +122,15 @@ def list_tasks() -> list[dict]:
         return _load()
 
 
-def add_task(title: str = "", desc: str = "", pos: Optional[list] = None) -> dict:
+def add_task(title: str = "", desc: str = "", pos: Optional[list] = None, *, task_contract: Optional[dict] = None) -> dict:
     """新建任务,返回完整条目。标题可以为空(用户先摆卡后填内容)。"""
     now = _now_iso()
+    contract = normalize_contract(task_contract)
     entry = {
         "id": f"task-{uuid.uuid4().hex[:8]}",
         "title": (title or "").strip(),
         "desc": (desc or "").strip(),
+        **({"taskContract": contract} if contract else {}),
         "status": "pending",
         "result": "",
         "memberIds": [],

@@ -11,7 +11,7 @@ from personai import (
     agent_discussion_control_service,
     agent_sessions,
     delegation,
-    discussion,
+    task_execution,
     members,
 )
 from personai.agent_collaboration import AgentTurnOutcome
@@ -19,6 +19,7 @@ from personai.agent_host import AgentHost
 from personai.agent_runtime import RuntimeAdapterRegistry
 from personai.agent_targets import AgentTargetCatalog
 from personai.event_bus import get_event_bus
+from personai.collaboration_events import DiscussionEvents
 
 
 class _AutoHandle:
@@ -103,6 +104,7 @@ class MultiAgentRuntimeIntegrationTest(unittest.TestCase):
             target_catalog=AgentTargetCatalog(),
             runtime_registry=registry,
         )
+        self.enterContext(patch('personai.task_execution.get_agent_host', side_effect=lambda: self.host))
 
     def tearDown(self) -> None:
         self.host.clear_runtime_bindings()
@@ -119,25 +121,24 @@ class MultiAgentRuntimeIntegrationTest(unittest.TestCase):
             patch("personai.agent_collaboration.get_agent_host", return_value=self.host),
         )
 
-    def test_discussion_participant_runs_as_child_agent_session(self) -> None:
+    def test_sequential_participant_runs_as_child_agent_session(self) -> None:
         finished = threading.Event()
-        downstream = discussion.DiscussionEvents(on_finished=finished.set)
+        downstream = DiscussionEvents(on_finished=finished.set)
         host_patch, persistence_patch, child_patch = self._host_patches()
         with (
             host_patch,
             persistence_patch,
             child_patch,
-            patch("personai.discussion.resolve_model_config", return_value=object()),
+            patch("personai.provider_client.resolve_model_config", return_value=object()),
             patch(
-                "personai.discussion.complete_chat",
+                "personai.task_execution.complete_chat",
                 return_value="discussion summary",
             ),
         ):
-            run = discussion.run_discussion(
+            run = task_execution.run_task_execution(
                 "Review architecture",
                 [self.member],
                 downstream,
-                max_turns=1,
                 workspace_id="workspace-1",
             )
             self.assertTrue(finished.wait(3.0))
@@ -147,7 +148,7 @@ class MultiAgentRuntimeIntegrationTest(unittest.TestCase):
 
         self.assertEqual(parent["status"], "completed")
         self.assertEqual(len(children), 1)
-        self.assertEqual(children[0]["kind"], "discussion-agent")
+        self.assertEqual(children[0]["kind"], "agent-child")
         self.assertEqual(children[0]["parent_session_id"], run.session_id)
         self.assertEqual(children[0]["root_session_id"], run.session_id)
         self.assertEqual(children[0]["workspace_id"], "workspace-1")
@@ -156,7 +157,7 @@ class MultiAgentRuntimeIntegrationTest(unittest.TestCase):
 
     def test_delegation_worker_runs_as_child_agent_session(self) -> None:
         finished = threading.Event()
-        downstream = discussion.DiscussionEvents(on_finished=finished.set)
+        downstream = DiscussionEvents(on_finished=finished.set)
         plan = (
             '{"plan":[{"member":"'
             + self.member["id"]
@@ -194,7 +195,7 @@ class MultiAgentRuntimeIntegrationTest(unittest.TestCase):
         self.assertEqual(children[0]["status"], "completed")
         self.assertEqual(self.adapter.requests[0].target["memberId"], self.member["id"])
 
-    def test_cancelling_parent_discussion_cancels_live_child_agent(self) -> None:
+    def test_cancelling_parent_sequential_run_cancels_live_child_agent(self) -> None:
         blocking = _BlockingAdapter()
         registry = RuntimeAdapterRegistry()
         registry.register(blocking)
@@ -203,19 +204,18 @@ class MultiAgentRuntimeIntegrationTest(unittest.TestCase):
             runtime_registry=registry,
         )
         finished = threading.Event()
-        downstream = discussion.DiscussionEvents(on_finished=finished.set)
+        downstream = DiscussionEvents(on_finished=finished.set)
         host_patch, persistence_patch, child_patch = self._host_patches()
         with (
             host_patch,
             persistence_patch,
             child_patch,
-            patch("personai.discussion.resolve_model_config", return_value=object()),
+            patch("personai.provider_client.resolve_model_config", return_value=object()),
         ):
-            run = discussion.run_discussion(
+            run = task_execution.run_task_execution(
                 "Cancelable discussion",
                 [self.member],
                 downstream,
-                max_turns=1,
             )
             self.assertTrue(blocking.started.wait(2.0))
             run.cancel()
@@ -226,7 +226,7 @@ class MultiAgentRuntimeIntegrationTest(unittest.TestCase):
         self.assertEqual(len(children), 1)
         self.assertEqual(children[0]["status"], "cancelled")
 
-    def test_discussion_controls_apply_at_safe_checkpoint(self) -> None:
+    def test_sequential_controls_apply_at_safe_checkpoint(self) -> None:
         first_started = threading.Event()
         release_first = threading.Event()
         finished = threading.Event()
@@ -250,7 +250,7 @@ class MultiAgentRuntimeIntegrationTest(unittest.TestCase):
             summary_calls.append(messages)
             return "controlled summary"
 
-        downstream = discussion.DiscussionEvents(on_finished=finished.set)
+        downstream = DiscussionEvents(on_finished=finished.set)
         host_patch, persistence_patch, child_patch = self._host_patches()
         with (
             host_patch,
@@ -261,27 +261,22 @@ class MultiAgentRuntimeIntegrationTest(unittest.TestCase):
                 return_value=self.host,
             ),
             patch(
-                "personai.discussion.resolve_model_config",
+                "personai.provider_client.resolve_model_config",
                 return_value=object(),
             ),
             patch(
-                "personai.discussion.resolve_model_config_by_id",
-                return_value=None,
-            ),
-            patch(
-                "personai.discussion.run_member_agent",
+                "personai.task_execution.run_member_agent",
                 side_effect=fake_member_agent,
             ),
             patch(
-                "personai.discussion.complete_chat",
+                "personai.task_execution.complete_chat",
                 side_effect=fake_complete,
             ),
         ):
-            run = discussion.run_discussion(
+            run = task_execution.run_task_execution(
                 "Review controlled architecture",
                 [self.member],
                 downstream,
-                max_turns=1,
             )
             self.assertTrue(first_started.wait(2.0))
             instruction = agent_discussion_control_service.append_instruction(
@@ -342,7 +337,7 @@ class MultiAgentRuntimeIntegrationTest(unittest.TestCase):
         self.assertEqual(len(run_calls), 2)
         self.assertEqual(
             [item["kind"] for item in messages],
-            ["moderator", "speaker", "instruction", "speaker", "summary"],
+            ["speaker", "instruction", "speaker", "summary"],
         )
         self.assertEqual(
             {item["status"] for item in commands},
@@ -389,7 +384,7 @@ class MultiAgentRuntimeIntegrationTest(unittest.TestCase):
                 return plan
             return "controlled delegation summary"
 
-        downstream = discussion.DiscussionEvents(on_finished=finished.set)
+        downstream = DiscussionEvents(on_finished=finished.set)
         host_patch, persistence_patch, child_patch = self._host_patches()
         with (
             host_patch,

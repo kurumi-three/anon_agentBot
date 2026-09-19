@@ -308,7 +308,7 @@ class ModelSettingsPage(QWidget):
         group.addSettingCard(self.vision_provider_card)
         self.vision_ocr_card = SwitchSettingCard(
             FIF.PHOTO, "允许后台本地 OCR 降级",
-            "默认关闭；视觉模型不可用时加载 PaddleOCR，可能增加内存、CPU 占用和风扇噪声",
+            "默认关闭；视觉模型不可用时加载本地 RapidOCR，会增加一些内存与 CPU 占用",
         )
         group.addSettingCard(self.vision_ocr_card)
         parent.addWidget(group)

@@ -211,7 +211,7 @@ class ProcessNoteTest(unittest.TestCase):
             self.assertIsNotNone(task)
             self.assertEqual(created["title"], "查 trafilatura")
             self.assertEqual(created["source"], "desk")
-            self.assertEqual(workspace.attached, [("m2", "task-1")])
+            self.assertEqual(workspace.attached, [])
             self.assertEqual(workspace.started, ["task-1"])
             # 便签已归档
             self.assertFalse(note.exists())

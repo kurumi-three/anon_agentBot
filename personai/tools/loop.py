@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import uuid
 from typing import Any, Callable, Optional
 
@@ -16,6 +17,11 @@ CompleteFn = Callable[..., ChatCompletionResult]
 StreamFn = Callable[..., str]
 OnToolEvent = Callable[[dict[str, Any]], None]
 RequestApprovalFn = Callable[[dict[str, Any]], dict[str, Any]]
+CheckpointFn = Callable[[], list[dict[str, Any]]]
+
+
+class ToolEvidenceError(RuntimeError):
+    """Do not retry/fall back after failing to journal an action."""
 
 # 模型用**正文文本**模拟工具调用时的几种常见写法。真正的调用走
 # OpenAI 的 tool_calls 结构化字段;这些标记出现在 content 里,只说明
@@ -112,6 +118,8 @@ def run_tool_loop_with_fallback(
     request_approval: Optional[RequestApprovalFn] = None,
     should_stop: Optional[Callable[[], bool]] = None,
     log_tag: str = "tools.loop",
+    on_checkpoint: Optional[CheckpointFn] = None,
+    on_tool_evidence: Optional[OnToolEvent] = None,
 ) -> str:
     """工具环 + 统一兜底:chat_panel 与 chat_api runtime 共用的编排入口。
 
@@ -122,6 +130,15 @@ def run_tool_loop_with_fallback(
     - 用户主动停止时不再发起兜底请求。
     """
     logger = get_logger(log_tag)
+    # Keep newly accepted user input even if the tool endpoint rejects tools
+    # and we fall back to plain chat. Never silently drop a durable instruction.
+    plain_messages = list(messages)
+
+    def checkpoint() -> list[dict[str, Any]]:
+        incoming = on_checkpoint() if on_checkpoint else []
+        plain_messages.extend(incoming)
+        return incoming
+
     try:
         full = run_tool_loop(
             messages_with_tools_hint(messages, registry),
@@ -133,7 +150,11 @@ def run_tool_loop_with_fallback(
             on_tool_event=on_tool_event,
             request_approval=request_approval,
             should_stop=should_stop,
+            on_checkpoint=checkpoint,
+            on_tool_evidence=on_tool_evidence,
         )
+    except ToolEvidenceError:
+        raise
     except Exception as exc:  # noqa: BLE001 — 环硬失败不该带走整轮对话
         logger.warning("tool loop failed, fallback to plain stream: %s", exc)
         full = ""
@@ -141,7 +162,10 @@ def run_tool_loop_with_fallback(
         return full
     if should_stop is not None and should_stop():
         return full
-    return plain_stream(messages)
+    checkpoint()
+    if should_stop is not None and should_stop():
+        return ""
+    return plain_stream(plain_messages)
 
 
 def _assistant_tool_call_message(result: ChatCompletionResult) -> dict[str, Any]:
@@ -198,6 +222,84 @@ def _confirmation_payload(call: ToolCall, spec: Any, round_idx: int) -> dict[str
     }
 
 
+def _tool_attempt(call, registry, round_idx, deferred, checkpoint, stopped,
+                  emit_tool, request_approval, on_tool_evidence):
+    identity = {"executionId": f"tool-{uuid.uuid4().hex}", "callId": call.id,
+                "name": call.name, "round": round_idx, "arguments": call.arguments}
+
+    def evidence(status, **fields):
+        if on_tool_evidence:
+            try:
+                on_tool_evidence({**identity, "status": status, **fields})
+            except Exception as exc:
+                # The handler must not run if its start record cannot be saved.
+                raise ToolEvidenceError("Unable to persist tool execution evidence") from exc
+
+    evidence("pending", executed=False)
+    spec = registry.get(call.name)
+    decision, response_content, interaction_id = "approve", "", ""
+    if not deferred and spec is not None and spec.requires_confirmation:
+        interaction = _confirmation_payload(call, spec, round_idx)
+        interaction_id = str(interaction["interactionId"])
+        evidence("waiting", executed=False)
+        if request_approval is None:
+            approval = {"decision": "reject", "content": "The runtime cannot request confirmation."}
+        else:
+            try:
+                approval = request_approval(interaction)
+            except Exception as exc:
+                approval = {"decision": "reject", "content": f"Confirmation failed: {exc}"}
+        if not isinstance(approval, dict):
+            approval = {}
+        decision = str(approval.get("decision") or "reject").strip().lower()
+        if decision not in {"approve", "reject", "revise", "cancel"}:
+            decision = "reject"
+        response_content = str(approval.get("content") or "").strip()
+        emit_tool({**interaction, "status": {
+            "approve": "approved", "reject": "rejected", "revise": "revised", "cancel": "cancelled",
+        }[decision], "decision": decision})
+    deferred.extend(checkpoint())
+    if stopped() or decision == "cancel":
+        evidence("cancelled", executed=False, error="Cancelled before execution")
+        return None
+    duration, executed = None, False
+    if deferred:
+        status = "skipped"
+        result = ToolResult(ok=False, content="", name=call.name, call_id=call.id,
+                            error="Not executed: new user requirements arrived. Replan before using tools.")
+    elif decision == "revise":
+        status = "skipped"
+        result = ToolResult(ok=False, content="", name=call.name, call_id=call.id,
+                            error="User requested a revised action: " + (response_content or "request confirmation again"))
+    elif decision == "reject":
+        status = "rejected"
+        result = ToolResult(ok=False, content="", name=call.name, call_id=call.id,
+                            error="User rejected the tool call, nothing was executed: " +
+                            (response_content or "not approved") +
+                            " Do not claim it succeeded and do not retry unless the user asks again.")
+    else:
+        evidence("running", executed=None)
+        if stopped():
+            evidence("cancelled", executed=False, error="Cancelled before execution")
+            return None
+        emit_tool({"type": "tool_call", "status": "running", "name": call.name,
+                   "callId": call.id, "round": round_idx})
+        if stopped():
+            evidence("cancelled", executed=False, error="Cancelled before execution")
+            return None
+        started = time.perf_counter()
+        result = registry.execute(call)
+        duration = int((time.perf_counter() - started) * 1000)
+        executed = spec is not None
+        status = "completed" if result.ok else "failed"
+    evidence(status, executed=executed, durationMs=duration,
+             resultSummary=result.content, error=result.error)
+    emit_tool({"type": "tool_call", "status": "done" if result.ok else "error",
+               "name": call.name, "callId": call.id, "interactionId": interaction_id,
+               "ok": result.ok, "round": round_idx})
+    return result
+
+
 def run_tool_loop(
     messages: list[dict[str, Any]],
     *,
@@ -211,6 +313,8 @@ def run_tool_loop(
     should_stop: Optional[Callable[[], bool]] = None,
     complete_kwargs: Optional[dict[str, Any]] = None,
     stream_kwargs: Optional[dict[str, Any]] = None,
+    on_checkpoint: Optional[CheckpointFn] = None,
+    on_tool_evidence: Optional[OnToolEvent] = None,
 ) -> str:
     """Run tool rounds then return final assistant text.
 
@@ -229,6 +333,9 @@ def run_tool_loop(
     def stopped() -> bool:
         return bool(should_stop and should_stop())
 
+    def checkpoint() -> list[dict[str, Any]]:
+        return on_checkpoint() if on_checkpoint else []
+
     def emit_tool(event: dict[str, Any]) -> None:
         if on_tool_event:
             try:
@@ -237,6 +344,7 @@ def run_tool_loop(
                 return
 
     for round_idx in range(max_rounds):
+        working.extend(checkpoint())
         if stopped():
             return ""
 
@@ -259,6 +367,15 @@ def run_tool_loop(
             _log.warning("tool-aware complete failed: %s", exc)
             raise
 
+        incoming = checkpoint()
+        if stopped():
+            return ""
+        if incoming:
+            working.extend(incoming)
+            # The plan was computed before the new requirement. Ask again
+            # before executing any of its tool calls.
+            continue
+
         if not isinstance(result, ChatCompletionResult):
             # Legacy str return
             text = str(result or "")
@@ -268,93 +385,19 @@ def run_tool_loop(
 
         if result.has_tool_calls and round_idx < max_rounds - 1:
             working.append(_assistant_tool_call_message(result))
+            deferred: list[dict[str, Any]] = []
             for call in result.tool_calls:
+                deferred.extend(checkpoint())
                 if stopped():
                     return ""
-                emit_tool(
-                    {
-                        "type": "tool_call",
-                        "status": "running",
-                        "name": call.name,
-                        "callId": call.id,
-                        "round": round_idx,
-                    }
+                tool_result = _tool_attempt(
+                    call, registry, round_idx, deferred, checkpoint, stopped,
+                    emit_tool, request_approval, on_tool_evidence,
                 )
-                spec = registry.get(call.name)
-                decision = "approve"
-                response_content = ""
-                interaction_id = ""
-                if spec is not None and spec.requires_confirmation:
-                    interaction = _confirmation_payload(call, spec, round_idx)
-                    interaction_id = str(interaction["interactionId"])
-                    if request_approval is None:
-                        approval = {
-                            "decision": "reject",
-                            "content": "The runtime cannot request confirmation.",
-                        }
-                    else:
-                        try:
-                            approval = request_approval(interaction)
-                        except Exception as exc:  # noqa: BLE001
-                            approval = {
-                                "decision": "reject",
-                                "content": f"Confirmation failed: {exc}",
-                            }
-                    if not isinstance(approval, dict):
-                        approval = {}
-                    decision = str(approval.get("decision") or "reject").strip().lower()
-                    if decision not in {"approve", "reject", "revise", "cancel"}:
-                        decision = "reject"
-                    response_content = str(approval.get("content") or "").strip()
-                    emit_tool(
-                        {
-                            **interaction,
-                            "status": {
-                                "approve": "approved",
-                                "reject": "rejected",
-                                "revise": "revised",
-                                "cancel": "cancelled",
-                            }[decision],
-                            "decision": decision,
-                        }
-                    )
-
-                if decision == "approve":
-                    tool_result = registry.execute(call)
-                elif decision == "revise":
-                    tool_result = ToolResult(
-                        ok=False,
-                        content="",
-                        error="User requested a revised action: " + (
-                            response_content or "request confirmation again"
-                        ),
-                        name=call.name,
-                        call_id=call.id,
-                    )
-                elif decision == "cancel":
+                if tool_result is None:
                     return ""
-                else:
-                    tool_result = ToolResult(
-                        ok=False,
-                        content="",
-                        error="User rejected the tool call, nothing was executed: " + (
-                            response_content or "not approved"
-                        ) + " Do not claim it succeeded and do not retry unless the user asks again.",
-                        name=call.name,
-                        call_id=call.id,
-                    )
-                emit_tool(
-                    {
-                        "type": "tool_call",
-                        "status": "done" if tool_result.ok else "error",
-                        "name": call.name,
-                        "callId": call.id,
-                        "interactionId": interaction_id,
-                        "ok": tool_result.ok,
-                        "round": round_idx,
-                    }
-                )
                 working.append(tool_result.as_tool_message())
+            working.extend(deferred)
             continue
 
         # Final answer path
@@ -376,6 +419,7 @@ def run_tool_loop(
         # Empty content after tools or no tools — try stream/plain once more
         break
 
+    working.extend(checkpoint())
     if stopped():
         return ""
 
@@ -391,6 +435,9 @@ def run_tool_loop(
         except Exception as exc:  # noqa: BLE001
             _log.warning("final stream failed, plain complete: %s", exc)
 
+    working.extend(checkpoint())
+    if stopped():
+        return ""
     try:
         result = complete_fn(working, **ckw)
     except Exception:

@@ -115,10 +115,10 @@ def run() -> int:
     from .services.desk_watcher_service import DeskWatcherService
 
     desk_watcher = DeskWatcherService(workspace_manager)
-    # 桌宠互聊：空闲时两个帮手自发闲聊几句（像素办公室里演出，不落决策卡）。
-    from .services.pet_chat_service import PetChatService
+    # 自动验收：委托完成后由独立评审节点先审一遍（默认关闭，设置页开启）。
+    from .services.auto_review_service import AutoReviewService
 
-    pet_chat = PetChatService(workspace_manager)
+    auto_review = AutoReviewService()
     # 定时任务：到点发通知 / 写日记 / 建任务卡（触发与动作解耦）。
     from .services.scheduler_service import SchedulerService
 
@@ -161,7 +161,7 @@ def run() -> int:
     lifecycle.add("托盘和桌宠空间", tray.shutdown)
     lifecycle.add("GUI 看门狗", ui_watchdog.stop)
     lifecycle.add("定时任务", scheduler.stop)
-    lifecycle.add("能力帮手闲聊", pet_chat.stop)
+    lifecycle.add("自动验收", auto_review.stop)
     lifecycle.add("书桌便签", desk_watcher.stop)
     lifecycle.add("环境感知", env.stop)
     lifecycle.add("屏幕感知", vision_watcher.stop)
@@ -199,7 +199,7 @@ def run() -> int:
         for name, start in (
             ("代码监听", code_watcher.start),
             ("书桌便签", desk_watcher.start),
-            ("能力帮手闲聊", pet_chat.start),
+            ("自动验收", auto_review.start),
             ("定时任务", scheduler.start),
             # 网络服务永远是可选能力，异常不能阻止桌宠主进程启动。
             ("Agent API", agent_api.start),

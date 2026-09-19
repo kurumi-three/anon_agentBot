@@ -7,6 +7,7 @@ import type {
   Helper,
   KnowledgeCard,
   InteractionDecision,
+  SessionEvaluation,
 } from '../types';
 import {
   compact,
@@ -18,6 +19,7 @@ import {
 import { phaseProgress, stageActivityLabel, type StageSync } from '../lib/stage';
 import { BubbleAvatar, PetAvatar } from './PetAvatar';
 import { SessionDiagnostics } from './SessionDiagnostics';
+import { EvaluationPanel, type EvaluationVerdict } from './EvaluationPanel';
 
 type MemberView = {
   id: string;
@@ -53,6 +55,7 @@ function memberStatus(
 
 // 右栏：主桌宠、参与能力、任务状态、共享资源和决策卡。
 export function MemberRail(props: {
+  taskContract?: import('../types').TaskContract;
   card: AgentSessionCard | null;
   stage: StageSync;
   coordinator: MemberView;
@@ -76,6 +79,19 @@ export function MemberRail(props: {
   onRespondInteraction: (decision: InteractionDecision, content: string) => void;
   onRetryAsTask: () => void;
   retryBusy: boolean;
+  // 验收
+  evaluation: SessionEvaluation | null;
+  evaluationHistory: SessionEvaluation[];
+  deliverable: string;
+  evaluationBusy: string | null;
+  onBeginEvaluation: (criteria: string[]) => void;
+  onSubmitEvaluation: (
+    verdict: EvaluationVerdict,
+    results: Array<Record<string, unknown>>,
+    summary: string,
+  ) => void;
+  onRework: (note: string) => void;
+  onAutoReview: () => void;
   // 成员操作
   canControl: boolean;
   controlBusy: string | null;
@@ -84,8 +100,6 @@ export function MemberRail(props: {
   // 帮手资料卡
   profileHelper: Helper | null;
   profileSessions: AgentSessionCard[];
-  onEditHelper: (id: string) => void;
-  onStartSoloTask: (id: string) => void;
   onCloseProfile: () => void;
   onPickSession: (id: string) => void;
   bridgeReady: boolean;
@@ -110,14 +124,20 @@ export function MemberRail(props: {
     onRespondInteraction,
     onRetryAsTask,
     retryBusy,
+    evaluation,
+    evaluationHistory,
+    deliverable,
+    evaluationBusy,
+    onBeginEvaluation,
+    onSubmitEvaluation,
+    onRework,
+    onAutoReview,
     canControl,
     controlBusy,
     onRetryAgent,
     onPickMember,
     profileHelper,
     profileSessions,
-    onEditHelper,
-    onStartSoloTask,
     onCloseProfile,
     onPickSession,
     bridgeReady,
@@ -149,7 +169,7 @@ export function MemberRail(props: {
       <aside className="member-rail">
         <section className="rail-section profile">
           <div className="rail-head">
-            <span>帮手资料</span>
+            <span>历史参与者</span>
             <button className="row-action" onClick={onCloseProfile}>
               关闭
             </button>
@@ -186,20 +206,6 @@ export function MemberRail(props: {
             )}
           </div>
           <div className="profile-actions">
-            <button
-              className="toolbar-btn tiny primary"
-              onClick={() => onStartSoloTask(profileHelper.id)}
-              disabled={!bridgeReady}
-            >
-              单独委派
-            </button>
-            <button
-              className="toolbar-btn tiny"
-              onClick={() => onEditHelper(profileHelper.id)}
-              disabled={!bridgeReady}
-            >
-              配置帮手
-            </button>
             {canControl && card?.participants.some((p) => p.id === profileHelper.id) && (
               <button
                 className="toolbar-btn tiny primary"
@@ -261,6 +267,22 @@ export function MemberRail(props: {
           <div className="warn-copy">这场协作仍在运行，但暂时无法暂停或追加要求。</div>
         </section>
       )}
+      {/* ── 验收：执行完成后才出现，与执行状态分开 ── */}
+      {card && card.status === 'completed' && (
+        <EvaluationPanel
+          taskContract={props.taskContract}
+          card={card}
+          evaluation={evaluation}
+          history={evaluationHistory}
+          deliverable={deliverable}
+          busy={evaluationBusy}
+          bridgeReady={bridgeReady}
+          onBegin={onBeginEvaluation}
+          onSubmit={onSubmitEvaluation}
+          onRework={onRework}
+          onAutoReview={onAutoReview}
+        />
+      )}
       {waitingInteraction && (
         <section className="rail-section warn-card waiting">
           <div className="warn-title">
@@ -318,21 +340,23 @@ export function MemberRail(props: {
       {/* ── 主桌宠与参与能力 ── */}
       <section className="rail-section">
         <div className="rail-head">
-          <span>参与协作</span>
-          <span className="rail-count">{members.length + 1}</span>
+          <span>我的桌宠</span>
         </div>
         <div className="member-list">
           <div className="member-row coordinator">
             <BubbleAvatar id={coordinator.id} tint={coordinator.tint} emoji="🎀" />
             <span className="member-main">
               <span className="member-name">{coordinator.name}</span>
-              <span className="member-sub">主桌宠 · 调度与统一交付</span>
+              <span className="member-sub">执行委托 · 按需调用工具</span>
             </span>
             <span className={`member-state ${memberStatus(coordinator, stage).tone}`}>
-              {memberStatus(coordinator, stage).label}
+              {card?.participants.some((p) => p.id === coordinator.id) ? activityLabel : '待命'}
             </span>
           </div>
-          {members.map((m) => {
+          {members.filter((m) => m.id !== coordinator.id).length > 0 && (
+            <div className="rail-head sub">本条记录的历史参与者</div>
+          )}
+          {members.filter((m) => m.id !== coordinator.id).map((m) => {
             const helper = helperById.get(m.id);
             const st = memberStatus(m, stage);
             return (
@@ -357,9 +381,6 @@ export function MemberRail(props: {
               </div>
             );
           })}
-          {!members.length && (
-            <div className="empty-copy compact-empty">主桌宠正在单独处理，暂无能力帮手参与。</div>
-          )}
         </div>
       </section>
 
@@ -456,7 +477,7 @@ export function MemberRail(props: {
           })}
           {!knowledge.length && (
             <div className="empty-copy compact-empty">
-              主桌宠完成整理交付后，关键结论会沉淀成决策卡。
+              已保存的结论和决策卡会显示在这里。
             </div>
           )}
         </div>

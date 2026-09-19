@@ -1,6 +1,10 @@
-import type { AgentSessionCard, Helper, Selection, Task, WorkspaceArtifact, WorkspaceFact } from '../types';
+import { useEffect, useState } from 'react';
+import type { AgentSessionCard, Task, WorkspaceArtifact, WorkspaceFact } from '../types';
 import { workspaceAttentionLabel } from '../lib/workspace';
 import {
+  acceptanceLabel,
+  acceptanceState,
+  acceptanceTone,
   compact,
   sessionKindLabel,
   sessionStatusLabel,
@@ -8,7 +12,6 @@ import {
   sessionTone,
   taskIsRunning,
 } from '../lib/derive';
-import { PetAvatar } from './PetAvatar';
 
 // 左栏：运行会话、档案柜、委托箱和能力帮手入口。
 export function SessionList(props: {
@@ -17,6 +20,14 @@ export function SessionList(props: {
   onQuery: (value: string) => void;
   runningSessions: AgentSessionCard[];
   visibleArchivedSessions: AgentSessionCard[];
+  selectedArchiveIds: ReadonlySet<string>;
+  archiveBulkMode: boolean;
+  onToggleArchiveSelection: (id: string) => void;
+  onSelectAllArchived: () => void;
+  onEnterBulkDelete: (id: string) => void;
+  onExitBulkDelete: () => void;
+  onDeleteSelected: () => void;
+  bulkDeleteBusy: boolean;
   archivedTotal: number;
   filteredTotal: number;
   focusedSessionId: string | null;
@@ -40,9 +51,7 @@ export function SessionList(props: {
   onStartTask: (id: string) => void;
   onStopTask: (id: string) => void;
   onRemoveTask: (id: string) => void;
-  helpers: Helper[];
-  selection: Selection;
-  onPickHelper: (id: string) => void;
+  assistantName: string;
   onOpenComposer: () => void;
 }) {
   const {
@@ -51,6 +60,14 @@ export function SessionList(props: {
     onQuery,
     runningSessions,
     visibleArchivedSessions,
+    selectedArchiveIds,
+    archiveBulkMode,
+    onToggleArchiveSelection,
+    onSelectAllArchived,
+    onEnterBulkDelete,
+    onExitBulkDelete,
+    onDeleteSelected,
+    bulkDeleteBusy,
     archivedTotal,
     filteredTotal,
     focusedSessionId,
@@ -74,11 +91,22 @@ export function SessionList(props: {
     onStartTask,
     onStopTask,
     onRemoveTask,
-    helpers,
-    selection,
-    onPickHelper,
+    assistantName,
     onOpenComposer,
   } = props;
+
+  const [contextMenu, setContextMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!contextMenu) return undefined;
+    const close = () => setContextMenu(null);
+    document.addEventListener('click', close);
+    document.addEventListener('scroll', close, true);
+    return () => {
+      document.removeEventListener('click', close);
+      document.removeEventListener('scroll', close, true);
+    };
+  }, [contextMenu]);
 
   const q = query.trim().toLowerCase();
   const matchSession = (s: AgentSessionCard) =>
@@ -86,15 +114,9 @@ export function SessionList(props: {
     [s.title, s.topic, ...s.participants.map((p) => p.name)].some((v) =>
       (v || '').toLowerCase().includes(q),
     );
-  const matchHelper = (h: Helper) =>
-    !q ||
-    [h.name, h.description, h.persona, h.instructions, ...(h.callConditions || [])].some(
-      (v) => (v || '').toLowerCase().includes(q),
-    );
 
   const shownRunning = runningSessions.filter(matchSession);
   const shownArchived = visibleArchivedSessions.filter(matchSession);
-  const shownHelpers = helpers.filter(matchHelper);
   const pendingTasks = tasks.filter((t) => !taskIsRunning(t) && t.status !== 'done');
   const runningTasks = tasks.filter((t) => taskIsRunning(t));
 
@@ -104,8 +126,8 @@ export function SessionList(props: {
         <input
           value={query}
           onChange={(e) => onQuery(e.target.value)}
-          placeholder="搜索会话 / 帮手"
-          aria-label="搜索会话或帮手"
+          placeholder="搜索任务 / 记录"
+          aria-label="搜索任务或记录"
         />
       </div>
 
@@ -194,7 +216,7 @@ export function SessionList(props: {
               <input
                 value={archiveQuery}
                 onChange={(e) => onArchiveQuery(e.target.value)}
-                placeholder="搜索标题、要求或参与帮手"
+                placeholder="搜索标题、要求或历史参与者"
                 aria-label="搜索档案"
               />
               <div className="archive-filter-row">
@@ -208,6 +230,13 @@ export function SessionList(props: {
                   <option value="failed">失败</option>
                   <option value="cancelled">已取消</option>
                   <option value="interrupted">已中断</option>
+                  <option disabled>── 验收 ──</option>
+                  <option value="acceptance:pending">待验收</option>
+                  <option value="acceptance:evaluating">验收中</option>
+                  <option value="acceptance:accepted">已通过</option>
+                  <option value="acceptance:rejected">未通过</option>
+                  <option value="acceptance:blocked">受阻</option>
+                  <option value="acceptance:stale">待重新验收</option>
                 </select>
                 <select
                   value={archiveKind}
@@ -230,36 +259,85 @@ export function SessionList(props: {
               </div>
             </div>
           )}
-          {shownArchived.map((s) => (
-            <button
+          {archiveBulkMode && (
+            <div className="archive-bulk-row">
+              <button className="row-action" onClick={onSelectAllArchived}
+                disabled={!shownArchived.length || bulkDeleteBusy}>
+                {shownArchived.length > 0 && shownArchived.every((item) => selectedArchiveIds.has(item.id))
+                  ? '取消全选' : '全选当前结果'}
+              </button>
+              <span className="archive-selected-count">
+                已选 {selectedArchiveIds.size} 条
+              </span>
+              <button className="row-action" onClick={onExitBulkDelete}
+                disabled={bulkDeleteBusy}>
+                取消
+              </button>
+            </div>
+          )}
+          {shownArchived.map((s) => {
+            const acceptance = acceptanceState(s);
+            return (
+            <div
               key={s.id}
               className={`convo-row ${s.status === 'failed' ? 'failed' : ''} ${focusedSessionId === s.id ? 'active' : ''}`.trim()}
-              onClick={() => onPickSession(s.id)}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                setContextMenu({ id: s.id, x: event.clientX, y: event.clientY });
+              }}
             >
-              <span className="convo-badge">
-                {s.status === 'failed' ? '⚠️' : ['agent', 'task'].includes(s.kind) ? '👤' : '📁'}
-              </span>
-              <span className="convo-main">
-                <span className="convo-title">{compact(s.title || s.topic || '未命名讨论', 14)}</span>
-                <span className="convo-sub">
-                  {sessionKindLabel(s.kind)} · {sessionTime(s.updated_at)}
+              {archiveBulkMode && (
+                <input
+                  className="archive-check"
+                  type="checkbox"
+                  checked={selectedArchiveIds.has(s.id)}
+                  onChange={() => onToggleArchiveSelection(s.id)}
+                  onClick={(event) => event.stopPropagation()}
+                  aria-label={`选择会话：${s.title || s.topic}`}
+                />
+              )}
+              <button className="convo-pick" onClick={() => onPickSession(s.id)}>
+                <span className="convo-badge">
+                  {s.status === 'failed'
+                    ? '⚠️'
+                    : acceptance === 'accepted'
+                      ? '✅'
+                      : acceptance === 'rejected' || acceptance === 'blocked'
+                        ? '↩️'
+                        : ['agent', 'task'].includes(s.kind) ? '👤' : '📁'}
                 </span>
-                {workspaceArtifacts.get(s.id)?.latestPreview && (
-                  <span className="convo-sub" title={workspaceArtifacts.get(s.id)?.latestPreview}>
-                    {compact(workspaceArtifacts.get(s.id)?.latestPreview || '', 36)}
+                <span className="convo-main">
+                  <span className="convo-title">{compact(s.title || s.topic || '未命名讨论', 14)}</span>
+                  <span className="convo-sub">
+                    {sessionKindLabel(s.kind)} · {sessionTime(s.updated_at)}
+                  </span>
+                  {workspaceArtifacts.get(s.id)?.latestPreview && (
+                    <span className="convo-sub" title={workspaceArtifacts.get(s.id)?.latestPreview}>
+                      {compact(workspaceArtifacts.get(s.id)?.latestPreview || '', 36)}
+                    </span>
+                  )}
+                </span>
+                {Boolean(unreadBySession[s.id]) && (
+                  <span className="unread-badge">
+                    {unreadBySession[s.id] > 99 ? '99+' : unreadBySession[s.id]}
                   </span>
                 )}
-              </span>
-              {Boolean(unreadBySession[s.id]) && (
-                <span className="unread-badge">
-                  {unreadBySession[s.id] > 99 ? '99+' : unreadBySession[s.id]}
+                <span className="convo-pills">
+                  {/* 执行状态与验收状态并列：执行失败 ≠ 验收未通过 */}
+                  {acceptance ? (
+                    <span className={`state-pill ${acceptanceTone(acceptance)}`} title="验收状态">
+                      {acceptanceLabel(acceptance)}
+                    </span>
+                  ) : (
+                    <span className={`state-pill ${sessionTone(s.status)}`}>
+                      {sessionStatusLabel(s.status, s.kind)}
+                    </span>
+                  )}
                 </span>
-              )}
-              <span className={`state-pill ${sessionTone(s.status)}`}>
-                {sessionStatusLabel(s.status, s.kind)}
-              </span>
-            </button>
-          ))}
+              </button>
+            </div>
+            );
+          })}
           {!shownArchived.length && archivedTotal > 0 && (
             <div className="empty-copy compact-empty">没有符合条件的档案。</div>
           )}
@@ -276,19 +354,18 @@ export function SessionList(props: {
             <div className="pane-group-head">委托箱</div>
             {[...runningTasks, ...pendingTasks].map((task) => {
               const running = taskIsRunning(task);
-              const linked = task.linkedMembers || [];
               return (
                 <div key={task.id} className="task-row">
                   <span className="convo-badge">{running ? '⏳' : '📮'}</span>
                   <span className="convo-main">
                     <span className="convo-title">{compact(task.title || '未命名委托', 12)}</span>
                     <span className="convo-sub">
-                      {linked.length ? linked.map((m) => m.name).join('、') : '还没有选择能力帮手'}
+                      {task.assistantName || assistantName}
                     </span>
                   </span>
                   <button
                     className={`row-action ${running ? '' : 'primary'}`.trim()}
-                    disabled={!bridgeReady || (!running && !linked.length)}
+                    disabled={!bridgeReady}
                     onClick={() => (running ? onStopTask(task.id) : onStartTask(task.id))}
                   >
                     {running ? '停止' : '开始'}
@@ -307,36 +384,56 @@ export function SessionList(props: {
           </div>
         )}
 
-        {/* ── 能力帮手 ── */}
-        <div className="pane-group">
-          <div className="pane-group-head">能力帮手</div>
-          {shownHelpers.map((helper) => (
-            <button
-              key={helper.id}
-              className={`convo-row helper ${selection?.type === 'helper' && selection.id === helper.id ? 'active' : ''}`.trim()}
-              onClick={() => onPickHelper(helper.id)}
-            >
-              <PetAvatar helper={helper} helpers={helpers} />
-              <span className="convo-main">
-                <span className="convo-title">{compact(helper.name, 12)}</span>
-                <span className="convo-sub">
-                  {compact(helper.description || helper.persona || '通用能力帮手', 20)}
-                </span>
-              </span>
-            </button>
-          ))}
-          {!shownHelpers.length && (
-            <div className="empty-copy compact-empty">
-              {helpers.length ? '没有匹配的帮手。' : '还没有帮手。先新增一个。'}
-            </div>
-          )}
-        </div>
       </div>
+
+      {contextMenu && (
+        <div
+          className="archive-context-menu"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <button
+            onClick={() => {
+              onPickSession(contextMenu.id);
+              setContextMenu(null);
+            }}
+          >
+            打开记录
+          </button>
+          <button
+            disabled={!bridgeReady || bulkDeleteBusy}
+            onClick={() => {
+              onDeleteSession(contextMenu.id);
+              setContextMenu(null);
+            }}
+          >
+            删除
+          </button>
+          <button
+            disabled={!bridgeReady || bulkDeleteBusy}
+            onClick={() => {
+              onEnterBulkDelete(contextMenu.id);
+              setContextMenu(null);
+            }}
+          >
+            批量删除
+          </button>
+        </div>
+      )}
 
       <div className="pane-footer">
         <button className="composer-launch" onClick={onOpenComposer} disabled={!bridgeReady}>
           ＋ 发起委托
         </button>
+        {archiveBulkMode && (
+          <button
+            className="composer-launch danger"
+            disabled={!selectedArchiveIds.size || bulkDeleteBusy || !bridgeReady}
+            onClick={onDeleteSelected}
+          >
+            {bulkDeleteBusy ? '删除中…' : `删除所选（${selectedArchiveIds.size}）`}
+          </button>
+        )}
       </div>
     </aside>
   );

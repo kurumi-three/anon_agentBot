@@ -288,7 +288,7 @@ class VisionOcrFallbackTests(unittest.TestCase):
         self.assertEqual(summaries, [], "不该再去调 vision API")
 
     def test_provider_with_key_uses_vision_and_never_loads_ocr(self) -> None:
-        """配好密钥就该走 vision:OCR 是降级路径,不许顺手把 PaddleOCR 拖起来。
+        """配好密钥就该走 vision:OCR 是降级路径,不许顺手把 OCR 模型拖起来。
 
         密钥存在 DPAPI 里、不落明文 JSON,所以 load_model_providers 必须灌回
         apiKey。否则每轮误判「缺 apiKey」→ 启动时加载 OCR 模型,桌宠卡在开机。

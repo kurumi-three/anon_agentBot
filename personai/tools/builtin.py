@@ -503,7 +503,7 @@ def tool_detect_game_state(args: dict[str, Any]) -> ToolResult:
     ]
     if not ocr_results:
         lines.append(
-            "（OCR 没有识别到文字：可能 PaddleOCR 未装好、模型未下载，或画面确实无文字）"
+            "（OCR 没有识别到文字：可能 RapidOCR 未装好，或画面确实无文字）"
         )
 
     choices = metadata.get("choices") or []
@@ -540,7 +540,7 @@ def tool_ocr_extract_text(args: dict[str, Any]) -> ToolResult:
     if not results:
         return _ok(
             f"窗口 {window.title!r} 未识别到文字。"
-            "（可能画面无文字，或 PaddleOCR 模型不可用——见日志 automation.ocr_service）"
+            "（可能画面无文字，或 RapidOCR 不可用——见日志 automation.ocr_service）"
         )
 
     off_x, off_y = region_offset(region)

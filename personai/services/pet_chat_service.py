@@ -1,6 +1,6 @@
 """桌宠互聊（借鉴 HanaAgent 的 agent-phone）：空闲时两个帮手自发闲聊几句。
 
-走真实讨论引擎（run_discussion, kind="casual"）——会话会正常入库并在像素
+走当前顺序任务引擎（kind="casual"）——会话会正常入库并在像素
 办公室里演出（起身围坐、打字机气泡），但**不落决策卡**：闲聊不是知识。
 
 护栏（防刷屏也防烧 token）：
@@ -207,7 +207,9 @@ class PetChatService(QObject):
             _log.warning("互聊判定异常，跳过本轮", exc_info=True)
 
     def _start_chat(self, participants: list[dict], state: dict[str, Any]) -> None:
-        from ..discussion import DiscussionEvents, run_discussion
+        from ..collaboration_events import DiscussionEvents
+        from ..discussion_sessions import create_persisted_events
+        from ..task_execution import run_task_execution
 
         topic = build_casual_topic()
         names = "、".join(str(p.get("name") or "?") for p in participants)
@@ -223,11 +225,17 @@ class PetChatService(QObject):
         record_chat(state)
         save_chat_state(state)
         self._jitter = random.uniform(-0.2, 0.2)  # 下一场换个抖动,别踩固定节拍
-        self._handle = run_discussion(
-            topic,
-            participants,
-            DiscussionEvents(on_error=on_error, on_finished=on_finished),
-            max_turns=1,
+        events, session_id = create_persisted_events(
+            topic=topic,
+            participants=participants,
+            events=DiscussionEvents(on_error=on_error, on_finished=on_finished),
             kind="casual",
             workspace_id="pet-chat",
+        )
+        self._handle = run_task_execution(
+            topic,
+            participants,
+            events,
+            workspace_id="pet-chat",
+            session_id=session_id,
         )

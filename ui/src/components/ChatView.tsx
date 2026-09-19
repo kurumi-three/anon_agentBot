@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { AgentSessionCard, Helper } from '../types';
 import type { ChatItem } from '../lib/chat';
 import {
+  acceptanceLabel,
+  acceptanceState,
+  acceptanceTone,
   clockTime,
   compact,
   sessionKindLabel,
@@ -13,6 +16,7 @@ import { BubbleAvatar } from './PetAvatar';
 
 // 中栏：用户委托、能力帮手过程和主桌宠统一交付。
 export function ChatView(props: {
+  executionPanel?: ReactNode;
   card: AgentSessionCard | null;
   items: ChatItem[];
   stage: StageSync;
@@ -29,7 +33,6 @@ export function ChatView(props: {
   onRetryAsTask: () => void;
   retryBusy: boolean;
   onOpenComposer: () => void;
-  onAddHelper: () => void;
   bridgeReady: boolean;
   unreadCount: number;
   readThroughVersion: number;
@@ -52,7 +55,6 @@ export function ChatView(props: {
     onRetryAsTask,
     retryBusy,
     onOpenComposer,
-    onAddHelper,
     bridgeReady,
     unreadCount,
     readThroughVersion,
@@ -105,16 +107,13 @@ export function ChatView(props: {
           <div className="welcome-emoji">🌸</div>
           <div className="welcome-title">欢迎来到桌宠空间</div>
           <div className="welcome-copy">
-            发起一项委托，主桌宠会安排合适的能力帮手处理；
+            告诉桌宠你想做什么，它会使用可用工具处理委托；
             <br />
-            整理后的结论会由主桌宠统一交付并沉淀进知识库。
+            在这里查看执行进度、交付结果和验收记录。
           </div>
           <div className="welcome-actions">
             <button className="toolbar-btn primary" onClick={onOpenComposer} disabled={!bridgeReady}>
               ＋ 发起委托
-            </button>
-            <button className="toolbar-btn" onClick={onAddHelper} disabled={!bridgeReady}>
-              新增帮手
             </button>
           </div>
         </div>
@@ -141,6 +140,11 @@ export function ChatView(props: {
         <span className={`state-pill ${sessionTone(card.status)}`}>
           {sessionStatusLabel(card.status, card.kind)}
         </span>
+        {acceptanceState(card) && (
+          <span className={`state-pill ${acceptanceTone(acceptanceState(card))}`} title="验收状态">
+            {acceptanceLabel(acceptanceState(card))}
+          </span>
+        )}
         <button
           className={`toolbar-btn tiny follow-toggle ${followLatest ? 'active' : ''}`.trim()}
           onClick={onToggleFollow}
@@ -163,6 +167,8 @@ export function ChatView(props: {
           </button>
         )}
       </header>
+
+      {props.executionPanel}
 
       <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
         {!atBottom && unreadCount > 0 && (
@@ -257,6 +263,7 @@ export function ChatView(props: {
               <div key={item.id} className={`msg-row ${item.failed ? 'failed' : ''}`.trim()}>
                 <BubbleAvatar
                   id={item.agentId}
+                  emoji={item.agentId === 'pet' ? '🎀' : undefined}
                   tint={item.tint}
                   avatarUrl={helper?.avatarUrl}
                 />

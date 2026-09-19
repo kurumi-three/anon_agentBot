@@ -146,7 +146,7 @@ class VisionWatcherService:
 
     @staticmethod
     def _resolve_ocr():
-        """本地 OCR 可用则返回服务实例;未装 paddle/加载失败返回 None。"""
+        """本地 OCR 可用则返回服务实例;未装 rapidocr/加载失败返回 None。"""
         try:
             from ..automation.ocr_service import get_ocr_service
         except Exception:  # noqa: BLE001

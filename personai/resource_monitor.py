@@ -22,13 +22,46 @@ class ResourceMonitor:
         high = cpu >= 20.0 or mem >= 800.0 or threads >= 80
         if high and (not self._was_high or now - self._last_warning_at >= 60):
             self._last_warning_at = now
+            # 线程数异常时输出线程详情
+            thread_detail = ""
+            if threads >= 80:
+                thread_detail = self._get_thread_breakdown()
             _log.warning(
-                "资源偏高：cpu=%.1f%%（100%%约一个逻辑核） memory=%.0fMB threads=%d",
-                cpu, mem, threads,
+                "资源偏高：cpu=%.1f%%（100%%约一个逻辑核） memory=%.0fMB threads=%d%s",
+                cpu, mem, threads, thread_detail,
             )
         elif not high and self._was_high:
             _log.info("资源恢复：cpu=%.1f%% memory=%.0fMB threads=%d", cpu, mem, threads)
         self._was_high = high
+
+    def _get_thread_breakdown(self) -> str:
+        """获取线程名称分组统计。"""
+        try:
+            from collections import Counter
+            all_threads = threading.enumerate()
+            prefixes = Counter()
+            for t in all_threads:
+                name = t.name
+                # chat-api-{uuid} → chat-api
+                if name.startswith("chat-api-"):
+                    prefix = "chat-api"
+                # Thread-123 → Thread
+                elif name.startswith("Thread-") and name.split("-")[-1].isdigit():
+                    prefix = "Thread"
+                # 其他带数字后缀的
+                elif "_" in name and name.split("_")[-1].isdigit():
+                    prefix = "_".join(name.split("_")[:-1])
+                else:
+                    prefix = name
+                prefixes[prefix] += 1
+
+            top5 = prefixes.most_common(5)
+            if not top5:
+                return ""
+            parts = [f"{name}={count}" for name, count in top5]
+            return " [" + ", ".join(parts) + "]"
+        except Exception:  # noqa: BLE001
+            return ""
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():

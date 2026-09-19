@@ -1,9 +1,7 @@
-"""Stable launch identities projected from desktop helper members.
+"""The desktop assistant target and legacy helper target resolution.
 
-Members remain the presentation entity used by the pet room (name, avatar,
-position and work profile). AgentTarget is the provider-neutral launch identity
-used by AgentHost. Keeping the mapping in its own catalog means renaming a pet
-or changing its provider never changes the ID referenced by sessions or APIs.
+New runs use a built-in pet target. Legacy mappings are retained for historical
+sessions. Neither a role rename nor a provider change replaces the pet ID.
 """
 from __future__ import annotations
 
@@ -16,6 +14,7 @@ from typing import Any, Optional
 
 from . import member_profiles, members, provider_client
 from .config import atomic_write_json, get_personai_dir, load_app_config
+from .assistant_identity import ASSISTANT_ID, ASSISTANT_TARGET_ID, assistant_identity
 
 DEFAULT_RUNTIME_KIND = "chat_api"
 _TARGET_NAMESPACE = uuid.UUID("1be8be42-9742-4fc1-80ce-09442774860d")
@@ -162,7 +161,11 @@ class AgentTargetCatalog:
         }
 
     def list_targets(self) -> list[dict]:
-        member_list = list(self._members.list_members())
+        return [self.assistant_target()]
+
+    def _legacy_targets(self) -> list[dict]:
+        member_list = list(self._members.list_members(seed_defaults=False)
+                           if self._members is members else self._members.list_members())
         records = self._ensure_records(member_list)
         return [
             self._project(member, records[str(member.get("id") or "")])
@@ -170,17 +173,40 @@ class AgentTargetCatalog:
             if str(member.get("id") or "") in records
         ]
 
+    def assistant_target(self) -> dict:
+        """Built-in target: no helper file, seeding or per-helper role required."""
+        identity = assistant_identity()
+        return {
+            **identity,
+            "id": ASSISTANT_TARGET_ID,
+            "assistantId": ASSISTANT_ID,
+            "memberId": ASSISTANT_ID,
+            "runtimeKind": DEFAULT_RUNTIME_KIND,
+            "providerId": "",
+            "defaultModel": self._default_model(""),
+            "enabled": True,
+            "capabilities": {
+                "streaming": True, "cancel": True, "multiTurn": True,
+                "resume": True, "tools": True,
+            },
+            "avatar": {},
+        }
+
     def get_target(self, target_id: str) -> Optional[dict]:
         normalized_id = str(target_id or "").strip()
+        if normalized_id == ASSISTANT_TARGET_ID:
+            return self.assistant_target()
         if not normalized_id:
             return None
         return next(
-            (target for target in self.list_targets() if target["id"] == normalized_id),
+            (target for target in self._legacy_targets() if target["id"] == normalized_id),
             None,
         )
 
     def resolve_target_for_member(self, member_id: str) -> Optional[dict]:
         normalized_id = str(member_id or "").strip()
+        if normalized_id == ASSISTANT_ID:
+            return self.assistant_target()
         if not normalized_id:
             return None
         member = self._members.get_member(normalized_id)

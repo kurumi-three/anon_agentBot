@@ -94,11 +94,10 @@ class DeskWatcherService(QObject):
         try:
             readme.write_text(
                 "# 书桌\n\n"
-                "往这个文件夹丢一张 .md / .txt 便签，桌宠帮手会自动认领并开工：\n\n"
+                "往这个文件夹丢一张 .md / .txt 便签，桌宠会自动认领并开工：\n\n"
                 "```\n"
-                "@调研帮手          ← 可选：第一行 @名字 点名（多个 @ = 多人协作）\n"
                 "# 查一下 XX 的资料  ← 可选：# 标题；不写就取第一行/文件名\n"
-                "正文随便写，整个文件都会交给帮手。\n"
+                "正文写清要求和边界，桌宠会使用可用工具处理。\n"
                 "```\n\n"
                 "便签被认领后会挪进 done/，任务跑完结果直接追加在文件末尾。\n"
                 "这份 README 不会被当成便签。\n",
@@ -134,11 +133,6 @@ class DeskWatcherService(QObject):
             return None  # 空文件可能还在写入，下一轮再看
 
         parsed = desk_notes.parse_note(text, note_path.name)
-        members = members_store.list_members()
-        member_ids = desk_notes.resolve_members(parsed["member_names"], members)
-        if not member_ids:
-            _log.warning("没有可用帮手，便签 %s 暂不处理", note_path.name)
-            return None
 
         task = task_service.create_task(
             parsed["title"],
@@ -146,8 +140,6 @@ class DeskWatcherService(QObject):
             source="desk",
         )
         task_id = str(task.get("id") or "")
-        for member_id in member_ids:
-            self._workspace.attach_member_to_task(member_id, task_id)
 
         started = bool(self._workspace.start_canvas_task(task_id))
         # 先归档再落状态：归档失败时宁可下一轮重扫，也不能留下悬空映射
@@ -158,10 +150,9 @@ class DeskWatcherService(QObject):
         desk_notes.save_state(st)
 
         _log.info(
-            "便签 %s → 任务 %s（帮手 %d 人，%s）",
+            "便签 %s → 桌宠任务 %s（%s）",
             note_path.name,
             task_id,
-            len(member_ids),
             "已开工" if started else "未能自动启动,已留在任务列表",
         )
         return task

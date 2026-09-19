@@ -1,5 +1,5 @@
 import type { AgentSessionCard, WorkspaceArtifact, WorkspaceFact, WorkspaceSnapshot } from '../types';
-import { sessionIsActive } from './derive';
+import { acceptanceState, sessionIsActive } from './derive';
 
 const attentionLabels: Record<string, string> = {
   failed: '执行失败',
@@ -54,6 +54,8 @@ export function selectWorkspace(
     }
     facts.set(session.id, {
       sessionId: session.id, status: session.status, active,
+      // 验收由卡片自带的记录推导；投影里的值可能落后于最新一轮产出。
+      acceptance: acceptanceState(session),
       terminal: ['completed', 'failed', 'cancelled', 'interrupted'].includes(session.status),
       location: active ? 'discussion_table' : 'archive',
       messageVersion: session.latestVersion, updatedAt: session.updated_at,
@@ -68,5 +70,9 @@ export function selectWorkspace(
     running: sessions.filter((session) => facts.get(session.id)?.active),
     archive: sessions.filter((session) => !facts.get(session.id)?.active),
     attention: sessions.filter((session) => facts.get(session.id)?.needsAttention),
+    // 执行已结束但还没有人确认交付的会话（含旧结论已过期的）。
+    awaitingAcceptance: sessions.filter((session) =>
+      ['pending', 'stale'].includes(facts.get(session.id)?.acceptance || ''),
+    ),
   };
 }

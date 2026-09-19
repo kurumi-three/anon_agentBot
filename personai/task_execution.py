@@ -4,11 +4,18 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Optional
 
-from .agent_collaboration import run_member_agent
-from .collaboration_events import DiscussionEvents
+from . import agent_sessions, event_bus
+from .agent_collaboration import ChildRunRegistry, run_member_agent
+from .agent_host import get_agent_host
+from .discussion_sessions import PersistedDiscussionEvents, create_persisted_events
+from .collaboration_events import (
+    DiscussionEvents,
+    _finish_command_ids,
+    _finish_control_command,
+)
 from .prompt_protocols import build_worker_prompt
 from .prompt_builder import build_delivery_system_prompt
 from .provider_client import ModelConfig, complete_chat
@@ -33,6 +40,31 @@ class TaskExecution:
     _task_results: list[dict]
     _cancelled: threading.Event
     _thread: Optional[threading.Thread]
+    _child_runs: ChildRunRegistry = field(default_factory=ChildRunRegistry)
+    _control_condition: threading.Condition = field(
+        default_factory=threading.Condition,
+        repr=False,
+    )
+    _instructions: list[tuple[str, str, str]] = field(default_factory=list)
+    _pending_retries: list[tuple[str, str]] = field(default_factory=list)
+    _pause_command_ids: list[str] = field(default_factory=list)
+    _resume_command_ids: list[str] = field(default_factory=list)
+    _reconverge_command_ids: list[str] = field(default_factory=list)
+    _pause_requested: bool = False
+    _force_aggregate: bool = False
+
+    def cancel(self) -> None:
+        self._cancelled.set()
+        self._child_runs.cancel_all()
+        with self._control_condition:
+            self._control_condition.notify_all()
+
+    def notify_control(self, _command: dict) -> dict:
+        if self._cancelled.is_set():
+            return {"ok": False, "reason": "session_cancelled"}
+        with self._control_condition:
+            self._control_condition.notify_all()
+        return {"ok": True, "reason": "accepted"}
 
 
 def run_task_execution(
@@ -43,13 +75,27 @@ def run_task_execution(
     workspace_id: str = "",
     session_id: str = "",
     prior_knowledge: str = "",
+    harness_spec: Optional[dict] = None,
 ) -> TaskExecution:
     """启动顺序任务执行，返回句柄。"""
+    if not str(topic or "").strip() or not participants:
+        raise ValueError("Task execution requires a topic and participants")
+    if isinstance(events, PersistedDiscussionEvents):
+        if session_id and session_id != events.session_id:
+            raise ValueError("Session does not match persisted events")
+        session_id = events.session_id
+    elif session_id:
+        raise ValueError("An existing session requires its persisted event wrapper")
+    else:
+        events, session_id = create_persisted_events(
+            topic=topic, participants=participants, events=events,
+            kind="discussion", workspace_id=workspace_id, harness_spec=harness_spec,
+        )
     exec_ctx = TaskExecution(
         topic=topic,
         participants=participants,
         events=events,
-        session_id=session_id or f"task_{int(time.time() * 1000)}",
+        session_id=session_id,
         workspace_id=workspace_id,
         prior_knowledge=prior_knowledge,
         _task_results=[],
@@ -64,14 +110,29 @@ def run_task_execution(
         name=f"TaskExec-{exec_ctx.session_id}",
     )
     exec_ctx._thread = thread
-    thread.start()
+    try:
+        if session_id:
+            get_agent_host().register_runtime(
+                session_id,
+                cancel=exec_ctx.cancel,
+                control=exec_ctx.notify_control,
+            )
+        thread.start()
+    except Exception as exc:
+        try:
+            if events.on_error:
+                events.on_error(str(exc))
+        finally:
+            if events.on_finished:
+                events.on_finished()
+        raise
 
     return exec_ctx
 
 
 def cancel(exec_ctx: TaskExecution) -> None:
     """取消执行。"""
-    exec_ctx._cancelled.set()
+    exec_ctx.cancel()
 
 
 def _run_sequential(exec_ctx: TaskExecution) -> None:
@@ -80,26 +141,105 @@ def _run_sequential(exec_ctx: TaskExecution) -> None:
         from .provider_client import resolve_model_config
         default_cfg = resolve_model_config()
 
-        for idx, member in enumerate(exec_ctx.participants):
-            if exec_ctx._cancelled.is_set():
+        members_by_id = {
+            str(member.get("id") or ""): member
+            for member in exec_ctx.participants
+        }
+        for member in exec_ctx.participants:
+            if not _control_checkpoint(exec_ctx) or exec_ctx._force_aggregate:
                 break
 
             result = _execute_task(exec_ctx, member, default_cfg)
-            if result is not None:
-                exec_ctx._task_results.append({
-                    "agent": member.get("name", ""),
-                    "output": result,
-                })
+            if result is None:
+                # Do not summarize partial success after a failed/cancelled step.
+                break
+            exec_ctx._task_results.append({
+                "agent": member.get("name", ""),
+                "output": result,
+            })
 
-        if not exec_ctx._cancelled.is_set() and exec_ctx._task_results:
+        # Commands can arrive while the last participant runs. Consume them
+        # before deciding whether the retry queue is empty.
+        if not _control_checkpoint(exec_ctx):
+            return
+        while not exec_ctx._cancelled.is_set() and exec_ctx._pending_retries:
+            if not _control_checkpoint(exec_ctx):
+                break
+            member_id, command_id = exec_ctx._pending_retries.pop(0)
+            member = members_by_id.get(member_id)
+            if member is None:
+                _finish_control_command(
+                    command_id, status="failed", error="agent_not_found",
+                )
+                continue
+            if command_id:
+                event_bus.publish(
+                    "discussion.agent.retrying",
+                    {
+                        "sessionId": exec_ctx.session_id,
+                        "commandId": command_id,
+                        "agentId": member_id,
+                    },
+                    source="task_execution",
+                )
+            result = _execute_task(exec_ctx, member, default_cfg)
+            if result is None:
+                _finish_control_command(
+                    command_id,
+                    status="cancelled" if exec_ctx._cancelled.is_set() else "failed",
+                    error=(
+                        "session_cancelled"
+                        if exec_ctx._cancelled.is_set()
+                        else "agent_retry_failed"
+                    ),
+                )
+                continue
+            exec_ctx._task_results.append({
+                "agent": member.get("name", ""),
+                "output": result,
+            })
+            if command_id:
+                _finish_control_command(
+                    command_id,
+                    result={"agentId": member_id, "status": "completed"},
+                )
+
+        if not _control_checkpoint(exec_ctx):
+            return
+        if (
+            not exec_ctx._cancelled.is_set()
+            and (
+                exec_ctx._force_aggregate
+                or len(exec_ctx._task_results) >= len(exec_ctx.participants)
+            )
+        ):
+            if exec_ctx._reconverge_command_ids:
+                event_bus.publish("discussion.reconverging", {
+                    "sessionId": exec_ctx.session_id,
+                    "commandIds": list(exec_ctx._reconverge_command_ids),
+                }, source="task_execution")
             _summarize_tasks(exec_ctx, default_cfg)
 
     except Exception as e:
         _log.exception(f"Task execution fatal error: {e}")
-        if exec_ctx.events.on_error:
+        if not exec_ctx._cancelled.is_set() and exec_ctx.events.on_error:
             exec_ctx.events.on_error(f"执行失败：{e}")
 
     finally:
+        if exec_ctx.session_id:
+            current = agent_sessions.get_session(exec_ctx.session_id) or {}
+            if exec_ctx._cancelled.is_set():
+                agent_sessions.fail_active_session_commands(
+                    exec_ctx.session_id,
+                    status="cancelled",
+                    error="session_cancelled",
+                )
+            elif str(current.get("status") or "") == "failed":
+                agent_sessions.fail_active_session_commands(
+                    exec_ctx.session_id,
+                    status="failed",
+                    error="session_failed",
+                )
         if exec_ctx.events.on_finished:
             exec_ctx.events.on_finished()
 
@@ -187,6 +327,9 @@ def _execute_task(
         exec_ctx.participants,
     )
     user_prompt = _task_user_prompt(exec_ctx.topic, prior_context)
+    instruction_context = _instruction_context(exec_ctx, target=str(member_id))
+    if instruction_context:
+        user_prompt += "\n\n" + instruction_context
 
     try:
         started = time.perf_counter()
@@ -198,8 +341,18 @@ def _execute_task(
             timeout=_TASK_TIMEOUT,
             workspace_id=exec_ctx.workspace_id,
             mode="task_execution",
+            parent_session_id=exec_ctx.session_id,
+            parent_turn_id=(
+                ev.active_turn_id(member_id)
+                if isinstance(ev, PersistedDiscussionEvents) else ""
+            ),
+            should_stop=exec_ctx._cancelled.is_set,
+            registry=exec_ctx._child_runs,
+            on_delta=(lambda text: ev.on_delta(member_id, text)) if ev.on_delta else None,
         )
 
+        if exec_ctx._cancelled.is_set():
+            return None
         if outcome.status != "completed":
             raise RuntimeError(outcome.error or "Agent execution failed")
 
@@ -215,7 +368,7 @@ def _execute_task(
 
     except Exception as e:
         _log.warning(f"Task execution failed for {member_name}: {e}")
-        if ev.on_error:
+        if not exec_ctx._cancelled.is_set() and ev.on_error:
             ev.on_error(f"{member_name}任务执行失败：{e}")
         return None
 
@@ -259,6 +412,9 @@ def _summarize_tasks(
     )
 
     user_prompt = "现在汇总所有任务结果，生成最终答案。"
+    instruction_context = _instruction_context(exec_ctx)
+    if instruction_context:
+        user_prompt += "\n\n" + instruction_context
 
     try:
         started = time.perf_counter()
@@ -270,15 +426,192 @@ def _summarize_tasks(
             config=default_cfg,
             max_tokens=900,
             timeout=30.0,
+            should_stop=exec_ctx._cancelled.is_set,
         )
         elapsed = time.perf_counter() - started
 
+        if exec_ctx._cancelled.is_set():
+            return
         if ev.on_summary:
             ev.on_summary(summary)
+        _finish_command_ids(exec_ctx._reconverge_command_ids, result={"status": "completed"})
         if ev.on_timing:
             ev.on_timing("汇总", elapsed)
 
     except Exception as e:
         _log.warning(f"Summarization failed: {e}")
-        if ev.on_error:
+        _finish_command_ids(exec_ctx._reconverge_command_ids, status="failed", error="summary_failed")
+        if not exec_ctx._cancelled.is_set() and ev.on_error:
             ev.on_error(f"汇总失败：{e}")
+
+
+def _instruction_context(
+    exec_ctx: TaskExecution,
+    *,
+    target: str = "coordinator",
+) -> str:
+    relevant = [
+        item
+        for item in exec_ctx._instructions
+        if target == "coordinator"
+        or item[1] in {"all", "coordinator", target}
+    ]
+    if not relevant:
+        return ""
+    lines = []
+    for _command_id, instruction_target, content in relevant[-8:]:
+        label = (
+            "协调器"
+            if instruction_target == "coordinator"
+            else "所有帮手"
+            if instruction_target == "all"
+            else instruction_target
+        )
+        lines.append(f"- 发给{label}：{content[:600]}")
+    return "用户在执行中追加的要求：\n" + "\n".join(lines)
+
+
+def _apply_control_commands(exec_ctx: TaskExecution) -> None:
+    """Claim and apply queued commands; called only by the worker thread."""
+    if not exec_ctx.session_id:
+        return
+    try:
+        commands = agent_sessions.claim_session_commands(exec_ctx.session_id)
+    except Exception as exc:  # noqa: BLE001
+        _log.warning(f"控制命令读取失败: {exc}")
+        return
+    # Keep participant order stable when an instruction targets every agent.
+    participant_ids = [
+        str(item.get("id") or "") for item in exec_ctx.participants
+    ]
+    member_ids = set(participant_ids)
+    for command in commands:
+        command_id = str(command.get("id") or "")
+        command_type = str(command.get("command_type") or "")
+        target = str(command.get("target_agent_id") or "")
+        try:
+            if command_type == "append_instruction":
+                content = str(command.get("content") or "").strip()
+                if not content:
+                    raise ValueError("instruction_empty")
+                message = agent_sessions.append_message(
+                    exec_ctx.session_id,
+                    role="user",
+                    kind="instruction",
+                    content=content,
+                    agent_id=target,
+                )
+                if message is None:
+                    raise RuntimeError("instruction_persistence_failed")
+                exec_ctx._instructions.append(
+                    (command_id, target or "coordinator", content)
+                )
+                if target == "all":
+                    exec_ctx._pending_retries.extend(
+                        (item, "") for item in participant_ids if item
+                    )
+                elif target in member_ids:
+                    exec_ctx._pending_retries.append((target, ""))
+                _finish_control_command(
+                    command_id,
+                    result={
+                        "target": target or "coordinator",
+                        "messageId": str(message.get("id") or ""),
+                        "messageVersion": int(message.get("version") or 0),
+                    },
+                )
+                event_bus.publish(
+                    "discussion.instruction.applied",
+                    {
+                        "sessionId": exec_ctx.session_id,
+                        "commandId": command_id,
+                        "target": target or "coordinator",
+                        "message": message,
+                    },
+                    source="task_execution",
+                )
+            elif command_type == "pause":
+                exec_ctx._pause_requested = True
+                exec_ctx._pause_command_ids.append(command_id)
+            elif command_type == "resume":
+                exec_ctx._pause_requested = False
+                exec_ctx._resume_command_ids.append(command_id)
+            elif command_type == "retry_agent":
+                if target not in member_ids:
+                    raise ValueError("agent_not_found")
+                exec_ctx._pending_retries.append((target, command_id))
+            elif command_type == "reconverge":
+                if not exec_ctx._task_results:
+                    _finish_control_command(
+                        command_id,
+                        status="failed",
+                        error="no_results_to_aggregate",
+                    )
+                else:
+                    exec_ctx._force_aggregate = True
+                    exec_ctx._reconverge_command_ids.append(command_id)
+            else:
+                raise ValueError("unsupported_command")
+        except ValueError as exc:
+            _finish_control_command(command_id, status="failed", error=str(exc))
+        except Exception:  # noqa: BLE001
+            _finish_control_command(
+                command_id, status="failed", error="command_apply_failed"
+            )
+
+
+def _control_checkpoint(exec_ctx: TaskExecution) -> bool:
+    """Pause at a worker boundary and wake when a resume command arrives."""
+    if not exec_ctx.session_id:
+        return not exec_ctx._cancelled.is_set()
+    _apply_control_commands(exec_ctx)
+    if exec_ctx._cancelled.is_set():
+        return False
+    if not exec_ctx._pause_requested:
+        if exec_ctx._pause_command_ids:
+            _finish_command_ids(
+                exec_ctx._pause_command_ids,
+                result={"status": "superseded_by_resume"},
+            )
+        if exec_ctx._resume_command_ids:
+            agent_sessions.set_session_status(exec_ctx.session_id, "running")
+            _finish_command_ids(
+                exec_ctx._resume_command_ids,
+                result={"status": "running"},
+            )
+            event_bus.publish(
+                "discussion.resumed",
+                {"sessionId": exec_ctx.session_id, "status": "running"},
+                source="task_execution",
+            )
+        return True
+    if agent_sessions.set_session_status(exec_ctx.session_id, "paused") is None:
+        _finish_command_ids(
+            exec_ctx._pause_command_ids, result={"status": "missing"}
+        )
+        return False
+    _finish_command_ids(
+        exec_ctx._pause_command_ids, result={"status": "paused"}
+    )
+    event_bus.publish(
+        "discussion.paused",
+        {"sessionId": exec_ctx.session_id, "status": "paused"},
+        source="task_execution",
+    )
+    while exec_ctx._pause_requested and not exec_ctx._cancelled.is_set():
+        with exec_ctx._control_condition:
+            exec_ctx._control_condition.wait(timeout=0.5)
+        _apply_control_commands(exec_ctx)
+    if exec_ctx._cancelled.is_set():
+        return False
+    agent_sessions.set_session_status(exec_ctx.session_id, "running")
+    _finish_command_ids(
+        exec_ctx._resume_command_ids,
+        result={"status": "running"},
+    )
+    event_bus.publish(
+        "discussion.resumed",
+        {"sessionId": exec_ctx.session_id, "status": "running"},
+        source="task_execution",
+    )
+    return True

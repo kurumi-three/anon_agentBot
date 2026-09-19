@@ -157,6 +157,7 @@ def create_persisted_events(
     events: Any,
     kind: str,
     workspace_id: str = "",
+    harness_spec: Optional[dict] = None,
 ) -> tuple[Any, str]:
     """Create a persistent session and return an event-compatible wrapper.
 
@@ -171,6 +172,7 @@ def create_persisted_events(
             topic=(topic or "").strip(),
             workspace_id=workspace_id,
             participants=participants,
+            **({"harness_spec": harness_spec} if harness_spec is not None else {}),
         )
         session_id = str(session.get("id") or "")
         if not session_id:
@@ -187,5 +189,8 @@ def create_persisted_events(
             session_id,
         )
     except Exception as exc:  # noqa: BLE001
+        if harness_spec is not None:
+            # Harness runs require a durable identity before any model call.
+            raise
         _log.warning(f"Failed to create agent session, using transient callbacks: {exc}")
         return events, ""

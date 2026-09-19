@@ -455,6 +455,22 @@ class AgentSessionServiceTest(unittest.TestCase):
         self.assertEqual(agent_sessions.list_messages(session["id"]), [])
         self.assertFalse(agent_session_service.delete_session(session["id"]))
 
+    def test_deleting_root_removes_related_child_sessions(self) -> None:
+        root = self._create("Root discussion")
+        child = agent_sessions.create_session(
+            kind="agent",
+            title="Child run",
+            topic="Child run",
+            parent_session_id=root["id"],
+            root_session_id=root["id"],
+            participants=[{"id": "coder", "name": "Coder", "providerId": "local"}],
+        )
+        with patch.object(agent_session_service, "get_agent_host") as host:
+            host.return_value.has_runtime.return_value = False
+            self.assertTrue(agent_session_service.delete_session(root["id"]))
+        self.assertIsNone(agent_sessions.get_session(root["id"]))
+        self.assertIsNone(agent_sessions.get_session(child["id"]))
+
 
 if __name__ == "__main__":
     unittest.main()

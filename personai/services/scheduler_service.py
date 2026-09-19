@@ -221,12 +221,11 @@ class SchedulerService(QObject):
             _log.info("（无桌宠可播报）%s", text)
 
     def _do_task(self, action: dict[str, Any], name: str) -> None:
-        """建任务卡并（能绑到帮手时）自动开工——复用书桌笺那条路。"""
+        """创建委托并交给唯一桌宠执行。"""
         if self._workspace is None:
             _log.warning("没有 workspace_manager，定时任务 %s 无法建卡", name)
             return
         try:
-            from .. import members as members_store
             from .. import task_service
 
             task = task_service.create_task(
@@ -235,16 +234,6 @@ class SchedulerService(QObject):
                 source="scheduler",
             )
             task_id = str(task.get("id") or "")
-            member_ids = [
-                mid
-                for mid in (action.get("memberIds") or [])
-                if members_store.get_member(str(mid)) is not None
-            ]
-            if not member_ids:
-                members = members_store.list_members()
-                member_ids = [str(members[0].get("id"))] if members else []
-            for member_id in member_ids:
-                self._workspace.attach_member_to_task(member_id, task_id)
             started = bool(self._workspace.start_canvas_task(task_id))
             _log.info(
                 "定时任务 %s → 任务 %s（%s）",

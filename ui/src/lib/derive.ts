@@ -2,6 +2,7 @@
 // 原则不变:runtime 事件只做即时动画,detail 重拉才是持久真相。
 
 import type {
+  AcceptanceState,
   AgentEvent,
   AgentSessionCard,
   AgentSessionDetail,
@@ -42,8 +43,8 @@ export function sessionStatusLabel(status: string, kind = ''): string {
     if (kind === 'discussion') return '讨论中';
     return '运行中';
   }
-  if (status === 'pausing') return '暂停中';
-  if (status === 'paused') return '等待继续';
+  if (status === 'pausing') return '准备暂停';
+  if (status === 'paused') return '已暂停';
   if (status === 'completed') return '已完成';
   if (status === 'failed') return '失败';
   if (status === 'cancelled') return '已取消';
@@ -59,6 +60,62 @@ export function sessionKindLabel(kind: string): string {
       : kind === 'agent' || kind === 'task'
         ? '单 Agent 执行'
         : kind || '会话';
+}
+
+// ── 验收状态（与执行状态分开显示）──
+
+export function acceptanceState(card: Pick<AgentSessionCard, 'status' | 'evaluation'>): AcceptanceState {
+  if (card.status !== 'completed') return '';
+  const evaluation = card.evaluation;
+  if (!evaluation) return 'pending';
+  if (evaluation.stale) return 'stale';
+  const status = evaluation.status;
+  if (status === 'evaluating' || status === 'accepted' || status === 'rejected' || status === 'blocked') {
+    return status;
+  }
+  return 'pending';
+}
+
+export function acceptanceLabel(state: AcceptanceState): string {
+  const labels: Record<string, string> = {
+    pending: '待验收',
+    evaluating: '验收中',
+    accepted: '已通过',
+    rejected: '未通过',
+    blocked: '受阻',
+    stale: '待重新验收',
+  };
+  return labels[state] || '';
+}
+
+export function acceptanceTone(state: AcceptanceState): 'pending' | 'running' | 'done' | 'error' | 'review' {
+  if (state === 'accepted') return 'done';
+  if (state === 'rejected' || state === 'blocked') return 'error';
+  if (state === 'evaluating') return 'running';
+  if (state === 'pending' || state === 'stale') return 'review';
+  return 'pending';
+}
+
+export function evaluationActionMessage(reason: string): string {
+  const labels: Record<string, string> = {
+    evaluation_started: '已开始验收，请逐条核对后给出结论',
+    already_started: '这份产出已经在验收中',
+    evaluation_updated: '验收结论已记录',
+    evaluation_stale: '这份产出已经更新，旧的验收不再有效，请重新开始验收',
+    evaluation_not_started: '还没有开始验收',
+    execution_not_completed: '执行还没有完成，暂时不能验收',
+    session_not_found: '这场会话已经不存在',
+    invalid_evaluation_status: '验收结论无效',
+    rework_task_created: '已按验收意见生成返工委托，确认后即可开始',
+    session_active: '会话还在运行，先等它结束',
+    review_started: '已交给独立评审节点，结论稍后写入验收记录',
+    review_in_flight: '这份产出正在自动验收中',
+    already_judged_by_user: '你已经给出结论，自动验收不会覆盖；需要时可重新开始验收',
+    auto_reviewed: '自动验收已给出结论',
+    not_root_session: '只对根会话做自动验收',
+    invalid_response: '验收请求没有收到有效响应',
+  };
+  return labels[reason] || '这次验收操作没有成功，请稍后重试';
 }
 
 export function sessionTime(value?: string | null): string {
@@ -165,22 +222,23 @@ export function sessionActionMessage(reason: string): string {
 
 export function discussionControlMessage(reason: string): string {
   const labels: Record<string, string> = {
-    instruction_queued: '新要求已排入当前讨论',
-    pause_requested: '将在当前 Agent 完成本轮后暂停',
-    already_paused: '讨论已经处于暂停状态',
-    resume_requested: '讨论已收到继续指令',
+    instruction_queued: '已收到新要求，等待当前步骤结束后应用',
+    pause_requested: '已请求暂停，等待当前步骤结束',
+    already_paused: '已暂停或正在准备暂停',
+    resume_requested: '已收到继续指令',
     retry_queued: '已安排指定 Agent 补充一轮',
     reconverge_queued: '主桌宠将在安全检查点重新整理交付',
-    session_not_active: '这场讨论已经结束，无法继续控制',
-    not_paused: '这场讨论当前没有暂停',
+    session_not_active: '任务已结束，新要求未接收，请在输入区继续提问',
+    not_paused: '当前任务没有暂停',
     target_not_found: '指定的参与 Agent 已不存在',
     agent_not_found: '指定的参与 Agent 已不存在',
     input_empty: '先写下要追加的要求',
-    controller_unavailable: '实时讨论控制器当前不可用',
-    unsupported_session_type: '这类会话不支持讨论控制',
+    controller_unavailable: '当前任务控制暂时不可用',
+    unsupported_session_type: '这类会话不支持执行中控制',
+    unsupported_command: '当前任务不支持这项操作',
     invalid_response: '控制请求没有收到有效响应',
   };
-  return labels[reason] || '这次讨论控制没有成功，请稍后重试';
+  return labels[reason] || '这次操作没有成功，请稍后重试';
 }
 
 // ── 运行时事件 → 流式状态 ──
@@ -318,6 +376,12 @@ export function runtimeEventReducer(state: LiveRuns, event: AgentEvent): LiveRun
     base.interactionAction = {};
     base.toolText = '';
   } else if (event.type === 'agent.runtime.interaction') {
+    if ((payload.interaction as Record<string, unknown> | undefined)?.type === 'response_reset') {
+      base.text = '';
+      base.thinking = true;
+      base.toolText = '';
+      return { bySession: { ...state.bySession, [sessionId]: base }, revision };
+    }
     // tool_call 是进行中的动作，走独立的 toolText 提示；不冻结为「等待确认」
     const tool = toolCallText(payload);
     if (tool !== null) {
@@ -592,7 +656,7 @@ export function deriveStage(
       phase: 'paused',
       round: speakerMsgs.length,
       maxRound: 0,
-      moderatorReason: '讨论已暂停，等待继续',
+      moderatorReason: '已暂停，等待继续',
       activeSpeakerId: null,
       activeThinking: false,
       speakerMessageId: null,
@@ -623,7 +687,7 @@ export function deriveStage(
   const activePhase = (phase: StagePhase): StagePhase =>
     status === 'pausing' ? 'pausing' : phase;
   const activeModeratorReason = (reason: string | null): string | null =>
-    status === 'pausing' ? '当前 Agent 完成后暂停…' : reason;
+    status === 'pausing' ? '等待当前步骤结束后暂停…' : reason;
 
   const activeLive = [...liveWithMember]
     .reverse()
