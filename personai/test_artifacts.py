@@ -191,6 +191,73 @@ class ArtifactsTest(unittest.TestCase):
         self.assertIn('不包含文件正文', rendered)
         self.assertNotIn('# Installation', rendered)
 
+    def test_read_text_is_bounded_and_refuses_changed_or_binary_files(self):
+        item, = self.execute()
+        result = artifacts.read_text(self.session, item['id'])
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['text'], '# Installation\nRun setup.')
+        self.assertFalse(result['truncated'])
+        self.assertEqual(result['artifact']['verification']['status'], 'matches')
+        self.assertEqual(artifacts.get(self.session, item['id'])['verification']['status'], 'matches')
+        limited = artifacts.read_text(self.session, item['id'], limit=5)
+        self.assertEqual((limited['text'], limited['truncated'], limited['totalChars']), ('# Ins', True, 25))
+        self.assertEqual(artifacts.read_text(self.session, item['id'], limit=10 ** 9)['text'], '# Installation\nRun setup.')
+        (self.root / item['path']).write_text('edited after delivery', encoding='utf-8')
+        refused = artifacts.read_text(self.session, item['id'])
+        self.assertEqual((refused['ok'], refused['reason']), (False, 'changed'))
+        self.assertNotIn('text', refused)
+        self.assertEqual(artifacts.get(self.session, item['id'])['verification']['status'], 'changed')
+        (self.root / item['path']).unlink()
+        self.assertEqual(artifacts.read_text(self.session, item['id'])['reason'], 'missing')
+        self.assertEqual(artifacts.read_text(self.session, 'nope')['reason'], 'artifact_not_found')
+        with agent_sessions._connect() as conn:
+            conn.execute("UPDATE agent_artifacts SET path='deliverables/report.pdf' WHERE id=?", (item['id'],))
+        self.assertEqual(artifacts.read_text(self.session, item['id'])['reason'], 'not_text')
+        self.assertEqual(HarnessRuntime().artifact_content(self.session, item['id'])['reason'], 'not_text')
+
+    def test_auto_review_reads_excerpts_only_when_enabled_and_only_matching_text(self):
+        item, = self.execute()
+        changed, = [x for x in self.execute(filename='changed.md') if x['path'].endswith('changed.md')]
+        (self.root / changed['path']).write_text('tampered', encoding='utf-8')
+        self.finish()
+        messages = []
+        def complete(value):
+            messages.append(value)
+            return json.dumps({'verdict': 'rejected', 'summary': 'Guide is incomplete',
+                'results': [{'id': 'contract-1', 'passed': False, 'note': 'No launch steps'}]})
+        with patch('personai.agent_auto_evaluation.load_app_config',
+                   return_value={'autoReview': {'enabled': True, 'readArtifacts': True}}):
+            result = agent_auto_evaluation.review_session(self.session, complete=complete)
+        self.assertTrue(result['ok'])
+        self.assertEqual(len(messages), 1)
+        prompt = messages[0][-1]['content']
+        self.assertIn('【交付文件正文节选】', prompt)
+        self.assertIn('# Installation\nRun setup.', prompt)
+        self.assertNotIn('tampered', prompt)
+        self.assertIn('changed.md：当前文件与交付收据不一致，未读取正文', prompt)
+        self.assertEqual(artifacts.get(self.session, changed['id'])['verification']['status'], 'changed')
+        self.assertEqual(artifacts.get(self.session, item['id'])['verification']['status'], 'matches')
+        # Default configuration keeps the original metadata-only contract.
+        with patch('personai.artifacts._check', side_effect=AssertionError('no implicit reads')):
+            agent_auto_evaluation.review_session(self.session, complete=complete, force=True)
+        self.assertNotIn('【交付文件正文节选】', messages[1][-1]['content'])
+
+    def test_excerpt_budget_caps_files_and_total_characters(self):
+        for i in range(7):
+            self.execute(filename=f'part{i}.md')
+        items = artifacts.page(self.session)['items']
+        with patch.object(agent_auto_evaluation, '_EXCERPT_TOTAL', 60), \
+                patch.object(agent_auto_evaluation, '_EXCERPT_CHARS', 26):
+            rendered = agent_auto_evaluation.artifact_excerpts(self.session, items)
+        self.assertNotIn('part0.md', rendered)
+        self.assertNotIn('part1.md', rendered)
+        # 25-char files against a 60-char budget: two whole, one cut to 10 chars, two not read.
+        self.assertEqual(rendered.count('# Installation\nRun setup.'), 2)
+        self.assertEqual(rendered.count('（全文；'), 2)
+        self.assertEqual(rendered.count('（节选，已截断；'), 1)
+        self.assertEqual(rendered.count('正文预算已用完，未读取'), 2)
+        self.assertLess(rendered.index('part6.md'), rendered.index('part5.md'))
+
     def test_link_snapshot_uses_one_db_read_and_rejects_unknown_criterion(self):
         item, = self.execute()
         with agent_sessions.read_snapshot():
@@ -284,8 +351,34 @@ class ArtifactBridgeTest(unittest.TestCase):
                     self.assertTrue(json.loads(bridge.verifyArtifact('s', 'a', 'request'))['ok'])
                     self.assertTrue(started.wait(1))
                     self.assertFalse(json.loads(bridge.verifyArtifact('s', 'a', 'second'))['ok'])
+                    # Text reads share the same single worker: refused while a check is running.
+                    self.assertEqual(json.loads(bridge.artifactContent('s', 'a', 'third'))['reason'], 'check_busy')
                     app.processEvents()
                     release.set()
             finally:
                 release.set()
+                bridge._cleanup()
+
+    def test_content_read_runs_in_background_and_answers_with_request_id(self):
+        import time
+        app = QCoreApplication.instance() or QCoreApplication([])
+        window = QObject()
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'PERSONAI_DATA_DIR': directory}):
+            bridge = _TaskCanvasBridge(None, window)
+            answers = []
+            bridge.artifactChecked.connect(lambda payload: answers.append(json.loads(payload)))
+            try:
+                with patch.object(bridge._harness, 'artifact_content',
+                                  return_value={'ok': True, 'text': 'Guide', 'truncated': False}):
+                    self.assertTrue(json.loads(bridge.artifactContent('s', 'a', 'read-1'))['ok'])
+                    # The worker emits from its own thread; the answer is queued to the GUI thread.
+                    deadline = time.monotonic() + 3
+                    while not answers and time.monotonic() < deadline:
+                        app.processEvents()
+                        time.sleep(0.02)
+                self.assertEqual(answers[0]['requestId'], 'read-1')
+                self.assertEqual(answers[0]['sessionId'], 's')
+                self.assertEqual(answers[0]['text'], 'Guide')
+                self.assertFalse(json.loads(bridge.artifactContent('s', 'a', ''))['ok'])
+            finally:
                 bridge._cleanup()

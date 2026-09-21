@@ -309,6 +309,10 @@ class HarnessRuntime:
         from .artifacts import verify
         return verify(run_id, artifact_id)
 
+    def artifact_content(self, run_id: str, artifact_id: str) -> dict:
+        from .artifacts import read_text
+        return read_text(run_id, artifact_id)
+
     def artifact_evidence(self, run_id: str, artifact_id: str):
         from .artifacts import get
         from .tool_evidence import execution

@@ -277,12 +277,19 @@ class _TaskCanvasBridge(QObject):
 
     @Slot(str, str, str, result=str)
     def verifyArtifact(self, session_id: str, artifact_id: str, request_id: str) -> str:
+        return self._artifact_job(session_id, artifact_id, request_id, self._harness.verify_artifact)
+
+    @Slot(str, str, str, result=str)
+    def artifactContent(self, session_id: str, artifact_id: str, request_id: str) -> str:
+        """Bounded plain-text read of one delivered file; same single-worker gate as checks."""
+        return self._artifact_job(session_id, artifact_id, request_id, self._harness.artifact_content)
+
+    def _artifact_job(self, session_id: str, artifact_id: str, request_id: str, job) -> str:
         if not request_id or len(request_id) > 100 or not _artifact_check_gate.acquire(blocking=False):
             return self._json({'ok': False, 'reason': 'check_busy'})
-        harness = self._harness
         def work():
             try:
-                result = harness.verify_artifact(session_id, artifact_id)
+                result = job(session_id, artifact_id)
             except Exception:
                 result = {'ok': False, 'reason': 'check_failed'}
             finally:

@@ -895,6 +895,8 @@ button.topbar-stat.review {
 .artifact-card { border: 1px solid var(--line); border-radius: 9px; margin: 7px 0; background: var(--panel); }
 .artifact-card > summary { cursor: pointer; display: flex; justify-content: space-between; gap: 10px; padding: 9px; overflow-wrap: anywhere; }
 .artifact-body { padding: 0 10px 10px; overflow-wrap: anywhere; }
+.artifact-content { margin-top: 8px; }
+.artifact-content-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow-y: auto; border: 1px solid var(--line); border-radius: 7px; padding: 8px; margin: 6px 0 0; font-size: 12px; }
 .eval-artifact-links { margin-top: 7px; font-size: 11px; overflow-wrap: anywhere; }
 .eval-artifact-links summary { cursor: pointer; }
 .eval-artifact-links label { display: flex; align-items: start; gap: 5px; margin-top: 6px; }

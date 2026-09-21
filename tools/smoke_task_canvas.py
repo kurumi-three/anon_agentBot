@@ -300,6 +300,7 @@ def main() -> None:
             artifactToggle: document.querySelector('.artifact-panel > button')?.textContent || '',
             artifactOpen: Boolean(document.querySelector('.artifact-card[open]')),
             artifactMatches: text.includes('上次核实一致'),
+            artifactContent: Boolean(document.querySelector('.artifact-content-text')) && text.includes('运行安装程序') && text.includes('已显示全文'),
             artifactSource: Boolean(document.querySelector('.artifact-body .tool-execution')),
             hasApproval: [...document.querySelectorAll('.waiting button')].some(b => b.textContent.trim() === '允许'),
             evidenceRows: document.querySelectorAll('.tool-execution').length,
@@ -536,6 +537,10 @@ def main() -> None:
             control['stage'] = 7
             click('.artifact-body button', '核实当前文件')
         elif stage == 7 and dom.get('artifactMatches'):
+            control['stage'] = 71
+            click('.artifact-body button', '查看内容')
+        elif stage == 71 and dom.get('artifactContent'):
+            control['contentShown'] = True
             control['stage'] = 8
             click('.artifact-body button', '查看来源工具')
             click('.eval-card button', '开始验收')
@@ -572,10 +577,11 @@ def main() -> None:
             control['stage'] = 14
             window.view.page().runJavaScript("document.querySelector('.artifact-card > summary').click()")
         elif stage == 14 and dom.get('artifactOpen') and dom.get('artifactMatches'):
-            valid = control.get('approvalBeforeWrite') and control.get('linked') and control.get('reworkLinked')
+            valid = control.get('approvalBeforeWrite') and control.get('linked') and control.get('reworkLinked') and control.get('contentShown')
             control['stage'] = 15
             QTimer.singleShot(500, lambda: finish(0 if valid else 2, {**dom,
                 'approvedBeforeWrite': control.get('approvalBeforeWrite'), 'acceptanceLinked': control.get('linked'),
+                'contentShown': control.get('contentShown'),
                 'reworkLinked': control.get('reworkLinked'), 'reloaded': True, 'modelRequests': len(control['seen'])}))
             return
         QTimer.singleShot(300, poll)

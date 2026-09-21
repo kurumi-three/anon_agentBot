@@ -28,7 +28,7 @@ type NativeSignal = {
   disconnect?(callback: NativeCallback): void;
 };
 
-import type { ToolExecutionPage, ToolExecution, ArtifactPage, ArtifactCheck, TaskContract, ConfirmedTaskResponse } from './types';
+import type { ToolExecutionPage, ToolExecution, ArtifactPage, ArtifactCheck, ArtifactContent, TaskContract, ConfirmedTaskResponse } from './types';
 import { originalCriteria, taskContractDraft } from './lib/task-contract';
 
 type NativeBridge = {
@@ -36,6 +36,7 @@ type NativeBridge = {
   artifacts(sessionId: string, before: number, limit: number, callback: NativeCallback): void;
   artifactEvidence(sessionId: string, artifactId: string, callback: NativeCallback): void;
   verifyArtifact(sessionId: string, artifactId: string, requestId: string, callback: NativeCallback): void;
+  artifactContent(sessionId: string, artifactId: string, requestId: string, callback: NativeCallback): void;
   snapshotChanged?: NativeSignal;
   agentEvent?: NativeSignal;
   snapshot(callback: NativeCallback): void;
@@ -1426,6 +1427,9 @@ function createMockBridge(): NativeBridge {
     verifyArtifact(_sessionId, _artifactId, _requestId, callback) {
       callback(asJson({ ok: false, reason: 'preview_no_files' }));
     },
+    artifactContent(_sessionId, _artifactId, _requestId, callback) {
+      callback(asJson({ ok: false, reason: 'preview_no_files' }));
+    },
     sessionUpdates(sessionId, afterVersion, limit, callback) {
       const s = mockSessions.find((item) => item.id === sessionId);
       if (!s) {
@@ -2238,6 +2242,7 @@ export type TaskBridgeClient = {
   artifacts(sessionId: string, before?: number, limit?: number): Promise<ArtifactPage | null>;
   artifactEvidence(sessionId: string, artifactId: string): Promise<ToolExecution | null>;
   verifyArtifact(sessionId: string, artifactId: string): Promise<ArtifactCheck>;
+  artifactContent(sessionId: string, artifactId: string): Promise<ArtifactContent>;
   sessionUpdates(
     sessionId: string,
     afterVersion: number,
@@ -2347,31 +2352,38 @@ function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBridgeClie
     return () => sig.disconnect?.(handler);
   };
 
+  // Background artifact jobs (identity check, bounded text read) share one worker gate on the
+  // Python side; the result arrives on artifactChecked tagged with our request id.
+  const artifactJob = <T extends ArtifactCheck>(
+    method: 'verifyArtifact' | 'artifactContent', sessionId: string, artifactId: string,
+  ) => new Promise<T>((resolve) => {
+    const requestId = `check-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const signal = nativeBridge.artifactChecked;
+    let settled = false;
+    const done = (result: T) => {
+      if (settled) return;
+      settled = true; window.clearTimeout(timer); signal?.disconnect?.(handler); resolve(result);
+    };
+    const handler: NativeCallback = (payload) => {
+      const value = parseJson<T & { requestId?: string; sessionId?: string }>(payload, { ok: false } as T);
+      if (value.requestId === requestId && value.sessionId === sessionId) done(value);
+    };
+    const timer = window.setTimeout(() => done({ ok: false, reason: 'check_timeout' } as T), 15000);
+    signal?.connect(handler);
+    try {
+      nativeBridge[method](sessionId, artifactId, requestId, (payload) => {
+        const ack = parseJson<T>(payload, { ok: false } as T);
+        if (!ack.ok) done(ack);
+      });
+    } catch { done({ ok: false, reason: 'check_unavailable' } as T); }
+  });
+
   return {
     native,
     artifacts: (sessionId, before = 0, limit = 50) => callJson<ArtifactPage | null>('artifacts', null, sessionId, before, limit),
     artifactEvidence: (sessionId, artifactId) => callJson<ToolExecution | null>('artifactEvidence', null, sessionId, artifactId),
-    verifyArtifact: (sessionId, artifactId) => new Promise<ArtifactCheck>((resolve) => {
-      const requestId = `check-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      const signal = nativeBridge.artifactChecked;
-      let settled = false;
-      const done = (result: ArtifactCheck) => {
-        if (settled) return;
-        settled = true; window.clearTimeout(timer); signal?.disconnect?.(handler); resolve(result);
-      };
-      const handler: NativeCallback = (payload) => {
-        const value = parseJson<ArtifactCheck & { requestId?: string; sessionId?: string }>(payload, { ok: false });
-        if (value.requestId === requestId && value.sessionId === sessionId) done(value);
-      };
-      const timer = window.setTimeout(() => done({ ok: false, reason: 'check_timeout' }), 15000);
-      signal?.connect(handler);
-      try {
-        nativeBridge.verifyArtifact(sessionId, artifactId, requestId, (payload) => {
-          const ack = parseJson<ArtifactCheck>(payload, { ok: false });
-          if (!ack.ok) done(ack);
-        });
-      } catch { done({ ok: false, reason: 'check_unavailable' }); }
-    }),
+    verifyArtifact: (sessionId, artifactId) => artifactJob<ArtifactCheck>('verifyArtifact', sessionId, artifactId),
+    artifactContent: (sessionId, artifactId) => artifactJob<ArtifactContent>('artifactContent', sessionId, artifactId),
     snapshot: () => call('snapshot'),
     toolExecutions: (sessionId, before = 0, limit = 100) =>
       callJson<ToolExecutionPage | null>('toolExecutions', null, sessionId, before, limit),

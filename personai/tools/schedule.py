@@ -310,10 +310,16 @@ def tool_study_trending_project(args: dict[str, Any]) -> ToolResult:
 
     takeaways = github_study.extract_takeaways(note)
     summary = f"读完了 {target.get('fullName')}。\n\n{note}"
+    receipts: list[dict[str, Any]] = []
     if path is not None:
         summary += f"\n\n（笔记已存进知识库：{getattr(path, 'name', path)}）"
+        # 收据由回读刚写入的笔记得到；笔记不在当前工具工作区内就不登记。
+        from ..artifacts import receipt_for_written_file
+
+        receipt = receipt_for_written_file(path)
+        receipts = [receipt] if receipt else []
     _ = takeaways
-    return _ok(summary)
+    return ToolResult(ok=True, content=summary, artifacts=receipts)
 
 
 def maybe_register_schedule_tools(registry: Any) -> None:

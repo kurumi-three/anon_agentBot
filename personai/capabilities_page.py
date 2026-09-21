@@ -135,6 +135,12 @@ class CapabilitiesPage(QWidget):
             "委托执行完成后先让独立评审节点审一遍（额外一次模型调用）；结论进验收记录，你随时可改判。",
         ),
         (
+            "autoReview.readArtifacts",
+            False,
+            "自动验收读取交付文件",
+            "评审时附上本次委托最近 5 份 .md/.txt 交付文件的正文节选（每份最多 3000 字），只读与收据指纹一致的文件；正文会发给评审模型。",
+        ),
+        (
             "speechBargeInEnabled",
             True,
             "说话打断朗读",
@@ -194,7 +200,7 @@ class CapabilitiesPage(QWidget):
 
         groups = (
             ("capsToolsPanel", "桌宠工具", ("tools.webAccess.enabled", "tools.uiAutomation.enabled", "tools.selfConfig.enabled", "tools.learnSkill.enabled")),
-            ("capsSpacePanel", "桌宠空间", ("deskNotes.enabled", "autoReview.enabled", "scheduler.enabled", "notifications.enabled")),
+            ("capsSpacePanel", "桌宠空间", ("deskNotes.enabled", "autoReview.enabled", "autoReview.readArtifacts", "scheduler.enabled", "notifications.enabled")),
             ("capsVoicePanel", "语音", ("speechBargeInEnabled",)),
             ("capsMiscPanel", "其他", ("antiCheatAutoHidePet",)),
         )

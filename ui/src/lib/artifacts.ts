@@ -7,6 +7,23 @@ export function artifactStatus(item: Artifact): string {
   return ({ matches: '上次核实一致', changed: '文件已变化', missing: '文件不存在',
     restricted: '核实受限', unavailable: '无法读取', unstable: '核实期间变化', too_large: '超过核实上限' } as Record<string, string>)[item.verification.status || ''] || '工具已交付 · 尚未核实';
 }
+// Only plain text is ever read back for display; the backend enforces the same list.
+export function isTextArtifact(item: Artifact): boolean {
+  return /\.(md|markdown|txt)$/i.test(item.path);
+}
+export function contentFailureMessage(reason?: string): string {
+  return ({
+    check_busy: '已有文件正在核实，请稍后再试。',
+    not_text: '只能查看 .md / .txt 文本文件的内容。',
+    changed: '当前文件已不是交付时的内容，未显示；请核实当前文件。',
+    missing: '文件不存在或已移动，未显示。',
+    restricted: '核实受限，未读取内容。',
+    unavailable: '无法安全读取文件，未显示。',
+    unstable: '读取期间文件变化，请稍后再试。',
+    too_large: '超过读取大小上限，未显示。',
+    artifact_not_found: '成果记录不存在，请刷新。',
+  } as Record<string, string>)[reason || ''] || '内容读取未确认，请重试。';
+}
 export function mergeArtifacts(current: ArtifactPage, incoming: ArtifactPage): ArtifactPage {
   if (current.sessionId !== incoming.sessionId) return current;
   const values = new Map(current.items.map((item) => [item.id, item]));
