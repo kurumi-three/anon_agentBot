@@ -258,4 +258,4 @@ Harness Run 的 `completed` 只表示模型执行结束。`failed` 表示执行�
 
 桌宠流程测试经真实 `_TaskCanvasBridge → WorkspaceManager → HarnessRuntime → AgentHost → SQLite/EventBus` 在没有任何帮手的临时目录直接创建并执行委托，验证身份、执行完成、记录进入档案、追加下一轮、重复提交、增量消息、取消，以及新 Host/新桥接读取相同记录。模型调用使用可控测试适配器，数据使用临时目录，不访问真实 API。`test_chat_api_runtime` 验证后台线程的角色/记忆刷新；`test_tools_runtime` 验证桌宠工具执行仍等待人工确认。它们不替代真实模型的人工验收。
 
-验收条件已可在发起委托时写进 `HarnessSpec`（AutoAI 的 Change 定义），文件产物与工具证据及人工验收也已关联，可选的执行前计划审核已落地。后续候选是按实际需求接入更多产物工具与内容验证。AAAAGENT 式的「任务卡确认前不发送、回执状态未知不重发」思路已在委托箱/返工流程中体现，后续若接外部执行器（Codex 等）可沿用其 receipt 版本冲突模式。DeepSeek Harness 提供运行时与 Agent 协作的参考，AutoAI-Harness 提供规划、执行证据与验收治理的参考。
+验收条件已可在发起委托时写进 `HarnessSpec`（AutoAI 的 Change 定义），文件产物与工具证据及人工验收也已关联，可选的执行前计划审核已落地；产物收据已覆盖文档交付、学习笔记、技能笔记与精读笔记，成果内容可限长核对并可选提供给自动评审。对应表中的项目均已落地，剩余的是设计取舍而非缺口：规划阶段是否开放只读调查工具（现为纯文本规划）、插件 Linux 分支实机验证；跨进程断点续跑与外部执行器仍留后续阶段。AAAAGENT 式的「任务卡确认前不发送、回执状态未知不重发」思路已在委托箱/返工流程中体现，后续若接外部执行器（Codex 等）可沿用其 receipt 版本冲突模式。DeepSeek Harness 提供运行时与 Agent 协作的参考，AutoAI-Harness 提供规划、执行证据与验收治理的参考。
