@@ -242,12 +242,33 @@ class ChatApiRuntimeHandle:
         from ..tools.loop import run_tool_loop_with_fallback, without_tool_loop_prompts
         from ..tools.policy import load_tools_config
         from ..tools.registry import get_default_registry
+        from .. import triage
 
         tools_cfg = load_tools_config()
         registry = get_default_registry()
 
+        # 消息分诊:用本地小模型判断这句话要不要联网/看屏幕/翻工作区,
+        # 按结果收窄工具表、加提示。决策层关闭/不可用/出错都返回 None,
+        # 此时 narrowed = registry 原样走、hint_text 空串,行为与现在完全一致。
+        triage_result: triage.Triage | None = None
+        last_user = ""
+        for m in reversed(self._messages):
+            if m.get("role") == "user":
+                content = m.get("content")
+                if isinstance(content, str):
+                    last_user = content
+                    break
+        if last_user:
+            triage_result = triage.triage_message(
+                last_user,
+                history=self._messages,
+                window_title=triage.current_window_title(),
+            )
+        narrowed = triage.narrow_registry(registry, triage_result)
+        hint_text = triage_result.hint_text() if triage_result else ""
+
         def complete_fn(messages, **kwargs):
-            self._messages = without_tool_loop_prompts(messages, registry)
+            self._messages = without_tool_loop_prompts(messages, narrowed)
             # Strip loop-only keys that provider may not understand if mis-forwarded
             tools = kwargs.pop("tools", None)
             tool_choice = kwargs.pop("tool_choice", None)
@@ -268,7 +289,7 @@ class ChatApiRuntimeHandle:
             )
 
         def stream_fn(messages, **kwargs):
-            self._messages = without_tool_loop_prompts(messages, registry)
+            self._messages = without_tool_loop_prompts(messages, narrowed)
             return self._stream_fn(
                 messages,
                 mode=self.request.mode,
@@ -314,9 +335,17 @@ class ChatApiRuntimeHandle:
                 return {"decision": "reject", "content": "response unavailable"}
             return response
 
+        # 分诊提示注入在工具轮开始前的最后一刻:只影响本轮,不污染历史
+        work_messages = list(self._messages)
+        if hint_text and work_messages and work_messages[0].get("role") == "system":
+            work_messages[0] = {
+                **work_messages[0],
+                "content": str(work_messages[0].get("content") or "") + "\n\n" + hint_text,
+            }
+
         return run_tool_loop_with_fallback(
-            list(self._messages),
-            registry=registry,
+            work_messages,
+            registry=narrowed,
             complete_fn=complete_fn,
             stream_fn=stream_fn,
             plain_stream=lambda msgs: stream_fn(msgs, on_delta=lambda _text: None),

@@ -28,6 +28,10 @@ Python + PySide6 实现,Windows 优先、跨平台可移植。前身是 Electron
   回复支持 Edge TTS 或本地 GPT-SoVITS，并继续驱动 Live2D 口型；朗读期间根据
   KWS 可用性选择带唤醒门监听或暂停监听，文字输入状态下不会自动开麦。
 - **反作弊防护**:命中内核级反作弊游戏时自动隐藏主桌宠并暂停截图,解除后恢复。
+- **消息分诊**:本地小模型(Laya)在主模型前判断每句话要不要联网/看屏幕/翻工作区,
+  按结果收窄工具表、注入提示,让主模型直接做而不是反问。默认关闭,开启需装 torch 和 laya
+  (`pip install -r requirements-decision.txt`)并在设置页勾选「消息分诊」。零样本准确率约
+  95%(typed-decisions 检查点),耗时中位 148ms CPU。详见 `docs/features/triage.md`。
 - **长期记忆**:对话中自动抽取用户事实,`.personai/memory/long-term.json`。
 - **知识库与角色**:`knowledge/` 存用户知识(对话时按关键词命中注入提示词),
   `study/` 存教材讲义等大体量资料(不注入,桌宠用 `search_study` 按 BM25 相关度
@@ -78,6 +82,7 @@ pip install -r requirements.txt
 | `requirements-speech.txt` | sherpa-onnx 语音输入与 Edge TTS |
 | `requirements-vision.txt` | 截图与屏幕感知 |
 | `requirements-automation.txt` | 界面自动化与 OCR |
+| `requirements-decision.txt` | 本地决策模型（Laya，毫秒级是非/选择判定，默认关闭） |
 
 **桌宠空间**依赖 `PySide6.QtWebEngineWidgets`（QWebEngineView 加载 `ui/`
 React/Vite 界面）；官方完整 `PySide6` wheel 通常已含 WebEngine。若 `import` 失败,请安装

@@ -99,6 +99,12 @@ class CapabilitiesPage(QWidget):
     # (配置路径, 默认值, 标题, 说明)
     _TOGGLES: tuple[tuple[str, bool, str, str], ...] = (
         (
+            "decision.enabled",
+            False,
+            "消息分诊",
+            "用本地小模型判断每句话要不要联网/看屏幕/翻工作区，按结果收窄工具表、加提示；首次拉权重约 100MB。",
+        ),
+        (
             "tools.webAccess.enabled",
             False,
             "联网工具",
@@ -199,7 +205,7 @@ class CapabilitiesPage(QWidget):
         root.addWidget(hint)
 
         groups = (
-            ("capsToolsPanel", "桌宠工具", ("tools.webAccess.enabled", "tools.uiAutomation.enabled", "tools.selfConfig.enabled", "tools.learnSkill.enabled")),
+            ("capsToolsPanel", "桌宠工具", ("decision.enabled", "tools.webAccess.enabled", "tools.uiAutomation.enabled", "tools.selfConfig.enabled", "tools.learnSkill.enabled")),
             ("capsSpacePanel", "桌宠空间", ("deskNotes.enabled", "autoReview.enabled", "autoReview.readArtifacts", "scheduler.enabled", "notifications.enabled")),
             ("capsVoicePanel", "语音", ("speechBargeInEnabled",)),
             ("capsMiscPanel", "其他", ("antiCheatAutoHidePet",)),
