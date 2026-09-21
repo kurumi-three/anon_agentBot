@@ -284,6 +284,16 @@ def review_session(
         latest_instruction=latest_user_instruction(normalized),
         task_contract=spec.get("taskContract"),
     )
+    # Metadata already in SQLite; no extra file reads, scans or model requests.
+    from .artifacts import page as artifact_page
+    delivery = artifact_page(normalized, limit=20)
+    if delivery['items']:
+        receipts = [{'path': a['path'], 'executionId': a['execution_id'], 'sha256': a['sha256'],
+                     'sizeBytes': a['size_bytes'], 'verification': a['verification']}
+                    for a in delivery['items']]
+        messages[-1]['content'] += ('\n\n【文件交付收据】\n只提供最近 20 项元数据，不包含文件正文。'
+            '核实只代表标注时间的文件一致性，不能证明内容满足条件；无法核实内容时应标为信息不足。\n'
+            + _clip(json.dumps(receipts, ensure_ascii=False), 6000))
     settings = auto_review_config()
     if complete is None:
         from .provider_client import complete_chat, resolve_model_config_by_id

@@ -25,6 +25,7 @@ from .settings_dialog import ModelSettingsPage
 from .capabilities_page import CapabilitiesPage
 from .workspaces_dialog import WorkspacesPage
 from .packs_dialog import PacksPage
+from .plugins_page import PluginsPage
 from .memory_dialog import MemoryPage
 from .data_page import DataPage
 from .diagnostics_page import DiagnosticsPage
@@ -72,6 +73,7 @@ class SettingsCenter(FluentWindow):
         self.capabilities_page = CapabilitiesPage(self)
         self.workspaces_page = WorkspacesPage(self)
         self.packs_page = PacksPage(self)
+        self.plugins_page = PluginsPage(self)
         self.memory_page = MemoryPage(self)
         self.data_page = DataPage(self)
         self.diagnostics_page = DiagnosticsPage(self)
@@ -92,6 +94,11 @@ class SettingsCenter(FluentWindow):
             self._wrap_scroll(self.packs_page, "packsScroll"),
             FIF.BOOK_SHELF,
             "知识包",
+        )
+        self.addSubInterface(
+            self._wrap_scroll(self.plugins_page, "pluginsScroll"),
+            FIF.DEVELOPER_TOOLS,
+            "插件",
         )
         self.addSubInterface(
             self._wrap_scroll(self.memory_page, "memoryScroll"),

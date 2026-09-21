@@ -44,6 +44,7 @@ class RuntimeRequest:
     timeout: float = 60.0
     provider_session_id: str = ""
     task_contract: Optional[dict[str, Any]] = None
+    approved_plan: Optional[dict[str, Any]] = None
 
 
 @dataclass

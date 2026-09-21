@@ -15,6 +15,7 @@ required_data = (
     (ROOT / "ui" / "dist", "ui/dist"),
     (ROOT / "roles", "roles"),
     (ROOT / "knowledge", "knowledge"),
+    (ROOT / "examples" / "plugins", "examples/plugins"),
     (ROOT / ".personai" / "packs", ".personai/packs"),
     (ROOT / "personai" / "assets" / "companions", "personai/assets/companions"),
     (

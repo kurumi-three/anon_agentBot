@@ -25,8 +25,9 @@ def create_task(
     pos: Optional[list] = None,
     source: str = "task_service",
     task_contract: Optional[dict] = None,
+    plan_first: bool = False,
 ) -> dict:
-    task = workspace_tasks.add_task(title, desc, pos=pos, task_contract=task_contract)
+    task = workspace_tasks.add_task(title, desc, pos=pos, task_contract=task_contract, plan_first=plan_first)
     event_bus.publish(
         "task.created",
         {"task": dict(task)},

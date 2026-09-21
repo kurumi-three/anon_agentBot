@@ -23,6 +23,30 @@ CheckpointFn = Callable[[], list[dict[str, Any]]]
 class ToolEvidenceError(RuntimeError):
     """Do not retry/fall back after failing to journal an action."""
 
+
+class ToolLoopError(RuntimeError):
+    """A model request failed before finalization; retain all accepted context."""
+
+    def __init__(self, message: str, messages: list[dict[str, Any]]) -> None:
+        super().__init__(message)
+        self.messages = [dict(item) for item in messages]
+
+
+class ToolReplyError(RuntimeError):
+    """An invalid final reply must not be published or trigger another retry."""
+
+
+_FINAL_ANSWER_MARKER = "[PersonAI 本轮工具收尾]"
+_FINAL_ANSWER_RULES = (
+    "本次请求不提供工具，只能根据已有对话和真实工具结果给出最终答复。"
+    "遵守最新的用户要求（包括年份、地区、范围等），不要继续请求工具，"
+    "不要输出 DSML、XML 工具指令或假装执行操作。"
+    "区分已查到的资料、已核实的事实和仍未完成的部分；引用已有的来源链接。"
+    "搜索摘要不等于已阅读网页或核实官方大纲，旧年份资料不等于最新年份结论。"
+    "没有成功写入文件的工具结果，不得声称已经下载、保存或交付文件。"
+    "工具不足、失败、被拒绝或未完成时如实说明，不编造结果或承诺后台继续执行。"
+)
+
 # 模型用**正文文本**模拟工具调用时的几种常见写法。真正的调用走
 # OpenAI 的 tool_calls 结构化字段;这些标记出现在 content 里,只说明
 # 这一跳的工具协议没生效(端点不支持 / 超时后退化成无工具请求),
@@ -33,6 +57,10 @@ _FAKE_TOOL_CALL_BLOCKS = (
     re.compile(r"<function_calls>.*?(?:</function_calls>|$)", re.DOTALL),
     re.compile(r"<tool_call>.*?(?:</tool_call>|$)", re.DOTALL),
     re.compile(r"<invoke\s+name=.*?(?:</invoke>|$)", re.DOTALL),
+)
+_FAKE_TOOL_CALL_MARKER = re.compile(
+    r"</?[｜|]{1,2}DSML(?:[｜|]|$)|<(?:function_calls|tool_call)(?:\s|>|$)|<invoke\s+name\s*=",
+    re.IGNORECASE,
 )
 
 
@@ -92,17 +120,90 @@ def messages_with_tools_hint(
 ) -> list[dict[str, Any]]:
     """返回追加了工具引导的消息副本(system 段追加;没有 system 则前插)。
 
-    不就地修改:调用方的原始消息还要留给「无工具纯流式」兜底用——
-    兜底时没有工具,system 里残留「你能联网」会诱导模型编造工具调用。
+    不就地修改；续问时先移除上轮的临时工具/收尾提示，再注入一次。
     """
     hint = build_tools_hint(registry)
-    out = [dict(m) for m in messages]
+    out = without_tool_loop_prompts(messages, registry)
     for msg in out:
         if msg.get("role") == "system":
             base = str(msg.get("content") or "")
             msg["content"] = f"{base}\n\n{hint}".strip()
             return out
     return [{"role": "system", "content": hint}, *out]
+
+
+def without_tool_loop_prompts(
+    messages: list[dict[str, Any]], registry: ToolRegistry
+) -> list[dict[str, Any]]:
+    """Remove only our temporary system instructions, preserving persona/evidence."""
+    hint = build_tools_hint(registry)
+    out = []
+    for original in messages:
+        msg = dict(original)
+        if msg.get("role") == "system":
+            content = str(msg.get("content") or "")
+            if content.startswith(_FINAL_ANSWER_MARKER):
+                continue
+            if content == hint:
+                continue
+            if content.endswith("\n\n" + hint):
+                msg["content"] = content[:-(len(hint) + 2)]
+        out.append(msg)
+    return out
+
+
+def _checked_reply(result: Any) -> str:
+    if isinstance(result, ChatCompletionResult):
+        if result.has_tool_calls:
+            raise ToolReplyError("收尾时模型仍请求工具调用，未生成有效答复；这些请求没有被执行。")
+        text = result.content or ""
+    else:
+        text = str(result or "")
+    has_marker = bool(_FAKE_TOOL_CALL_MARKER.search(text))
+    text, stripped = strip_fake_tool_calls(text)
+    if stripped or has_marker:
+        # Even mixed prose can be only 'I will search'. Do not mark it completed.
+        raise ToolReplyError(
+            "模型把工具指令写进了正文，未生成有效答复；这些文本指令没有被执行。"
+            "请检查当前模型或接口的工具调用兼容性。"
+        )
+    if not text.strip():
+        raise ToolReplyError("模型没有返回有效答复。")
+    return text.strip()
+
+
+def _buffered_stream(
+    stream_fn: StreamFn, messages: list[dict[str, Any]], *,
+    should_stop: Optional[Callable[[], bool]] = None, **kwargs: Any,
+) -> str:
+    # Hold every delta, including split protocol tags, until validation succeeds.
+    chunks: list[str] = []
+    result = stream_fn(messages, on_delta=chunks.append, should_stop=should_stop, **kwargs)
+    if should_stop and should_stop():
+        return ""
+    if chunks:
+        _checked_reply("".join(chunks))
+    return _checked_reply(result)
+
+
+def _final_answer(
+    messages: list[dict[str, Any]], *, registry: ToolRegistry,
+    invoke: Callable[[list[dict[str, Any]]], Any], reason: str,
+    on_delta: Optional[Callable[[str], None]],
+    should_stop: Optional[Callable[[], bool]],
+) -> str:
+    if should_stop and should_stop():
+        return ""
+    final_messages = without_tool_loop_prompts(messages, registry)
+    final_messages.append({"role": "system", "content":
+                           _FINAL_ANSWER_MARKER + "\n" + reason + "\n" + _FINAL_ANSWER_RULES})
+    result = invoke(final_messages)
+    if should_stop and should_stop():
+        return ""
+    final = _checked_reply(result)
+    if on_delta:
+        on_delta(final)
+    return final
 
 
 def run_tool_loop_with_fallback(
@@ -123,24 +224,13 @@ def run_tool_loop_with_fallback(
 ) -> str:
     """工具环 + 统一兜底:chat_panel 与 chat_api runtime 共用的编排入口。
 
-    此前两边各抄一份「try 工具环 → 失败退纯流式」,已经漂移过一次
-    (工具引导只接了 chat_panel)。收敛到这里之后:
-    - 工具引导(build_tools_hint)在环内消息上自动生效,两边一致;
-    - 兜底用调用方的原始消息(不带引导),没有工具就不自称有;
-    - 用户主动停止时不再发起兜底请求。
+    工具阶段失败时至多一次无工具收尾，保留已执行结果与追加要求。
+    plain_stream 必须只返回完整文本，不直接向 UI 发 delta；统一校验后发布。
+    收尾失败、证据写入失败与取消均不触发再次请求或工具重放。
     """
     logger = get_logger(log_tag)
-    # Keep newly accepted user input even if the tool endpoint rejects tools
-    # and we fall back to plain chat. Never silently drop a durable instruction.
-    plain_messages = list(messages)
-
-    def checkpoint() -> list[dict[str, Any]]:
-        incoming = on_checkpoint() if on_checkpoint else []
-        plain_messages.extend(incoming)
-        return incoming
-
     try:
-        full = run_tool_loop(
+        return run_tool_loop(
             messages_with_tools_hint(messages, registry),
             registry=registry,
             complete_fn=complete_fn,
@@ -150,22 +240,20 @@ def run_tool_loop_with_fallback(
             on_tool_event=on_tool_event,
             request_approval=request_approval,
             should_stop=should_stop,
-            on_checkpoint=checkpoint,
+            on_checkpoint=on_checkpoint,
             on_tool_evidence=on_tool_evidence,
         )
-    except ToolEvidenceError:
-        raise
-    except Exception as exc:  # noqa: BLE001 — 环硬失败不该带走整轮对话
-        logger.warning("tool loop failed, fallback to plain stream: %s", exc)
-        full = ""
-    if full:
-        return full
-    if should_stop is not None and should_stop():
-        return full
-    checkpoint()
-    if should_stop is not None and should_stop():
-        return ""
-    return plain_stream(plain_messages)
+    except ToolLoopError as exc:
+        if should_stop and should_stop():
+            return ""
+        logger.warning("工具阶段失败，保留结果后仅收尾一次：%s", exc)
+        working = list(exc.messages)
+        if on_checkpoint:
+            working.extend(on_checkpoint())
+        return _final_answer(
+            working, registry=registry, invoke=plain_stream, reason=str(exc),
+            on_delta=on_delta, should_stop=should_stop,
+        )
 
 
 def _assistant_tool_call_message(result: ChatCompletionResult) -> dict[str, Any]:
@@ -288,12 +376,13 @@ def _tool_attempt(call, registry, round_idx, deferred, checkpoint, stopped,
             evidence("cancelled", executed=False, error="Cancelled before execution")
             return None
         started = time.perf_counter()
-        result = registry.execute(call)
+        result = registry.execute(call, should_stop=stopped)
         duration = int((time.perf_counter() - started) * 1000)
         executed = spec is not None
         status = "completed" if result.ok else "failed"
     evidence(status, executed=executed, durationMs=duration,
-             resultSummary=result.content, error=result.error)
+             resultSummary=result.content, error=result.error,
+             artifacts=result.artifacts if result.ok and executed else [])
     emit_tool({"type": "tool_call", "status": "done" if result.ok else "error",
                "name": call.name, "callId": call.id, "interactionId": interaction_id,
                "ok": result.ok, "round": round_idx})
@@ -319,8 +408,8 @@ def run_tool_loop(
     """Run tool rounds then return final assistant text.
 
     - Tool rounds use non-stream `complete_fn` (must accept tools=...).
-    - Final answer uses `stream_fn` when provided (for UI streaming); otherwise
-      another complete_fn call without forcing tools.
+    - All max_rounds rounds may execute tools. If needed, finalize once without
+      tools using stream_fn (buffered before UI output) or complete_fn.
     - Mutates a shallow copy of messages; caller keeps original list intact.
     """
     if max_rounds < 1:
@@ -343,6 +432,7 @@ def run_tool_loop(
             except Exception:  # noqa: BLE001
                 return
 
+    reason = "已达到本次工具请求轮数上限。"
     for round_idx in range(max_rounds):
         working.extend(checkpoint())
         if stopped():
@@ -355,17 +445,13 @@ def run_tool_loop(
                 tool_choice="auto",
                 **ckw,
             )
-        except TypeError:
-            # complete_fn may not accept tools yet — degrade to plain completion
-            result = complete_fn(working, **ckw)
-        except Exception as exc:  # noqa: BLE001
-            # 端点拒绝 tools / 超时。这里**不再**原地无工具重试:working 带着
-            # 「你能联网」的工具引导,没工具却仍这么问,模型只会在正文里编造
-            # 工具调用(见 _FAKE_TOOL_CALL_BLOCKS)。抛出去让外层
-            # run_tool_loop_with_fallback 用不带引导的原始消息流式兜底——
-            # 那时模型没被告知有工具,会老实说自己查不了。
-            _log.warning("tool-aware complete failed: %s", exc)
+        except ToolEvidenceError:
             raise
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("tool-aware complete failed: %s", exc)
+            raise ToolLoopError(
+                "本轮工具模型请求失败，未执行该请求的新操作。", working,
+            ) from exc
 
         incoming = checkpoint()
         if stopped():
@@ -376,14 +462,7 @@ def run_tool_loop(
             # before executing any of its tool calls.
             continue
 
-        if not isinstance(result, ChatCompletionResult):
-            # Legacy str return
-            text = str(result or "")
-            if on_delta and text:
-                on_delta(text)
-            return text
-
-        if result.has_tool_calls and round_idx < max_rounds - 1:
+        if isinstance(result, ChatCompletionResult) and result.has_tool_calls:
             working.append(_assistant_tool_call_message(result))
             deferred: list[dict[str, Any]] = []
             for call in result.tool_calls:
@@ -400,57 +479,28 @@ def run_tool_loop(
             working.extend(deferred)
             continue
 
-        # Final answer path
-        final, stripped = strip_fake_tool_calls(result.content or "")
-        final = final.strip()
-        if stripped:
-            # 模型在正文里演了工具调用:这一跳的工具协议没真正生效。
-            # 正文还剩内容就用剩下的,整条都是标记则抛给外层无引导重来。
-            _log.warning("模型用正文模拟工具调用,已剥离标记(剩余 %d 字)", len(final))
-            if not final:
-                raise RuntimeError(
-                    "模型以文本模拟工具调用,未走 tool_calls 协议"
-                )
-        if final:
-            if on_delta:
-                on_delta(final)
-            return final
-
-        # Empty content after tools or no tools — try stream/plain once more
-        break
-
-    working.extend(checkpoint())
-    if stopped():
-        return ""
-
-    # Stream final without tools for better UX
-    if stream_fn is not None:
+        content = result.content if isinstance(result, ChatCompletionResult) else result
+        if not str(content or "").strip():
+            reason = "模型在工具阶段没有提供最终答复。"
+            break
         try:
-            return stream_fn(
-                working,
-                on_delta=on_delta,
-                should_stop=should_stop,
-                **skw,
-            )
-        except Exception as exc:  # noqa: BLE001
-            _log.warning("final stream failed, plain complete: %s", exc)
+            final = _checked_reply(result)
+        except ToolReplyError as exc:
+            raise ToolLoopError(str(exc), working) from exc
+        if on_delta:
+            on_delta(final)
+        return final
 
     working.extend(checkpoint())
     if stopped():
         return ""
-    try:
-        result = complete_fn(working, **ckw)
-    except Exception:
-        raise
-    if isinstance(result, ChatCompletionResult):
-        text = result.content or ""
-    else:
-        text = str(result or "")
-    text, stripped = strip_fake_tool_calls(text)
-    if stripped:
-        _log.warning("兜底补全里仍有模拟工具调用,已剥离")
-        if not text:
-            raise RuntimeError("模型以文本模拟工具调用,未走 tool_calls 协议")
-    if on_delta and text:
-        on_delta(text)
-    return text
+
+    def invoke(final_messages):
+        if stream_fn is not None:
+            return _buffered_stream(stream_fn, final_messages, should_stop=should_stop, **skw)
+        return complete_fn(final_messages, **ckw)
+
+    return _final_answer(
+        working, registry=registry, invoke=invoke, reason=reason,
+        on_delta=on_delta, should_stop=should_stop,
+    )

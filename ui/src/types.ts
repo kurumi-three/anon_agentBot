@@ -26,9 +26,15 @@ export type LinkedMember = {
 export type TaskStatus = 'pending' | 'running' | 'done' | 'error' | string;
 
 export type TaskContract = { scope?: string; constraints?: string; acceptanceCriteria?: string[] };
+export type ApprovedPlan = { revision: number; fingerprint: string; content: string; approvedAt: string };
+export type TaskPlan = {
+  revision: number; status: string; content?: string; feedback?: string; error?: string;
+  workerActive?: boolean; sessionId?: string; history?: TaskPlan[];
+};
 export type ConfirmedTaskResponse = { result: { ok: boolean; taskId?: string; error?: string }; snapshot: Snapshot };
 
 export type Task = {
+  planReview?: TaskPlan;
   taskContract?: TaskContract;
   assistantId?: string;
   assistantName?: string;
@@ -325,6 +331,19 @@ export type ToolExecution = {
   completed_at: string | null;
 };
 
+export type ArtifactVerification = {
+  status?: string; checkedAt?: string; message?: string; sha256?: string; sizeBytes?: number;
+};
+export type Artifact = {
+  id: string; sequence: number; session_id: string; execution_id: string;
+  workspace_root: string; path: string; sha256: string; size_bytes: number;
+  mtime_ns: number; created_at: string; verification: ArtifactVerification;
+};
+export type ArtifactPage = {
+  sessionId: string; items: Artifact[]; total: number; hasMore: boolean; nextBefore: number;
+};
+export type ArtifactCheck = { ok: boolean; reason?: string; artifact?: Artifact };
+
 export type ToolExecutionPage = {
   sessionId: string;
   items: ToolExecution[];
@@ -334,7 +353,7 @@ export type ToolExecutionPage = {
 };
 
 export type AgentSessionDetail = {
-  harnessSpec?: { objective?: string; taskContract?: TaskContract } | null;
+  harnessSpec?: { objective?: string; taskContract?: TaskContract; approvedPlan?: ApprovedPlan } | null;
   toolExecutions?: ToolExecutionPage;
   session: AgentSessionRecord;
   cancellable?: boolean;

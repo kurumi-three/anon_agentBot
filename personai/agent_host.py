@@ -658,6 +658,11 @@ class AgentHost:
         if normalized_root_id and self.get_session(normalized_root_id) is None:
             raise ValueError(f"unknown root session: {normalized_root_id}")
         participant_id = str(target.get("memberId") or target["id"])
+        if not normalized_parent_id:
+            from .task_planning import claim_execution
+            launch_spec = harness_spec or {}
+            claim_execution(workspace_id, launch_spec.get('approvedPlan'),
+                            objective=prompt, contract=launch_spec.get('taskContract'))
         session = self.create_session(
             kind=str(kind or "agent").strip() or "agent",
             title=str(title or "").strip() or prompt[:80],
@@ -1501,6 +1506,7 @@ class AgentHost:
         launch_spec = (spec_reader(session_id) or {}) if callable(spec_reader) else {}
         request = RuntimeRequest(
             task_contract=launch_spec.get("taskContract"),
+            approved_plan=launch_spec.get('approvedPlan'),
             session_id=session_id,
             turn_id=turn_id,
             target=dict(target),

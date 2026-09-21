@@ -37,7 +37,10 @@ import { ToolExecutionPanel } from './components/ToolExecutionPanel';
 import { Composer, type ComposerMode } from './components/Composer';
 import { MemberRail } from './components/MemberRail';
 import { TaskComposerDialog } from './components/TaskComposerDialog';
+import { ApprovedPlanPanel, PlanReviewDialog } from './components/PlanReviewDialog';
 import { TaskContractPanel } from './components/TaskContractPanel';
+import { ArtifactPanel } from './components/ArtifactPanel';
+import { useArtifacts } from './lib/artifacts';
 import type { EvaluationVerdict } from './components/EvaluationPanel';
 
 const emptySnapshot: Snapshot = {
@@ -98,6 +101,10 @@ export function App() {
   const [taskDialogOpen, setTaskDialogOpen] = useState(false);
   const [taskDialogBusy, setTaskDialogBusy] = useState(false);
   const [taskDialogError, setTaskDialogError] = useState('');
+  const [planTaskId, setPlanTaskId] = useState<string | null>(null);
+  const [planBusy, setPlanBusy] = useState(false);
+  const [planError, setPlanError] = useState('');
+  const planTask = snapshot.tasks.find((task) => task.id === planTaskId && task.planReview);
   const assistant = snapshot.assistant || {
     id: 'pet', name: '桌宠', tint: '#d9a94b',
   };
@@ -160,6 +167,7 @@ export function App() {
         !toolProgress &&
         event.type !== 'agent.runtime.delta' &&
         event.type !== 'agent.tool.updated' &&
+        event.type !== 'agent.artifact.updated' &&
         event.type !== 'agent.message.created'
       ) {
         setDetailRevision((value) => value + 1);
@@ -283,6 +291,7 @@ export function App() {
     () => sessions.find((s) => s.id === focusedSessionId) || null,
     [focusedSessionId, sessions],
   );
+  const artifacts = useArtifacts(bridge, focusedSessionId || '');
 
   useEffect(() => {
     setSelectedSessionId(focusedSessionId);
@@ -578,6 +587,9 @@ export function App() {
       if (!bridge) return;
       const task = snapshot.tasks.find((t) => t.id === taskId);
       if (!task) return;
+      if (task.planReview) {
+        setPlanError(''); setPlanTaskId(taskId); return;
+      }
       await runAction(() => bridge.startTask(taskId));
       setFollowLatest(true);
       setPinnedSessionId(null); // 回到自动锁定，聚焦新会话。
@@ -971,7 +983,8 @@ export function App() {
     try {
       const sourceDetail = await bridge.sessionDetail(focusedCard.id);
       if (!sourceDetail) { setMessage('无法读取原任务约定，请稍后重试'); return; }
-      const response = await bridge.createConfirmedTask(
+      const createRetry = sourceDetail.harnessSpec?.approvedPlan ? bridge.createPlannedTask : bridge.createConfirmedTask;
+      const response = await createRetry(
         `重试：${(focusedCard.title || focusedCard.topic || '未命名讨论').replace(/^重试：/, '')}`,
         focusedCard.topic || '基于历史讨论重新执行，并优先处理上次失败或取消的位置。',
         sourceDetail.harnessSpec?.taskContract || {},
@@ -1091,15 +1104,23 @@ export function App() {
 
   // New delegations start directly with the pet, without a helper binding.
   const submitTaskDialog = useCallback(
-    async (title: string, desc: string, contract: TaskContract) => {
+    async (title: string, desc: string, contract: TaskContract, planFirst: boolean) => {
       if (!bridge || taskDialogBusy) return;
       setTaskDialogBusy(true);
       setTaskDialogError('');
       try {
-        const response = await bridge.createConfirmedTask(title, desc, contract);
+        const response = await (planFirst ? bridge.createPlannedTask(title, desc, contract) : bridge.createConfirmedTask(title, desc, contract));
         applySnapshot(response.snapshot);
         if (!response.result.ok || !response.result.taskId) {
           setTaskDialogError(response.result.error || '委托创建失败，请稍后重试');
+          return;
+        }
+        if (planFirst) {
+          setTaskDialogOpen(false); setPlanTaskId(response.result.taskId); setPlanError('');
+          const planned = await bridge.reviewTaskPlan(response.result.taskId, 0, 'generate', '');
+          applySnapshot(planned.snapshot);
+          if (!planned.result.ok) setPlanError(planned.result.error || '生成结果未确认，请核实委托箱');
+          setMessage('委托进入规划阶段，批准前不会执行任务');
           return;
         }
         const next = await bridge.startTask(response.result.taskId);
@@ -1131,6 +1152,21 @@ export function App() {
   }, []);
 
   const focusedActive = Boolean(focusedCard && sessionIsActive(focusedCard.status));
+  const reviewPlan = async (action: 'generate' | 'approve' | 'cancel', feedback: string) => {
+    if (!bridge || !planTask?.planReview || planBusy) return;
+    setPlanBusy(true); setPlanError('');
+    try {
+      const response = await bridge.reviewTaskPlan(planTask.id, planTask.planReview.revision, action, feedback);
+      applySnapshot(response.snapshot);
+      if (!response.result.ok) { setPlanError(response.result.error || '操作失败'); return; }
+      if (action === 'approve') {
+        setPlanTaskId(null); setFollowLatest(true); setPinnedSessionId(null); setSelection(null);
+        setMessage('计划已批准，执行结果请查看工作动态；工具授权仍单独确认');
+      }
+    } catch {
+      setPlanError('操作结果未确认，请关闭并重新打开计划核实，不要重复批准。');
+    } finally { setPlanBusy(false); }
+  };
   const canStop = Boolean(
     focusedCard && focusedActive && focusedCard.cancellable !== false,
   );
@@ -1229,6 +1265,8 @@ export function App() {
           <ChatView
             executionPanel={focusedCard && <>
               <TaskContractPanel key={`contract-${focusedCard.id}`} contract={focusedDetail?.harnessSpec?.taskContract} />
+              <ApprovedPlanPanel plan={focusedDetail?.harnessSpec?.approvedPlan} />
+              <ArtifactPanel key={`artifacts-${focusedCard.id}`} bridge={bridge} {...artifacts} />
               <ToolExecutionPanel key={focusedCard.id} sessionId={focusedCard.id} bridge={bridge} />
             </>}
             card={focusedCard}
@@ -1313,6 +1351,7 @@ export function App() {
           retryBusy={retryBusyId === focusedCard?.id}
           evaluation={focusedEvaluation}
           taskContract={focusedDetail?.harnessSpec?.taskContract}
+          artifacts={artifacts.page.items}
           evaluationHistory={focusedEvaluationHistory}
           deliverable={focusedDeliverable}
           evaluationBusy={evaluationBusy}
@@ -1335,13 +1374,15 @@ export function App() {
         />
       </div>
 
+      {planTask && <PlanReviewDialog key={`${planTask.id}-${planTask.planReview?.revision}`} task={planTask}
+        busy={planBusy} error={planError} onClose={() => setPlanTaskId(null)} onAction={(action, feedback) => void reviewPlan(action, feedback)} />}
       <TaskComposerDialog
         open={taskDialogOpen}
         assistantName={assistant.name}
         busy={taskDialogBusy}
         error={taskDialogError}
         onClose={() => setTaskDialogOpen(false)}
-        onSubmit={(title, desc, contract) => void submitTaskDialog(title, desc, contract)}
+        onSubmit={(title, desc, contract, planFirst) => void submitTaskDialog(title, desc, contract, planFirst)}
       />
     </div>
   );

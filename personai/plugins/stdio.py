@@ -1,0 +1,225 @@
+"""Small MCP tools-only stdio client. No sampling, roots, resources or HTTP.
+
+One process per discovery/call. Blocking pipe IO lives in a bounded worker;
+the caller enforces deadlines/cancellation and always reaps the process.
+"""
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import queue
+import signal
+import subprocess
+import threading
+import time
+from pathlib import Path
+from typing import Callable
+
+from .package import PluginError
+
+PROTOCOL_VERSION = "2024-11-05"
+MAX_MESSAGE_BYTES = 256_000
+
+
+class _WindowsJob:
+    """Kill the child and its ordinary descendants when the host closes/dies."""
+    def __init__(self, process):
+        from ctypes import wintypes as w
+        class Basic(ctypes.Structure):
+            _fields_ = [("process_time", ctypes.c_int64), ("job_time", ctypes.c_int64),
+                        ("flags", w.DWORD), ("min_ws", ctypes.c_size_t), ("max_ws", ctypes.c_size_t),
+                        ("active_limit", w.DWORD), ("affinity", ctypes.c_size_t),
+                        ("priority", w.DWORD), ("scheduling", w.DWORD)]
+        class IO(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_uint64) for name in ("ro", "wo", "oo", "rb", "wb", "ob")]
+        class Limits(ctypes.Structure):
+            _fields_ = [("basic", Basic), ("io", IO), ("process_mem", ctypes.c_size_t),
+                        ("job_mem", ctypes.c_size_t), ("peak_process", ctypes.c_size_t),
+                        ("peak_job", ctypes.c_size_t)]
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, w.LPCWSTR]
+        kernel.CreateJobObjectW.restype = w.HANDLE
+        kernel.SetInformationJobObject.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD]
+        kernel.SetInformationJobObject.restype = w.BOOL
+        kernel.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
+        kernel.AssignProcessToJobObject.restype = w.BOOL
+        kernel.CloseHandle.argtypes = [w.HANDLE]
+        kernel.CloseHandle.restype = w.BOOL
+        self.kernel = kernel
+        self.handle = kernel.CreateJobObjectW(None, None)
+        if not self.handle:
+            raise PluginError("无法建立插件进程退出保护。")
+        limits = Limits()
+        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if (not kernel.SetInformationJobObject(self.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+                or not kernel.AssignProcessToJobObject(self.handle, int(process._handle))):
+            self.close()
+            raise PluginError("无法隔离插件进程生命周期，已拒绝启动。")
+
+    def close(self):
+        if self.handle:
+            self.kernel.CloseHandle(self.handle)
+            self.handle = None
+
+
+def child_environment(data_dir: Path) -> dict[str, str]:
+    # Do not inherit API keys, PERSONAI_DATA_DIR, PYTHONPATH or the whole config.
+    names = ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "LANG", "LC_ALL")
+    env = {key: os.environ[key] for key in names if key in os.environ}
+    env.update({"PYTHONIOENCODING": "utf-8", "PERSONAI_PLUGIN_DATA_DIR": str(data_dir)})
+    return env
+
+
+class MCPProcess:
+    def __init__(self):
+        self._cancelled = threading.Event()
+        self._lock = threading.RLock()
+        self._process = None
+        self._job = None
+
+    def cancel(self):
+        self._cancelled.set()
+        self._terminate()
+
+    def _terminate(self):
+        with self._lock:
+            process = self._process
+            if self._job:
+                self._job.close()
+                self._job = None
+            if process:
+                if os.name != "nt":
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                elif process.poll() is None:
+                    try:
+                        process.kill()
+                    except OSError:
+                        pass
+
+    def run(self, python: str, entry: Path, data_dir: Path, action: Callable,
+            *, timeout: float, should_stop: Callable[[], bool] = lambda: False):
+        if self._cancelled.is_set() or should_stop():
+            raise PluginError("插件操作已取消，未启动。")
+        deadline = time.monotonic() + timeout
+        output = queue.Queue(maxsize=1)
+        process = None
+        worker = None
+        try:
+            with self._lock:
+                if self._cancelled.is_set() or should_stop():
+                    raise PluginError("插件操作已取消，未启动。")
+                process = subprocess.Popen(
+                    [python, "-I", "-B", "-u", "-X", "utf8", str(entry)],
+                    cwd=str(data_dir), env=child_environment(data_dir),
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    shell=False, close_fds=True,
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                    start_new_session=os.name != "nt",
+                )
+                self._process = process
+                if os.name == "nt":
+                    self._job = _WindowsJob(process)
+
+            def io_work():
+                try:
+                    rpc = _RPC(process)
+                    initialized = rpc.request("initialize", {
+                        "protocolVersion": PROTOCOL_VERSION, "capabilities": {},
+                        "clientInfo": {"name": "PersonAI", "version": "0.3.0"},
+                    })
+                    if initialized.get("protocolVersion") != PROTOCOL_VERSION:
+                        raise PluginError("插件不支持 MCP 2024-11-05 工具协议。")
+                    if not isinstance(initialized.get("capabilities", {}).get("tools"), dict):
+                        raise PluginError("插件没有声明 MCP tools 能力。")
+                    rpc.notify("notifications/initialized")
+                    output.put((True, action(rpc)))
+                except Exception as exc:
+                    output.put((False, exc))
+
+            worker = threading.Thread(target=io_work, name="plugin-stdio", daemon=True)
+            worker.start()
+            while True:
+                if self._cancelled.is_set() or should_stop():
+                    raise PluginError("插件操作已取消；已发生的操作不会自动撤销。")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise PluginError("插件响应超时，进程已停止；不会自动重试。")
+                try:
+                    ok, result = output.get(timeout=min(0.05, remaining))
+                except queue.Empty:
+                    continue
+                if self._cancelled.is_set() or should_stop():
+                    raise PluginError("插件操作已取消，忽略迟到的响应。")
+                if not ok:
+                    if isinstance(result, PluginError):
+                        raise result
+                    raise PluginError(f"插件通信失败（{type(result).__name__}）。")
+                return result
+        except OSError as exc:
+            raise PluginError(f"无法启动插件 Python（{type(exc).__name__}）。") from exc
+        finally:
+            self._terminate()
+            if process:
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+            if worker:
+                worker.join(timeout=1)
+            if process:
+                for pipe in (process.stdin, process.stdout):
+                    if pipe:
+                        pipe.close()
+            with self._lock:
+                self._process = None
+
+
+class _RPC:
+    def __init__(self, process):
+        self.process = process
+        self.counter = 0
+
+    def send(self, value):
+        raw = json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8") + b"\n"
+        if len(raw) > MAX_MESSAGE_BYTES:
+            raise PluginError("插件请求超过大小限制。")
+        self.process.stdin.write(raw)
+        self.process.stdin.flush()
+
+    def notify(self, method):
+        self.send({"jsonrpc": "2.0", "method": method})
+
+    def request(self, method, params):
+        self.counter += 1
+        request_id = self.counter
+        self.send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+        for _ in range(64):
+            raw = self.process.stdout.readline(MAX_MESSAGE_BYTES + 1)
+            if not raw:
+                raise PluginError("插件提前退出或关闭了输出；请检查入口及所选 Python 中的依赖。")
+            if len(raw) > MAX_MESSAGE_BYTES or not raw.endswith(b"\n"):
+                raise PluginError("插件输出过大或不是逐行 JSON-RPC。")
+            try:
+                message = json.loads(raw)
+            except (ValueError, UnicodeError) as exc:
+                raise PluginError("插件 stdout 必须只包含 MCP JSON-RPC，日志应写入 stderr。") from exc
+            if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
+                raise PluginError("无效的 MCP 消息。")
+            if "method" in message:
+                if "id" in message:
+                    self.send({"jsonrpc": "2.0", "id": message["id"],
+                               "error": {"code": -32601, "message": "Host requests are not supported"}})
+                continue
+            if message.get("id") != request_id:
+                raise PluginError("MCP 响应 ID 不匹配。")
+            if "error" in message:
+                raise PluginError("插件返回 MCP 错误；未自动重试。")
+            result = message.get("result")
+            if not isinstance(result, dict):
+                raise PluginError("无效的 MCP 结果。")
+            return result
+        raise PluginError("插件发送了过多的非响应消息。")

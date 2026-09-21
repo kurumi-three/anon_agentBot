@@ -55,6 +55,7 @@ _SESSION_EVENT_TYPES = {
     "agent.command.created",
     "agent.command.updated",
     "agent.tool.updated",
+    "agent.artifact.updated",
     "discussion.instruction.requested",
     "discussion.instruction.applied",
     "discussion.pause.requested",
@@ -561,12 +562,17 @@ def build_rework_request(session_id: str, *, note: str = "") -> dict:
             for item in evaluation.get("criteria") or []
         }
         for result in evaluation.get("results") or []:
-            if not isinstance(result, dict) or result.get("passed") is not False:
+            if not isinstance(result, dict):
                 continue
             label = str(result.get("label") or labels.get(str(result.get("id") or "")) or "").strip()
             note_text = str(result.get("note") or "").strip()
-            if label:
+            if label and result.get('passed') is False:
                 lines.append(f"未满足：{label}" + (f"（{note_text}）" if note_text else ""))
+            for evidence in result.get('evidence') or []:
+                lines.append('条件「' + label + '」关联成果（历史证据，不代表当前内容）：' + str(evidence.get('path') or '')
+                    + '；工具记录 ' + str(evidence.get('execution_id') or '')
+                    + '；SHA-256 ' + str(evidence.get('sha256') or '')
+                    + '；上次核实 ' + str((evidence.get('verification') or {}).get('status') or '未核实'))
         parts.append("【验收意见】\n" + "\n".join(lines))
     extra = str(note or "").strip()
     if extra:
@@ -575,6 +581,7 @@ def build_rework_request(session_id: str, *, note: str = "") -> dict:
     return {
         "ok": True,
         "reason": "rework_ready",
+        "planFirst": bool(spec.get('approvedPlan')),
         "taskContract": contract,
         "sessionId": normalized,
         "title": f"返工：{base_title or '未命名委托'}",
@@ -848,6 +855,9 @@ def _workspace_event(event: Mapping[str, Any]) -> dict[str, Any]:
     if event_type == "agent.message.created":
         room_type = "workspace.message.created"
         invalidated = [f"discussion_table:{session_id}"] if session_id else []
+    elif event_type == "agent.artifact.updated":
+        room_type = "workspace.artifact.updated"
+        invalidated = [f"artifacts:{session_id}"] if session_id else []
     elif event_type == "agent.tool.updated":
         room_type = "workspace.tool.updated"
         invalidated = [f"tool_executions:{session_id}"] if session_id else []

@@ -196,6 +196,24 @@ def _connect() -> sqlite3.Connection:
         CREATE INDEX IF NOT EXISTS idx_tool_executions_turn
             ON agent_tool_executions(turn_id, status);
 
+        CREATE TABLE IF NOT EXISTS agent_artifacts (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            id TEXT NOT NULL UNIQUE,
+            session_id TEXT NOT NULL,
+            execution_id TEXT NOT NULL,
+            workspace_root TEXT NOT NULL,
+            path TEXT NOT NULL,
+            sha256 TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            mtime_ns INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            verification_json TEXT NOT NULL DEFAULT '{}',
+            UNIQUE(execution_id, path),
+            FOREIGN KEY (session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE,
+            FOREIGN KEY (execution_id) REFERENCES agent_tool_executions(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_artifacts_session ON agent_artifacts(session_id, sequence);
+
         CREATE INDEX IF NOT EXISTS idx_agent_sessions_status
             ON agent_sessions(status, updated_at);
         CREATE INDEX IF NOT EXISTS idx_agent_messages_session_version

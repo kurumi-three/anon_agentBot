@@ -407,12 +407,17 @@ def update(
             "sessionId": normalized,
             "evaluation": project(current, session=session, latest_version=latest_version),
         }
+    from .artifacts import link_results
+    try:
+        normalized_results = link_results(normalized, _normalize_results(results), current['criteria'])
+    except ValueError as exc:
+        return {'ok': False, 'reason': str(exc), 'sessionId': normalized}
     now = _now_iso()
     completed_at = now if normalized_status in _FINAL_ACCEPTANCE else None
     fields = ["status = ?", "results_json = ?", "summary = ?", "updated_at = ?", "completed_at = ?"]
     values: list[Any] = [
         normalized_status,
-        json.dumps(_normalize_results(results), ensure_ascii=False, separators=(",", ":")),
+        json.dumps(normalized_results, ensure_ascii=False, separators=(",", ":")),
         str(summary or "").strip(),
         now,
         completed_at,

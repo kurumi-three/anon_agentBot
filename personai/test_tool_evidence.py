@@ -15,6 +15,7 @@ from personai.agent_runtime import RuntimeEvents
 from personai.assistant_identity import ASSISTANT_TARGET_ID
 from personai.runtimes.chat_api import ChatApiRuntimeAdapter
 from personai.tools.loop import ToolEvidenceError, run_tool_loop, run_tool_loop_with_fallback
+from personai.tools.policy import ToolsConfig
 from personai.tools.registry import ToolRegistry
 from personai.tools.types import ChatCompletionResult, ToolCall, ToolSpec
 
@@ -307,6 +308,67 @@ class ToolEvidenceRuntimeTest(unittest.TestCase):
         self.assertFalse(self.entered.is_set())
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(agent_sessions.get_session(self.session_id)['status'], 'failed')
+
+    def test_protocol_reply_fails_session_without_losing_completed_search_evidence(self):
+        # Exercise both budget finalization and exception fallback through the
+        # real Host/runtime/SQLite chain; no network or production task data.
+        for fallback in (False, True):
+            with self.subTest(fallback=fallback):
+                self.done.clear()
+                executed, requests, summaries, deltas, errors, answers = [], [], [], [], [], []
+                registry = ToolRegistry()
+                registry.register(ToolSpec(
+                    name='web_search', description='search', parameters={},
+                    handler=lambda _: executed.append(True) or '四川资料 https://example.test/sc',
+                ))
+
+                def complete(messages, **kwargs):
+                    requests.append(list(messages))
+                    if fallback and len(requests) == 2:
+                        raise TimeoutError('simulated tool endpoint timeout')
+                    return ChatCompletionResult(tool_calls=[ToolCall('search', 'web_search')])
+
+                def stream(messages, **kwargs):
+                    summaries.append(list(messages))
+                    raw = '<｜｜DSML｜｜tool_calls><｜｜DSML｜｜invoke name="web_fetch">'
+                    for piece in raw:
+                        if kwargs.get('on_delta'):
+                            kwargs['on_delta'](piece)
+                    return raw
+
+                self.host.register_runtime_adapter(ChatApiRuntimeAdapter(
+                    complete_fn=complete, stream_fn=stream, tools_enabled=True,
+                    resolve_default=lambda _: SimpleNamespace(api_key='fake-test-key'),
+                ), replace=True)
+                with (
+                    patch('personai.tools.registry.get_default_registry', return_value=registry),
+                    patch('personai.tools.policy.load_tools_config',
+                          return_value=ToolsConfig(max_rounds=2 if fallback else 1)),
+                ):
+                    result = self.host.start_agent(
+                        ASSISTANT_TARGET_ID, content='2027 年四川专升本资料', kind='task',
+                        events=RuntimeEvents(on_delta=deltas.append, on_error=errors.append,
+                                             on_message=answers.append,
+                                             on_finished=lambda _: self.done.set()),
+                    )
+                    session_id = result['sessionId']
+                    binding = self.host._runtime_binding(session_id)
+                    self.handle = binding.handle if binding else None
+                    self.assertTrue(self.done.wait(4))
+                    if self.handle:
+                        self.assertTrue(self.handle.wait(2))
+                self.assertEqual(agent_sessions.get_session(session_id)['status'], 'failed')
+                evidence = tool_evidence.page(session_id)
+                self.assertEqual(evidence['total'], 1)
+                self.assertEqual(evidence['items'][0]['status'], 'completed')
+                self.assertTrue(evidence['items'][0]['executed'])
+                self.assertEqual(executed, [True])
+                self.assertEqual(len(requests), 2 if fallback else 1)
+                self.assertEqual(len(summaries), 1)
+                self.assertIn('https://example.test/sc', str(summaries[0]))
+                self.assertEqual(deltas, [])
+                self.assertEqual(answers, [])
+                self.assertTrue(any('未生成有效答复' in error for error in errors))
 
 
 if __name__ == '__main__':

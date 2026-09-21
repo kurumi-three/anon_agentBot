@@ -299,7 +299,9 @@ class ToolCheckpointTest(unittest.TestCase):
             max_rounds=3, on_checkpoint=checkpoint,
         )
         self.assertEqual(result, "Fallback")
-        self.assertEqual([m["content"] for m in seen], ["Initial", "Do not modify files"])
+        self.assertEqual([m["content"] for m in seen if m["role"] == "user"],
+                         ["Initial", "Do not modify files"])
+        self.assertIn("本次请求不提供工具", seen[-1]["content"])
 
 
 if __name__ == "__main__":

@@ -1435,7 +1435,7 @@ class ChatPanel(QWidget):
                         messages,
                         mode=self._mode,
                         config=cfg,
-                        on_delta=kwargs.get("on_delta") or self._signals.delta.emit,
+                        on_delta=kwargs.get("on_delta"),
                         should_stop=kwargs.get("should_stop") or cancel_event.is_set,
                     )
 
@@ -1497,7 +1497,8 @@ class ChatPanel(QWidget):
                     plain_stream=lambda msgs: stream_chat(
                         msgs,
                         mode=self._mode,
-                        on_delta=self._signals.delta.emit,
+                        config=cfg,
+                        on_delta=None,
                         should_stop=cancel_event.is_set,
                     ),
                     max_rounds=tools_cfg.max_rounds,

@@ -169,6 +169,8 @@ def run() -> int:
     lifecycle.add("代码监听", code_watcher.stop)
     lifecycle.add("Agent API", agent_api.stop)
     lifecycle.add("任务运行时", workspace_manager.shutdown)
+    from .plugins.manager import shutdown_plugins
+    lifecycle.add("插件进程", shutdown_plugins)
     lifecycle.add("Live2D", Live2DRenderer.instance().dispose)
     app.aboutToQuit.connect(lifecycle.shutdown)
 

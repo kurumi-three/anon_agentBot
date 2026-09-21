@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import unittest
 
-from personai.tools.loop import run_tool_loop
+from personai.tools.loop import (
+    ToolLoopError, ToolReplyError, run_tool_loop, run_tool_loop_with_fallback,
+    messages_with_tools_hint, without_tool_loop_prompts,
+)
 from personai.tools.registry import ToolRegistry
 from personai.tools.types import ChatCompletionResult, ToolCall, ToolResult, ToolSpec
 
@@ -202,10 +205,6 @@ class ToolsLoopTest(unittest.TestCase):
                 self.assertIn("use another path", tool_messages[0]["content"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class BuildToolsHintTest(unittest.TestCase):
     """工具提示按注册表动态生成:联网开着必须显式授权主动搜索。"""
 
@@ -322,14 +321,14 @@ class RunLoopWithFallbackTest(unittest.TestCase):
         self.assertEqual(result, "答案")
         self.assertEqual(plain_calls, [])
 
-    def test_loop_failure_falls_back_once_with_original_messages(self) -> None:
+    def test_loop_failure_falls_back_once_with_original_context_and_final_rules(self) -> None:
         from unittest.mock import patch
 
         from personai.tools import loop as loop_mod
 
         original = [{"role": "system", "content": "人设"}, {"role": "user", "content": "q"}]
         plain_calls: list = []
-        with patch.object(loop_mod, "run_tool_loop", side_effect=RuntimeError("provider down")):
+        with patch.object(loop_mod, "run_tool_loop", side_effect=ToolLoopError("provider down", original)):
             result = loop_mod.run_tool_loop_with_fallback(
                 original,
                 registry=self._registry(),
@@ -340,8 +339,10 @@ class RunLoopWithFallbackTest(unittest.TestCase):
             )
         self.assertEqual(result, "兜底")
         self.assertEqual(len(plain_calls), 1)
-        # 兜底必须用原始消息:没有工具时 system 不许残留「你能联网」
-        self.assertEqual(plain_calls[0], original)
+        self.assertEqual(plain_calls[0][:-1], original)
+        self.assertIn("本次请求不提供工具", plain_calls[0][-1]["content"])
+        self.assertNotIn("你能联网", str(plain_calls[0]))
+        self.assertEqual(len(original), 2)
 
     def test_stopped_turn_skips_fallback(self) -> None:
         from unittest.mock import patch
@@ -500,7 +501,7 @@ class ToolTimeoutFallbackTest(unittest.TestCase):
                 max_rounds=2,
             )
 
-    def test_fake_tool_call_with_prose_keeps_prose(self) -> None:
+    def test_fake_tool_call_with_prose_is_not_a_completed_answer(self) -> None:
         deltas: list[str] = []
 
         def complete_fn(messages, **kwargs):
@@ -509,12 +510,197 @@ class ToolTimeoutFallbackTest(unittest.TestCase):
                 finish_reason="stop",
             )
 
-        out = run_tool_loop(
-            [{"role": "user", "content": "查一下"}],
-            registry=self._registry(),
-            complete_fn=complete_fn,
-            max_rounds=2,
-            on_delta=deltas.append,
+        with self.assertRaises(ToolLoopError):
+            run_tool_loop(
+                [{"role": "user", "content": "查一下"}],
+                registry=self._registry(), complete_fn=complete_fn,
+                max_rounds=2, on_delta=deltas.append,
+            )
+        self.assertEqual(deltas, [])
+
+
+class ToolFinalizationTest(unittest.TestCase):
+    def setUp(self):
+        self.registry = ToolRegistry()
+        self.executed, self.requests, self.deltas = [], [], []
+        self.registry.register(ToolSpec(
+            name="web_search", description="search", parameters={},
+            handler=lambda args: self.executed.append(args) or ToolResult(
+                ok=True, content="四川 2024 参考资料 https://example.test/sc"),
+        ))
+
+    def tool_reply(self, messages, **kwargs):
+        self.requests.append((list(messages), kwargs))
+        return ChatCompletionResult(tool_calls=[ToolCall(
+            "call-" + str(len(self.requests)), "web_search", {"query": "四川专升本"},
+        )])
+
+    def test_every_budgeted_round_executes_then_summarizes_once(self):
+        for budget in (1, 4):
+            with self.subTest(budget=budget):
+                self.executed.clear()
+                self.requests.clear()
+                finals = []
+
+                def stream(messages, **kwargs):
+                    self.assertEqual(self.deltas, [])
+                    finals.append(messages)
+                    self.assertNotIn("tools", kwargs)
+                    kwargs["on_delta"]("已找到参考资料；")
+                    self.assertEqual(self.deltas, [])
+                    kwargs["on_delta"]("2027 年大纲仍待核实。")
+                    return "已找到参考资料；2027 年大纲仍待核实。"
+
+                original = [{"role": "system", "content": "Pet persona"},
+                            {"role": "user", "content": "2027 年四川专升本"}]
+                result = run_tool_loop_with_fallback(
+                    original, registry=self.registry, complete_fn=self.tool_reply,
+                    stream_fn=stream, plain_stream=lambda _: self.fail("extra request"),
+                    max_rounds=budget, on_delta=self.deltas.append,
+                )
+                self.assertEqual(len(self.executed), budget)
+                self.assertEqual(len(self.requests), budget)
+                self.assertEqual(len(finals), 1)
+                self.assertEqual(len([m for m in finals[0] if m["role"] == "tool"]), budget)
+                self.assertNotIn("你能联网", str(finals[0]))
+                self.assertIn("不得声称", finals[0][-1]["content"])
+                self.assertEqual(self.deltas, [result])
+                self.assertEqual(original[0]["content"], "Pet persona")
+                clean = without_tool_loop_prompts(finals[0], self.registry)
+                self.assertNotIn("本轮工具收尾", str(clean))
+                next_turn = messages_with_tools_hint(clean, self.registry)
+                self.assertEqual(str(next_turn).count("你能联网"), 1)
+                self.deltas.clear()
+
+    def test_split_protocol_stream_never_reaches_ui_and_never_retries(self):
+        for raw in (StripFakeToolCallsTest._DSML, "我来找。" + StripFakeToolCallsTest._DSML,
+                    "<｜｜DSML｜｜invoke name='web_fetch'>", "<｜｜DSML｜｜tool_"):
+            with self.subTest(raw=raw):
+                def stream(messages, **kwargs):
+                    for char in raw:
+                        kwargs["on_delta"](char)
+                        self.assertEqual(self.deltas, [])
+                    return raw
+                with self.assertRaises(ToolReplyError):
+                    run_tool_loop_with_fallback(
+                        [], registry=self.registry, complete_fn=self.tool_reply,
+                        stream_fn=stream, plain_stream=lambda _: self.fail("extra request"),
+                        max_rounds=1, on_delta=self.deltas.append,
+                    )
+        self.assertEqual(len(self.executed), 4)
+
+    def test_search_success_then_failure_keeps_evidence_and_latest_year(self):
+        pending, finals = [], []
+
+        def checkpoint():
+            incoming = list(pending)
+            pending.clear()
+            return incoming
+
+        def complete(messages, **kwargs):
+            if not self.requests:
+                return self.tool_reply(messages, **kwargs)
+            self.requests.append((list(messages), kwargs))
+            pending.append({"role": "user", "content": "2027年考"})
+            raise TimeoutError("endpoint timed out")
+
+        result = run_tool_loop_with_fallback(
+            [{"role": "user", "content": "收集四川专升本计算机资料"}],
+            registry=self.registry, complete_fn=complete, stream_fn=None,
+            plain_stream=lambda msgs: finals.append(msgs) or "旧资料可参考，2027 年要求尚未核实。",
+            max_rounds=4, on_checkpoint=checkpoint, on_delta=self.deltas.append,
         )
-        self.assertEqual(out, "我查到了 A。")
-        self.assertNotIn("DSML", "".join(deltas))
+        self.assertEqual(len(self.executed), 1)
+        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(len(finals), 1)
+        self.assertEqual([m["role"] for m in finals[0]], ["user", "assistant", "tool", "user", "system"])
+        self.assertIn("https://example.test/sc", finals[0][2]["content"])
+        self.assertEqual(finals[0][3]["content"], "2027年考")
+        self.assertEqual(self.deltas, [result])
+
+    def test_invalid_normal_legacy_and_fallback_replies_never_execute_text(self):
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                fallbacks = []
+                raw = StripFakeToolCallsTest._DSML
+                with self.assertRaises(ToolReplyError):
+                    run_tool_loop_with_fallback(
+                        [], registry=self.registry,
+                        complete_fn=lambda *_a, **_k: raw if legacy else ChatCompletionResult(content=raw),
+                        stream_fn=None, plain_stream=lambda msgs: fallbacks.append(msgs) or raw,
+                        max_rounds=4, on_delta=self.deltas.append,
+                    )
+                self.assertEqual(len(fallbacks), 1)
+        self.assertEqual(self.executed, [])
+        self.assertEqual(self.deltas, [])
+
+    def test_internal_type_error_does_not_repeat_tool_request(self):
+        calls, finals = [], []
+        def complete(*args, **kwargs):
+            calls.append(kwargs)
+            raise TypeError("internal provider bug")
+        run_tool_loop_with_fallback(
+            [], registry=self.registry, complete_fn=complete, stream_fn=None,
+            plain_stream=lambda msgs: finals.append(msgs) or "查询失败，尚未核实。", max_rounds=4,
+        )
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(finals), 1)
+
+    def test_summary_transport_failure_does_not_retry_or_publish_partial_text(self):
+        def stream(messages, **kwargs):
+            kwargs["on_delta"]("unfinished")
+            raise TimeoutError("interrupted stream")
+        with self.assertRaises(TimeoutError):
+            run_tool_loop_with_fallback(
+                [], registry=self.registry, complete_fn=self.tool_reply, stream_fn=stream,
+                plain_stream=lambda _: self.fail("extra request"), max_rounds=1,
+                on_delta=self.deltas.append,
+            )
+        self.assertEqual(len(self.executed), 1)
+        self.assertEqual(self.deltas, [])
+
+    def test_complete_finalization_rejects_structured_calls_without_execution(self):
+        with self.assertRaises(ToolReplyError):
+            run_tool_loop_with_fallback(
+                [], registry=self.registry, complete_fn=self.tool_reply, stream_fn=None,
+                plain_stream=lambda _: self.fail("extra request"), max_rounds=1,
+                on_delta=self.deltas.append,
+            )
+        self.assertEqual(len(self.requests), 2)
+        self.assertNotIn("tools", self.requests[-1][1])
+        self.assertEqual(len(self.executed), 1)
+        self.assertEqual(self.deltas, [])
+
+    def test_cancel_during_summary_discards_buffer_and_skips_fallback(self):
+        stopped = [False]
+        def stream(messages, **kwargs):
+            kwargs["on_delta"]("unfinished")
+            stopped[0] = True
+            return "unfinished"
+        result = run_tool_loop_with_fallback(
+            [], registry=self.registry, complete_fn=self.tool_reply, stream_fn=stream,
+            plain_stream=lambda _: self.fail("extra request"), max_rounds=1,
+            on_delta=self.deltas.append, should_stop=lambda: stopped[0],
+        )
+        self.assertEqual(result, "")
+        self.assertEqual(self.deltas, [])
+
+    def test_last_round_still_requires_approval(self):
+        executed, finals = [], []
+        self.registry.register(ToolSpec(
+            name="save_document", description="write", parameters={},
+            handler=lambda _: executed.append(True), requires_confirmation=True,
+        ))
+        result = run_tool_loop(
+            [], registry=self.registry,
+            complete_fn=lambda *_a, **_k: ChatCompletionResult(tool_calls=[ToolCall("save", "save_document")]),
+            stream_fn=lambda msgs, **_k: finals.append(msgs) or "未保存，用户未授权。",
+            max_rounds=1, request_approval=lambda _: {"decision": "reject"},
+        )
+        self.assertEqual(executed, [])
+        self.assertIn("未保存", result)
+        self.assertIn("User rejected", next(m for m in finals[0] if m["role"] == "tool")["content"])
+
+
+if __name__ == "__main__":
+    unittest.main()

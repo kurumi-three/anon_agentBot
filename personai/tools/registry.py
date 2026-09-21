@@ -1,7 +1,7 @@
 """Tool registry: register specs, export OpenAI schemas, execute by name."""
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from ..log import get_logger
 from .types import ToolCall, ToolResult, ToolSpec
@@ -30,7 +30,7 @@ class ToolRegistry:
     def openai_tools(self) -> list[dict[str, Any]]:
         return [spec.openai_tool() for spec in self.list_specs()]
 
-    def execute(self, call: ToolCall) -> ToolResult:
+    def execute(self, call: ToolCall, *, should_stop: Optional[Callable[[], bool]] = None) -> ToolResult:
         name = str(call.name or "").strip()
         spec = self.get(name)
         if spec is None:
@@ -43,7 +43,11 @@ class ToolRegistry:
             )
         try:
             args = call.arguments if isinstance(call.arguments, dict) else {}
-            result = spec.handler(args)
+            if should_stop and should_stop():
+                return ToolResult(ok=False, content="", error="Cancelled before execution",
+                                  name=name, call_id=call.id)
+            result = (spec.cancellable_handler(args, should_stop or (lambda: False))
+                      if spec.cancellable_handler else spec.handler(args))
         except Exception as exc:  # noqa: BLE001
             _log.warning("tool %s failed: %s", name, exc)
             return ToolResult(
@@ -69,16 +73,20 @@ class ToolRegistry:
 
 
 _default_registry: Optional[ToolRegistry] = None
+_registry_revision = 0
 
 
 def get_default_registry() -> ToolRegistry:
     """Process-wide registry with builtin tools (lazy)."""
     global _default_registry
     if _default_registry is None:
+        revision = _registry_revision
         from .builtin import register_builtin_tools
 
         reg = ToolRegistry()
         register_builtin_tools(reg)
+        from .documents import register_document_tool
+        register_document_tool(reg)
         try:
             from ..selfedit.tool import maybe_register_selfedit_tool
 
@@ -115,7 +123,17 @@ def get_default_registry() -> ToolRegistry:
             maybe_register_schedule_tools(reg)
         except Exception:  # noqa: BLE001
             _log.warning("schedule 工具注册失败", exc_info=True)
-        _default_registry = reg
+        try:
+            from ..plugins.manager import get_plugin_manager
+            get_plugin_manager().register_tools(reg)
+        except Exception:  # Plugin state must not break builtin capabilities.
+            _log.warning("插件工具加载失败", exc_info=True)
+        # A setting/plugin changed while construction was in flight. Return
+        # this snapshot but do not cache it over the invalidation; handlers
+        # independently check permission again immediately before execution.
+        if revision == _registry_revision:
+            _default_registry = reg
+        return reg
     return _default_registry
 
 
@@ -125,7 +143,8 @@ def invalidate_default_registry() -> None:
     各 maybe_register_* 只在构建时读配置，所以改完 app-config 必须调它，
     刚开启的工具才会在下一轮对话里出现（反之刚关闭的立即消失）。
     """
-    global _default_registry
+    global _default_registry, _registry_revision
+    _registry_revision += 1
     _default_registry = None
 
 

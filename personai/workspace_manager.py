@@ -134,6 +134,8 @@ class _TaskRunBridge(QObject):
     def start(self, task: dict) -> None:
         member = self._member
         if member.get("id") == ASSISTANT_ID:
+            from . import task_planning
+            plan = task.get('planReview')
             title = str(task.get("title") or "").strip()
             description = str(task.get("desc") or "").strip()
             content = title + (("\n\n" + description) if description else "")
@@ -141,16 +143,23 @@ class _TaskRunBridge(QObject):
                 result = self._harness.start(
                     HarnessSpec(objective=content or "未命名任务", title=title,
                                 workspace_id=str(task.get("id") or ""),
-                                task_contract=task.get("taskContract")),
+                                task_contract=task.get("taskContract"),
+                                approved_plan=task_planning.approved_snapshot(task) if plan else None),
                     runtime_events=RuntimeEvents(
                         on_message=self.sig_done.emit, on_error=self.sig_error.emit,
                         on_finished=self.sig_finished.emit,
                     ),
                 )
                 self._session_id = str(result.get("sessionId") or "")
-            except RuntimeLaunchError:
+                if plan:
+                    task_planning.record_launch(task['id'], plan['revision'], self._session_id)
+            except RuntimeLaunchError as exc:
+                if plan:
+                    task_planning.record_launch(task['id'], plan['revision'], exc.session_id, failed=True)
                 return
             except Exception as exc:
+                if plan:
+                    task_planning.record_launch(task['id'], plan['revision'], failed=True)
                 self.sig_error.emit(str(exc))
             return
         name = str(member.get("name") or "")
@@ -242,8 +251,8 @@ class WorkspaceManager(QObject):
             if str(task.get("id") or "")
         }
 
-    def create_canvas_task(self, title: str = "", desc: str = "", *, task_contract: Optional[dict] = None) -> dict:
-        task = task_service.create_task(title, desc, source="desktop", task_contract=task_contract)
+    def create_canvas_task(self, title: str = "", desc: str = "", *, task_contract: Optional[dict] = None, plan_first: bool = False) -> dict:
+        task = task_service.create_task(title, desc, source="desktop", task_contract=task_contract, plan_first=plan_first)
         self._task_links[task["id"]] = []
         return task
 
@@ -269,6 +278,9 @@ class WorkspaceManager(QObject):
                 self._task_links[task_id] = valid_links
                 links = valid_links
             item = dict(task)
+            if 'planReview' in task:
+                from .task_planning import view
+                item['planReview'] = view(task)
             item["assistantId"] = ASSISTANT_ID
             item["assistantName"] = assistant["name"]
             item["running"] = task_id in self._task_bridges
@@ -320,6 +332,20 @@ class WorkspaceManager(QObject):
     def start_canvas_task(self, task_id: str) -> bool:
         return self._start_task(str(task_id or "").strip())
 
+    def plan_canvas_task(self, task_id: str, revision: int, feedback: str = '') -> dict:
+        from . import task_planning
+        if task_id in self._task_bridges:
+            raise ValueError('任务正在执行，不能重新规划')
+        return task_planning.request(task_id, revision, feedback)
+
+    def approve_canvas_plan(self, task_id: str, revision: int) -> bool:
+        from . import task_planning
+        if task_id in self._task_bridges:
+            raise ValueError('任务已经启动')
+        task_planning.approve(task_id, revision)
+        # The durable claim is already reserved, before any execution starts.
+        return self._start_task(task_id, approved=True)
+
     def stop_canvas_task(self, task_id: str) -> bool:
         normalized_id = str(task_id or "").strip()
         if normalized_id not in self._task_bridges:
@@ -327,11 +353,13 @@ class WorkspaceManager(QObject):
         self._stop_task(normalized_id)
         return True
 
-    def _start_task(self, task_id: str) -> bool:
+    def _start_task(self, task_id: str, *, approved: bool = False) -> bool:
         if not task_id or task_id in self._task_bridges:
             return False
         task = task_service.get_task(task_id)
         if task is None:
+            return False
+        if task.get('planReview') is not None and not approved:
             return False
         # New desktop runs belong to the pet, including retries of old tasks.
         # Historical sessions and participant records remain intact.

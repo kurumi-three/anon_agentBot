@@ -8,7 +8,7 @@ export function TaskComposerDialog(props: {
   assistantName: string;
   busy: boolean;
   onClose: () => void;
-  onSubmit: (title: string, desc: string, contract: TaskContract) => void;
+  onSubmit: (title: string, desc: string, contract: TaskContract, planFirst: boolean) => void;
   error?: string;
 }) {
   const { open, assistantName, busy, onClose, onSubmit } = props;
@@ -18,10 +18,12 @@ export function TaskComposerDialog(props: {
   const [constraints, setConstraints] = useState('');
   const [criteria, setCriteria] = useState('');
   const [expanded, setExpanded] = useState(false);
+  const [planFirst, setPlanFirst] = useState(false);
   const previousOpenRef = useRef(false);
   useEffect(() => {
     if (open && !previousOpenRef.current) {
       setTitle('');
+      setPlanFirst(false);
       setDesc('');
       setScope(''); setConstraints(''); setCriteria(''); setExpanded(false);
     }
@@ -61,6 +63,12 @@ export function TaskComposerDialog(props: {
           </label>
           <small>点击开始后与任务一起保存，供执行、验收和返工复用。上述范围不是沙箱；需要授权的工具仍会单独询问。</small>
         </details>
+        <label className="plan-choice">
+          <input type="checkbox" checked={planFirst} disabled={busy}
+            onChange={(event) => setPlanFirst(event.target.checked)} />
+          先出计划，批准后执行（可选）
+        </label>
+        {planFirst && <small>先生成文字计划，不调用工具或操作文件。你可以批准、退回修改或取消；每次生成或修改计划会调用一次模型。</small>}
         {(validationError || props.error) && <p role="alert" className="warn-copy">{validationError || props.error}</p>}
         <div className="empty-copy compact-empty">
           使用当前桌宠的人设和记忆。桌宠会按需调用已启用的工具，需要确认时在工作动态中询问你。
@@ -68,8 +76,8 @@ export function TaskComposerDialog(props: {
         <div className="dialog-actions">
           <button className="toolbar-btn primary full"
             disabled={busy || Boolean(validationError) || !(title.trim() || desc.trim())}
-            onClick={() => onSubmit(title.trim(), desc.trim(), contract)}>
-            {busy ? '正在开始…' : '开始执行'}
+            onClick={() => onSubmit(title.trim(), desc.trim(), contract, planFirst)}>
+            {busy ? '正在提交…' : planFirst ? '生成计划' : '开始执行'}
           </button>
         </div>
       </div>

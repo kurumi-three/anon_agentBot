@@ -24,6 +24,8 @@ class ToolResult:
     error: str = ""
     name: str = ""
     call_id: str = ""
+    # Structured output supplied by local handlers, never parsed from model prose.
+    artifacts: list[dict[str, Any]] = field(default_factory=list)
 
     def as_tool_message(self) -> dict[str, str]:
         """OpenAI-style tool role message."""
@@ -49,6 +51,8 @@ class ToolSpec:
     handler: Callable[[dict[str, Any]], ToolResult]
     requires_confirmation: bool = False
     risk: str = "low"
+    # Opt-in cooperative cancellation; existing builtin handlers stay unchanged.
+    cancellable_handler: Optional[Callable[[dict[str, Any], Callable[[], bool]], ToolResult]] = None
 
     def openai_tool(self) -> dict[str, Any]:
         return {
