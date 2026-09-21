@@ -385,6 +385,15 @@ def tool_import_study_material(args: dict[str, Any]) -> ToolResult:
     if not report.converted:
         return _err("\n".join(lines[1:]) or "没有文件转换成功")
     lines.append("之后问相关内容我会先用 search_study 查这些资料。")
+    # 收据由本地回读刚写入的笔记得到，不由模型填报；笔记不在当前工具工作区内就不登记。
+    from ..artifacts import MAX_OUTPUTS, receipts_for_written_files
+
+    receipts = receipts_for_written_files(report.notes)
+    if receipts and len(report.notes) > MAX_OUTPUTS:
+        lines.append(
+            f"交付收据最多登记 {MAX_OUTPUTS} 篇，本次有 {len(report.notes) - MAX_OUTPUTS} 篇笔记未登记收据"
+            f"（文件都已在 {rel_out}/ 下）。"
+        )
     if report.used_pypdf_for_pdf:
         lines.append(
             "注意：这次 PDF 是用 pypdf 只抽文字层，公式、上下标、双栏排版可能乱码。"
@@ -392,7 +401,7 @@ def tool_import_study_material(args: dict[str, Any]) -> ToolResult:
         )
     if report.failed:
         lines.append("失败的文件多半是扫描版（没有文字层），需要先 OCR。")
-    return _ok("\n".join(lines))
+    return ToolResult(ok=True, content="\n".join(lines), artifacts=receipts)
 
 
 def tool_search_knowledge(args: dict[str, Any]) -> ToolResult:

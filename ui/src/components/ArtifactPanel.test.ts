@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ArtifactCard } from './ArtifactPanel';
-import { emptyArtifacts, mergeArtifacts, mergeArtifactEvent, artifactStatus } from '../lib/artifacts';
+import { emptyArtifacts, mergeArtifacts, mergeArtifactEvent, artifactStatus, isTextArtifact, contentFailureMessage } from '../lib/artifacts';
 import type { Artifact } from '../types';
 
 const item: Artifact = { id: 'one', sequence: 1, session_id: 's', execution_id: 'tool-1', path: 'deliverables/guide.md',
@@ -11,9 +11,19 @@ describe('file delivery evidence', () => {
   it('shows unverified state without a pass claim or executable file link', () => {
     const html = renderToStaticMarkup(createElement(ArtifactCard, { item, bridge: null }));
     expect(html).toContain('尚未核实'); expect(html).toContain('tool-1');
-    expect(html).toContain('核实当前文件'); expect(html).toContain('查看来源工具');
+    expect(html).toContain('核实当前文件'); expect(html).toContain('查看来源工具'); expect(html).toContain('查看内容');
     expect(html).not.toContain('href=');
     expect(artifactStatus({ ...item, verification: { status: 'matches' } })).toBe('上次核实一致');
+  });
+  it('offers content reading only for plain text files and explains refusals', () => {
+    expect(isTextArtifact(item)).toBe(true);
+    expect(isTextArtifact({ ...item, path: 'study/数学/第一章.TXT' })).toBe(true);
+    expect(isTextArtifact({ ...item, path: 'deliverables/report.pdf' })).toBe(false);
+    const html = renderToStaticMarkup(createElement(ArtifactCard, { item: { ...item, path: 'deliverables/report.pdf' }, bridge: null }));
+    expect(html).not.toContain('查看内容');
+    expect(contentFailureMessage('changed')).toContain('不是交付时的内容');
+    expect(contentFailureMessage('not_text')).toContain('文本文件');
+    expect(contentFailureMessage('unknown_reason')).toContain('未确认');
   });
   it('escapes file paths supplied by tools', () => {
     const html = renderToStaticMarkup(createElement(ArtifactCard, { item: { ...item, path: '<img src=x onerror=alert(1)>' }, bridge: null }));

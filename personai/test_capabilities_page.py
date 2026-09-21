@@ -65,6 +65,7 @@ class PageSmokeTest(unittest.TestCase):
         self.assertNotIn("petChat.enabled", page._rows)
         # 未配置的项落默认值
         self.assertFalse(page._rows["tools.learnSkill.enabled"].switch.isChecked())
+        self.assertFalse(page._rows["autoReview.readArtifacts"].switch.isChecked())
         self.assertTrue(page._rows["deskNotes.enabled"].switch.isChecked())
         self.assertEqual(page.followup_spin.value(), 60)
 

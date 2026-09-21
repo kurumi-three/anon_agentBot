@@ -343,6 +343,9 @@ export type ArtifactPage = {
   sessionId: string; items: Artifact[]; total: number; hasMore: boolean; nextBefore: number;
 };
 export type ArtifactCheck = { ok: boolean; reason?: string; artifact?: Artifact };
+export type ArtifactContent = ArtifactCheck & {
+  text?: string; truncated?: boolean; totalChars?: number; decodeErrors?: boolean;
+};
 
 export type ToolExecutionPage = {
   sessionId: string;

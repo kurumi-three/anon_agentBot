@@ -19,6 +19,9 @@ from .tools.policy import PathSandboxError, load_tools_config, resolve_in_worksp
 
 MAX_CHECK_BYTES = 2_000_000
 MAX_OUTPUTS = 20
+# Plain-text reading is limited to these suffixes and this many characters.
+TEXT_SUFFIXES = ('.md', '.markdown', '.txt')
+PREVIEW_CHARS = 8000
 
 
 def _now() -> str:
@@ -55,6 +58,50 @@ def normalize_outputs(value, *, secrets=()) -> list[dict]:
             continue
         outputs.append(dict(workspaceRoot=root, path=path, sha256=digest, sizeBytes=size, mtimeNs=mtime))
     return outputs
+
+
+def receipt_for_written_file(path, *, config=None):
+    """Receipt for a file a local tool has just written, read back from disk.
+
+    Returns None when the file lies outside the current tool workspace, is not a
+    regular local file, exceeds MAX_CHECK_BYTES or changes while being read. A
+    missing receipt never fails the tool; the file is simply not registered.
+    """
+    cfg = config or load_tools_config()
+    try:
+        root = cfg.workspace_root.resolve()
+        relative = Path(path).resolve().relative_to(root).as_posix()
+        absolute = root.joinpath(*relative.split('/'))
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if not relative or len(relative) > 1000 or any(p in ('', '.', '..') for p in relative.split('/')):
+        return None
+    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    try:
+        with os.fdopen(os.open(absolute, flags), 'rb') as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode) or before.st_size > MAX_CHECK_BYTES:
+                return None
+            data = stream.read(MAX_CHECK_BYTES + 1)
+            after = os.fstat(stream.fileno())
+    except OSError:
+        return None
+    if len(data) != after.st_size or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+        return None
+    return dict(workspaceRoot=str(root), path=relative, sha256=hashlib.sha256(data).hexdigest(),
+                sizeBytes=len(data), mtimeNs=after.st_mtime_ns)
+
+
+def receipts_for_written_files(paths, *, config=None, limit=MAX_OUTPUTS) -> list[dict]:
+    """Receipts for the first `limit` distinct files, in write order; unreadable ones are skipped."""
+    cfg = config or load_tools_config()
+    receipts, seen = [], set()
+    for path in list(paths)[:max(0, int(limit))]:
+        receipt = receipt_for_written_file(path, config=cfg)
+        if receipt and receipt['path'] not in seen:
+            seen.add(receipt['path'])
+            receipts.append(receipt)
+    return receipts
 
 
 def safe_local_path(root: Path, relative: str, config) -> Path:
@@ -132,7 +179,8 @@ def get(session_id: str, artifact_id: str):
     return _item(row) if row else None
 
 
-def _check(item: dict, config) -> dict:
+def _check(item: dict, config, *, keep_data: bool = False) -> dict:
+    """Bounded identity check. With keep_data, a matching file's bytes ride along under 'data'."""
     try:
         if not config.enabled:
             raise PathSandboxError('文件工具已关闭')
@@ -156,8 +204,11 @@ def _check(item: dict, config) -> dict:
             return dict(status='unstable', message='核实期间文件变化，请稍后重试')
         digest = hashlib.sha256(data).hexdigest()
         same = digest == item['sha256'] and len(data) == item['size_bytes']
-        return dict(status='matches' if same else 'changed', sha256=digest, sizeBytes=len(data),
-                    message='与工具交付时内容一致，不代表验收通过' if same else '文件已变化，不再是交付时的内容')
+        result = dict(status='matches' if same else 'changed', sha256=digest, sizeBytes=len(data),
+                      message='与工具交付时内容一致，不代表验收通过' if same else '文件已变化，不再是交付时的内容')
+        if keep_data and same:
+            result['data'] = data
+        return result
     except FileNotFoundError:
         return dict(status='missing', message='文件不存在或已移动')
     except PathSandboxError as exc:
@@ -166,19 +217,54 @@ def _check(item: dict, config) -> dict:
         return dict(status='unavailable', message='无法安全读取文件，请检查路径与权限')
 
 
+def _persist(session_id: str, artifact_id: str, item: dict, checked: dict) -> bool:
+    with agent_sessions._write_lock, agent_sessions._connect() as conn:
+        cursor = conn.execute('UPDATE agent_artifacts SET verification_json=? WHERE id=? AND session_id=?',
+                              (json.dumps(checked, ensure_ascii=False), artifact_id, session_id))
+        if not cursor.rowcount:
+            return False
+    item['verification'] = checked
+    event_bus.publish('agent.artifact.updated', dict(sessionId=session_id, artifact=item), source='artifacts')
+    return True
+
+
 def verify(session_id: str, artifact_id: str, *, config=None) -> dict:
     item = get(session_id, artifact_id)
     if item is None:
         return dict(ok=False, reason='artifact_not_found')
     checked = {**_check(item, config or load_tools_config()), 'checkedAt': _now()}
-    with agent_sessions._write_lock, agent_sessions._connect() as conn:
-        cursor = conn.execute('UPDATE agent_artifacts SET verification_json=? WHERE id=? AND session_id=?',
-                              (json.dumps(checked, ensure_ascii=False), artifact_id, session_id))
-        if not cursor.rowcount:
-            return dict(ok=False, reason='artifact_not_found')
-    item['verification'] = checked
-    event_bus.publish('agent.artifact.updated', dict(sessionId=session_id, artifact=item), source='artifacts')
+    if not _persist(session_id, artifact_id, item, checked):
+        return dict(ok=False, reason='artifact_not_found')
     return dict(ok=True, artifact=item)
+
+
+def read_text(session_id: str, artifact_id: str, *, config=None, limit: int = PREVIEW_CHARS) -> dict:
+    """Bounded plain-text read for people and the reviewer.
+
+    Text is returned only when the current file still matches its receipt; the
+    identity check is saved like an explicit verification. Other statuses come
+    back as the failure reason with no content, so nobody judges a changed file
+    as the delivered one. Never renders, executes or follows anything.
+    """
+    item = get(session_id, artifact_id)
+    if item is None:
+        return dict(ok=False, reason='artifact_not_found')
+    if not item['path'].lower().endswith(TEXT_SUFFIXES):
+        return dict(ok=False, reason='not_text', artifact=item)
+    checked = _check(item, config or load_tools_config(), keep_data=True)
+    data = checked.pop('data', None)
+    checked['checkedAt'] = _now()
+    if not _persist(session_id, artifact_id, item, checked):
+        return dict(ok=False, reason='artifact_not_found')
+    if data is None:
+        return dict(ok=False, reason=checked['status'], artifact=item)
+    try:
+        text, decode_errors = data.decode('utf-8-sig'), False
+    except UnicodeDecodeError:
+        text, decode_errors = data.decode('utf-8-sig', errors='replace'), True
+    size = max(1, min(int(limit), PREVIEW_CHARS))
+    return dict(ok=True, artifact=item, text=text[:size], truncated=len(text) > size,
+                totalChars=len(text), decodeErrors=decode_errors)
 
 
 @agent_sessions.read_snapshot()

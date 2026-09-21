@@ -42,10 +42,6 @@ _REVIEW_SYSTEM = (
 )
 
 
-def _ok(text: str) -> ToolResult:
-    return ToolResult(ok=True, content=text)
-
-
 def _err(text: str) -> ToolResult:
     return ToolResult(ok=False, content="", error=text)
 
@@ -183,6 +179,7 @@ def tool_learn_skill(args: dict[str, Any]) -> ToolResult:
     except OSError as exc:
         return _err(f"写入失败：{exc}")
 
+    from ..artifacts import receipt_for_written_file
     from ..config import get_app_root
 
     try:
@@ -190,9 +187,15 @@ def tool_learn_skill(args: dict[str, Any]) -> ToolResult:
     except ValueError:
         rel = target
     _log.info("已学会技能 %r → %s", name, rel)
-    return _ok(
-        f"已学会『{name}』，保存在 {rel}。"
-        "之后遇到相关话题会自动想起这份笔记。"
+    # 收据由回读刚写入的笔记得到；笔记不在当前工具工作区内就不登记，学习本身照常成功。
+    receipt = receipt_for_written_file(target)
+    return ToolResult(
+        ok=True,
+        content=(
+            f"已学会『{name}』，保存在 {rel}。"
+            "之后遇到相关话题会自动想起这份笔记。"
+        ),
+        artifacts=[receipt] if receipt else [],
     )
 
 
