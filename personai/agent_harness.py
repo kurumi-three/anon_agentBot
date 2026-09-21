@@ -27,10 +27,18 @@ class HarnessSpec:
     participant_ids: tuple[str, ...] = ()
     system_prompt: str = ""
     task_contract: Optional[dict] = None
+    approved_plan: Optional[dict] = None
 
     def __post_init__(self) -> None:
         from .task_contract import normalize_contract
         object.__setattr__(self, "task_contract", normalize_contract(self.task_contract))
+        if self.approved_plan is not None:
+            from copy import deepcopy
+            if not isinstance(self.approved_plan, dict) or set(self.approved_plan) != {'revision', 'fingerprint', 'content', 'approvedAt'}:
+                raise ValueError('Invalid approved plan')
+            object.__setattr__(self, 'approved_plan', deepcopy(self.approved_plan))
+            if self.strategy != 'single':
+                raise ValueError('计划审核当前只支持单助手委托')
         if self.task_contract and self.strategy != "single":
             raise ValueError("任务确认当前只支持单助手委托")
         for name in ("objective", "strategy", "title", "workspace_id", "target_id", "system_prompt"):
@@ -70,6 +78,7 @@ class HarnessSpec:
             "participantIds": list(self.participant_ids),
             "systemPrompt": self.system_prompt,
             **({"taskContract": normalize_contract(self.task_contract)} if self.task_contract else {}),
+            **({'approvedPlan': self.approved_plan} if self.approved_plan else {}),
             **({"assistantId": ASSISTANT_ID} if self.target_id == ASSISTANT_TARGET_ID else {}),
         }
 
@@ -93,6 +102,9 @@ class HarnessController:
         collaboration_events: Optional[DiscussionEvents] = None,
     ) -> dict:
         payload = spec.to_dict()
+        from .task_planning import claim_execution
+        claim_execution(spec.workspace_id, spec.approved_plan,
+                        objective=spec.objective, contract=spec.task_contract, consume=False)
         if spec.strategy == "single":
             if collaboration_events is not None:
                 raise ValueError("single runs use runtime_events")
@@ -288,6 +300,20 @@ class HarnessRuntime:
     def tool_executions(self, run_id: str, *, before: int = 0, limit: int = 100) -> dict:
         from .tool_evidence import page
         return page(run_id, before=before, limit=limit)
+
+    def artifacts(self, run_id: str, *, before: int = 0, limit: int = 50) -> dict:
+        from .artifacts import page
+        return page(run_id, before=before, limit=limit)
+
+    def verify_artifact(self, run_id: str, artifact_id: str) -> dict:
+        from .artifacts import verify
+        return verify(run_id, artifact_id)
+
+    def artifact_evidence(self, run_id: str, artifact_id: str):
+        from .artifacts import get
+        from .tool_evidence import execution
+        item = get(run_id, artifact_id)
+        return execution(run_id, item['execution_id']) if item else None
 
     def send(
         self, run_id: str, content: str = "", *, command_type: str = "",

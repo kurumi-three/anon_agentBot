@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import type { AgentSessionCard, SessionEvaluation, TaskContract } from '../types';
+import type { AgentSessionCard, Artifact, SessionEvaluation, TaskContract } from '../types';
+import { artifactStatus } from '../lib/artifacts';
 import {
   acceptanceLabel,
   acceptanceState,
@@ -13,7 +14,7 @@ import {
 // 会话再跑一轮后旧结论会被后端标成 stale，这里只负责如实展示并引导重新验收。
 export type EvaluationVerdict = 'accepted' | 'rejected' | 'blocked';
 
-type ResultDraft = { id: string; label: string; passed: boolean | null; note: string };
+type ResultDraft = { id: string; label: string; passed: boolean | null; note: string; artifactIds: string[] };
 
 const verdictLabels: Record<EvaluationVerdict, string> = {
   accepted: '通过',
@@ -32,6 +33,7 @@ function resultsFor(evaluation: SessionEvaluation): ResultDraft[] {
       label: criterion.label,
       passed: typeof saved?.passed === 'boolean' ? saved.passed : null,
       note: String(saved?.note || ''),
+      artifactIds: Array.isArray(saved?.artifactIds) ? saved.artifactIds.filter((id): id is string => typeof id === 'string') : [],
     };
   });
 }
@@ -51,6 +53,7 @@ function knownState(status: string): 'evaluating' | 'accepted' | 'rejected' | 'b
 
 export function EvaluationPanel(props: {
   taskContract?: TaskContract;
+  artifacts?: Artifact[];
   card: AgentSessionCard;
   evaluation: SessionEvaluation | null;
   history: SessionEvaluation[];
@@ -103,6 +106,7 @@ export function EvaluationPanel(props: {
         label: item.label,
         passed: item.passed,
         note: item.note.trim(),
+        artifactIds: item.artifactIds,
       })),
       summary.trim(),
     );
@@ -251,6 +255,17 @@ export function EvaluationPanel(props: {
                   {!isEvaluating && item.note && (
                     <div className="eval-criterion-note">{item.note}</div>
                   )}
+                  {isEvaluating && !!props.artifacts?.length && <details className="eval-artifact-links">
+                    <summary>关联交付成果 · {item.artifactIds.length} 项</summary>
+                    <small>只关联证据，不会自动把此条件判为满足。较早成果可在中栏加载。</small>
+                    {props.artifacts.map(artifact => <label key={artifact.id}>
+                      <input type="checkbox" disabled={Boolean(busy) || (!item.artifactIds.includes(artifact.id) && item.artifactIds.length >= 20)}
+                        checked={item.artifactIds.includes(artifact.id)} onChange={event => setResults(current => current.map((entry, i) => i !== index ? entry : {
+                          ...entry, artifactIds: event.target.checked ? [...entry.artifactIds, artifact.id] : entry.artifactIds.filter(id => id !== artifact.id),
+                        }))} />{artifact.path} · {artifactStatus(artifact)}
+                    </label>)}
+                  </details>}
+                  {!isEvaluating && <EvidenceLinks result={evaluation.results.find(saved => saved.id === item.id)} />}
                 </div>
               ))}
             </div>
@@ -350,6 +365,7 @@ export function EvaluationPanel(props: {
                   <span className="eval-history-main">
                     <strong>{versionLabel(item)} · {sessionTime(item.completed_at || item.updated_at)}</strong>
                     {item.summary && <small>{compact(item.summary, 60)}</small>}
+                    {item.results.map((result, index) => <EvidenceLinks key={index} result={result} />)}
                   </span>
                 </div>
               ))}
@@ -359,4 +375,16 @@ export function EvaluationPanel(props: {
       )}
     </section>
   );
+}
+
+function EvidenceLinks({ result }: { result?: Record<string, unknown> }) {
+  if (!Array.isArray(result?.evidence) || !result.evidence.length) return null;
+  return <details className="eval-artifact-links"><summary>验收时关联的历史证据 · {result.evidence.length} 项</summary>
+    {result.evidence.map((raw, index) => {
+      const item = raw as Partial<Artifact>;
+      return <p key={index}>{item.path}<br />工具记录：{item.execution_id}<br />SHA-256：{item.sha256}
+        <br />核实状态：{item.verification?.status || '未核实'} · {item.verification?.checkedAt || '未核实'}
+        <br />历史快照，不代表文件当前状态。</p>;
+    })}
+  </details>;
 }

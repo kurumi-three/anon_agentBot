@@ -1,0 +1,207 @@
+"""File delivery receipts linked to real tools; checking is explicit and bounded.
+
+Registration/listing touch only SQLite. File checks run in a worker, never in
+snapshots or background polling. Hash matches establish identity, not quality.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import stat
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
+
+from . import agent_sessions, event_bus
+from .tools.policy import PathSandboxError, load_tools_config, resolve_in_workspace
+
+MAX_CHECK_BYTES = 2_000_000
+MAX_OUTPUTS = 20
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+
+
+def normalize_outputs(value, *, secrets=()) -> list[dict]:
+    """Pure validation: no filesystem access, URLs, credentials or free text."""
+    from .tool_evidence import redact_text
+    outputs = []
+    if not isinstance(value, list):
+        return outputs
+    for raw in value[:MAX_OUTPUTS]:
+        if not isinstance(raw, dict):
+            continue
+        root, path = raw.get('workspaceRoot'), raw.get('path')
+        digest, size, mtime = raw.get('sha256'), raw.get('sizeBytes'), raw.get('mtimeNs')
+        if not isinstance(root, str) or not isinstance(path, str):
+            continue
+        if not root or len(root) > 2048 or not Path(root).is_absolute() or root.startswith(('\\\\', '//')):
+            continue
+        parts = path.split('/')
+        if (not path or len(path) > 1000 or '\\' in path or ':' in path
+                or any(p in ('', '.', '..') for p in parts)
+                or any(ord(c) < 32 for c in root + path)):
+            continue
+        if redact_text(root, secrets=secrets, limit=2048) != root or redact_text(path, secrets=secrets, limit=1000) != path:
+            continue  # A redacted locator must never be used as a filesystem path.
+        if not isinstance(digest, str) or not re.fullmatch('[a-f0-9]{64}', digest):
+            continue
+        if type(size) is not int or not 0 <= size <= MAX_CHECK_BYTES or type(mtime) is not int or not 0 <= mtime < 2**63:
+            continue
+        if any(x['path'] == path and x['workspaceRoot'] == root for x in outputs):
+            continue
+        outputs.append(dict(workspaceRoot=root, path=path, sha256=digest, sizeBytes=size, mtimeNs=mtime))
+    return outputs
+
+
+def safe_local_path(root: Path, relative: str, config) -> Path:
+    """Reject remote roots, traversal, symlinks/reparse points and sensitive files."""
+    root = Path(os.path.abspath(root))
+    if str(root).startswith(('\\\\', '//')):
+        raise PathSandboxError('不核实网络路径')
+    if os.name == 'nt':
+        import ctypes
+        if ctypes.windll.kernel32.GetDriveTypeW(root.anchor) != 3:
+            raise PathSandboxError('只支持本地固定磁盘')
+    parts = PurePosixPath(relative).parts
+    if not parts or relative.startswith('/') or '\\' in relative or ':' in relative or '..' in parts:
+        raise PathSandboxError('路径无效')
+    lowered = {p.lower() for p in parts}
+    if lowered & {'.git', '.personai', 'venv', '.venv', 'node_modules'}:
+        raise PathSandboxError('禁止读取敏感或依赖目录')
+    if any(p.startswith('.env') or p.endswith(('.pem', '.key')) for p in lowered):
+        raise PathSandboxError('禁止读取凭据文件')
+    # Check each ancestor before resolve(), so reparse targets are never followed.
+    target = root.joinpath(*parts)
+    for item in reversed([target, *target.parents]):
+        try:
+            info = item.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+            raise PathSandboxError('不跟随符号链接或重解析点')
+    if root.resolve() != config.workspace_root.resolve():
+        raise PathSandboxError('工作区已变化，不能在新工作区核实旧路径')
+    resolved = resolve_in_workspace(str(target), config)
+    if resolved != root.resolve().joinpath(*parts):
+        raise PathSandboxError('文件路径已被重定向')
+    return resolved
+
+
+def _item(row) -> dict:
+    value = dict(row)
+    value['verification'] = json.loads(value.pop('verification_json'))
+    return value
+
+
+def record_outputs(conn, execution: dict, outputs: list[dict]) -> list[dict]:
+    """Same transaction as the terminal tool receipt; no partial evidence save."""
+    if execution['status'] != 'completed' or execution['executed'] is not True:
+        return []
+    registered = []
+    for output in outputs:
+        identity = 'artifact-' + uuid.uuid5(uuid.NAMESPACE_URL, execution['id'] + ':' + output['path']).hex
+        conn.execute('''INSERT OR IGNORE INTO agent_artifacts
+            (id, session_id, execution_id, workspace_root, path, sha256, size_bytes, mtime_ns, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+            (identity, execution['session_id'], execution['id'], output['workspaceRoot'], output['path'],
+             output['sha256'], output['sizeBytes'], output['mtimeNs'], execution['completed_at']))
+        registered.append(_item(conn.execute('SELECT * FROM agent_artifacts WHERE id=?', (identity,)).fetchone()))
+    return registered
+
+
+@agent_sessions.read_snapshot()
+def page(session_id: str, *, before: int = 0, limit: int = 50) -> dict:
+    size = max(1, min(int(limit), 100))
+    with agent_sessions._connect() as conn:
+        total = conn.execute('SELECT COUNT(*) FROM agent_artifacts WHERE session_id=?', (session_id,)).fetchone()[0]
+        rows = conn.execute('''SELECT * FROM agent_artifacts WHERE session_id=?
+            AND (? <= 0 OR sequence < ?) ORDER BY sequence DESC LIMIT ?''',
+            (session_id, before, before, size + 1)).fetchall()
+    items = [_item(row) for row in reversed(rows[:size])]
+    return dict(sessionId=session_id, items=items, total=total, hasMore=len(rows) > size,
+                nextBefore=items[0]['sequence'] if items else 0)
+
+
+def get(session_id: str, artifact_id: str):
+    with agent_sessions._connect() as conn:
+        row = conn.execute('SELECT * FROM agent_artifacts WHERE session_id=? AND id=?', (session_id, artifact_id)).fetchone()
+    return _item(row) if row else None
+
+
+def _check(item: dict, config) -> dict:
+    try:
+        if not config.enabled:
+            raise PathSandboxError('文件工具已关闭')
+        path = safe_local_path(Path(item['workspace_root']), item['path'], config)
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode):
+            return dict(status='unavailable', message='不是普通文件，未读取')
+        if info.st_size > min(MAX_CHECK_BYTES, config.max_file_bytes):
+            return dict(status='too_large', message='超过核实大小上限，未读取')
+        flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+        with os.fdopen(os.open(path, flags), 'rb') as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode) or before.st_size > min(MAX_CHECK_BYTES, config.max_file_bytes):
+                return dict(status='unavailable', message='打开时文件类型或大小发生变化')
+            data = stream.read(min(MAX_CHECK_BYTES, config.max_file_bytes) + 1)
+            after = os.fstat(stream.fileno())
+        final_path = safe_local_path(Path(item['workspace_root']), item['path'], config)
+        final = final_path.stat()
+        signature = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns)
+        if signature(info) != signature(before) or signature(before) != signature(after) or signature(after) != signature(final) or len(data) != after.st_size:
+            return dict(status='unstable', message='核实期间文件变化，请稍后重试')
+        digest = hashlib.sha256(data).hexdigest()
+        same = digest == item['sha256'] and len(data) == item['size_bytes']
+        return dict(status='matches' if same else 'changed', sha256=digest, sizeBytes=len(data),
+                    message='与工具交付时内容一致，不代表验收通过' if same else '文件已变化，不再是交付时的内容')
+    except FileNotFoundError:
+        return dict(status='missing', message='文件不存在或已移动')
+    except PathSandboxError as exc:
+        return dict(status='restricted', message=str(exc))
+    except (OSError, ValueError):
+        return dict(status='unavailable', message='无法安全读取文件，请检查路径与权限')
+
+
+def verify(session_id: str, artifact_id: str, *, config=None) -> dict:
+    item = get(session_id, artifact_id)
+    if item is None:
+        return dict(ok=False, reason='artifact_not_found')
+    checked = {**_check(item, config or load_tools_config()), 'checkedAt': _now()}
+    with agent_sessions._write_lock, agent_sessions._connect() as conn:
+        cursor = conn.execute('UPDATE agent_artifacts SET verification_json=? WHERE id=? AND session_id=?',
+                              (json.dumps(checked, ensure_ascii=False), artifact_id, session_id))
+        if not cursor.rowcount:
+            return dict(ok=False, reason='artifact_not_found')
+    item['verification'] = checked
+    event_bus.publish('agent.artifact.updated', dict(sessionId=session_id, artifact=item), source='artifacts')
+    return dict(ok=True, artifact=item)
+
+
+@agent_sessions.read_snapshot()
+def link_results(session_id: str, results: list[dict], criteria: list[dict]) -> list[dict]:
+    """Save server-resolved historical evidence, never trust client path/hash claims."""
+    allowed = {c['id'] for c in criteria}
+    out = []
+    for raw in results:
+        item = dict(raw)
+        ids = item.pop('artifactIds', [])
+        item.pop('evidence', None)
+        if not isinstance(ids, list) or len(ids) > 20 or any(not isinstance(i, str) for i in ids):
+            raise ValueError('invalid_artifact_links')
+        if ids and item.get('id') not in allowed:
+            raise ValueError('criterion_not_found')
+        links = []
+        for identity in dict.fromkeys(ids):
+            artifact = get(session_id, identity)
+            if not artifact:
+                raise ValueError('artifact_not_found')
+            links.append({key: artifact[key] for key in ('id', 'path', 'workspace_root', 'execution_id', 'sha256', 'size_bytes', 'verification')})
+        if links:
+            item['artifactIds'] = list(dict.fromkeys(ids))
+            item['evidence'] = links
+        out.append(item)
+    return out

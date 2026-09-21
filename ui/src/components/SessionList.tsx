@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { planStatusLabel } from './PlanReviewDialog';
 import type { AgentSessionCard, Task, WorkspaceArtifact, WorkspaceFact } from '../types';
 import { workspaceAttentionLabel } from '../lib/workspace';
 import {
@@ -360,7 +361,7 @@ export function SessionList(props: {
                   <span className="convo-main">
                     <span className="convo-title">{compact(task.title || '未命名委托', 12)}</span>
                     <span className="convo-sub">
-                      {task.assistantName || assistantName}
+                      {task.planReview ? planStatusLabel(task.planReview.status) : task.assistantName || assistantName}
                     </span>
                   </span>
                   <button
@@ -368,7 +369,7 @@ export function SessionList(props: {
                     disabled={!bridgeReady}
                     onClick={() => (running ? onStopTask(task.id) : onStartTask(task.id))}
                   >
-                    {running ? '停止' : '开始'}
+                    {running ? '停止' : task.planReview ? '查看计划' : '开始'}
                   </button>
                   <button
                     className="row-action"

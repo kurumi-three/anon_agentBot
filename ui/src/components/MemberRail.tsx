@@ -56,6 +56,7 @@ function memberStatus(
 // 右栏：主桌宠、参与能力、任务状态、共享资源和决策卡。
 export function MemberRail(props: {
   taskContract?: import('../types').TaskContract;
+  artifacts?: import('../types').Artifact[];
   card: AgentSessionCard | null;
   stage: StageSync;
   coordinator: MemberView;
@@ -155,7 +156,7 @@ export function MemberRail(props: {
     typeof waitingInteraction.action.arguments === 'object'
       ? (waitingInteraction.action.arguments as Record<string, unknown>)
       : {};
-  const interactionTarget = ['path', 'task', 'uri', 'command']
+  const interactionTarget = ['filename', 'path', 'task', 'uri', 'command']
     .map((key) => interactionArguments[key])
     .find((value) => typeof value === 'string' && value.trim());
 
@@ -271,6 +272,7 @@ export function MemberRail(props: {
       {card && card.status === 'completed' && (
         <EvaluationPanel
           taskContract={props.taskContract}
+          artifacts={props.artifacts}
           card={card}
           evaluation={evaluation}
           history={evaluationHistory}
@@ -304,6 +306,11 @@ export function MemberRail(props: {
               {interactionTarget ? ` · ${String(interactionTarget)}` : ''}
             </span>
           </div>
+          {waitingInteraction.action.name === 'save_document' && <details className="eval-artifact-links">
+            <summary>查看待保存文档（deliverables 目录，仅新建）</summary>
+            <pre className="document-approval-preview">{String(interactionArguments.content || '').slice(0, 4000)}</pre>
+            {String(interactionArguments.content || '').length > 4000 && <small>这里只预览前 4000 字；授权将保存完整正文。不符合要求可点“要求修改”。</small>}
+          </details>}
           <textarea
             className="interaction-note"
             value={interactionNote}

@@ -8,6 +8,7 @@ from unittest.mock import patch
 from personai.agent_runtime import RuntimeEvents, RuntimeRequest
 from personai.runtimes.chat_api import ChatApiRuntimeAdapter
 from personai.tools.registry import ToolRegistry
+from personai.tools.policy import ToolsConfig
 from personai.tools.types import ChatCompletionResult, ToolCall, ToolResult, ToolSpec
 
 
@@ -177,6 +178,52 @@ class ChatApiToolsRuntimeTest(unittest.TestCase):
 
         self.assertEqual(executed, [True])
         self.assertTrue(any(item.get("status") == "approved" for item in interactions))
+
+    def test_requirement_during_summary_keeps_results_without_stale_final_prompt(self):
+        registry = ToolRegistry()
+        registry.register(ToolSpec(name="web_search", description="test", parameters={},
+                                   handler=lambda _: ToolResult(ok=True, content="四川旧年资料")))
+        calls, summaries, pending, answers, finished = [], [], [], [], []
+
+        def checkpoint(*, finish=False):
+            incoming = list(pending)
+            pending.clear()
+            return incoming
+
+        def complete(messages, **kwargs):
+            calls.append(list(messages))
+            if len(calls) == 1:
+                return ChatCompletionResult(tool_calls=[ToolCall("c1", "web_search")])
+            self.assertIn("2027年考", str(messages))
+            self.assertIn("四川旧年资料", str(messages))
+            self.assertNotIn("本轮工具收尾", str(messages))
+            self.assertEqual(str(messages).count("你能联网"), 1)
+            return ChatCompletionResult(content="2027年要求还需核实。")
+
+        def stream(messages, **kwargs):
+            summaries.append(messages)
+            pending.append({"role": "user", "content": "2027年考"})
+            kwargs["on_delta"]("旧年参考")
+            return "旧年参考"
+
+        adapter = ChatApiRuntimeAdapter(
+            complete_fn=complete, stream_fn=stream, tools_enabled=True,
+            resolve_default=lambda _: object(),
+        )
+        with (
+            patch("personai.tools.registry.get_default_registry", return_value=registry),
+            patch("personai.tools.policy.load_tools_config", return_value=ToolsConfig(max_rounds=1)),
+        ):
+            handle = adapter.create(_request(), RuntimeEvents(
+                on_message=answers.append, on_finished=finished.append,
+            ))
+            handle._checkpoint = checkpoint
+            handle.start()
+            self.assertTrue(handle.wait(3))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(summaries), 1)
+        self.assertEqual(answers, ["2027年要求还需核实。"])
+        self.assertEqual(finished, ["completed"])
 
 
 if __name__ == "__main__":

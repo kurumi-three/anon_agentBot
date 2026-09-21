@@ -46,6 +46,10 @@ def _arguments() -> argparse.Namespace:
                         help="Execute fake tools, reopen history, expand and page evidence in the real UI")
     scenarios.add_argument("--task-contract", action="store_true",
                         help="Confirm task requirements through the UI, execute, reload and begin acceptance")
+    scenarios.add_argument("--artifacts", action="store_true",
+                        help="Create/approve a real temporary document, verify, link acceptance and rework")
+    scenarios.add_argument('--plan-review', action='store_true',
+                        help='Generate/revise/reload/approve a plan through real Qt buttons, with no external API')
     return parser.parse_args()
 
 
@@ -109,7 +113,7 @@ def main() -> None:
     mark("app-created")
     from personai.workspace_manager import WorkspaceManager
 
-    if args.task_contract:
+    if args.task_contract or args.artifacts or args.plan_review:
         from personai import agent_sessions, agent_evaluation, task_service
         from personai.agent_host import get_agent_host
         from personai.runtimes.chat_api import ChatApiRuntimeAdapter
@@ -123,6 +127,33 @@ def main() -> None:
             resolve_default=lambda _: object(), tools_enabled=False), replace=True)
         identity_patch = patch('personai.assistant_identity.build_task_prompt', return_value='Test pet')
         identity_patch.start()
+        if args.plan_review:
+            control['plans'] = []
+            def plan_model(messages):
+                control['plans'].append(messages)
+                version = len(control['plans'])
+                return f'# 文档整理计划 v{version}\n\n1. 只整理 docs 目录，不改源码。\n2. 交付安装与启动说明。\n3. 检查说明是否完整。' + ('\n4. 补充示例。' if version > 1 else '')
+            patch('personai.task_planning._complete', side_effect=plan_model).start()
+        if args.artifacts:
+            from personai import artifacts
+            from personai.tools.documents import register_document_tool
+            from personai.tools.policy import ToolsConfig
+            from personai.tools.registry import ToolRegistry
+            from personai.tools.types import ChatCompletionResult, ToolCall
+            cfg = ToolsConfig(workspace_root=Path(data_dir.name), allowed_paths=['deliverables/'])
+            registry = ToolRegistry()
+            register_document_tool(registry)
+            patch('personai.tools.registry.get_default_registry', return_value=registry).start()
+            patch('personai.tools.documents.load_tools_config', return_value=cfg).start()
+            patch('personai.artifacts.load_tools_config', return_value=cfg).start()
+            def artifact_model(messages, **kwargs):
+                control['seen'].append(list(messages))
+                if len(control['seen']) == 1:
+                    return ChatCompletionResult(tool_calls=[ToolCall('save-doc', 'save_document',
+                        {'filename': '使用说明.md', 'content': '# 使用说明\n\n## 安装\n运行安装程序。'})])
+                return ChatCompletionResult(content='已保存 deliverables/使用说明.md。请核对启动说明是否完整。')
+            host.register_runtime_adapter(ChatApiRuntimeAdapter(complete_fn=artifact_model,
+                stream_fn=lambda *a, **k: 'unused', resolve_default=lambda _: object(), tools_enabled=True), replace=True)
 
     if args.tool_evidence:
         from unittest.mock import patch
@@ -246,6 +277,13 @@ def main() -> None:
             hasAddHelper: [...document.querySelectorAll('button')].some(b => b.textContent.trim() === '新增帮手'),
             hasAssistant: text.includes('我的桌宠'),
             hasDialog: Boolean(document.querySelector('[role="dialog"]')),
+            planDialog: Boolean(document.querySelector('.plan-dialog')),
+            planVersion2: document.querySelector('.plan-dialog')?.textContent.includes('第 2 版'),
+            planApprove: [...document.querySelectorAll('.plan-dialog button')].some(b => b.textContent === '批准并执行' && !b.disabled),
+            planRevise: [...document.querySelectorAll('.plan-dialog button')].some(b => b.textContent === '退回修改' && !b.disabled),
+            planTask: [...document.querySelectorAll('.task-row button')].some(b => b.textContent === '查看计划'),
+            approvedPlan: Boolean(document.querySelector('.approved-plan')),
+            approvedPlanOpen: Boolean(document.querySelector('.approved-plan[open]')),
             hasMemberChoices: Boolean(document.querySelector('.member-chips')),
             canSubmit: Boolean(document.querySelector('.dialog-actions button:not(:disabled)')),
             hasPrivateChat: text.includes('私聊'),
@@ -257,7 +295,13 @@ def main() -> None:
             pausedHint: text.includes('已暂停。可以先补充要求'),
             hasRevisedResult: text.includes('已按补充要求整理'),
             hasApplied: text.includes('已应用'),
-            evidenceToggle: document.querySelector('.tool-evidence-toggle')?.textContent || '',
+            evidenceToggle: document.querySelector('.tool-evidence-panel .tool-evidence-toggle')?.textContent || '',
+            artifactCount: document.querySelectorAll('.artifact-card').length,
+            artifactToggle: document.querySelector('.artifact-panel > button')?.textContent || '',
+            artifactOpen: Boolean(document.querySelector('.artifact-card[open]')),
+            artifactMatches: text.includes('上次核实一致'),
+            artifactSource: Boolean(document.querySelector('.artifact-body .tool-execution')),
+            hasApproval: [...document.querySelectorAll('.waiting button')].some(b => b.textContent.trim() === '允许'),
             evidenceRows: document.querySelectorAll('.tool-execution').length,
             evidenceExpanded: Boolean(document.querySelector('.tool-execution[open]')),
             evidenceResult: text.includes('读取成功：这是一条来自工具的实际测试结果。'),
@@ -280,9 +324,15 @@ def main() -> None:
                     pass
             if isinstance(value, dict) and value.get("ready") and (
                 "已连接" in str(value.get("summary") or "")
-                or ((args.live_controls or args.tool_evidence or args.task_contract) and control["stage"] > 0)
+                or ((args.live_controls or args.tool_evidence or args.task_contract or args.artifacts or args.plan_review) and control["stage"] > 0)
             ):
-                if args.task_contract:
+                if args.plan_review:
+                    check_plan_review(value)
+                    return
+                if args.artifacts and control['stage'] >= 3:
+                    check_artifacts(value)
+                    return
+                if args.task_contract or args.artifacts:
                     check_task_contract(value)
                     return
                 if args.tool_evidence:
@@ -318,9 +368,88 @@ def main() -> None:
 
         window.view.page().runJavaScript(expression, received)
 
+    def check_plan_review(dom: dict) -> None:
+        def click(selector, label):
+            window.view.page().runJavaScript('''(() => {
+                const button = [...document.querySelectorAll(%s)].find(b => b.textContent.trim() === %s);
+                if (button && !button.disabled) button.click();
+            })()''' % (json.dumps(selector), json.dumps(label)))
+        stage = control['stage']
+        if stage == 0:
+            control['stage'] = 1
+            window.view.page().runJavaScript("document.querySelector('.topbar .toolbar-btn.primary').click()")
+        elif stage == 1 and dom.get('hasDialog'):
+            control['stage'] = 2
+            window.view.page().runJavaScript('''(() => {
+                const el = document.querySelector('input[aria-label="委托标题"]');
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, '整理使用文档');
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                document.querySelector('.plan-choice input').click();
+            })()''')
+        elif stage == 2 and dom.get('canSubmit'):
+            control['stage'] = 3
+            click('.dialog-actions button', '生成计划')
+        elif stage == 3 and dom.get('planApprove'):
+            if agent_sessions.list_sessions() or control['seen']:
+                finish(2, {'error': 'execution happened before approval'})
+                return
+            control['beforeApprovalEmpty'] = True
+            control['stage'] = 4
+            window.view.page().runJavaScript('''(() => {
+                const el = document.querySelector('textarea[aria-label="计划修改意见"]');
+                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, '补充示例');
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+            })()''')
+        elif stage == 4 and dom.get('planRevise'):
+            control['stage'] = 5
+            click('.plan-dialog button', '退回修改')
+        elif stage == 5 and dom.get('planVersion2') and dom.get('planApprove'):
+            task = task_service.list_tasks()[0]
+            control['historySaved'] = len(task['planReview']['history']) == 1
+            control['feedbackDelivered'] = '补充示例' in control['plans'][1][-1]['content']
+            control['stage'] = 6
+            def capture_review():
+                window.grab().save(str(screenshot.with_stem(screenshot.stem + '-review')))
+                window.view.reload()
+                QTimer.singleShot(250, poll)
+            QTimer.singleShot(700, capture_review)
+            return
+        elif stage == 6 and dom.get('planTask'):
+            control['stage'] = 7
+            click('.task-row button', '查看计划')
+        elif stage == 7 and dom.get('planVersion2') and dom.get('planApprove'):
+            if agent_sessions.list_sessions():
+                finish(2, {'error': 'reload started task without approval'})
+                return
+            control['stage'] = 8
+            click('.plan-dialog button', '批准并执行')
+        elif stage == 8 and dom.get('approvedPlan'):
+            sessions = agent_sessions.list_sessions()
+            if len(sessions) == 1 and sessions[0]['status'] == 'completed':
+                spec = agent_sessions.get_harness_spec(sessions[0]['id'])
+                control['savedPlan'] = spec['approvedPlan']['revision'] == 2 and '补充示例' in spec['approvedPlan']['content']
+                control['executionUsedPlan'] = '文档整理计划 v2' in control['seen'][0][0]['content']
+                control['stage'] = 9
+                window.view.reload()
+        elif stage == 9 and dom.get('approvedPlan'):
+            control['stage'] = 10
+            window.view.page().runJavaScript("document.querySelector('.approved-plan summary').click()")
+        elif stage == 10 and dom.get('approvedPlanOpen'):
+            valid = all(control.get(k) for k in ('beforeApprovalEmpty', 'historySaved', 'feedbackDelivered', 'savedPlan', 'executionUsedPlan'))
+            valid = valid and len(control['plans']) == 2 and len(control['seen']) == 1
+            control['stage'] = 11
+            QTimer.singleShot(400, lambda: finish(0 if valid else 2, {**dom,
+                'beforeApprovalEmpty': control.get('beforeApprovalEmpty'), 'historySaved': control.get('historySaved'),
+                'executionUsedPlan': control.get('executionUsedPlan'), 'reloaded': True,
+                'planningRequests': len(control['plans']), 'executionRequests': len(control['seen'])}))
+            return
+        QTimer.singleShot(250, poll)
+
     def check_task_contract(dom: dict) -> None:
         if control['stage'] == 0:
             control['stage'] = 1
+            if args.artifacts:
+                window.view.page().runJavaScript("location.hash = 'artifacts'")
             window.view.page().runJavaScript("document.querySelector('.topbar .toolbar-btn.primary').click()")
         elif control['stage'] == 1 and dom.get('hasDialog'):
             control['stage'] = 2
@@ -337,6 +466,7 @@ def main() -> None:
               set(fields[0], '只处理 docs 目录');
               set(fields[1], '不改源码，不删除原文件');
               set(fields[2], ['包含安装步骤', '包含启动说明'].join(String.fromCharCode(10)));
+              if (window.location.hash === '#artifacts') set(fields[0], '只处理 deliverables 目录');
             })()
             """)
         elif control['stage'] == 2 and dom.get('canSubmit'):
@@ -383,10 +513,77 @@ def main() -> None:
             return
         QTimer.singleShot(250, poll)
 
+    def check_artifacts(dom: dict) -> None:
+        def click(selector, text):
+            window.view.page().runJavaScript('''(() => {
+                const b = [...document.querySelectorAll(%s)].find(b => b.textContent.trim() === %s);
+                if (b && !b.disabled) b.click();
+            })()''' % (json.dumps(selector), json.dumps(text)))
+        stage = control['stage']
+        if stage == 3 and dom.get('hasApproval'):
+            control['approvalBeforeWrite'] = not (Path(data_dir.name) / 'deliverables/使用说明.md').exists()
+            control['stage'] = 4
+            click('.waiting button', '允许')
+        elif stage == 4 and '1 项' in dom.get('artifactToggle', ''):
+            control['sessionId'] = agent_sessions.list_sessions()[0]['id']
+            if agent_sessions.get_session(control['sessionId'])['status'] == 'completed':
+                control['stage'] = 5
+                window.view.page().runJavaScript("document.querySelector('.artifact-panel > button').click()")
+        elif stage == 5 and dom.get('artifactCount') == 1:
+            control['stage'] = 6
+            window.view.page().runJavaScript("document.querySelector('.artifact-card > summary').click()")
+        elif stage == 6 and dom.get('artifactOpen'):
+            control['stage'] = 7
+            click('.artifact-body button', '核实当前文件')
+        elif stage == 7 and dom.get('artifactMatches'):
+            control['stage'] = 8
+            click('.artifact-body button', '查看来源工具')
+            click('.eval-card button', '开始验收')
+        elif stage == 8 and dom.get('artifactSource'):
+            record = agent_evaluation.get(control['sessionId'])
+            if record:
+                control['stage'] = 9
+                window.view.page().runJavaScript('''(() => {
+                    const row = document.querySelector('.eval-criterion');
+                    row.querySelector('.eval-artifact-links summary').click();
+                    row.querySelector('input[type=checkbox]').click();
+                    [...row.querySelectorAll('button')].find(b => b.textContent.trim() === '不满足').click();
+                })()''')
+        elif stage == 9:
+            control['stage'] = 10
+            click('.eval-card button', '未通过')
+        elif stage == 10:
+            record = agent_evaluation.get(control['sessionId'])
+            if record and record['status'] == 'rejected':
+                control['linked'] = bool(record['results'][0].get('evidence'))
+                control['stage'] = 11
+                click('.eval-card button', '生成返工委托')
+        elif stage == 11:
+            tasks = task_service.list_tasks()
+            rework = next((t for t in tasks if t['title'].startswith('返工：')), None)
+            if rework:
+                control['reworkLinked'] = 'deliverables/使用说明.md' in rework['desc'] and bool(rework.get('taskContract'))
+                control['stage'] = 12
+                window.view.reload()
+        elif stage == 12 and '1 项' in dom.get('artifactToggle', ''):
+            control['stage'] = 13
+            window.view.page().runJavaScript("document.querySelector('.artifact-panel > button').click()")
+        elif stage == 13 and dom.get('artifactCount') == 1:
+            control['stage'] = 14
+            window.view.page().runJavaScript("document.querySelector('.artifact-card > summary').click()")
+        elif stage == 14 and dom.get('artifactOpen') and dom.get('artifactMatches'):
+            valid = control.get('approvalBeforeWrite') and control.get('linked') and control.get('reworkLinked')
+            control['stage'] = 15
+            QTimer.singleShot(500, lambda: finish(0 if valid else 2, {**dom,
+                'approvedBeforeWrite': control.get('approvalBeforeWrite'), 'acceptanceLinked': control.get('linked'),
+                'reworkLinked': control.get('reworkLinked'), 'reloaded': True, 'modelRequests': len(control['seen'])}))
+            return
+        QTimer.singleShot(300, poll)
+
     def check_tool_evidence(dom: dict) -> None:
         if control["stage"] == 0 and "105" in str(dom.get("evidenceToggle")):
             control["stage"] = 1
-            window.view.page().runJavaScript("document.querySelector('.tool-evidence-toggle').click()")
+            window.view.page().runJavaScript("document.querySelector('.tool-evidence-panel .tool-evidence-toggle').click()")
         elif control["stage"] == 1 and dom.get("evidenceRows") == 100:
             control["stage"] = 2
             window.view.page().runJavaScript("document.querySelector('.tool-execution summary').click()")

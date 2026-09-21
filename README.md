@@ -40,6 +40,10 @@ Python + PySide6 实现,Windows 优先、跨平台可移植。前身是 Electron
 
 ## 快速开始
 
+本地插件入口：**设置 → 插件**，支持从文件夹/ZIP 安装可信 Python MCP 工具包。
+可先安装页面里的「文本示例」，确认启用后由同一个桌宠调用；每次工具操作仍需授权。
+兼容范围、数据保留及编写方法见 [插件使用与开发](docs/plugins.md)。
+
 性能、后台 OCR 开关、资源日志读法与已知限制见
 [性能与资源诊断](docs/performance-and-diagnostics.md)。
 

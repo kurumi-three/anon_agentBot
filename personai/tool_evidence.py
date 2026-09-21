@@ -81,6 +81,7 @@ def _argument_secrets(value: Any, depth: int = 0) -> tuple[str, ...]:
 
 
 def sanitize_event(event: dict, *, secrets: tuple[str, ...] = ()) -> dict:
+    from .artifacts import normalize_outputs
     secrets = secrets + _argument_secrets(event.get("arguments"))
     args = sanitize_arguments(event.get("arguments", {}), secrets=secrets)
     if len(json.dumps(args, ensure_ascii=False)) > 6000:
@@ -97,6 +98,7 @@ def sanitize_event(event: dict, *, secrets: tuple[str, ...] = ()) -> dict:
         "error": redact_text(event.get("error"), secrets=secrets, limit=1000),
         "durationMs": max(0, int(duration)) if isinstance(duration, (int, float)) and math.isfinite(duration) else None,
         "executed": event.get("executed") if isinstance(event.get("executed"), bool) else None,
+        "artifacts": normalize_outputs(event.get("artifacts"), secrets=secrets),
     }
 
 
@@ -140,8 +142,12 @@ def record(session_id: str, turn_id: str, event: dict) -> dict:
               data["resultSummary"], data["error"], data["executed"], data["durationMs"],
               now, now, now if status in _TERMINAL else None))
         row = conn.execute("SELECT * FROM agent_tool_executions WHERE id=?", (data["executionId"],)).fetchone()
+        from .artifacts import record_outputs
+        outputs = record_outputs(conn, _item(row), data['artifacts'])
     result = _item(row)
     event_bus.publish("agent.tool.updated", {"sessionId": session_id, "turnId": turn_id, "execution": result}, source="tool_evidence")
+    for artifact in outputs:
+        event_bus.publish('agent.artifact.updated', {'sessionId': session_id, 'artifact': artifact}, source='tool_evidence')
     return result
 
 
@@ -156,6 +162,13 @@ def page(session_id: str, *, before: int = 0, limit: int = 100) -> dict:
     items = [_item(row) for row in reversed(rows[:size])]
     return {"sessionId": session_id, "items": items, "total": total,
             "hasMore": len(rows) > size, "nextBefore": items[0]["sequence"] if items else 0}
+
+
+def execution(session_id: str, execution_id: str):
+    with agent_sessions._connect() as conn:
+        row = conn.execute('SELECT * FROM agent_tool_executions WHERE session_id=? AND id=?',
+                           (session_id, execution_id)).fetchone()
+    return _item(row) if row else None
 
 
 def settle(session_id: str, *, turn_id: str = "", reason: str = "interrupted") -> None:

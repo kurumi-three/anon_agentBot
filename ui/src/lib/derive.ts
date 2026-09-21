@@ -98,6 +98,9 @@ export function acceptanceTone(state: AcceptanceState): 'pending' | 'running' | 
 
 export function evaluationActionMessage(reason: string): string {
   const labels: Record<string, string> = {
+    artifact_not_found: '关联成果已不存在或不属于当前任务，请重新核对',
+    invalid_artifact_links: '成果关联无效，每条条件最多关联 20 项',
+    criterion_not_found: '原验收条件已变化，请重新打开验收记录',
     evaluation_started: '已开始验收，请逐条核对后给出结论',
     already_started: '这份产出已经在验收中',
     evaluation_updated: '验收结论已记录',

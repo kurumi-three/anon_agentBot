@@ -168,7 +168,7 @@ export function ChatView(props: {
         )}
       </header>
 
-      {props.executionPanel}
+      {props.executionPanel && <div className="execution-panels">{props.executionPanel}</div>}
 
       <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
         {!atBottom && unreadCount > 0 && (

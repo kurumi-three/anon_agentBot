@@ -28,15 +28,21 @@ type NativeSignal = {
   disconnect?(callback: NativeCallback): void;
 };
 
-import type { ToolExecutionPage, TaskContract, ConfirmedTaskResponse } from './types';
+import type { ToolExecutionPage, ToolExecution, ArtifactPage, ArtifactCheck, TaskContract, ConfirmedTaskResponse } from './types';
 import { originalCriteria, taskContractDraft } from './lib/task-contract';
 
 type NativeBridge = {
+  artifactChecked?: NativeSignal;
+  artifacts(sessionId: string, before: number, limit: number, callback: NativeCallback): void;
+  artifactEvidence(sessionId: string, artifactId: string, callback: NativeCallback): void;
+  verifyArtifact(sessionId: string, artifactId: string, requestId: string, callback: NativeCallback): void;
   snapshotChanged?: NativeSignal;
   agentEvent?: NativeSignal;
   snapshot(callback: NativeCallback): void;
   createTask(title: string, desc: string, callback: NativeCallback): void;
   createConfirmedTask(title: string, desc: string, contractJson: string, callback: NativeCallback): void;
+  createPlannedTask(title: string, desc: string, contractJson: string, callback: NativeCallback): void;
+  reviewTaskPlan(taskId: string, revision: number, action: string, feedback: string, callback: NativeCallback): void;
   startTask(taskId: string, callback: NativeCallback): void;
   stopTask(taskId: string, callback: NativeCallback): void;
   removeTask(taskId: string, callback: NativeCallback): void;
@@ -1205,6 +1211,7 @@ function createMockBridge(): NativeBridge {
       callback(snapshotStr());
     },
     createConfirmedTask(title, desc, contractJson, callback) {
+      // Direct execution remains the default for simple tasks.
       try {
         const input = JSON.parse(contractJson) as TaskContract;
         const contract = taskContractDraft(input.scope || '', input.constraints || '', (input.acceptanceCriteria || []).join('\n'));
@@ -1216,8 +1223,18 @@ function createMockBridge(): NativeBridge {
         callback(asJson({ result: { ok: false, error: error instanceof Error ? error.message : '任务确认无效' }, snapshot: currentSnapshot() }));
       }
     },
+    createPlannedTask(title, desc, contractJson, callback) {
+      const id = `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      sampleTasks = [...sampleTasks, { id, title, desc, taskContract: JSON.parse(contractJson),
+        status: 'pending', planReview: { status: 'pending', revision: 0 } }];
+      callback(asJson({ result: { ok: true, taskId: id }, snapshot: currentSnapshot() }));
+    },
+    reviewTaskPlan(_id, _revision, _action, _feedback, callback) {
+      callback(asJson({ result: { ok: false, error: '浏览器预览不调用真实模型或执行任务，请在桌面程序中使用计划审核。' }, snapshot: currentSnapshot() }));
+    },
     startTask(taskId, callback) {
       const task = sampleTasks.find((t) => t.id === taskId);
+      if (task?.planReview) { callback(snapshotStr()); return; }
       const linked = [{ id: 'pet', name: '桌宠' }];
       const singleAgent = linked.length === 1;
       const singleTargetId = 'agent-target-personai-pet';
@@ -1401,6 +1418,13 @@ function createMockBridge(): NativeBridge {
     },
     toolExecutions(sessionId, _before, _limit, callback) {
       callback(asJson({ sessionId, items: [], total: 0, hasMore: false, nextBefore: 0 }));
+    },
+    artifacts(sessionId, _before, _limit, callback) {
+      callback(asJson({ sessionId, items: [], total: 0, hasMore: false, nextBefore: 0 }));
+    },
+    artifactEvidence(_sessionId, _artifactId, callback) { callback(asJson(null)); },
+    verifyArtifact(_sessionId, _artifactId, _requestId, callback) {
+      callback(asJson({ ok: false, reason: 'preview_no_files' }));
     },
     sessionUpdates(sessionId, afterVersion, limit, callback) {
       const s = mockSessions.find((item) => item.id === sessionId);
@@ -2211,6 +2235,9 @@ export type TaskBridgeClient = {
   snapshot(): Promise<Snapshot>;
   sessionDetail(sessionId: string): Promise<AgentSessionDetail | null>;
   toolExecutions(sessionId: string, before?: number, limit?: number): Promise<ToolExecutionPage | null>;
+  artifacts(sessionId: string, before?: number, limit?: number): Promise<ArtifactPage | null>;
+  artifactEvidence(sessionId: string, artifactId: string): Promise<ToolExecution | null>;
+  verifyArtifact(sessionId: string, artifactId: string): Promise<ArtifactCheck>;
   sessionUpdates(
     sessionId: string,
     afterVersion: number,
@@ -2260,6 +2287,8 @@ export type TaskBridgeClient = {
   ): Promise<DiscussionControlResponse>;
   createTask(title: string, desc: string): Promise<Snapshot>;
   createConfirmedTask(title: string, desc: string, contract: TaskContract): Promise<ConfirmedTaskResponse>;
+  createPlannedTask(title: string, desc: string, contract: TaskContract): Promise<ConfirmedTaskResponse>;
+  reviewTaskPlan(taskId: string, revision: number, action: string, feedback: string): Promise<ConfirmedTaskResponse>;
   startTask(taskId: string): Promise<Snapshot>;
   stopTask(taskId: string): Promise<Snapshot>;
   removeTask(taskId: string): Promise<Snapshot>;
@@ -2320,6 +2349,29 @@ function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBridgeClie
 
   return {
     native,
+    artifacts: (sessionId, before = 0, limit = 50) => callJson<ArtifactPage | null>('artifacts', null, sessionId, before, limit),
+    artifactEvidence: (sessionId, artifactId) => callJson<ToolExecution | null>('artifactEvidence', null, sessionId, artifactId),
+    verifyArtifact: (sessionId, artifactId) => new Promise<ArtifactCheck>((resolve) => {
+      const requestId = `check-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const signal = nativeBridge.artifactChecked;
+      let settled = false;
+      const done = (result: ArtifactCheck) => {
+        if (settled) return;
+        settled = true; window.clearTimeout(timer); signal?.disconnect?.(handler); resolve(result);
+      };
+      const handler: NativeCallback = (payload) => {
+        const value = parseJson<ArtifactCheck & { requestId?: string; sessionId?: string }>(payload, { ok: false });
+        if (value.requestId === requestId && value.sessionId === sessionId) done(value);
+      };
+      const timer = window.setTimeout(() => done({ ok: false, reason: 'check_timeout' }), 15000);
+      signal?.connect(handler);
+      try {
+        nativeBridge.verifyArtifact(sessionId, artifactId, requestId, (payload) => {
+          const ack = parseJson<ArtifactCheck>(payload, { ok: false });
+          if (!ack.ok) done(ack);
+        });
+      } catch { done({ ok: false, reason: 'check_unavailable' }); }
+    }),
     snapshot: () => call('snapshot'),
     toolExecutions: (sessionId, before = 0, limit = 100) =>
       callJson<ToolExecutionPage | null>('toolExecutions', null, sessionId, before, limit),
@@ -2447,6 +2499,12 @@ function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBridgeClie
         clientSubmitId,
       ),
     createTask: (title, desc) => call('createTask', title, desc),
+    createPlannedTask: (title, desc, contract) => callJson<ConfirmedTaskResponse>('createPlannedTask',
+      { result: { ok: false, error: '创建结果未确认，请查看委托箱，避免重复创建。' }, snapshot: parseSnapshot('{}') },
+      title, desc, JSON.stringify(contract)),
+    reviewTaskPlan: (taskId, revision, action, feedback) => callJson<ConfirmedTaskResponse>('reviewTaskPlan',
+      { result: { ok: false, error: '操作结果未确认，请重新打开委托箱核实，不要重复批准。' }, snapshot: parseSnapshot('{}') },
+      taskId, revision, action, feedback),
     createConfirmedTask: (title, desc, contract) => callJson<ConfirmedTaskResponse>('createConfirmedTask',
       { result: { ok: false, error: '创建结果未确认，请先查看委托箱，避免重复创建。' }, snapshot: parseSnapshot('{}') },
       title, desc, JSON.stringify(contract)),

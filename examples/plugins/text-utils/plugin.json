@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "text-utils",
+  "name": "文本小助手（示例）",
+  "version": "1.0.0",
+  "description": "只分析你明确传入的文本，返回字符、非空字符和行数；不读文件、不联网、不生成交付文件。",
+  "runtime": {
+    "kind": "python-stdio",
+    "entry": "server.py"
+  },
+  "permissions": ["仅处理工具参数中的文本；不主动读取文件或联网"]
+}

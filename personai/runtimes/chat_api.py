@@ -181,6 +181,10 @@ class ChatApiRuntimeHandle:
                 ]
             from ..task_contract import contract_prompt
             contract_text = contract_prompt(self.request.task_contract)
+            from ..task_planning import plan_prompt
+            approved_text = plan_prompt(self.request.approved_plan)
+            if approved_text:
+                contract_text += '\n\n' + approved_text
             if contract_text:
                 # Re-inject the immutable requirements on every resumed/follow-up turn.
                 if self._messages and self._messages[0].get("role") == "system":
@@ -235,7 +239,7 @@ class ChatApiRuntimeHandle:
         _safe_emit(self.events.on_finished, "completed")
 
     def _run_with_tools(self, config: Any, on_delta: Callable[[str], None]) -> str:
-        from ..tools.loop import run_tool_loop_with_fallback
+        from ..tools.loop import run_tool_loop_with_fallback, without_tool_loop_prompts
         from ..tools.policy import load_tools_config
         from ..tools.registry import get_default_registry
 
@@ -243,7 +247,7 @@ class ChatApiRuntimeHandle:
         registry = get_default_registry()
 
         def complete_fn(messages, **kwargs):
-            self._messages = list(messages)
+            self._messages = without_tool_loop_prompts(messages, registry)
             # Strip loop-only keys that provider may not understand if mis-forwarded
             tools = kwargs.pop("tools", None)
             tool_choice = kwargs.pop("tool_choice", None)
@@ -264,7 +268,7 @@ class ChatApiRuntimeHandle:
             )
 
         def stream_fn(messages, **kwargs):
-            self._messages = list(messages)
+            self._messages = without_tool_loop_prompts(messages, registry)
             return self._stream_fn(
                 messages,
                 mode=self.request.mode,
@@ -315,7 +319,7 @@ class ChatApiRuntimeHandle:
             registry=registry,
             complete_fn=complete_fn,
             stream_fn=stream_fn,
-            plain_stream=lambda msgs: stream_fn(msgs, on_delta=on_delta),
+            plain_stream=lambda msgs: stream_fn(msgs, on_delta=lambda _text: None),
             max_rounds=tools_cfg.max_rounds,
             on_delta=on_delta,
             on_tool_event=on_tool_event,

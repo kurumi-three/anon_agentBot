@@ -22,6 +22,7 @@ _HARD_DENIED_NAMES = {
 }
 
 _DEFAULT_ALLOWED = [
+    "deliverables/",
     "personai/",
     "ui/src/",
     "knowledge/",

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal, Slot
@@ -75,10 +76,14 @@ def _frontend_url() -> QUrl | None:
     return None
 
 
+_artifact_check_gate = threading.BoundedSemaphore(1)
+
+
 class _TaskCanvasBridge(QObject):
     """QWebChannel bridge：给 React 桌宠空间提供同步快照和动作。"""
     snapshotChanged = Signal(str)
     agentEvent = Signal(str)
+    artifactChecked = Signal(str)
     _sessionEventReceived = Signal(str)
     _taskEventReceived = Signal()
 
@@ -199,7 +204,7 @@ class _TaskCanvasBridge(QObject):
         except (TypeError, json.JSONDecodeError):
             return
         event_type = str(event.get("type") or "") if isinstance(event, dict) else ""
-        if event_type == "agent.tool.updated":
+        if event_type in {"agent.tool.updated", "agent.artifact.updated"}:
             return  # The selected execution panel consumes this bounded update.
         if event_type == "agent.runtime.interaction":
             interaction = (event.get("payload") or {}).get("interaction") or {}
@@ -255,6 +260,43 @@ class _TaskCanvasBridge(QObject):
             len(detail["messages"]),
         )
         return detail
+
+    @Slot(str, int, int, result=str)
+    def artifacts(self, session_id: str, before: int, limit: int) -> str:
+        try:
+            return self._json(self._harness.artifacts(session_id, before=before, limit=limit))
+        except Exception:
+            return self._json(None)
+
+    @Slot(str, str, result=str)
+    def artifactEvidence(self, session_id: str, artifact_id: str) -> str:
+        try:
+            return self._json(self._harness.artifact_evidence(session_id, artifact_id))
+        except Exception:
+            return self._json(None)
+
+    @Slot(str, str, str, result=str)
+    def verifyArtifact(self, session_id: str, artifact_id: str, request_id: str) -> str:
+        if not request_id or len(request_id) > 100 or not _artifact_check_gate.acquire(blocking=False):
+            return self._json({'ok': False, 'reason': 'check_busy'})
+        harness = self._harness
+        def work():
+            try:
+                result = harness.verify_artifact(session_id, artifact_id)
+            except Exception:
+                result = {'ok': False, 'reason': 'check_failed'}
+            finally:
+                _artifact_check_gate.release()
+            try:
+                self.artifactChecked.emit(self._json({'requestId': request_id, 'sessionId': session_id, **result}))
+            except RuntimeError:
+                pass
+        try:
+            threading.Thread(target=work, name='artifact-check', daemon=True).start()
+        except Exception:
+            _artifact_check_gate.release()
+            return self._json({'ok': False, 'reason': 'check_failed'})
+        return self._json({'ok': True})
 
     @Slot(str, result=str)
     def sessionDetail(self, session_id: str) -> str:
@@ -462,6 +504,7 @@ class _TaskCanvasBridge(QObject):
         if not request.get("ok") or self._manager is None:
             return self._json({"result": request, "snapshot": self._snapshot()})
         task = self._manager.create_canvas_task(request["title"], request["desc"],
+            **({'plan_first': True} if request.get('planFirst') else {}),
             **({"task_contract": request["taskContract"]} if request.get("taskContract") else {}))
         task_id = str(task.get("id") or "")
         result = {**request, "reason": "rework_task_created", "taskId": task_id}
@@ -504,6 +547,41 @@ class _TaskCanvasBridge(QObject):
             if callable(start_canvas_task):
                 start_canvas_task(task_id)
         return self.snapshot()
+
+    @Slot(str, str, str, result=str)
+    def createPlannedTask(self, title: str, desc: str, contract_json: str) -> str:
+        from .task_contract import normalize_contract
+        try:
+            contract = normalize_contract(json.loads(contract_json))
+            if not (title.strip() or desc.strip()) or len(title + desc) > 15998:
+                raise ValueError('请填写任务目标，标题和内容合计不超过 15998 字')
+            if self._manager is None:
+                raise ValueError('桌宠空间尚未就绪')
+            task = self._manager.create_canvas_task(title, desc, task_contract=contract, plan_first=True)
+            result = {'ok': True, 'taskId': task['id']}
+        except (ValueError, TypeError) as exc:
+            result = {'ok': False, 'error': str(exc)}
+        return self._json({'result': result, 'snapshot': self._snapshot()})
+
+    @Slot(str, int, str, str, result=str)
+    def reviewTaskPlan(self, task_id: str, revision: int, action: str, feedback: str) -> str:
+        from . import task_planning
+        try:
+            if self._manager is None:
+                raise ValueError('桌宠空间尚未就绪')
+            if action == 'generate':
+                self._manager.plan_canvas_task(task_id, revision, feedback)
+            elif action == 'approve':
+                if not self._manager.approve_canvas_plan(task_id, revision):
+                    raise ValueError('启动结果未确认，请查看工作动态，不要重复批准')
+            elif action == 'cancel':
+                task_planning.cancel(task_id, revision)
+            else:
+                raise ValueError('未知计划操作')
+            result = {'ok': True, 'taskId': task_id}
+        except (ValueError, TypeError) as exc:
+            result = {'ok': False, 'error': str(exc)}
+        return self._json({'result': result, 'snapshot': self._snapshot()})
 
     @Slot(str, result=str)
     def stopTask(self, task_id: str) -> str:

@@ -85,6 +85,8 @@ def _normalize(task) -> Optional[dict]:
         "id": str(task["id"]),
         "title": str(task.get("title") or ""),
         "desc": str(task.get("desc") or ""),
+        **({"planReview": task["planReview"] if isinstance(task["planReview"], dict)
+            else {"status": "invalid", "revision": 0}} if "planReview" in task else {}),
         **({"taskContract": normalize_contract(task["taskContract"])} if task.get("taskContract") else {}),
         "status": status,
         "result": str(task.get("result") or ""),
@@ -122,15 +124,18 @@ def list_tasks() -> list[dict]:
         return _load()
 
 
-def add_task(title: str = "", desc: str = "", pos: Optional[list] = None, *, task_contract: Optional[dict] = None) -> dict:
+def add_task(title: str = "", desc: str = "", pos: Optional[list] = None, *, task_contract: Optional[dict] = None, plan_first: bool = False) -> dict:
     """新建任务,返回完整条目。标题可以为空(用户先摆卡后填内容)。"""
     now = _now_iso()
     contract = normalize_contract(task_contract)
+    if not isinstance(plan_first, bool):
+        raise ValueError("plan_first must be a boolean")
     entry = {
         "id": f"task-{uuid.uuid4().hex[:8]}",
         "title": (title or "").strip(),
         "desc": (desc or "").strip(),
         **({"taskContract": contract} if contract else {}),
+        **({"planReview": {"status": "pending", "revision": 0}} if plan_first else {}),
         "status": "pending",
         "result": "",
         "memberIds": [],
