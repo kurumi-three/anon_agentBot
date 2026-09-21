@@ -1,0 +1,5 @@
+# Optional local decision layer (Laya System-1 model, ~650MB multilingual checkpoint).
+# CPU wheel of torch is enough; install a CUDA build instead if you want GPU inference:
+#   pip install torch --index-url https://download.pytorch.org/whl/cu124
+torch>=2.6
+laya>=0.3.4
