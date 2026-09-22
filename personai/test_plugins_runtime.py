@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+os.environ.setdefault("PERSONAI_DECISION_ENABLED", "0")  # 测试不加载本地决策模型
 import sys
 import tempfile
 import threading

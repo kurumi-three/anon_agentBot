@@ -262,7 +262,6 @@ class ChatApiRuntimeHandle:
             triage_result = triage.triage_message(
                 last_user,
                 history=self._messages,
-                window_title=triage.current_window_title(),
             )
         narrowed = triage.narrow_registry(registry, triage_result)
         hint_text = triage_result.hint_text() if triage_result else ""

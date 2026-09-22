@@ -1,7 +1,8 @@
 # 消息分诊（Message Triage）与本地决策层
 
-**状态**（2026-09-22）：代码已落地并提交，默认关闭；只接在 Agent API / 桌宠空间的
-`chat_api` 运行时上，桌宠自己的聊天面板 `chat_panel` 尚未接入。
+**状态**（2026-09-22）：已接入桌宠聊天面板 `chat_panel` 与 Agent API / 桌宠空间的 `chat_api`
+两条运行时；启动时后台预热；默认关闭，用户机器已开启（`decision.enabled = true`，
+检查点 typed-decisions）。
 
 ## 它做什么
 
@@ -21,8 +22,8 @@
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `enabled` | `false` | 总开关；关着、没装依赖、加载失败、推理异常，行为与不分诊完全一致 |
-| `model` | `multilingual` | 检查点：`multilingual`（644MB，快）/ `typed-decisions`（843MB，零样本更准）/ `english` |
+| `enabled` | `false` | 总开关；关着、没装依赖、加载失败、推理异常，行为与不分诊完全一致。环境变量 `PERSONAI_DECISION_ENABLED=0/1` 可强制覆盖（测试模块用 0 避免加载模型） |
+| `model` | `typed-decisions` | 检查点：`typed-decisions`（843MB，分诊实测误提示 0 次）/ `multilingual`（644MB，误提示 8 次）/ `english`（不适合中文） |
 | `device` | `auto` | `cpu` / `cuda` / `auto` |
 | `log` | `true` | 每次决策写一行 JSONL 到 `.personai/logs/decisions.jsonl`，是将来微调的数据集 |
 
@@ -38,8 +39,18 @@
 | english | 15/20 | 5 | 0 | 不适用中文 |
 
 样本只有 20 句，只能说明方向，不能当结论。典型表现：
-「今天天气怎么样」→ 提示联网、摘掉屏幕和工作区；「我现在在干嘛」→ 保留屏幕；
-「帮我看看这段代码为什么报错」→ 提示工作区；「这个项目的入口在哪」→ 误摘工作区（零样本弱点）。
+「今天天气怎么样」→ 保留全部；「你好呀」「讲个笑话」→ 摘掉联网和工作区；
+「帮我看看这段代码为什么报错」→ 摘掉联网、保留工作区；「英伟达现在股价多少」→ 摘掉屏幕和工作区。
+
+**typed-decisions 的概率很保守**，20 句里全部落在 0.05 到 0.66 之间，所以它几乎不会越过
+0.75 的提示门槛，实际起作用的是「收窄」而不是「提示」；闲聊句能摘掉两到三组工具，
+真需要工具的句子基本保留全部。摘除门槛为此设为 0.2（0.25 会误摘「这段代码为什么报错」的工作区）。
+
+在真实聊天面板调用链上（含构建 state 和日志）每句约 300 到 450 ms；带两轮历史时概率整体
+上浮，摘得更少。模型常驻内存约 2 GB，冷加载 27 到 85 秒（视磁盘缓存），所以启动时后台预热。
+
+**前台窗口标题不进 state**：试过加「用户前台窗口」字段，typed-decisions 会把 20 句全部判成
+0.5 上下，一组不摘、一句不提示，等于没接。零样本下它分不清窗口标题是背景还是问题本身。
 
 语音确认场景另测过 50 句：规则 88%、模型 80%、「规则 + 模型」组合 86% 且误放行 0。
 该组合尚未进正式代码，`tools/voice_confirm.py` 仍是纯规则。
@@ -47,16 +58,19 @@
 ## 调用链
 
 ```
-ChatApiRuntimeHandle._run_with_tools
-  → triage.triage_message(最后一句用户话, history, 前台窗口标题)
+chat_panel._run_stream（桌宠聊天）/ ChatApiRuntimeHandle._run_with_tools（Agent API、桌宠空间）
+  → triage.triage_message(最后一句用户话, history)
       → decision.decide(state, QUESTIONS, scene="triage")   # None = 降级
   → triage.narrow_registry(原工具表, 结果)                   # 收窄
   → 结果.hint_text() 拼到本轮 system 末尾                    # 不污染历史
   → run_tool_loop_with_fallback(收窄表, 带提示 messages)
 ```
 
+只在工具开关打开时分诊（工具关着就没有可收窄的表）；分诊跑在 worker 线程，不卡 UI。
+`app.py` 的 `_start_services` 里调 `decision.preload_in_background()`：开关开着才起线程加载。
+
 问题集写在 `personai/triage.py` 的 `QUESTIONS` 当契约（三个 noul：web / screen / workspace），
-阈值 `DROP_BELOW = 0.25`、`HINT_ABOVE = 0.75`，工具分组在 `TOOL_GROUPS`。
+阈值 `DROP_BELOW = 0.2`、`HINT_ABOVE = 0.75`，工具分组在 `TOOL_GROUPS`。
 加维度就是加一条 question 加一组工具名。
 
 ## 文件
@@ -71,7 +85,8 @@ ChatApiRuntimeHandle._run_with_tools
 
 ## 下一步
 
-1. 接进 `chat_panel._run_stream`，桌宠日常聊天才真正用上。
-2. 开关文案与默认检查点对齐实验结论（默认改 typed-decisions 或在文案里说明体积）。
-3. 启动时后台 `decision.preload_in_background()`。
-4. 开一周攒 `decisions.jsonl`，够几百条再决定要不要微调（Laya 作者提供 Kaggle 双 T4 notebook）。
+1. 用两周，看 `decisions.jsonl` 里判错了多少：误摘（该给的工具没给）看主模型有没有反问，
+   误提示（不需要却提示联网）看有没有乱查。
+2. 够几百条再决定要不要微调（Laya 作者提供 Kaggle 双 T4 notebook）。
+3. 语音确认路径仍是纯规则；对比实验发现的两个规则漏洞（「不好吧」「我在开会」被判同意）
+   是子串匹配问题，用规则修，不上模型。

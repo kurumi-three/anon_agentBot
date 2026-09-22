@@ -46,7 +46,10 @@ QUESTIONS: dict[str, dict[str, Any]] = {
 }
 
 # noul 是「为真概率」。低于 DROP 认定不需要 → 摘掉工具；高于 HINT 认定需要 → 加提示。
-DROP_BELOW = 0.25
+# typed-decisions 检查点的概率很保守(20 句中文实测都落在 0.05~0.66):0.25 会误摘
+# 「帮我看看这段代码为什么报错」的工作区(0.249),0.2 不会;0.75 的提示门槛它基本够不到,
+# 所以这个检查点的实际价值在收窄,提示只是给更激进的检查点留的口子。
+DROP_BELOW = 0.2
 HINT_ABOVE = 0.75
 
 _HINTS = {
@@ -87,11 +90,19 @@ def build_state(
     message: str,
     *,
     history: Optional[list[dict]] = None,
-    window_title: str = "",
 ) -> dict[str, Any]:
-    """把「这句话 + 最近两轮 + 前台窗口」压成给决策模型看的 state。故意很短。"""
+    """把「这句话 + 最近两轮」压成给决策模型看的 state。故意很短。
+
+    试过把前台窗口标题也放进去(「用户前台窗口」字段):typed-decisions 检查点会把
+    二十句话全部判成 0.5 上下,一组不摘、一句不提示,等于没接。零样本下它分不清
+    窗口标题是背景还是问题本身,所以不放;将来有微调数据再考虑。
+    """
     recent: list[str] = []
-    for m in (history or [])[-(_RECENT_TURNS * 2):]:
+    turns = list(history or [])
+    # 调用方通常把「这句话」也追加进了 history,末尾那条重复的用户消息不再算最近对话
+    if turns and turns[-1].get("role") == "user" and turns[-1].get("content") == message:
+        turns = turns[:-1]
+    for m in turns[-(_RECENT_TURNS * 2):]:
         role = m.get("role")
         if role not in ("user", "assistant"):
             continue
@@ -103,8 +114,6 @@ def build_state(
     state: dict[str, Any] = {"用户这句话": _clip(message, _MESSAGE_CLIP)}
     if recent:
         state["最近对话"] = recent
-    if window_title:
-        state["用户前台窗口"] = _clip(window_title, 80)
     return state
 
 
@@ -127,7 +136,6 @@ def triage_message(
     message: str,
     *,
     history: Optional[list[dict]] = None,
-    window_title: str = "",
 ) -> Optional[Triage]:
     """分诊入口。决策层不可用 / 关着 / 出错 → None，调用方按原样走。"""
     text = str(message or "").strip()
@@ -135,7 +143,7 @@ def triage_message(
         return None
     try:
         answers = decision.decide(
-            build_state(text, history=history, window_title=window_title),
+            build_state(text, history=history),
             QUESTIONS,
             scene="triage",
         )
@@ -165,14 +173,3 @@ def narrow_registry(registry: ToolRegistry, triage: Optional[Triage]) -> ToolReg
         if spec.name not in dropped:
             narrowed.register(spec)
     return narrowed
-
-
-def current_window_title() -> str:
-    """前台窗口标题，拿不到就空串（不装 pywin32 / 非 Windows 都走这里）。"""
-    try:
-        from .active_window import get_active_window
-
-        win = get_active_window()
-        return win.title if win else ""
-    except Exception:  # noqa: BLE001
-        return ""

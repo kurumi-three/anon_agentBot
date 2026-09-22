@@ -102,7 +102,7 @@ class CapabilitiesPage(QWidget):
             "decision.enabled",
             False,
             "消息分诊",
-            "用本地小模型判断每句话要不要联网/看屏幕/翻工作区，按结果收窄工具表、加提示；首次拉权重约 100MB。",
+            "用本地小模型判断每句话要不要联网/看屏幕/翻工作区，按结果收窄工具表、加提示；需装 requirements-decision.txt，首次拉权重约 850MB，启动时后台预热。",
         ),
         (
             "tools.webAccess.enabled",

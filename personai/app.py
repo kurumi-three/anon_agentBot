@@ -216,6 +216,14 @@ def run() -> int:
         _threading.Thread(
             target=_prune_sessions_once, name="session-prune", daemon=True
         ).start()
+        # 决策模型预热:开关开着才起线程加载(typed-decisions 检查点 CPU 上要
+        # 几十秒),否则第一句话会卡在冷加载上;关着时什么都不做。
+        try:
+            from . import decision
+
+            decision.preload_in_background()
+        except Exception as exc:  # noqa: BLE001 — 预热失败不影响启动,首次调用再懒加载
+            _log.warning("决策模型预热跳过: %s", exc)
 
     def _start_vision_watcher() -> None:
         # 屏幕感知第一轮就要截图 + 调 vision 模型(vision 密钥读不到时还会加载

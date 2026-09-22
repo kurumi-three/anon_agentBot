@@ -4,6 +4,7 @@ import dataclasses
 import hashlib
 import json
 import os
+os.environ.setdefault("PERSONAI_DECISION_ENABLED", "0")  # 测试不加载本地决策模型
 import tempfile
 import threading
 import unittest

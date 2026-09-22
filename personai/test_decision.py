@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import types
@@ -51,6 +52,10 @@ class DecisionDegradeTest(unittest.TestCase):
         patcher = mock.patch.object(decision, "get_personai_dir", return_value=self._dir)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # 其它测试模块会把 PERSONAI_DECISION_ENABLED 置 0,这里只看 app-config
+        env = mock.patch.dict(os.environ, {"PERSONAI_DECISION_ENABLED": ""})
+        env.start()
+        self.addCleanup(env.stop)
 
     def _config(self, **cfg):
         patcher = mock.patch.object(decision, "load_app_config", return_value={"decision": cfg})
@@ -110,8 +115,24 @@ class DecisionDegradeTest(unittest.TestCase):
         self._config(model="nonsense", device="AUTO")
         cfg = decision.load_decision_config()
         self.assertFalse(cfg["enabled"])
-        self.assertEqual(cfg["model"], "multilingual")
+        self.assertEqual(cfg["model"], "typed-decisions")
         self.assertIsNone(cfg["device"])
+
+    def test_env_override_forces_off_without_loading(self) -> None:
+        self._config(enabled=True)
+        with (
+            mock.patch.dict(os.environ, {"PERSONAI_DECISION_ENABLED": "0"}),
+            mock.patch.dict(sys.modules, {"laya": None}),
+        ):
+            self.assertFalse(decision.is_enabled())
+            self.assertIsNone(decision.decide("嗯", {"q": {"type": "noul", "instructions": "x"}}))
+        self.assertFalse(decision.get_engine().loaded)
+        self.assertIsNone(decision.get_engine().load_error)
+
+    def test_env_override_forces_on(self) -> None:
+        self._config(enabled=False)
+        with mock.patch.dict(os.environ, {"PERSONAI_DECISION_ENABLED": "1"}):
+            self.assertTrue(decision.is_enabled())
 
 
 if __name__ == "__main__":

@@ -18,11 +18,13 @@
      将来微调的训练集来源。
 
 开关：app-config `decision.enabled`（默认 false）、`decision.model`（english /
-multilingual / typed-decisions，默认 multilingual）、`decision.device`（auto / cpu / cuda）。
+multilingual / typed-decisions，默认 typed-decisions：20 句中文分诊实测误提示 0 次，
+multilingual 为 8 次）、`decision.device`（auto / cpu / cuda）。
 """
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from datetime import datetime
@@ -40,7 +42,7 @@ _SUBFOLDERS = {
     "multilingual": "multilingual",
     "typed-decisions": "typed-decisions",
 }
-_DEFAULT_MODEL = "multilingual"
+_DEFAULT_MODEL = "typed-decisions"
 
 # state 太长会挤掉问题的 token 预算（多语言检查点上下文 1024，问题头占 256），
 # 这里先截一刀；调用方应自己把 state 精简到「专家看一眼就能判」的程度。
@@ -55,8 +57,15 @@ def load_decision_config() -> dict[str, Any]:
     if model not in _SUBFOLDERS:
         model = _DEFAULT_MODEL
     device = str(cfg.get("device") or "auto").strip().lower()
+    enabled = bool(cfg.get("enabled", False))
+    # 环境变量覆盖:PERSONAI_DECISION_ENABLED=0 强制关(测试 / 临时排障),=1 强制开。
+    override = os.environ.get("PERSONAI_DECISION_ENABLED", "").strip().lower()
+    if override in ("0", "false", "off", "no"):
+        enabled = False
+    elif override in ("1", "true", "on", "yes"):
+        enabled = True
     return {
-        "enabled": bool(cfg.get("enabled", False)),
+        "enabled": enabled,
         "model": model,
         "device": None if device in ("", "auto") else device,
         "log": bool(cfg.get("log", True)),
