@@ -1417,24 +1417,8 @@ class ChatPanel(QWidget):
                 cfg = resolve_model_config(self._mode)
                 tools_cfg = load_tools_config()
 
-                # 消息分诊:本地小模型先判这句话要不要联网/看屏幕/翻工作区。
-                # 确信不需要的工具组本轮不发 schema;确信需要的在 system 末尾加一句
-                # 「本轮判断」让主模型直接去做。决策层关着/没装/出错都返回 None,
-                # 此时工具表与提示词和不分诊完全一致。跑在 worker 线程,不卡 UI。
-                from . import triage
-
+                # Shared loop derives optional advice from this complete registry.
                 registry = get_default_registry()
-                triage_result = triage.triage_message(
-                    last_user,
-                    history=self._messages,
-                )
-                registry = triage.narrow_registry(registry, triage_result)
-                hint_text = triage_result.hint_text() if triage_result else ""
-                if hint_text:
-                    api_messages[0] = {
-                        **api_messages[0],
-                        "content": str(api_messages[0].get("content") or "") + "\n\n" + hint_text,
-                    }
 
                 def complete_fn(messages, **kwargs):
                     return complete_chat_result(

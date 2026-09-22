@@ -92,6 +92,8 @@ def build_tools_hint(registry: ToolRegistry) -> str:
     lines = [
         "你可以使用只读工具了解屏幕、代码改动、工作区文件与本地知识。"
         "需要事实时先调用工具，不要编造看不到的内容。"
+        "根据本轮提供的工具描述和参数选择能力，不要假定未提供的工具存在。"
+        "必填参数先从上下文获取，缺少且影响执行时询问用户，不得猜测操作对象或授权。"
     ]
     if "web_search" in names:
         lines.append(
@@ -137,8 +139,9 @@ def without_tool_loop_prompts(
 ) -> list[dict[str, Any]]:
     """Remove only our temporary system instructions, preserving persona/evidence."""
     hint = build_tools_hint(registry)
+    from ..triage import without_hints
     out = []
-    for original in messages:
+    for original in without_hints(messages):
         msg = dict(original)
         if msg.get("role") == "system":
             content = str(msg.get("content") or "")
@@ -229,9 +232,12 @@ def run_tool_loop_with_fallback(
     收尾失败、证据写入失败与取消均不触发再次请求或工具重放。
     """
     logger = get_logger(log_tag)
+    from ..triage import messages_with_advice
+    working = messages_with_advice(messages_with_tools_hint(messages, registry), registry,
+                                   should_stop=should_stop)
     try:
         return run_tool_loop(
-            messages_with_tools_hint(messages, registry),
+            working,
             registry=registry,
             complete_fn=complete_fn,
             stream_fn=stream_fn,
@@ -325,8 +331,9 @@ def _tool_attempt(call, registry, round_idx, deferred, checkpoint, stopped,
 
     evidence("pending", executed=False)
     spec = registry.get(call.name)
+    validation = registry.validate_arguments(call) if spec is not None else None
     decision, response_content, interaction_id = "approve", "", ""
-    if not deferred and spec is not None and spec.requires_confirmation:
+    if not deferred and validation is None and spec is not None and spec.requires_confirmation:
         interaction = _confirmation_payload(call, spec, round_idx)
         interaction_id = str(interaction["interactionId"])
         evidence("waiting", executed=False)
@@ -355,6 +362,8 @@ def _tool_attempt(call, registry, round_idx, deferred, checkpoint, stopped,
         status = "skipped"
         result = ToolResult(ok=False, content="", name=call.name, call_id=call.id,
                             error="Not executed: new user requirements arrived. Replan before using tools.")
+    elif validation is not None:
+        status, result = "skipped", validation
     elif decision == "revise":
         status = "skipped"
         result = ToolResult(ok=False, content="", name=call.name, call_id=call.id,
@@ -434,7 +443,11 @@ def run_tool_loop(
 
     reason = "已达到本次工具请求轮数上限。"
     for round_idx in range(max_rounds):
-        working.extend(checkpoint())
+        incoming = checkpoint()
+        if incoming:
+            from ..triage import without_hints
+            working = without_hints(working)
+            working.extend(incoming)
         if stopped():
             return ""
 
@@ -457,6 +470,8 @@ def run_tool_loop(
         if stopped():
             return ""
         if incoming:
+            from ..triage import without_hints
+            working = without_hints(working)
             working.extend(incoming)
             # The plan was computed before the new requirement. Ask again
             # before executing any of its tool calls.
@@ -476,7 +491,10 @@ def run_tool_loop(
                 if tool_result is None:
                     return ""
                 working.append(tool_result.as_tool_message())
-            working.extend(deferred)
+            if deferred:
+                from ..triage import without_hints
+                working = without_hints(working)
+                working.extend(deferred)
             continue
 
         content = result.content if isinstance(result, ChatCompletionResult) else result

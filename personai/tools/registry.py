@@ -1,6 +1,7 @@
 """Tool registry: register specs, export OpenAI schemas, execute by name."""
 from __future__ import annotations
 
+import json
 from typing import Any, Callable, Optional
 
 from ..log import get_logger
@@ -30,6 +31,31 @@ class ToolRegistry:
     def openai_tools(self) -> list[dict[str, Any]]:
         return [spec.openai_tool() for spec in self.list_specs()]
 
+    def validate_arguments(self, call: ToolCall) -> Optional[ToolResult]:
+        """Check required top-level keys, not a replacement for schema validation.
+
+        Handlers still own domain validation. Missing data is not permission to
+        guess; the model can obtain it from context or ask the user next turn.
+        """
+        spec = self.get(call.name)
+        if spec is None:
+            return None
+        if not isinstance(call.arguments, dict):
+            return ToolResult(ok=False, content="", error="Tool arguments must be an object; nothing executed.",
+                              name=call.name, call_id=call.id)
+        schema = spec.parameters if isinstance(spec.parameters, dict) else {}
+        required = schema.get("required", [])
+        if not isinstance(required, list):
+            return None
+        missing = [key for key in required if isinstance(key, str) and key not in call.arguments]
+        if not missing:
+            return None
+        return ToolResult(ok=False, content="", name=call.name, call_id=call.id,
+                          error=json.dumps({"status": "needs_input", "missing": missing,
+                              "message": "Nothing executed. Use existing context to fill required parameters. "
+                                         "If unavailable, ask the user; do not invent values or approval."},
+                              ensure_ascii=False))
+
     def execute(self, call: ToolCall, *, should_stop: Optional[Callable[[], bool]] = None) -> ToolResult:
         name = str(call.name or "").strip()
         spec = self.get(name)
@@ -41,6 +67,9 @@ class ToolRegistry:
                 name=name,
                 call_id=call.id,
             )
+        invalid = self.validate_arguments(call)
+        if invalid is not None:
+            return invalid
         try:
             args = call.arguments if isinstance(call.arguments, dict) else {}
             if should_stop and should_stop():

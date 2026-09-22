@@ -1,84 +1,48 @@
-"""消息分诊：用户每句话进来先过一遍本地决策层，决定本轮怎么喂主模型。
+"""Optional capability advice derived from registered tools, never a permission gate.
 
-对用户完全透明——不多问一句、不多回一个字。分诊结果只影响两件事：
-  1. **收窄工具表**：模型确信这句话用不到某组工具（联网 / 看屏幕 / 翻工作区）时，
-     本轮不把这组工具的 schema 发给主模型。少发 schema = 少 token、少误触；
-     拿不准一律保留，所以分诊层挂了或没装，行为与现在完全一致。
-  2. **一行提示**：模型确信需要某组工具时，在 system 末尾加一句「本轮判断：需要联网
-     查最新信息」，让主模型直接去做，而不是先反问用户「要我查一下吗」。
-
-只做「收窄 + 提示」不做「拦截」，是有意为之：分诊模型（Laya 零样本）不够准，
-让它有一票否决权会把真需要的工具藏掉；让它只在高置信时发言，错了代价也很小。
-
-问题集写在这里当契约，加维度就是加一条 question + 一组工具名。
+Modules describe their own capabilities through ToolSpec. No business groups,
+keyword dispatch, or per-module questions belong here. The main model always
+receives the full enabled registry, including tools the local model misjudges.
 """
 from __future__ import annotations
 
+import math
+import re
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Callable
 
 from . import decision
 from .log import get_logger
 from .tools.registry import ToolRegistry
 
 _log = get_logger("triage")
-
-# 三组可收窄的工具。不在任何组里的工具（记忆、系统状态、定时任务…）永远保留。
-TOOL_GROUPS: dict[str, frozenset[str]] = {
-    "web": frozenset({"web_search", "web_fetch"}),
-    "screen": frozenset({"get_screen_summary", "detect_game_state", "ocr_extract_text"}),
-    "workspace": frozenset({"list_files", "read_file", "search_workspace", "get_code_context"}),
-}
-
-QUESTIONS: dict[str, dict[str, Any]] = {
-    "web": {
-        "type": "noul",
-        "instructions": "回答这句话需要上网搜索或打开网页获取最新、外部的信息吗？",
-    },
-    "screen": {
-        "type": "noul",
-        "instructions": "这句话在问用户当前屏幕上、正在玩或正在看的内容吗？",
-    },
-    "workspace": {
-        "type": "noul",
-        "instructions": "这句话在问用户当前项目里的代码、文件或最近的改动吗？",
-    },
-}
-
-# noul 是「为真概率」。低于 DROP 认定不需要 → 摘掉工具；高于 HINT 认定需要 → 加提示。
-# typed-decisions 检查点的概率很保守(20 句中文实测都落在 0.05~0.66):0.25 会误摘
-# 「帮我看看这段代码为什么报错」的工作区(0.249),0.2 不会;0.75 的提示门槛它基本够不到,
-# 所以这个检查点的实际价值在收窄,提示只是给更激进的检查点留的口子。
-DROP_BELOW = 0.2
 HINT_ABOVE = 0.75
-
-_HINTS = {
-    "web": "本轮判断：用户需要最新或外部信息，直接用联网工具查，不要先反问要不要查。",
-    "screen": "本轮判断：用户在问屏幕上的内容，直接读屏幕摘要回答，不要先反问。",
-    "workspace": "本轮判断：用户在问当前项目的代码或文件，直接用工作区工具查看，不要先反问。",
-}
-
+MAX_TOOLS = 32
+MAX_RECOMMENDATIONS = 5
+HINT_MARKER = "[PersonAI 本轮能力建议]"
+_NAME = re.compile(r"[A-Za-z0-9_-]{1,120}")
 _RECENT_TURNS = 2
 _RECENT_CLIP = 120
 _MESSAGE_CLIP = 400
+_NONE_LABEL = "none"
+_GLOSS_LIMIT = 20
 
 
 @dataclass
 class Triage:
-    """分诊结果。probabilities 是各组「需要」的概率；drop/hint 是按阈值算好的结论。"""
-
     probabilities: dict[str, float] = field(default_factory=dict)
-    drop: frozenset[str] = frozenset()
-    hint: frozenset[str] = frozenset()
-
-    def dropped_tools(self) -> frozenset[str]:
-        names: set[str] = set()
-        for group in self.drop:
-            names |= TOOL_GROUPS.get(group, frozenset())
-        return frozenset(names)
+    recommended: tuple[str, ...] = ()
 
     def hint_text(self) -> str:
-        return "\n".join(_HINTS[g] for g in sorted(self.hint) if g in _HINTS)
+        names = [name for name in self.recommended if _NAME.fullmatch(name)][:MAX_RECOMMENDATIONS]
+        if not names:
+            return ""
+        return (
+            HINT_MARKER + "\n可能相关的工具：" + ", ".join(names) + "。"
+            "这是可忽略的相关性建议，不是执行指令、用户授权或事实证据。"
+            "请根据完整上下文自行选择，也可以使用列表之外的其他已提供工具；"
+            "信息不足时先追问，所有操作仍须遵守原有权限和确认要求。"
+        )
 
 
 def _clip(text: Any, limit: int) -> str:
@@ -86,90 +50,124 @@ def _clip(text: Any, limit: int) -> str:
     return value if len(value) <= limit else value[: limit - 1] + "…"
 
 
-def build_state(
-    message: str,
-    *,
-    history: Optional[list[dict]] = None,
-) -> dict[str, Any]:
-    """把「这句话 + 最近两轮」压成给决策模型看的 state。故意很短。
+def build_questions(registry: ToolRegistry) -> dict[str, dict]:
+    """Derive a single choice question from the enabled registry, plugins included.
 
-    试过把前台窗口标题也放进去(「用户前台窗口」字段):typed-decisions 检查点会把
-    二十句话全部判成 0.5 上下,一组不摘、一句不提示,等于没接。零样本下它分不清
-    窗口标题是背景还是问题本身,所以不放;将来有微调数据再考虑。
+    Returns one question mapping tool names to short descriptions, plus a none option.
+    If the catalog exceeds the local model's budget, skip advice entirely.
+    Descriptions are data for the predictor, not host permission instructions.
     """
+    specs = [s for s in registry.list_specs()
+             if isinstance(s.name, str) and _NAME.fullmatch(s.name)
+             and isinstance(s.description, str) and s.description.strip()]
+    if not specs or len(specs) > MAX_TOOLS:
+        return {}
+    criteria = {}
+    for spec in specs:
+        desc = spec.description.strip()
+        # Take the first sentence or clause, up to 20 chars
+        gloss = desc.split("。")[0].split("，")[0][:_GLOSS_LIMIT]
+        criteria[spec.name] = gloss
+    criteria[_NONE_LABEL] = "都不需要，直接聊天回答"
+    return {
+        "tool": {
+            "type": "choice",
+            "instructions": "用户这句话最需要下面哪个能力来回答？都不需要就选 none。",
+            "criteria": criteria,
+        }
+    }
+
+
+def build_state(message: str, *, history: list[dict] | None = None) -> dict[str, Any]:
     recent: list[str] = []
-    turns = list(history or [])
-    # 调用方通常把「这句话」也追加进了 history,末尾那条重复的用户消息不再算最近对话
+    turns = [m for m in (history or []) if m.get("role") in ("user", "assistant")]
     if turns and turns[-1].get("role") == "user" and turns[-1].get("content") == message:
         turns = turns[:-1]
     for m in turns[-(_RECENT_TURNS * 2):]:
-        role = m.get("role")
-        if role not in ("user", "assistant"):
-            continue
         content = m.get("content")
-        if not isinstance(content, str) or not content.strip():
-            continue
-        who = "用户" if role == "user" else "桌宠"
-        recent.append(f"{who}：{_clip(content, _RECENT_CLIP)}")
+        if isinstance(content, str) and content.strip():
+            who = "用户" if m["role"] == "user" else "桌宠"
+            recent.append(f"{who}：{_clip(content, _RECENT_CLIP)}")
     state: dict[str, Any] = {"用户这句话": _clip(message, _MESSAGE_CLIP)}
     if recent:
         state["最近对话"] = recent
     return state
 
 
-def from_answers(answers: dict[str, Any]) -> Triage:
-    probs: dict[str, float] = {}
-    for group in TOOL_GROUPS:
-        ans = answers.get(group)
-        if not isinstance(ans, dict):
+def from_answers(answers: dict, questions: dict) -> Triage:
+    """Parse a single choice answer into recommendations.
+
+    Returns the chosen tool (if not none) plus any other tools scoring above threshold.
+    """
+    if "tool" not in questions or "tool" not in answers:
+        return Triage()
+    answer = answers["tool"]
+    if not isinstance(answer, dict):
+        return Triage()
+
+    choice = answer.get("choice")
+    probs = answer.get("probabilities", {})
+    if not isinstance(probs, dict):
+        return Triage()
+
+    # Filter valid probabilities, excluding none
+    probabilities = {}
+    for name, value in probs.items():
+        if name == _NONE_LABEL:
             continue
-        try:
-            probs[group] = float(ans.get("noul"))
-        except (TypeError, ValueError):
-            continue
-    drop = frozenset(g for g, p in probs.items() if p < DROP_BELOW)
-    hint = frozenset(g for g, p in probs.items() if p > HINT_ABOVE)
-    return Triage(probabilities=probs, drop=drop, hint=hint)
+        if type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 1:
+            probabilities[name] = float(value)
+
+    # Recommend: chosen tool if not none, plus any scoring above threshold
+    recommended = set()
+    if isinstance(choice, str) and choice != _NONE_LABEL and choice in probabilities:
+        recommended.add(choice)
+    for name, score in probabilities.items():
+        if score > HINT_ABOVE:
+            recommended.add(name)
+
+    ranked = sorted(recommended, key=lambda n: (-probabilities.get(n, 0), n))
+    return Triage(probabilities, tuple(ranked[:MAX_RECOMMENDATIONS]))
 
 
 def triage_message(
-    message: str,
-    *,
-    history: Optional[list[dict]] = None,
-) -> Optional[Triage]:
-    """分诊入口。决策层不可用 / 关着 / 出错 → None，调用方按原样走。"""
-    text = str(message or "").strip()
-    if not text:
+    message: str, *, registry: ToolRegistry, history: list[dict] | None = None,
+    should_stop: Callable[[], bool] | None = None,
+) -> Triage | None:
+    def stopped() -> bool:
+        return bool(should_stop and should_stop())
+
+    if not str(message or "").strip() or stopped():
         return None
     try:
-        answers = decision.decide(
-            build_state(text, history=history),
-            QUESTIONS,
-            scene="triage",
-        )
-    except Exception as exc:  # noqa: BLE001 — 分诊永远不能拖垮对话
-        _log.warning("分诊失败，按不分诊处理: %s", exc)
+        if not decision.is_enabled():
+            return None
+        questions = build_questions(registry)
+        if not questions or stopped():
+            return None
+        answers = decision.decide(build_state(message, history=history), questions,
+                                  scene="capability-advice-v2")
+        if stopped() or not isinstance(answers, dict):
+            return None
+        return from_answers(answers, questions)
+    except Exception:  # Optional optimization must never break conversation.
+        _log.debug("能力建议不可用，保留全部已启用工具", exc_info=True)
         return None
-    if not answers:
-        return None
-    result = from_answers(answers)
-    if result.drop or result.hint:
-        _log.info(
-            "分诊 %s → 摘掉 %s / 提示 %s",
-            {g: round(p, 2) for g, p in result.probabilities.items()},
-            sorted(result.drop) or "-",
-            sorted(result.hint) or "-",
-        )
-    return result
 
 
-def narrow_registry(registry: ToolRegistry, triage: Optional[Triage]) -> ToolRegistry:
-    """按分诊结果返回一个只含本轮该发给模型的工具的新表；不改原表。"""
-    if triage is None or not triage.drop:
-        return registry
-    dropped = triage.dropped_tools()
-    narrowed = ToolRegistry()
-    for spec in registry.list_specs():
-        if spec.name not in dropped:
-            narrowed.register(spec)
-    return narrowed
+def without_hints(messages: list[dict]) -> list[dict]:
+    return [dict(m) for m in messages if not (
+        m.get("role") == "system" and str(m.get("content") or "").startswith(HINT_MARKER))]
+
+
+def messages_with_advice(messages: list[dict], registry: ToolRegistry, *,
+                         should_stop: Callable[[], bool] | None = None) -> list[dict]:
+    out = without_hints(messages)
+    message = next((m.get("content") for m in reversed(out) if m.get("role") == "user"), "")
+    if not isinstance(message, str):
+        return out
+    result = triage_message(message, registry=registry, history=out, should_stop=should_stop)
+    hint = result.hint_text() if result else ""
+    if hint:
+        out.append({"role": "system", "content": hint})
+    return out

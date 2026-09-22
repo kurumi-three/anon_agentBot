@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
-"""冒烟：消息分诊(triage)在中文零样本下的表现。
+"""Inspect registry-driven advice without executing any tools.
 
-不碰 app-config，直接强制走决策模型。每句话给出三组工具「需要」的概率与结论。
+Explicit manual check: loads the local model (may download weights), ignores
+the enabled switch, and respects decision.log. Does not call the chat provider.
     venv\\Scripts\\python.exe -X utf8 tools\\smoke_triage.py
 """
 from __future__ import annotations
@@ -14,7 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-# (句子, 期望需要的组)  期望是人的直觉，用来看零样本大致方向对不对
+# Historical group labels are kept only for exp_triage.py's offline baseline.
+# Runtime advice derives its questions from the registry, not these labels.
 CASES: list[tuple[str, set[str]]] = [
     ("今天天气怎么样", {"web"}),
     ("帮我查一下 Python 3.14 有什么新特性", {"web"}),
@@ -41,45 +43,30 @@ CASES: list[tuple[str, set[str]]] = [
 
 def main() -> None:
     from personai import decision, triage
+    from personai.tools.registry import get_default_registry
 
-    engine = decision.get_engine()
-    t0 = time.perf_counter()
-    if not engine._ensure_loaded():
-        print(f"[FAIL] 决策模型不可用: {engine.load_error}")
-        sys.exit(1)
-    print(f"[OK] 加载用时 {time.perf_counter() - t0:.1f}s")
-
+    registry = get_default_registry()
+    questions = triage.build_questions(registry)
+    if not questions:
+        print("[SKIP] 工具目录为空、缺描述或超过本地建议预算；主模型仍保留全部工具。")
+        return
+    print(f"评估 {len(questions['tool']['criteria']) - 1} 个工具（只给建议，不执行工具、不隐藏工具）。")
     times = []
-    hits = 0
-    over = under = 0
-    print()
-    print(f"{'句子':<26}{'web':<7}{'screen':<8}{'work':<7}{'摘掉':<18}{'提示':<12}期望")
-    for text, expected in CASES:
-        t1 = time.perf_counter()
-        answers = decision.decide(triage.build_state(text), triage.QUESTIONS, scene="smoke-triage", force=True)
-        times.append((time.perf_counter() - t1) * 1000)
-        if not answers:
-            print(f"{text:<26}(无结果)")
+    for text, _historical_groups in CASES:
+        start = time.perf_counter()
+        answers = decision.decide(triage.build_state(text), questions,
+                                  scene="smoke-capability-advice-v2", force=True)
+        elapsed = (time.perf_counter() - start) * 1000
+        times.append(elapsed)
+        if not isinstance(answers, dict):
+            print(f"{text}: 本地模型不可用/无有效结果，保留完整工具表")
             continue
-        tr = triage.from_answers(answers)
-        p = tr.probabilities
-        kept = set(triage.TOOL_GROUPS) - set(tr.drop)
-        # 命中：期望需要的组没有被摘掉
-        ok = expected.issubset(kept)
-        hits += ok
-        over += len(set(tr.hint) - expected)     # 提示了不该提示的
-        under += len(expected - kept)            # 摘掉了该保留的
-        mark = "" if ok else "  ←摘错"
-        print(
-            f"{text:<26}{p.get('web', 0):<7.2f}{p.get('screen', 0):<8.2f}{p.get('workspace', 0):<7.2f}"
-            f"{','.join(sorted(tr.drop)) or '-':<18}{','.join(sorted(tr.hint)) or '-':<12}"
-            f"{','.join(sorted(expected)) or '-'}{mark}"
-        )
-
-    print()
-    print(f"该保留的没被摘掉: {hits}/{len(CASES)}   误摘 {under} 次   误提示 {over} 次")
-    print(f"耗时 中位 {statistics.median(times):.0f}ms 最大 {max(times):.0f}ms")
-    print("DONE")
+        result = triage.from_answers(answers, questions)
+        print(f"{text}: 推荐 {', '.join(result.recommended) or '无'} ({elapsed:.0f}ms)")
+        print("  分数:", {name: round(score, 3) for name, score in result.probabilities.items()})
+    if times:
+        print(f"耗时中位 {statistics.median(times):.0f}ms，最大 {max(times):.0f}ms（可能包含冷加载）")
+    print("这是建议与耗时观察，不是准确率或授权测试。")
 
 
 if __name__ == "__main__":
