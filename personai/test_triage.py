@@ -24,19 +24,29 @@ class TriageTest(unittest.TestCase):
                 {"role": "user", "content": "a" * 200},
                 {"role": "assistant", "content": "b" * 200},
             ],
-            window_title="长" * 100,
         )
         self.assertIn("用户这句话", state)
         self.assertLess(len(state["用户这句话"]), 410)
         self.assertIn("最近对话", state)
         self.assertEqual(len(state["最近对话"]), 2)
-        self.assertIn("用户前台窗口", state)
-        self.assertLess(len(state["用户前台窗口"]), 85)
+        self.assertNotIn("用户前台窗口", state)
+
+    def test_build_state_drops_trailing_duplicate_of_current_message(self) -> None:
+        """调用方通常把这句话也 append 进了 history,不能在「最近对话」里再出现一次。"""
+        state = triage.build_state(
+            "今天天气",
+            history=[
+                {"role": "user", "content": "你好"},
+                {"role": "assistant", "content": "你好呀"},
+                {"role": "user", "content": "今天天气"},
+            ],
+        )
+        self.assertEqual(state["最近对话"], ["用户：你好", "桌宠：你好呀"])
 
     def test_from_answers_applies_thresholds(self) -> None:
         ans = {
             "web": {"noul": 0.95},
-            "screen": {"noul": 0.20},
+            "screen": {"noul": 0.10},
             "workspace": {"noul": 0.50},
         }
         tr = triage.from_answers(ans)

@@ -29,9 +29,9 @@ Python + PySide6 实现,Windows 优先、跨平台可移植。前身是 Electron
   KWS 可用性选择带唤醒门监听或暂停监听，文字输入状态下不会自动开麦。
 - **反作弊防护**:命中内核级反作弊游戏时自动隐藏主桌宠并暂停截图,解除后恢复。
 - **消息分诊**:本地小模型(Laya)在主模型前判断每句话要不要联网/看屏幕/翻工作区,
-  按结果收窄工具表、注入提示,让主模型直接做而不是反问。默认关闭,开启需装 torch 和 laya
-  (`pip install -r requirements-decision.txt`)并在设置页勾选「消息分诊」。零样本准确率约
-  95%(typed-decisions 检查点),耗时中位 148ms CPU。详见 `docs/triage.md`。
+  闲聊时不给主模型发用不到的工具 schema,确信需要时注入一句提示让它直接做。默认关闭,
+  开启需装 torch 和 laya(`pip install -r requirements-decision.txt`)并在设置页勾选
+  「消息分诊」;模型常驻约 2GB 内存,启动时后台预热,每句约 300ms(CPU)。详见 `docs/triage.md`。
 - **长期记忆**:对话中自动抽取用户事实,`.personai/memory/long-term.json`。
 - **知识库与角色**:`knowledge/` 存用户知识(对话时按关键词命中注入提示词),
   `study/` 存教材讲义等大体量资料(不注入,桌宠用 `search_study` 按 BM25 相关度
