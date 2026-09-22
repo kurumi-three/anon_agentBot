@@ -1,17 +1,14 @@
 """角色卡与分层提示词加载。
 
-角色卡定义助手的人设（领域无关）。旧格式继续支持：
-`roles/<id>.json` + `roles/<id>.prompt.md`。
-
-新格式把长期角色拆成可独立维护的层：
+角色卡 `roles/<id>.json` 定义助手的人设（领域无关）；提示词按层拆开维护：
 
     roles/<id>/system.md
     roles/<id>/identity.md
     roles/<id>/soul.md
     roles/<id>/style.md
 
-存在任意分层文件时，prompt_builder 优先使用新格式；旧 prompt.md 仅作兼容回退。
-迁移期间仍会只读兼容旧的 styles/*.md，但它们不再表示可切换模式。
+四层至少要有一层非空，否则视为角色损坏。旧的单文件 `roles/<id>.prompt.md`
+与 `styles/` 多风格目录已于 2026-09-22 移除，不再回退读取。
 默认角色 personal-work-partner 本身就是中性、pack 感知的——领域能力来自
 启用并匹配到的 pack，而不是写死在角色里。
 
@@ -58,7 +55,6 @@ class RolePromptLayers:
 @dataclass
 class LoadedRole:
     card: RoleCard
-    prompt: str
     layers: RolePromptLayers = field(default_factory=RolePromptLayers)
 
 
@@ -88,55 +84,26 @@ def _read_optional_text(path: Path) -> str:
         return ""
 
 
-def _load_style(layer_dir: Path) -> str:
-    """读取唯一 style；旧 styles 目录仅作确定性迁移回退。"""
-    style = _read_optional_text(layer_dir / "style.md")
-    if style:
-        return style
-
-    styles_dir = layer_dir / "styles"
-    candidates = [
-        styles_dir / "default.md",
-        styles_dir / "focused.md",
-    ]
-    try:
-        candidates.extend(sorted(styles_dir.glob("*.md")))
-    except OSError:
-        pass
-
-    seen: set[Path] = set()
-    for candidate in candidates:
-        if candidate in seen:
-            continue
-        seen.add(candidate)
-        content = _read_optional_text(candidate)
-        if content:
-            return content
-    return ""
-
-
 def _load_prompt_layers(roles_dir: Path, role_id: str) -> RolePromptLayers:
     layer_dir = roles_dir / role_id
     return RolePromptLayers(
         system=_read_optional_text(layer_dir / "system.md"),
         identity=_read_optional_text(layer_dir / "identity.md"),
         soul=_read_optional_text(layer_dir / "soul.md"),
-        style=_load_style(layer_dir),
+        style=_read_optional_text(layer_dir / "style.md"),
     )
 
 
 def load_role(role_id: str) -> LoadedRole:
     roles_dir = _roles_dir()
     role_path = roles_dir / f"{role_id}.json"
-    prompt_path = roles_dir / f"{role_id}.prompt.md"
 
     raw = json.loads(role_path.read_text("utf-8"))
     _assert_valid(raw, role_id)
-    prompt = _read_optional_text(prompt_path)
     layers = _load_prompt_layers(roles_dir, role_id)
-    if not prompt and not layers.has_content():
+    if not layers.has_content():
         raise FileNotFoundError(
-            f'Role "{role_id}" has neither a legacy prompt nor layered prompts.'
+            f'Role "{role_id}" has no layered prompts under roles/{role_id}/.'
         )
 
     card = RoleCard(
@@ -150,13 +117,7 @@ def load_role(role_id: str) -> LoadedRole:
         rules=raw["rules"],
         avatar_signals=raw.get("avatarSignals", {}),
     )
-    return LoadedRole(card=card, prompt=prompt, layers=layers)
-
-
-def load_role_by_mode(mode: str) -> LoadedRole:
-    """旧调用兼容入口；传入值不再改变主桌宠角色或表达风格。"""
-    _ = mode
-    return load_role(DEFAULT_ROLE)
+    return LoadedRole(card=card, layers=layers)
 
 
 def load_default_role() -> LoadedRole:

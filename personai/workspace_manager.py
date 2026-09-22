@@ -63,7 +63,6 @@ class _TaskCollaborationBridge(QObject):
         participants: list[dict],
         *,
         workspace_id: str = "",
-        use_task_execution: bool = True,  # 新参数：默认用 task-based
     ) -> None:
         events = DiscussionEvents(
             on_summary=self.sig_summary.emit,
@@ -75,7 +74,7 @@ class _TaskCollaborationBridge(QObject):
             result = self._harness.start(
                 HarnessSpec(
                     objective=topic,
-                    strategy="sequential" if use_task_execution else "delegation",
+                    strategy="sequential",
                     workspace_id=workspace_id,
                     participant_ids=tuple(str(member["id"]) for member in participants),
                 ),

@@ -10,7 +10,6 @@ from unittest.mock import patch
 from personai import (
     agent_discussion_control_service,
     agent_sessions,
-    delegation,
     task_execution,
     members,
 )
@@ -152,46 +151,6 @@ class MultiAgentRuntimeIntegrationTest(unittest.TestCase):
         self.assertEqual(children[0]["parent_session_id"], run.session_id)
         self.assertEqual(children[0]["root_session_id"], run.session_id)
         self.assertEqual(children[0]["workspace_id"], "workspace-1")
-        self.assertEqual(children[0]["status"], "completed")
-        self.assertEqual(self.adapter.requests[0].target["memberId"], self.member["id"])
-
-    def test_delegation_worker_runs_as_child_agent_session(self) -> None:
-        finished = threading.Event()
-        downstream = DiscussionEvents(on_finished=finished.set)
-        plan = (
-            '{"plan":[{"member":"'
-            + self.member["id"]
-            + '","task":"Implement"}],"reason":"start"}'
-        )
-        host_patch, persistence_patch, child_patch = self._host_patches()
-        with (
-            host_patch,
-            persistence_patch,
-            child_patch,
-            patch("personai.delegation.resolve_model_config", return_value=object()),
-            patch(
-                "personai.delegation.complete_chat",
-                side_effect=[plan, "delegation summary"],
-            ),
-        ):
-            run = delegation.run_delegation(
-                "Implement feature",
-                [self.member],
-                downstream,
-                max_steps=1,
-                workspace_id="workspace-2",
-            )
-            self.assertTrue(finished.wait(3.0))
-
-        parent = agent_sessions.get_session(run.session_id)
-        children = agent_sessions.list_child_sessions(run.session_id)
-
-        self.assertEqual(parent["status"], "completed")
-        self.assertEqual(len(children), 1)
-        self.assertEqual(children[0]["kind"], "delegation-agent")
-        self.assertEqual(children[0]["parent_session_id"], run.session_id)
-        self.assertEqual(children[0]["root_session_id"], run.session_id)
-        self.assertEqual(children[0]["workspace_id"], "workspace-2")
         self.assertEqual(children[0]["status"], "completed")
         self.assertEqual(self.adapter.requests[0].target["memberId"], self.member["id"])
 
@@ -344,152 +303,6 @@ class MultiAgentRuntimeIntegrationTest(unittest.TestCase):
             {"completed"},
         )
         self.assertIn("总结时重点比较迁移风险", summary_calls[-1][-1]["content"])
-        self.assertTrue(
-            {
-                "discussion.paused",
-                "discussion.resumed",
-                "discussion.agent.retrying",
-                "discussion.reconverging",
-            }.issubset(event_types)
-        )
-
-    def test_delegation_controls_apply_at_safe_checkpoint(self) -> None:
-        first_started = threading.Event()
-        release_first = threading.Event()
-        finished = threading.Event()
-        run_calls = []
-        complete_calls = []
-        plan = (
-            '{"plan":[{"member":"'
-            + self.member["id"]
-            + '","task":"Implement"}],"reason":"start"}'
-        )
-
-        def fake_member_agent(member, **kwargs):
-            run_calls.append((member, kwargs))
-            if len(run_calls) == 1:
-                first_started.set()
-                self.assertTrue(release_first.wait(3.0))
-            return AgentTurnOutcome(
-                session_id=f"child-{len(run_calls)}",
-                turn_id=f"turn-{len(run_calls)}",
-                target_id="target-1",
-                status="completed",
-                text=f"result-{len(run_calls)}",
-            )
-
-        def fake_complete(messages, **_kwargs):
-            complete_calls.append(messages)
-            if len(complete_calls) == 1:
-                return plan
-            return "controlled delegation summary"
-
-        downstream = DiscussionEvents(on_finished=finished.set)
-        host_patch, persistence_patch, child_patch = self._host_patches()
-        with (
-            host_patch,
-            persistence_patch,
-            child_patch,
-            patch(
-                "personai.agent_discussion_control_service.get_agent_host",
-                return_value=self.host,
-            ),
-            patch(
-                "personai.delegation.resolve_model_config",
-                return_value=object(),
-            ),
-            patch(
-                "personai.delegation.run_member_agent",
-                side_effect=fake_member_agent,
-            ),
-            patch(
-                "personai.delegation.complete_chat",
-                side_effect=fake_complete,
-            ),
-        ):
-            run = delegation.run_delegation(
-                "Implement controlled feature",
-                [self.member],
-                downstream,
-                max_steps=1,
-            )
-            self.assertTrue(first_started.wait(2.0))
-            instruction = agent_discussion_control_service.append_instruction(
-                run.session_id,
-                "总结时重点说明回滚方案",
-                target="coordinator",
-                client_submit_id="delegation-instruction-safe-point",
-            )
-            pause = agent_discussion_control_service.pause_session(
-                run.session_id,
-                client_submit_id="delegation-pause-safe-point",
-            )
-            self.assertTrue(instruction["ok"])
-            self.assertTrue(pause["ok"])
-            self.assertEqual(
-                agent_sessions.get_session(run.session_id)["status"],
-                "pausing",
-            )
-
-            release_first.set()
-            deadline = time.monotonic() + 3.0
-            while time.monotonic() < deadline:
-                if agent_sessions.get_session(run.session_id)["status"] == "paused":
-                    break
-                time.sleep(0.02)
-            self.assertEqual(
-                agent_sessions.get_session(run.session_id)["status"],
-                "paused",
-            )
-
-            retry = agent_discussion_control_service.retry_agent(
-                run.session_id,
-                self.member["id"],
-                client_submit_id="delegation-retry-safe-point",
-            )
-            reconverge = agent_discussion_control_service.reconverge_session(
-                run.session_id,
-                client_submit_id="delegation-reconverge-safe-point",
-            )
-            resume = agent_discussion_control_service.resume_session(
-                run.session_id,
-                client_submit_id="delegation-resume-safe-point",
-            )
-            self.assertTrue(retry["ok"])
-            self.assertTrue(reconverge["ok"])
-            self.assertTrue(resume["ok"])
-            self.assertTrue(finished.wait(3.0))
-
-        session = agent_sessions.get_session(run.session_id)
-        messages = agent_sessions.list_messages(run.session_id)
-        commands = agent_sessions.list_session_commands(run.session_id)
-        event_types = {
-            item["type"]
-            for item in get_event_bus().recent(limit=100)
-        }
-
-        self.assertEqual(session["status"], "completed")
-        self.assertEqual(len(run_calls), 2)
-        self.assertEqual(
-            [item["kind"] for item in messages],
-            [
-                "moderator",
-                "moderator",
-                "speaker",
-                "instruction",
-                "moderator",
-                "speaker",
-                "summary",
-            ],
-        )
-        self.assertEqual(
-            {item["status"] for item in commands},
-            {"completed"},
-        )
-        self.assertIn(
-            "总结时重点说明回滚方案",
-            complete_calls[-1][-1]["content"],
-        )
         self.assertTrue(
             {
                 "discussion.paused",

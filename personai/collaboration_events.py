@@ -1,6 +1,6 @@
 """多帮手协作的共享事件定义和工具函数。
 
-这些定义被 task_execution、delegation、discussion（已删）共用，
+这些定义由 task_execution 使用（delegation / discussion 两套旧引擎已删），
 抽到独立模块避免循环依赖。
 """
 from __future__ import annotations
@@ -22,7 +22,7 @@ class DiscussionEvents:
     UI 侧需自己用信号转回主线程。
 
     字段名保持 "Discussion" 前缀是历史原因（最早在 discussion.py 定义），
-    现在用于所有协作模式（task_execution / delegation / discussion）。
+    现在由 task_execution 顺序引擎使用；名字沿用旧协作模式的叫法。
     """
 
     on_moderator: Optional[Callable[[str], None]] = None          # 协调器旁白（决策理由）

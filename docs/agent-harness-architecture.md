@@ -9,8 +9,7 @@
 HarnessRuntime
         ├── HarnessController → 按 HarnessSpec 选择执行策略
         │       ├── AgentHost → 单 Agent / provider runtime
-        │       ├── task_execution → 顺序多 Agent
-        │       └── delegation → 拆解式多 Agent
+        │       └── task_execution → 顺序多 Agent（旧 delegation 引擎已于 2026-09-22 移除）
         └── agent_session_service → 查询、指令分发、空间投影
                 ├── AgentHost → 实际运行、取消、交互与控制
                 └── SQLite + EventBus → 持久记录与实时事件
@@ -67,7 +66,7 @@ HarnessRuntime
 
 ### 指令与事件约定
 
-`send` 未指定 `command_type` 时，运行中的单助手 `chat_api` 会话使用 `append_instruction`；已结束的单助手会话使用 `input` 开始续问；`discussion/delegation` 使用 `append_instruction`。`pause/resume/retry_agent/reconverge/cancel` 等显式控制命令允许没有正文，业务有效性由控制服务判断，单助手只接受追加、暂停、继续和取消。
+`send` 未指定 `command_type` 时，运行中的单助手 `chat_api` 会话使用 `append_instruction`；已结束的单助手会话使用 `input` 开始续问；多帮手协作会话（含历史上 kind 为 `discussion/delegation` 的记录）使用 `append_instruction`。`pause/resume/retry_agent/reconverge/cancel` 等显式控制命令允许没有正文，业务有效性由控制服务判断，单助手只接受追加、暂停、继续和取消。
 
 调用方可以传入 `client_submit_id`；省略时自动生成，并通过 `clientSubmitId` 返回。重试同一请求必须复用该编号，才能避免重复创建轮次或指令。相同正文配不同编号仍是两次提交。取消保留 AgentHost 的语义：请求取消不等于所有后台收尾已完成，以后续状态事件为准。
 
@@ -222,7 +221,7 @@ paddlepaddle / paddlex，改为 rapidocr>=3.9 + onnxruntime>=1.17；
 | --- | --- | --- |
 | Change / task 目标 | `HarnessSpec.objective / taskContract`、桌宠委托 | 已落地目标、范围、限制与原始验收条件 |
 | Project Profile / 执行配置 | `AgentTarget`、runtime adapter | 已有并复用 |
-| Runner | `AgentHost`、`task_execution`、`delegation` | 已接入统一入口 |
+| Runner | `AgentHost`、`task_execution` | 已接入统一入口 |
 | Context | 会话 topic、system prompt、workspace、共享资源 | 已有，继续收敛 |
 | Event / evidence | `event_bus`、SQLite message/version、工具执行证据、session detail | 已落地工具摘要与空间展开 |
 | Artifact | `agent_artifacts` 文件交付收据 + 来源工具 + 验收历史证据；既有 shared resources / decision cards | 已落地文档交付、学习/技能/精读笔记收据及人工验收关联；代码提案与插件输出不登记 |
