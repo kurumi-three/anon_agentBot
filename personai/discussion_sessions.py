@@ -1,4 +1,4 @@
-"""Persistent event wrappers for discussion and delegation runs."""
+"""Persistent event wrappers for multi-helper collaboration runs (task_execution)."""
 from __future__ import annotations
 
 import threading

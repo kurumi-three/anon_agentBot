@@ -48,7 +48,10 @@ class HarnessSpec:
             object.__setattr__(self, name, value.strip())
         if not self.objective:
             raise ValueError("Harness objective must not be empty")
-        if self.strategy not in {"single", "sequential", "delegation"}:
+        if self.strategy == "delegation":
+            # 旧委派引擎已移除（2026-09-22）；存量规格与外部调用按顺序引擎执行。
+            object.__setattr__(self, "strategy", "sequential")
+        if self.strategy not in {"single", "sequential"}:
             raise ValueError(f"Unsupported Harness strategy: {self.strategy}")
         if not isinstance(self.participant_ids, (tuple, list)):
             raise ValueError("participant_ids must be a list or tuple")
@@ -124,7 +127,7 @@ class HarnessController:
             return {**result, "runId": result["sessionId"]}
         if runtime_events is not None:
             raise ValueError("multi-agent runs use collaboration_events")
-        from . import members, delegation, task_execution
+        from . import members, task_execution
 
         participants = []
         for member_id in spec.participant_ids:
@@ -133,16 +136,10 @@ class HarnessController:
                 raise ValueError(f"Unknown Harness participant: {member_id}")
             participants.append(member)
         events = collaboration_events or DiscussionEvents()
-        if spec.strategy == "sequential":
-            handle = task_execution.run_task_execution(
-                spec.objective, participants, events,
-                workspace_id=spec.workspace_id, harness_spec=payload,
-            )
-        else:
-            handle = delegation.run_delegation(
-                spec.objective, participants, events,
-                workspace_id=spec.workspace_id, harness_spec=payload,
-            )
+        handle = task_execution.run_task_execution(
+            spec.objective, participants, events,
+            workspace_id=spec.workspace_id, harness_spec=payload,
+        )
         return {"runId": handle.session_id, "sessionId": handle.session_id}
 
     def get_run(self, run_id: str) -> Optional[dict]:

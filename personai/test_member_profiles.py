@@ -5,7 +5,6 @@ from __future__ import annotations
 import unittest
 
 from personai import member_profiles
-from personai.delegation import _worker_system, _workers_roster
 
 
 class MemberProfilesTest(unittest.TestCase):

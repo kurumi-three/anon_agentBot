@@ -1,9 +1,7 @@
 """系统提示词组装。
 
-角色提示词支持两种格式：
-
-* 旧格式把角色卡和单个 ``.prompt.md`` 合并。
-* 新格式按 system / identity / soul / style 分层，始终加载同一套长期人设。
+角色提示词按 system / identity / soul / style 分层，始终加载同一套长期人设
+（旧的单文件 ``.prompt.md`` 格式已于 2026-09-22 移除）。
 
 普通对话在角色提示词后继续注入记忆、当前上下文、knowledge 和 pack。
 多 Agent 协作只在最终交付阶段调用 ``build_delivery_system_prompt``；内部
@@ -24,44 +22,6 @@ _log = get_logger("prompt_builder")
 
 def _bullet_list(items: list[str]) -> str:
     return "\n".join(f"- {item}" for item in items)
-
-
-def _build_legacy_role_system_prompt(
-    role: LoadedRole,
-    model_info: Optional[str] = None,
-) -> str:
-    """保持旧角色文件的渲染结果，供未迁移角色兼容使用。"""
-    card = role.card
-    personality = _bullet_list(card.personality)
-    abilities = _bullet_list(card.abilities)
-    rules = _bullet_list(card.rules)
-
-    lines = [
-        "你必须始终保持当前角色身份，不要退回通用助手口吻。",
-        "你可以轻微吐槽，但技术准确性永远优先于人格表现。",
-        "",
-        f"当前使用的模型：{model_info}" if model_info else "",
-        "",
-        f"角色名称：{card.name}",
-        f"角色类型：{card.archetype}",
-        f"角色定位：{card.positioning}",
-        f"语气：{card.tone}",
-        "",
-        "人格特征：",
-        personality,
-        "",
-        "能力范围：",
-        abilities,
-        "",
-        "硬性规则：",
-        rules,
-        "",
-        "可读角色提示词：",
-        role.prompt,
-        "",
-        "如果信息不足，先问最关键的问题。不要编造用户没有提供的项目结构、文件、日志或运行结果。",
-    ]
-    return "\n".join(line for line in lines if line != "")
 
 
 def _build_layered_role_system_prompt(
@@ -119,10 +79,8 @@ def build_role_system_prompt(
     role: LoadedRole,
     model_info: Optional[str] = None,
 ) -> str:
-    """角色卡 → 人设系统提示词；分层文件存在时优先使用新格式。"""
-    if role.layers.has_content():
-        return _build_layered_role_system_prompt(role, model_info)
-    return _build_legacy_role_system_prompt(role, model_info)
+    """角色卡 + 分层提示词 → 人设系统提示词。"""
+    return _build_layered_role_system_prompt(role, model_info)
 
 
 def build_delivery_system_prompt(
