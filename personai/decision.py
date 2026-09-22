@@ -18,8 +18,8 @@
      将来微调的训练集来源。
 
 开关：app-config `decision.enabled`（默认 false）、`decision.model`（english /
-multilingual / typed-decisions，默认 typed-decisions：20 句中文分诊实测误提示 0 次，
-multilingual 为 8 次）、`decision.device`（auto / cpu / cuda）。
+multilingual / typed-decisions，默认 multilingual：中文单 choice 实测 200ms、
+有信号；typed-decisions 英文底座中文零准确率）、`decision.device`（auto / cpu / cuda）。
 """
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ _SUBFOLDERS = {
     "multilingual": "multilingual",
     "typed-decisions": "typed-decisions",
 }
-_DEFAULT_MODEL = "typed-decisions"
+_DEFAULT_MODEL = "multilingual"
 
 # state 太长会挤掉问题的 token 预算（多语言检查点上下文 1024，问题头占 256），
 # 这里先截一刀；调用方应自己把 state 精简到「专家看一眼就能判」的程度。
@@ -110,8 +110,8 @@ class DecisionEngine:
     是未来微调的数据集。
 
     检查点选择（app-config `decision.model`，默认 "multilingual"）：
-      - "multilingual": 基础多语言，~100MB，快但零样本表现一般
-      - "typed-decisions": 类型决策专用，~850MB，零样本更准
+      - "multilingual": 多语言基础模型，~100MB，中文直接分布内，速度快
+      - "typed-decisions": 类型决策专用，~850MB，英文底座，中文分布外
       - "english": 英语专用，~850MB，仅当 state/instructions 全英文时考虑
     """
     """进程级单例，见模块说明。直接用模块函数 `decide()` 即可，很少需要碰它。"""

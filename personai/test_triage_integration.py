@@ -1,114 +1,81 @@
-"""分诊层单测：在真实对话 runtime 调用链上验证降级、工具表、提示注入。
-
-完整路径: chat_api._run_with_tools → triage → narrowed → hint_text → tool loop。
-"""
+"""Both runtimes share registry-driven advice, never a reduced execution catalog."""
 from __future__ import annotations
 
 import unittest
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from personai import triage
+from personai.agent_runtime import RuntimeEvents
 from personai.runtimes.chat_api import ChatApiRuntimeHandle
+from personai.tools.policy import ToolsConfig
+from personai.tools.registry import ToolRegistry
+from personai.tools.types import ChatCompletionResult, ToolCall, ToolSpec
 
 
 class TriageIntegrationTest(unittest.TestCase):
-    def test_triage_disabled_uses_full_registry(self) -> None:
-        """decision.enabled=false 或决策层加载失败时，走原表不收窄。"""
-        request = SimpleNamespace(
-            mode="default",
-            timeout=30,
-            max_tokens=None,
-            task_contract=None,
-            approved_plan=None,
-            messages=[{"role": "user", "content": "今天天气"}],
-            provider_session_id=None,
-            session_id="test",
-            turn_id="t1",
-        )
-        runtime = ChatApiRuntimeHandle(
-            request=request,
-            events=SimpleNamespace(
-                on_interaction=MagicMock(),
-                on_tool_evidence=None,
-            ),
-            stream_fn=MagicMock(),
-            resolve_by_id=lambda _: None,
-            resolve_default=lambda _: {},
-        )
-        with (
-            patch("personai.triage.triage_message", return_value=None),
-            patch("personai.tools.registry.get_default_registry") as mock_reg,
-            patch("personai.tools.loop.run_tool_loop_with_fallback", return_value="done") as mock_loop,
-        ):
-            mock_reg.return_value = SimpleNamespace(
-                openai_tools=lambda: [],
-                list_specs=lambda: [],
-            )
-            runtime._run_with_tools(None, lambda _: None)
-            # 传给 loop 的 registry 应该就是 get_default_registry 返回的原表
-            called_registry = mock_loop.call_args[1]["registry"]
-            self.assertIs(called_registry, mock_reg.return_value)
+    def setUp(self):
+        self.registry = ToolRegistry()
+        self.executed, self.requests = [], []
+        for name in ("sheet_compare", "web_search"):
+            self.registry.register(ToolSpec(name, "能力：" + name, {},
+                lambda _, name=name: self.executed.append(name) or "result"))
+        self.request = SimpleNamespace(mode="default", timeout=2, max_tokens=None,
+            messages=[{"role": "system", "content": "Pet persona"}, {"role": "user", "content": "比较表格"}],
+            provider_session_id=None, session_id="s1", turn_id="t1")
+        self.runtime = ChatApiRuntimeHandle(self.request, RuntimeEvents(),
+            stream_fn=lambda *_a, **_k: "done", resolve_by_id=lambda _: None,
+            resolve_default=lambda _: None, complete_fn=self.complete)
 
-    def test_triage_enabled_narrows_registry_and_injects_hint(self) -> None:
-        """decision 返回了分诊结果，工具表被收窄、提示被注入到 system。"""
-        request = SimpleNamespace(
-            mode="default",
-            timeout=30,
-            max_tokens=None,
-            task_contract=None,
-            approved_plan=None,
-            messages=[
-                {"role": "system", "content": "你是桌宠"},
-                {"role": "user", "content": "今天天气"},
-            ],
-            provider_session_id=None,
-            session_id="test",
-            turn_id="t1",
-        )
-        runtime = ChatApiRuntimeHandle(
-            request=request,
-            events=SimpleNamespace(
-                on_interaction=MagicMock(),
-                on_tool_evidence=None,
-            ),
-            stream_fn=MagicMock(),
-            resolve_by_id=lambda _: None,
-            resolve_default=lambda _: {},
-        )
-        tr = triage.Triage(
-            probabilities={"web": 0.9},
-            drop=frozenset({"screen", "workspace"}),
-            hint=frozenset({"web"}),
-        )
-        with (
-            patch("personai.triage.triage_message", return_value=tr),
-            patch("personai.tools.registry.get_default_registry") as mock_reg,
-            patch("personai.tools.loop.run_tool_loop_with_fallback", return_value="done") as mock_loop,
-        ):
-            from personai.tools.registry import ToolRegistry
-            from personai.tools.types import ToolSpec
+    def complete(self, messages, **kwargs):
+        self.requests.append((list(messages), kwargs))
+        if len(self.requests) == 1:
+            return ChatCompletionResult(tool_calls=[ToolCall("c1", "sheet_compare")])
+        return ChatCompletionResult(content="done")
 
-            full_reg = ToolRegistry()
-            full_reg.register(ToolSpec(name="web_search", description="", parameters={}, handler=lambda _: ""))
-            full_reg.register(ToolSpec(name="get_screen_summary", description="", parameters={}, handler=lambda _: ""))
-            full_reg.register(ToolSpec(name="list_files", description="", parameters={}, handler=lambda _: ""))
-            mock_reg.return_value = full_reg
+    def run_loop(self, answer):
+        with patch("personai.triage.triage_message", return_value=answer) as advice, \
+             patch("personai.tools.registry.get_default_registry", return_value=self.registry), \
+             patch("personai.tools.policy.load_tools_config", return_value=ToolsConfig(max_rounds=2)):
+            result = self.runtime._run_with_tools(None, lambda _: None)
+        self.assertEqual(result, "done")
+        self.assertEqual(self.executed, ["sheet_compare"])
+        self.assertEqual({x["function"]["name"] for x in self.requests[0][1]["tools"]},
+                         {"sheet_compare", "web_search"})
+        self.assertIs(advice.call_args.kwargs["registry"], self.registry)
+        self.assertEqual(advice.call_count, 1)
+        self.assertNotIn(triage.HINT_MARKER, str(self.runtime._messages))
 
-            runtime._run_with_tools(None, lambda _: None)
+    def test_no_advice_keeps_all_tools(self):
+        self.run_loop(None)
+        self.assertNotIn(triage.HINT_MARKER, str(self.requests))
 
-            # 传给 loop 的 registry 应该是收窄后的，少了 screen 和 workspace 组的工具
-            called_registry = mock_loop.call_args[1]["registry"]
-            called_names = {s.name for s in called_registry.list_specs()}
-            self.assertIn("web_search", called_names)
-            self.assertNotIn("get_screen_summary", called_names)
-            self.assertNotIn("list_files", called_names)
+    def test_wrong_advice_cannot_hide_new_capability(self):
+        self.run_loop(triage.Triage(probabilities={"sheet_compare": 0.01, "web_search": 0.99},
+                                    recommended=("web_search",)))
+        self.assertIn(triage.HINT_MARKER, str(self.requests[0][0]))
 
-            # 传给 loop 的 messages 应该在 system 末尾加了提示
-            called_messages = mock_loop.call_args[0][0]
-            system_content = called_messages[0]["content"]
-            self.assertIn("你是桌宠", system_content)
-            self.assertIn("联网", system_content)
+    def test_new_user_requirement_discards_stale_advice(self):
+        pending = []
+        original = self.runtime._complete_fn
+        def complete(messages, **kwargs):
+            if not self.requests:
+                pending.append({"role": "user", "content": "先别处理，说明即可"})
+            else:
+                self.assertNotIn(triage.HINT_MARKER, str(messages))
+            return original(messages, **kwargs)
+        def checkpoint():
+            result = list(pending)
+            pending.clear()
+            return result
+        self.runtime._complete_fn = complete
+        self.runtime._checkpoint = checkpoint
+        self.runtime._controls = object()
+        with patch("personai.triage.triage_message", return_value=triage.Triage(recommended=("sheet_compare",))), \
+             patch("personai.tools.registry.get_default_registry", return_value=self.registry):
+            self.assertEqual(self.runtime._run_with_tools(None, lambda _: None), "done")
+        self.assertEqual(self.executed, [])
+        self.assertEqual(len(self.requests), 2)
 
 
 if __name__ == "__main__":

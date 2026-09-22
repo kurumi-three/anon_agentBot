@@ -101,8 +101,8 @@ class CapabilitiesPage(QWidget):
         (
             "decision.enabled",
             False,
-            "消息分诊",
-            "用本地小模型判断每句话要不要联网/看屏幕/翻工作区，按结果收窄工具表、加提示；需装 requirements-decision.txt，首次拉权重约 850MB，启动时后台预热。",
+            "本地能力建议",
+            "从已启用工具和插件的描述自动判断相关性，只给建议，不隐藏工具或代替授权。可关闭并由主模型自行选择；需装 requirements-decision.txt，本地模型会额外占用内存，启动时后台预热。",
         ),
         (
             "tools.webAccess.enabled",
