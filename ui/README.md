@@ -26,3 +26,19 @@ npm run build
 ```
 
 When `ui/dist/index.html` exists, PySide loads it automatically. Otherwise it falls back to the embedded prototype.
+
+Validation:
+
+```powershell
+npm run typecheck
+npm test
+```
+
+`build` checks both the application and `vite.config.ts`, then lets Vite write
+the production files to `dist/`. TypeScript only checks types; it does not emit
+duplicate `vite.config.js`, declaration files, or build-info files next to the
+source. Keep `dist/` when using the desktop app without a development server.
+
+Old VRM preview checks, concept pages, and their screenshots have been removed.
+Use the current development preview or `tools/smoke_task_canvas.py` from the
+repository root to check the workspace.

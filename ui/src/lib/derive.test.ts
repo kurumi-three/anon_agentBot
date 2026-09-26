@@ -17,6 +17,11 @@ const evaluation = (status: string, stale = false): SessionEvaluation => ({
 });
 
 describe('acceptance state', () => {
+  it('keeps ordinary conversations out of task acceptance', () => {
+    expect(acceptanceState({ kind: 'chat', status: 'completed', evaluation: null })).toBe('');
+    expect(sessionKindLabel('chat')).toBe('日常对话');
+    expect(sessionStatusLabel('running', 'chat')).toBe('回复中');
+  });
   const card = (status: string, evaluationRecord?: SessionEvaluation | null) =>
     ({ status, evaluation: evaluationRecord } as AgentSessionCard);
 

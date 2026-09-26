@@ -122,6 +122,24 @@ class FirstRunWizard(QWizard):
         self.capabilities_page = _CapabilitiesPage(detect_optional_capabilities())
         self.addPage(self.capabilities_page)
 
+    def _wizard_error_dialog(title: str, message: str) -> None:
+        """手动构造 QMessageBox.critical 替代，避免深色主题下文字不可见。"""
+        dialog = QMessageBox()
+        dialog.setWindowTitle(title)
+        dialog.setIcon(QMessageBox.Icon.Critical)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(message)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
+        dialog.setDefaultButton(QMessageBox.StandardButton.Ok)
+        dialog.setStyleSheet(
+            "QMessageBox{background:#2d2d30;color:#e8eaed}"
+            "QMessageBox QLabel{color:#e8eaed}"
+            "QMessageBox QPushButton{min-width:72px;min-height:28px;border:1px solid #5a5a5e;"
+            "border-radius:4px;background:#3c3c3c;color:#e8eaed;padding:0 16px}"
+            "QMessageBox QPushButton:hover{background:#505050;border-color:#7a7a7e}"
+        )
+        dialog.exec()
+
     def accept(self) -> None:
         try:
             complete_first_run(
@@ -131,6 +149,6 @@ class FirstRunWizard(QWizard):
                 vision_enabled=self.capabilities_page.vision.isChecked(),
             )
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(self, "保存失败", str(exc))
+            self._wizard_error_dialog("保存失败", str(exc))
             return
         super().accept()

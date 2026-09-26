@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { AgentSessionCard, Helper } from '../types';
-import type { ChatItem } from '../lib/chat';
+import type { ChatItem, ChatMemberItem } from '../lib/chat';
 import {
   acceptanceLabel,
   acceptanceState,
@@ -13,6 +13,29 @@ import {
 } from '../lib/derive';
 import { stageActivityLabel, type StageSync } from '../lib/stage';
 import { BubbleAvatar } from './PetAvatar';
+
+// Scalar props let React retain durable bubbles while only the live one changes.
+const MemberMessage = memo(function MemberMessage(item: ChatMemberItem & { avatarUrl?: string }) {
+  return (
+    <div className={`msg-row ${item.failed ? 'failed' : ''}`.trim()}>
+      <BubbleAvatar id={item.agentId} emoji={item.agentId === 'pet' ? '🎀' : undefined}
+        tint={item.tint} avatarUrl={item.avatarUrl} />
+      <div className="msg-col">
+        <div className="msg-name">{item.name}</div>
+        <div className={`bubble ${item.streaming ? 'streaming' : ''} ${item.failed ? 'failed' : ''}`.trim()}>
+          {item.toolText && !item.text ? (
+            <span className="tool-call" aria-label="正在调用工具">🔧 {item.toolText}</span>
+          ) : item.thinking && !item.text ? (
+            <span className="typing-dots" aria-label="正在输入"><i /><i /><i /></span>
+          ) : (
+            <>{item.text}{item.streaming && <span className="caret">▌</span>}</>
+          )}
+        </div>
+        {!item.streaming && item.time && <div className="msg-time">{clockTime(item.time)}</div>}
+      </div>
+    </div>
+  );
+});
 
 // 中栏：用户委托、能力帮手过程和主桌宠统一交付。
 export function ChatView(props: {
@@ -122,7 +145,7 @@ export function ChatView(props: {
   }
 
   const helperById = new Map(helpers.map((h) => [h.id, h]));
-  const singleAgentSession = ['agent', 'task'].includes(card.kind);
+  const singleAgentSession = ['agent', 'task', 'chat'].includes(card.kind);
   const activityLabel = stageActivityLabel(card.kind, stage);
 
   return (
@@ -260,36 +283,7 @@ export function ChatView(props: {
             // member bubble
             const helper = helperById.get(item.agentId);
             return (
-              <div key={item.id} className={`msg-row ${item.failed ? 'failed' : ''}`.trim()}>
-                <BubbleAvatar
-                  id={item.agentId}
-                  emoji={item.agentId === 'pet' ? '🎀' : undefined}
-                  tint={item.tint}
-                  avatarUrl={helper?.avatarUrl}
-                />
-                <div className="msg-col">
-                  <div className="msg-name">{item.name}</div>
-                  <div className={`bubble ${item.streaming ? 'streaming' : ''} ${item.failed ? 'failed' : ''}`.trim()}>
-                    {item.toolText && !item.text ? (
-                      <span className="tool-call" aria-label="正在调用工具">
-                        🔧 {item.toolText}
-                      </span>
-                    ) : item.thinking && !item.text ? (
-                      <span className="typing-dots" aria-label="正在输入">
-                        <i /><i /><i />
-                      </span>
-                    ) : (
-                      <>
-                        {item.text}
-                        {item.streaming && <span className="caret">▌</span>}
-                      </>
-                    )}
-                  </div>
-                  {!item.streaming && item.time && (
-                    <div className="msg-time">{clockTime(item.time)}</div>
-                  )}
-                </div>
-              </div>
+              <MemberMessage key={item.id} {...item} avatarUrl={helper?.avatarUrl} />
             );
           })}
           {!items.length && (

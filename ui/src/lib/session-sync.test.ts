@@ -4,7 +4,33 @@ import type {
   AgentSessionMessage,
   AgentSessionUpdates,
 } from '../types';
-import { mergeSessionUpdates } from './session-sync';
+import { eventChangesSessionDetail, mergeSessionUpdates } from './session-sync';
+
+describe('detail event scope', () => {
+  const event = (type: string, payload: Record<string, unknown>) => ({ type, payload, id: 'e', timestamp: '', source: 'test' });
+  it('ignores other sessions and data with an incremental channel', () => {
+    for (const type of ['agent.runtime.delta', 'agent.message.created', 'agent.tool.updated', 'agent.artifact.updated']) {
+      expect(eventChangesSessionDetail(event(type, { sessionId: 'session-1' }), 'session-1', detail())).toBe(false);
+    }
+    expect(eventChangesSessionDetail(event('agent.turn.finished', { sessionId: 'other' }), 'session-1', detail())).toBe(false);
+    expect(eventChangesSessionDetail(event('agent.turn.finished', {}), null, null)).toBe(false);
+  });
+  it('refreshes confirmations, completion and child session changes', () => {
+    expect(eventChangesSessionDetail(event('agent.runtime.interaction', {
+      sessionId: 'session-1', interaction: { type: 'confirmation' },
+    }), 'session-1', detail())).toBe(true);
+    expect(eventChangesSessionDetail(event('agent.runtime.interaction', {
+      sessionId: 'session-1', interaction: { type: 'tool_call' },
+    }), 'session-1', detail())).toBe(false);
+    expect(eventChangesSessionDetail(event('agent.session.finished', { sessionId: 'session-1' }), 'session-1', null)).toBe(true);
+    expect(eventChangesSessionDetail(event('agent.session.created', {
+      session: { id: 'child', root_session_id: 'session-1' },
+    }), 'session-1', detail())).toBe(true);
+    const current = detail();
+    current.children = [{ ...current.session, id: 'child' }];
+    expect(eventChangesSessionDetail(event('agent.turn.finished', { sessionId: 'child' }), 'session-1', current)).toBe(true);
+  });
+});
 
 function message(version: number, content: string): AgentSessionMessage {
   return {

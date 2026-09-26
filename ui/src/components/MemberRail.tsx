@@ -149,7 +149,7 @@ export function MemberRail(props: {
   useEffect(() => {
     setInteractionNote('');
   }, [waitingInteraction?.interactionId]);
-  const singleAgentSession = Boolean(card && ['agent', 'task'].includes(card.kind));
+  const singleAgentSession = Boolean(card && ['agent', 'task', 'chat'].includes(card.kind));
   const activityLabel = card ? stageActivityLabel(card.kind, stage) : '待命';
   const interactionArguments =
     waitingInteraction?.action.arguments &&
@@ -269,7 +269,7 @@ export function MemberRail(props: {
         </section>
       )}
       {/* ── 验收：执行完成后才出现，与执行状态分开 ── */}
-      {card && card.status === 'completed' && (
+      {card && card.kind !== 'chat' && card.status === 'completed' && (
         <EvaluationPanel
           taskContract={props.taskContract}
           artifacts={props.artifacts}

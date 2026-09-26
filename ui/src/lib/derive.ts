@@ -38,6 +38,7 @@ export function sessionTone(status: string): 'pending' | 'running' | 'done' | 'e
 
 export function sessionStatusLabel(status: string, kind = ''): string {
   if (status === 'running') {
+    if (kind === 'chat') return '回复中';
     if (kind === 'agent' || kind === 'task') return '执行中';
     if (kind === 'delegation') return '协作中';
     if (kind === 'discussion') return '讨论中';
@@ -53,6 +54,7 @@ export function sessionStatusLabel(status: string, kind = ''): string {
 }
 
 export function sessionKindLabel(kind: string): string {
+  if (kind === 'chat') return '日常对话';
   return kind === 'delegation'
     ? '多 Agent 协作'
     : kind === 'discussion'
@@ -64,8 +66,8 @@ export function sessionKindLabel(kind: string): string {
 
 // ── 验收状态（与执行状态分开显示）──
 
-export function acceptanceState(card: Pick<AgentSessionCard, 'status' | 'evaluation'>): AcceptanceState {
-  if (card.status !== 'completed') return '';
+export function acceptanceState(card: Pick<AgentSessionCard, 'status' | 'evaluation'> & { kind?: string }): AcceptanceState {
+  if (card.status !== 'completed' || card.kind === 'chat') return '';
   const evaluation = card.evaluation;
   if (!evaluation) return 'pending';
   if (evaluation.stale) return 'stale';
@@ -121,28 +123,26 @@ export function evaluationActionMessage(reason: string): string {
   return labels[reason] || '这次验收操作没有成功，请稍后重试';
 }
 
+// Creating Intl formatters per row dominates rendering long histories.
+const sessionTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
+  month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+});
+const clockTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
+  hour: '2-digit', minute: '2-digit', hour12: false,
+});
+
 export function sessionTime(value?: string | null): string {
   if (!value) return '';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
-  return new Intl.DateTimeFormat('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).format(date);
+  return sessionTimeFormatter.format(date);
 }
 
 export function clockTime(value?: string | null): string {
   if (!value) return '';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
-  return new Intl.DateTimeFormat('zh-CN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).format(date);
+  return clockTimeFormatter.format(date);
 }
 
 export function friendlySessionError(text?: string | null): string {

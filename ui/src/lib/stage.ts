@@ -60,7 +60,7 @@ export const phaseLabel: Record<StagePhase, string> = {
 };
 
 export function stageActivityLabel(kind: string, stage: StageSync): string {
-  const singleAgent = kind === 'agent' || kind === 'task';
+  const singleAgent = kind === 'agent' || kind === 'task' || kind === 'chat';
   const waitingForUser = Object.values(stage.agentStates).some(
     (agent) => agent.status === 'waiting',
   );
@@ -71,7 +71,7 @@ export function stageActivityLabel(kind: string, stage: StageSync): string {
   if (stage.phase === 'speaking') {
     if (waitingForUser) return '等待确认';
     if (stage.activeThinking) return '思考中';
-    return singleAgent ? '执行中' : '讨论中';
+    return kind === 'chat' ? '回复中' : singleAgent ? '执行中' : '讨论中';
   }
   if (stage.phase === 'summarizing') return '主桌宠整理交付中';
   if (stage.phase === 'pausing') return '正在暂停';

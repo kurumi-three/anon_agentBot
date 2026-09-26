@@ -16,6 +16,7 @@ import {
 
 // 左栏：运行会话、档案柜、委托箱和能力帮手入口。
 export function SessionList(props: {
+  scope?: 'workspace' | 'archive';
   bridgeReady: boolean;
   query: string;
   onQuery: (value: string) => void;
@@ -109,7 +110,7 @@ export function SessionList(props: {
     };
   }, [contextMenu]);
 
-  const q = query.trim().toLowerCase();
+  const q = props.scope === 'archive' ? '' : query.trim().toLowerCase();
   const matchSession = (s: AgentSessionCard) =>
     !q ||
     [s.title, s.topic, ...s.participants.map((p) => p.name)].some((v) =>
@@ -123,17 +124,17 @@ export function SessionList(props: {
 
   return (
     <aside className="session-pane">
-      <div className="pane-search">
+      {props.scope !== 'archive' && <div className="pane-search">
         <input
           value={query}
           onChange={(e) => onQuery(e.target.value)}
           placeholder="搜索任务 / 记录"
           aria-label="搜索任务或记录"
         />
-      </div>
+      </div>}
 
       <div className="pane-scroll">
-        {attentionSessions.length > 0 && (
+        {props.scope !== 'archive' && attentionSessions.length > 0 && (
           <div className="pane-group">
             <div className="pane-group-head">需要你处理 · {attentionSessions.length}</div>
             {attentionSessions.filter(matchSession).map((session) => (
@@ -159,10 +160,11 @@ export function SessionList(props: {
         )}
         {/* ── 当前运行与历史记录 ── */}
         <div className="pane-group">
+          {props.scope !== 'archive' && <>
           <div className="pane-group-head">工作中 · 会话</div>
           {shownRunning.map((s) => (
             (() => {
-              const singleAgentSession = ['agent', 'task'].includes(s.kind);
+              const singleAgentSession = ['agent', 'task', 'chat'].includes(s.kind);
               return (
                 <button
                   key={s.id}
@@ -202,17 +204,18 @@ export function SessionList(props: {
           {!shownRunning.length && (
             <div className="empty-copy compact-empty">现在没有进行中的任务或协作。</div>
           )}
+          </>}
 
           <button
             className={`archive-toggle ${archiveOpen ? 'open' : ''}`.trim()}
             onClick={onToggleArchive}
           >
-            <span>▥ 档案柜</span>
+            <span>{props.scope === 'workspace' ? '最近记录 · 查看全部' : '▥ 档案柜'}</span>
             <span className="archive-count">
               {filteredTotal}/{archivedTotal} {archiveOpen ? '▾' : '▸'}
             </span>
           </button>
-          {archiveOpen && (
+          {archiveOpen && props.scope !== 'workspace' && (
             <div className="archive-tools">
               <input
                 value={archiveQuery}
@@ -245,6 +248,7 @@ export function SessionList(props: {
                   aria-label="按会话类型筛选"
                 >
                   <option value="all">全部类型</option>
+                  <option value="chat">日常对话</option>
                   <option value="discussion">模型讨论</option>
                   <option value="delegation">任务协作</option>
                   <option value="agent">单 Agent 执行</option>
@@ -305,7 +309,7 @@ export function SessionList(props: {
                       ? '✅'
                       : acceptance === 'rejected' || acceptance === 'blocked'
                         ? '↩️'
-                        : ['agent', 'task'].includes(s.kind) ? '👤' : '📁'}
+                        : ['agent', 'task', 'chat'].includes(s.kind) ? '👤' : '📁'}
                 </span>
                 <span className="convo-main">
                   <span className="convo-title">{compact(s.title || s.topic || '未命名讨论', 14)}</span>
@@ -339,8 +343,8 @@ export function SessionList(props: {
             </div>
             );
           })}
-          {!shownArchived.length && archivedTotal > 0 && (
-            <div className="empty-copy compact-empty">没有符合条件的档案。</div>
+          {!shownArchived.length && (
+            <div className="empty-copy compact-empty">{archiveLoading ? '正在读取档案…' : archivedTotal > 0 ? '没有符合条件的档案。' : '暂时没有历史记录。'}</div>
           )}
           {!archiveOpen && filteredTotal > 5 && (
             <button className="archive-more" onClick={onToggleArchive}>
@@ -350,7 +354,7 @@ export function SessionList(props: {
         </div>
 
         {/* ── 委托箱:待确认/进行中的委托 ── */}
-        {(pendingTasks.length > 0 || runningTasks.length > 0) && (
+        {!props.scope && (pendingTasks.length > 0 || runningTasks.length > 0) && (
           <div className="pane-group">
             <div className="pane-group-head">委托箱</div>
             {[...runningTasks, ...pendingTasks].map((task) => {

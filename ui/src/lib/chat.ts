@@ -65,6 +65,13 @@ function fallbackTint(id: string): string {
   return FALLBACK_TINTS[Math.abs(h) % FALLBACK_TINTS.length];
 }
 
+const timeFormatter = new Intl.DateTimeFormat('zh-CN', {
+  hour: '2-digit', minute: '2-digit', hour12: false,
+});
+const dayFormatter = new Intl.DateTimeFormat('zh-CN', {
+  month: '2-digit', day: '2-digit',
+});
+
 function timeLabel(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
@@ -73,16 +80,9 @@ function timeLabel(iso: string): string {
     date.getFullYear() === now.getFullYear() &&
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate();
-  const hm = new Intl.DateTimeFormat('zh-CN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).format(date);
+  const hm = timeFormatter.format(date);
   if (sameDay) return hm;
-  const md = new Intl.DateTimeFormat('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-  }).format(date);
+  const md = dayFormatter.format(date);
   return `${md} ${hm}`;
 }
 
@@ -278,7 +278,7 @@ export function buildChatItems(args: {
   for (const command of detail.commands) {
     if (
       command.command_type === 'append_instruction' &&
-      !['agent', 'task'].includes(card.kind) &&
+      !['agent', 'task', 'chat'].includes(card.kind) &&
       command.status === 'completed' &&
       typeof command.result?.messageId === 'string' &&
       messageIds.has(command.result.messageId)

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { connectTaskBridge, TaskBridgeClient } from './bridge';
 import type {
   AgentPendingInteraction,
@@ -22,7 +22,13 @@ import {
   sessionIsActive,
 } from './lib/derive';
 import { buildChatItems } from './lib/chat';
-import { mergeSessionUpdates } from './lib/session-sync';
+import { applyTheme } from './lib/theme';
+import { ThemeControl } from './components/ThemeControl';
+import { Dashboard } from './components/Dashboard';
+import { UsagePage } from './components/UsagePage';
+import { SpaceIcon, SpaceNav, spacePages, type SpacePage } from './components/SpaceNav';
+import { TasksPage } from './components/TasksPage';
+import { eventChangesSessionDetail, mergeSessionUpdates } from './lib/session-sync';
 import { selectWorkspace } from './lib/workspace';
 import {
   initializeSessionReadState,
@@ -63,6 +69,16 @@ const emptySnapshot: Snapshot = {
 export function App() {
   const [bridge, setBridge] = useState<TaskBridgeClient | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot>(emptySnapshot);
+  const [view, setView] = useState<SpacePage>('dashboard');
+  const [navCollapsed, setNavCollapsed] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(() => window.innerWidth >= 1380);
+  const conversationVisible = view === 'workspace' || view === 'archive';
+  useEffect(() => {
+    if (!detailsOpen) return;
+    const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setDetailsOpen(false); };
+    document.addEventListener('keydown', close);
+    return () => document.removeEventListener('keydown', close);
+  }, [detailsOpen]);
   const [selection, setSelection] = useState<Selection>(null);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [pinnedSessionId, setPinnedSessionId] = useState<string | null>(null);
@@ -111,6 +127,8 @@ export function App() {
   const [readState, setReadState] = useState(loadSessionReadState);
   const [interactionBusy, setInteractionBusy] = useState<InteractionDecision | null>(null);
   const [evaluationBusy, setEvaluationBusy] = useState<string | null>(null);
+  const detailScope = useRef({ sessionId: selectedSessionId, detail });
+  detailScope.current = { sessionId: conversationVisible ? selectedSessionId : null, detail };
 
   const applySnapshot = useCallback((next: Snapshot) => {
     setSnapshot(next);
@@ -124,6 +142,23 @@ export function App() {
       return next;
     },
     [applySnapshot],
+  );
+
+  // 外观主题：把 Python 下发的结果写进 DOM（品牌色变量 + data-theme）。
+  // 判断逻辑全在纯函数里（lib/theme.ts），这里只负责在快照变化时调用。
+  useEffect(() => {
+    applyTheme(snapshot.theme);
+  }, [snapshot.theme]);
+
+  const onThemeChange = useCallback(
+    async (presetId: string, mode: string) => {
+      if (!bridge) return;
+      // 走桥接而不是本地 state：让设置页与顶栏共用 Python 侧那一份持久化，
+      // 返回值就是新快照，applySnapshot 会顺带把 data-theme 一起更新。
+      const next = await bridge.setTheme(presetId, mode);
+      applySnapshot(next);
+    },
+    [applySnapshot, bridge],
   );
 
   // 连接 bridge
@@ -149,7 +184,9 @@ export function App() {
   // runtime 事件负责即时动画；新增持久消息走 version 增量，其它结构事件重拉 detail。
   useEffect(() => {
     if (!bridge) return;
-    return bridge.subscribeAgentEvents((event) => {
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    let refreshSessionId: string | null = null;
+    const unsubscribe = bridge.subscribeAgentEvents((event) => {
       if (event.type.startsWith('agent.runtime.')) dispatchLiveRun(event);
       const controlMessages: Record<string, string> = {
         'discussion.paused': '协作已在安全检查点暂停',
@@ -161,18 +198,21 @@ export function App() {
         'agent.evaluation.updated': '验收结论已更新',
       };
       if (controlMessages[event.type]) setMessage(controlMessages[event.type]);
-      const toolProgress = event.type === 'agent.runtime.interaction' &&
-        (event.payload.interaction as { type?: string } | undefined)?.type === 'tool_call';
-      if (
-        !toolProgress &&
-        event.type !== 'agent.runtime.delta' &&
-        event.type !== 'agent.tool.updated' &&
-        event.type !== 'agent.artifact.updated' &&
-        event.type !== 'agent.message.created'
-      ) {
-        setDetailRevision((value) => value + 1);
+      const scope = detailScope.current;
+      if (refreshSessionId !== scope.sessionId) {
+        clearTimeout(refreshTimer);
+        refreshTimer = undefined;
+        refreshSessionId = scope.sessionId;
+      }
+      if (eventChangesSessionDetail(event, scope.sessionId, scope.detail) && refreshTimer === undefined) {
+        const sessionId = scope.sessionId;
+        refreshTimer = setTimeout(() => {
+          refreshTimer = undefined;
+          if (detailScope.current.sessionId === sessionId) setDetailRevision(value => value + 1);
+        }, 150);
       }
     });
+    return () => { unsubscribe(); clearTimeout(refreshTimer); };
   }, [bridge]);
 
   const sessions = useMemo(() => {
@@ -291,7 +331,7 @@ export function App() {
     () => sessions.find((s) => s.id === focusedSessionId) || null,
     [focusedSessionId, sessions],
   );
-  const artifacts = useArtifacts(bridge, focusedSessionId || '');
+  const artifacts = useArtifacts(bridge, conversationVisible ? focusedSessionId || '' : '');
 
   useEffect(() => {
     setSelectedSessionId(focusedSessionId);
@@ -325,7 +365,7 @@ export function App() {
 
   // 首次进入、状态或会话树变化时重拉完整详情。
   useEffect(() => {
-    if (!bridge || !selectedSessionId) {
+    if (!conversationVisible || !bridge || !selectedSessionId) {
       setDetail(null);
       setDetailLoading(false);
       return;
@@ -348,6 +388,7 @@ export function App() {
       disposed = true;
     };
   }, [
+    conversationVisible,
     bridge,
     selectedSessionId,
     focusedCard?.status,
@@ -370,7 +411,7 @@ export function App() {
 
   // 普通新增消息按 version 增量读取，避免每条发言都重拉整场记录。
   useEffect(() => {
-    if (!bridge || !focusedCard || !detail) return;
+    if (!conversationVisible || !bridge || !focusedCard || !detail) return;
     if (detail.session.id !== focusedCard.id) return;
     const sessionId = focusedCard.id;
     const wantedVersion = Number(focusedCard.latestVersion || 0);
@@ -400,6 +441,7 @@ export function App() {
       disposed = true;
     };
   }, [
+    conversationVisible,
     bridge,
     detail?.paging.nextVersion,
     detail?.session.id,
@@ -525,7 +567,7 @@ export function App() {
     focusedCard &&
       !sessionIsActive(focusedCard.status) &&
       focusedCard.agent_target_id &&
-      ['agent', 'task'].includes(focusedCard.kind),
+      ['agent', 'task', 'chat'].includes(focusedCard.kind),
   );
   const focusedMultiAgentActive = Boolean(
     focusedCard &&
@@ -567,7 +609,7 @@ export function App() {
     }
     if (
       sessionIsActive(focusedCard.status) &&
-      ['agent', 'task'].includes(focusedCard.kind)
+      ['agent', 'task', 'chat'].includes(focusedCard.kind)
     ) {
       return focusedControllerAvailable ? 'agent-live' : 'blocked';
     }
@@ -594,6 +636,7 @@ export function App() {
       setFollowLatest(true);
       setPinnedSessionId(null); // 回到自动锁定，聚焦新会话。
       setSelection(null);
+      setView('workspace');
       setMessage('桌宠已开始执行委托');
     },
     [bridge, runAction, snapshot.tasks],
@@ -730,7 +773,7 @@ export function App() {
         applySnapshot(response.snapshot);
         const target = sessions.find((session) => session.id === sessionId);
         const singleAgent = Boolean(
-          target && ['agent', 'task'].includes(target.kind),
+          target && ['agent', 'task', 'chat'].includes(target.kind),
         );
         const reasons: Record<string, string> = {
           cancel_requested: singleAgent
@@ -779,19 +822,37 @@ export function App() {
     [focusedSessionId],
   );
 
-  const toggleArchive = useCallback(() => {
-    setArchiveOpen((open) => {
-      if (!open) setArchiveRequestRevision((value) => value + 1);
-      return !open;
-    });
+  const navigate = useCallback((page: SpacePage) => {
+    setView(page);
+    if (page === 'archive') {
+      setArchiveOpen(true);
+      setQuery('');
+      setArchiveRequestRevision(value => value + 1);
+    }
   }, []);
+  useEffect(() => bridge?.subscribeWorkspaceNavigation(page => {
+    if (Object.prototype.hasOwnProperty.call(spacePages, page)) navigate(page as SpacePage);
+  }), [bridge, navigate]);
+  const openSettings = useCallback(async (page: string) => {
+    if (!bridge) { setMessage('正在连接桌宠，请稍后重试。'); return; }
+    try {
+      const result = await bridge.openSettings(page);
+      if (!result.ok) setMessage(result.reason || '无法打开设置。');
+    } catch { setMessage('无法打开设置，请重新启动桌宠后重试。'); }
+  }, [bridge]);
+  const toggleArchive = useCallback(() => {
+    if (view !== 'archive') navigate('archive');
+    else setArchiveOpen(open => !open);
+  }, [navigate, view]);
 
   const refreshArchive = useCallback(() => {
     setArchiveRequestRevision((value) => value + 1);
   }, []);
 
   const openAttention = useCallback(() => {
+    setDetailsOpen(true);
     if (waitingAttentionSession) {
+      setView('workspace');
       setFollowLatest(false);
       setPinnedSessionId(waitingAttentionSession.id);
       setSelectedSessionId(waitingAttentionSession.id);
@@ -803,6 +864,7 @@ export function App() {
       );
       return;
     }
+    setView('archive');
     setArchiveOpen(true);
     setArchiveRequestRevision((value) => value + 1);
     setArchiveStatus('failed');
@@ -886,7 +948,7 @@ export function App() {
       const response = await bridge.appendDiscussionInstruction(
         focusedCard.id,
         content,
-        ['agent', 'task'].includes(focusedCard.kind) ? 'coordinator' : discussionTarget,
+        ['agent', 'task', 'chat'].includes(focusedCard.kind) ? 'coordinator' : discussionTarget,
         clientSubmitId(),
       );
       applySnapshot(response.snapshot);
@@ -1089,6 +1151,8 @@ export function App() {
   }, [applySnapshot, bridge, evaluationBusy, focusedCard]);
 
   const openAwaitingAcceptance = useCallback(() => {
+    setView('archive');
+    setDetailsOpen(true);
     const target = awaitingAcceptance[0];
     if (target) {
       setFollowLatest(false);
@@ -1116,6 +1180,7 @@ export function App() {
           return;
         }
         if (planFirst) {
+          setView('tasks');
           setTaskDialogOpen(false); setPlanTaskId(response.result.taskId); setPlanError('');
           const planned = await bridge.reviewTaskPlan(response.result.taskId, 0, 'generate', '');
           applySnapshot(planned.snapshot);
@@ -1129,6 +1194,7 @@ export function App() {
         setFollowLatest(true);
         setPinnedSessionId(null); // 聚焦新会话。
         setSelection(null);
+        setView('workspace');
         setMessage('委托已交给桌宠，执行进度会在这里更新');
       } catch {
         setMessage('发起结果未确认，请先查看委托箱和工作动态。');
@@ -1160,6 +1226,7 @@ export function App() {
       applySnapshot(response.snapshot);
       if (!response.result.ok) { setPlanError(response.result.error || '操作失败'); return; }
       if (action === 'approve') {
+        setView('workspace');
         setPlanTaskId(null); setFollowLatest(true); setPinnedSessionId(null); setSelection(null);
         setMessage('计划已批准，执行结果请查看工作动态；工具授权仍单独确认');
       }
@@ -1172,15 +1239,25 @@ export function App() {
   );
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell space-shell${navCollapsed ? ' nav-collapsed' : ''}`}>
+      <SpaceNav page={view} collapsed={navCollapsed} onNavigate={navigate} onSettings={openSettings}
+        assistantName={assistant.name} connected={Boolean(bridge?.native)} preview={Boolean(bridge && !bridge.native)}
+        counts={{ running: runningSessions.length, tasks: snapshot.tasks.filter(task => task.status !== 'done').length,
+          archived: Math.max(0, snapshot.agentSessions.counts.total - snapshot.agentSessions.counts.running) }} />
+      <div className="space-main">
       <header className="topbar">
+        <button className="space-icon-button nav-toggle" type="button" onClick={() => setNavCollapsed(value => !value)}
+          aria-label={navCollapsed ? '展开侧栏' : '收起侧栏'} aria-expanded={!navCollapsed}><SpaceIcon name="menu" /></button>
         <div className="brand-block">
-          <div className="brand">桌宠空间</div>
-          <div className="brand-sub">{assistant.name} · 委托与工作动态</div>
+          <h1 className="brand">{spacePages[view].title}</h1>
+          <div className="brand-sub">{spacePages[view].description}</div>
         </div>
-        <div className="summary">{message}</div>
         <div className="topbar-spacer" />
-        <span className="topbar-stat">{runningSessions.length} 场进行中</span>
+        <ThemeControl
+          theme={snapshot.theme}
+          disabled={!bridge}
+          onChange={onThemeChange}
+        />
         {awaitingAcceptance.length > 0 && (
           <button className="topbar-stat review" onClick={openAwaitingAcceptance}>
             ☑ {awaitingAcceptance.length} 场待验收
@@ -1191,22 +1268,39 @@ export function App() {
             ⚠ {attentionSessions.length} 场需处理
           </button>
         )}
+        {conversationVisible && <button className={`toolbar-btn details-toggle${detailsOpen ? ' active' : ''}`}
+          aria-expanded={detailsOpen} aria-controls="session-inspector" onClick={() => setDetailsOpen(open => !open)}>
+          <SpaceIcon name="panel" size={16} />执行详情{waitingInteraction ? ' · 待确认' : ''}
+        </button>}
         <button
           className="toolbar-btn primary"
           onClick={() => openTaskDialog()}
           disabled={!bridge}
         >
-          ＋ 发起委托
+          <SpaceIcon name="plus" size={16} /> 发起委托
         </button>
       </header>
+      <div className="space-status" role="status"><span className="connection-dot connected" />{message}</div>
 
-      <div className="im-layout">
+      {view === 'dashboard' ? (
+        <Dashboard bridge={bridge} snapshot={snapshot} sessions={sessions} attentionCount={attentionSessions.length}
+          reviewCount={awaitingAcceptance.length} onCreate={openTaskDialog}
+          onSession={id => { pinSession(id); setView('workspace'); }} onAttention={openAttention}
+          onReview={openAwaitingAcceptance} onTasks={() => navigate('tasks')} onArchive={() => navigate('archive')} />
+      ) : view === 'tasks' ? (
+        <TasksPage tasks={snapshot.tasks} ready={Boolean(bridge)} onStart={id => void startTask(id)}
+          onStop={id => void stopTask(id)} onRemove={id => void removeTask(id)} onCreate={openTaskDialog} />
+      ) : view === 'usage' ? (
+        <UsagePage bridge={bridge} onOpenSettings={() => void openSettings('models')} />
+      ) : (
+      <div className={`im-layout space-conversation${detailsOpen ? ' inspector-open' : ''}`}>
         <SessionList
+          scope={view}
           bridgeReady={Boolean(bridge)}
           query={query}
           onQuery={setQuery}
           runningSessions={runningSessions}
-          visibleArchivedSessions={visibleArchivedSessions}
+          visibleArchivedSessions={view === 'workspace' ? archivedSessions.slice(0, 5) : visibleArchivedSessions}
           selectedArchiveIds={selectedArchiveIds}
           archiveBulkMode={archiveBulkMode}
           onToggleArchiveSelection={(id) => setSelectedArchiveIds((current) => {
@@ -1220,6 +1314,7 @@ export function App() {
             return allSelected ? new Set() : new Set(visibleIds);
           })}
           onEnterBulkDelete={(id) => {
+            navigate('archive');
             setArchiveBulkMode(true);
             setArchiveOpen(true);
             setSelectedArchiveIds((current) => {
@@ -1285,7 +1380,7 @@ export function App() {
             onStop={() => focusedCard && void cancelSession(focusedCard.id)}
             stopBusy={cancelBusyId === focusedCard?.id}
             cancellable={canStop}
-            onRetryAsTask={() => void retryAsTask()}
+            onRetryAsTask={retryAsTask}
             retryBusy={retryBusyId === focusedCard?.id}
             onOpenComposer={() => openTaskDialog()}
             bridgeReady={Boolean(bridge)}
@@ -1316,6 +1411,10 @@ export function App() {
           />
         </div>
 
+        {detailsOpen && <>
+        <button className="inspector-backdrop" aria-label="关闭执行详情" onClick={() => setDetailsOpen(false)} />
+        <section className="session-inspector" id="session-inspector" aria-label="执行详情">
+        <div className="inspector-heading"><strong>执行详情</strong><button className="space-icon-button" aria-label="关闭执行详情" onClick={() => setDetailsOpen(false)}>×</button></div>
         <MemberRail
           card={focusedCard}
           stage={stageState}
@@ -1372,6 +1471,9 @@ export function App() {
 
           bridgeReady={Boolean(bridge)}
         />
+        </section></>}
+      </div>
+      )}
       </div>
 
       {planTask && <PlanReviewDialog key={`${planTask.id}-${planTask.planReview?.revision}`} task={planTask}

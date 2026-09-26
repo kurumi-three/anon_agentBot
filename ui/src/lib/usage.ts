@@ -1,0 +1,98 @@
+/**
+ * 用量页的纯计算与展示格式化。
+ *
+ * 与 lib/stats.ts 同样的理由放在 lib/：这个仓库的 vitest 跑 src/**.test.ts 且没有
+ * jsdom，组件测不了，所以能算的都抽成纯函数。
+ */
+import type { UsageBucket, UsageStats } from '../types';
+
+/** token 数显示：过万换算成「万」，避免一长串数字读不出量级。 */
+export function formatTokens(value: number | null | undefined): string {
+  const number = Number(value ?? 0);
+  if (!Number.isFinite(number)) return '—';
+  if (number >= 1e8) return `${(number / 1e8).toFixed(2)} 亿`;
+  if (number >= 1e4) return `${(number / 1e4).toFixed(number >= 1e5 ? 1 : 2)} 万`;
+  return String(Math.round(number));
+}
+
+/** 花费显示。null 是「没有单价、算不出来」，不是 0 元，必须显示成「—」。 */
+export function formatCost(value: number | null | undefined, currency = 'CNY'): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—';
+  const symbol = currency === 'USD' ? '$' : '¥';
+  if (value > 0 && value < 0.01) return `${symbol}${value.toFixed(4)}`;
+  return `${symbol}${value.toFixed(2)}`;
+}
+
+/** 缓存命中率：缓存读 token 占输入的比例。没有输入时返回 null。 */
+export function cacheHitRate(bucket: UsageBucket | null | undefined): number | null {
+  const prompt = Number(bucket?.promptTokens ?? 0);
+  if (prompt <= 0) return null;
+  const cached = Number(bucket?.cachedTokens ?? 0);
+  return Math.max(0, Math.min(1, cached / prompt));
+}
+
+/** 纵轴刻度的紧凑写法：轴宽只有几十像素，「300000」会被裁掉，写成「30万」。 */
+export function compactTokens(value: number): string {
+  if (!Number.isFinite(value)) return '';
+  if (value >= 1e8) return `${Math.round(value / 1e8)}亿`;
+  if (value >= 1e4) {
+    const wan = value / 1e4;
+    // 10 万以内保留一位小数，否则 0.5 万会被四舍五入成 1 万
+    return `${wan >= 10 ? Math.round(wan) : Number(wan.toFixed(1))}万`;
+  }
+  return String(Math.round(value));
+}
+
+/** 调用来源的中文名。后端只存英文键，展示时在这里翻译。 */
+export const SOURCE_LABELS: Record<string, string> = {
+  desktop: '桌宠聊天',
+  qq: 'QQ 消息',
+  task: '空间委托',
+  diary: '日记生成',
+  memory: '记忆提炼',
+  study: '项目精读',
+  evaluation: '自动验收',
+  skill: '技能审查',
+  automation: '游戏解说',
+  vision: '屏幕感知',
+  other: '其它',
+};
+
+export function sourceLabel(source: string): string {
+  const key = String(source || '').trim();
+  return SOURCE_LABELS[key] || key || '其它';
+}
+
+/** 一条折线序列的取值。 */
+export function usageSeriesValues(
+  stats: UsageStats | null,
+  key: 'promptTokens' | 'completionTokens' | 'cachedTokens' | 'calls' | 'cost',
+): number[] {
+  if (!stats) return [];
+  return stats.series.map((bucket) => {
+    const value = bucket[key];
+    return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+  });
+}
+
+/** 按模型/来源取最靠前的一行；分组表用它做「其它」合并的阈值判断。 */
+export function topRows<T extends UsageBucket>(rows: T[], limit: number): T[] {
+  return [...rows].slice(0, Math.max(0, limit));
+}
+
+/** 花费的口径说明：有没有未定价的调用，决定要不要提示「显示的是部分花费」。 */
+export function costNote(stats: UsageStats | null, currency = 'CNY'): string {
+  if (!stats) return '';
+  const unpriced = Number(stats.totals.unpricedCalls || 0);
+  const estimated = Number(stats.totals.estimatedCalls || 0);
+  const parts: string[] = [];
+  if (unpriced > 0) {
+    parts.push(`${unpriced} 次调用没有匹配的模型单价，未计入花费`);
+  }
+  if (estimated > 0) {
+    parts.push(`${estimated} 次为本地估算（仅统计文字和工具描述，不含图片或未收到的推理内容）`);
+  }
+  if (!parts.length) return '';
+  void currency;
+  return parts.join('；') + '。';
+}

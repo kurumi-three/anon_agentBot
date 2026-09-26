@@ -149,7 +149,7 @@ class DataPage(QWidget):
         path = data_manager.open_data_dir()
         ok = QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve())))
         if not ok:
-            QMessageBox.warning(self, "无法打开", f"系统未能打开目录：\n{path}")
+            self._error_dialog("无法打开", f"系统未能打开目录：\n{path}")
 
     def _export(self) -> None:
         suggested = str(
@@ -175,7 +175,7 @@ class DataPage(QWidget):
                 include_tts_cache=self.chk_tts.isChecked(),
             )
         except Exception as e:  # noqa: BLE001
-            QMessageBox.critical(self, "导出失败", str(e))
+            self._error_dialog("导出失败", str(e))
             return
         InfoBar.success(
             "备份已导出",
@@ -186,40 +186,65 @@ class DataPage(QWidget):
         )
         self.refresh()
 
+    def _confirm_dialog(self, title: str, message: str) -> bool:
+        """手动构造 QMessageBox，避免深色主题下文字不可见。"""
+        dialog = QMessageBox()
+        dialog.setWindowTitle(title)
+        dialog.setIcon(QMessageBox.Icon.Question)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(message)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        dialog.setDefaultButton(QMessageBox.StandardButton.No)
+        dialog.setStyleSheet(
+            "QMessageBox{background:#2d2d30;color:#e8eaed}"
+            "QMessageBox QLabel{color:#e8eaed}"
+            "QMessageBox QPushButton{min-width:72px;min-height:28px;border:1px solid #5a5a5e;"
+            "border-radius:4px;background:#3c3c3c;color:#e8eaed;padding:0 16px}"
+            "QMessageBox QPushButton:hover{background:#505050;border-color:#7a7a7e}"
+        )
+        return dialog.exec() == QMessageBox.StandardButton.Yes
+
+    def _error_dialog(self, title: str, message: str) -> None:
+        """手动构造 QMessageBox.critical 替代，避免深色主题下文字不可见。"""
+        dialog = QMessageBox()
+        dialog.setWindowTitle(title)
+        dialog.setIcon(QMessageBox.Icon.Critical)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(message)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
+        dialog.setDefaultButton(QMessageBox.StandardButton.Ok)
+        dialog.setStyleSheet(
+            "QMessageBox{background:#2d2d30;color:#e8eaed}"
+            "QMessageBox QLabel{color:#e8eaed}"
+            "QMessageBox QPushButton{min-width:72px;min-height:28px;border:1px solid #5a5a5e;"
+            "border-radius:4px;background:#3c3c3c;color:#e8eaed;padding:0 16px}"
+            "QMessageBox QPushButton:hover{background:#505050;border-color:#7a7a7e}"
+        )
+        dialog.exec()
+
     def _clear(self) -> None:
-        if (
-            QMessageBox.question(
-                self,
-                "清空运行时数据",
-                "确定删除记忆、任务、感知快照、成员列表等运行时数据？\n\n"
-                "默认会保留：知识包 packs、模型 API 配置、应用配置、"
-                "本地下载的语音/Live2D 模型。\n\n此操作不可撤销。",
-            )
-            != QMessageBox.StandardButton.Yes
+        if not self._confirm_dialog(
+            "清空运行时数据",
+            "确定删除记忆、任务、感知快照、成员列表等运行时数据？\n\n"
+            "默认会保留：知识包 packs、模型 API 配置、应用配置、"
+            "本地下载的语音/Live2D 模型。\n\n此操作不可撤销。",
         ):
             return
         # 二次确认，防止误触
-        if (
-            QMessageBox.warning(
-                self,
-                "再次确认",
-                "真的要清空吗？长期记忆与任务结果将丢失。",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            != QMessageBox.StandardButton.Yes
+        if not self._confirm_dialog(
+            "再次确认",
+            "真的要清空吗？长期记忆与任务结果将丢失。",
         ):
             return
         try:
             result = data_manager.clear_runtime_data()
         except Exception as e:  # noqa: BLE001
-            QMessageBox.critical(self, "清空失败", str(e))
+            self._error_dialog("清空失败", str(e))
             return
         deleted = result.get("deleted") or []
         errors = result.get("errors") or []
         if errors:
-            QMessageBox.warning(
-                self,
+            self._error_dialog(
                 "部分失败",
                 f"已删除：{', '.join(deleted) or '（无）'}\n"
                 f"失败：{'; '.join(errors)}",

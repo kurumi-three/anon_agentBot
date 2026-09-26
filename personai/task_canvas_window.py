@@ -13,11 +13,13 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QDialog, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QStackedWidget, QVBoxLayout
 
 from . import (
     decision_cards,
     event_bus,
+    stats,
+    theme_presets,
 )
 from . import members as members_store
 from .agent_harness import HarnessRuntime
@@ -84,6 +86,7 @@ class _TaskCanvasBridge(QObject):
     snapshotChanged = Signal(str)
     agentEvent = Signal(str)
     artifactChecked = Signal(str)
+    workspaceNavigation = Signal(str)
     _sessionEventReceived = Signal(str)
     _taskEventReceived = Signal()
 
@@ -98,11 +101,16 @@ class _TaskCanvasBridge(QObject):
         self._snapshot_timer.timeout.connect(self._flush_snapshot)
         self._snapshot_active = True
         self._snapshot_pending = False
+        self._delta_timer = QTimer(self)
+        self._delta_timer.setSingleShot(True)
+        self._delta_timer.setInterval(50)
+        self._delta_timer.timeout.connect(self._flush_runtime_deltas)
+        self._pending_deltas: list[dict] = []
         manager_changed = getattr(manager, "canvas_changed", None)
         if manager_changed is not None:
-            manager_changed.connect(self._publish_snapshot_now)
+            manager_changed.connect(self._publish_snapshot)
         self._sessionEventReceived.connect(self._publish_session_event)
-        self._taskEventReceived.connect(self._publish_snapshot_now)
+        self._taskEventReceived.connect(self._publish_snapshot)
         self._unsubscribe_sessions = self._harness.subscribe(
             None, lambda event: self._sessionEventReceived.emit(self._json(event)),
             raw=True,
@@ -149,6 +157,7 @@ class _TaskCanvasBridge(QObject):
             "agentSessions": {"counts": overview["counts"], "sessions": overview["sessions"]},
             "workspace": overview["workspace"],
             "knowledge": decision_cards.list_cards(limit=30),
+            "theme": theme_presets.snapshot_theme(),
         }
 
     def _json(self, payload: object) -> str:
@@ -159,6 +168,22 @@ class _TaskCanvasBridge(QObject):
         return self._json(self._snapshot())
 
     @Slot(str, result=str)
+    def openSettings(self, page_key: str) -> str:
+        from .settings_center import SETTINGS_PAGES
+
+        if page_key not in SETTINGS_PAGES:
+            return self._json({"ok": False, "reason": "未知的设置页面"})
+        try:
+            self._window.show_settings(page_key)
+        except Exception as exc:  # noqa: BLE001
+            return self._json({"ok": False, "reason": str(exc)})
+        return self._json({"ok": True})
+
+    @Slot(result=str)
+    def workspacePage(self) -> str:
+        return self._json({"page": getattr(self._window, "_workspace_page", "")})
+
+    @Slot(str, result=str)
     def removeKnowledge(self, card_id: str) -> str:
         """删除一张决策卡,返回最新快照(knowledge.updated 事件会再广播一次)。"""
         try:
@@ -166,6 +191,41 @@ class _TaskCanvasBridge(QObject):
         except Exception:  # noqa: BLE001
             pass
         return self.snapshot()
+
+    @Slot(str, str, result=str)
+    def setTheme(self, preset_id: str, mode: str) -> str:
+        """切换外观预设/明暗,返回最新快照。
+
+        立即走 _publish_snapshot_now 而非等 debounce,让顶栏切换即时可见;
+        设置页改动也会经同一路径推到这里,两边始终同源。
+        """
+        theme_presets.save_ui_theme(str(preset_id or ""), str(mode or ""))
+        self._publish_snapshot_now()
+        return self.snapshot()
+
+    @Slot(int, result=str)
+    def dashboardStats(self, days: int) -> str:
+        """仪表盘统计。按需拉取,不进快照。
+
+        快照是 150ms 防抖高频推送的,而这里要做 14 天的全表分桶扫描,
+        放进快照等于每次刷新都全表扫一遍。仪表盘只在打开/手动刷新时调。
+        """
+        from . import stats as stats_service
+
+        try:
+            return self._json({"ok": True, "stats": stats_service.stats_overview(int(days))})
+        except Exception as exc:  # noqa: BLE001
+            return self._json({"ok": False, "reason": str(exc), "stats": None})
+
+    @Slot(int, result=str)
+    def usageStats(self, days: int) -> str:
+        """token 用量统计。与 dashboardStats 同样是按需拉取,不进快照。"""
+        from . import usage_stats as usage_service
+
+        try:
+            return self._json({"ok": True, "stats": usage_service.usage_overview(int(days))})
+        except Exception as exc:  # noqa: BLE001
+            return self._json({"ok": False, "reason": str(exc), "stats": None})
 
 
     @Slot()
@@ -191,19 +251,43 @@ class _TaskCanvasBridge(QObject):
 
     def set_snapshot_active(self, active: bool) -> None:
         self._snapshot_active = active
+        # Hidden windows retain live state for reopening, at a lower refresh rate.
+        self._delta_timer.setInterval(50 if active else 250)
         if active:
+            self._flush_runtime_deltas()
             self._publish_snapshot()
         else:
             self._snapshot_timer.stop()
 
     @Slot(str)
     def _publish_session_event(self, event_json: str) -> None:
-        self.agentEvent.emit(event_json)
         try:
             event = json.loads(event_json)
         except (TypeError, json.JSONDecodeError):
             return
         event_type = str(event.get("type") or "") if isinstance(event, dict) else ""
+        payload = event.get("payload") if isinstance(event, dict) else None
+        if (
+            event_type == "agent.runtime.delta"
+            and isinstance(payload, dict)
+            and payload.get("sessionId")
+            and isinstance(payload.get("text"), str)
+        ):
+            # Coalesce adjacent chunks of the same turn. Never cross a control,
+            # reset, persisted-message or terminal event, or another session.
+            previous = self._pending_deltas[-1] if self._pending_deltas else None
+            if previous and all(
+                previous["payload"].get(key) == payload.get(key)
+                for key in ("sessionId", "turnId")
+            ):
+                previous["payload"]["text"] += payload["text"]
+            else:
+                self._pending_deltas.append(event)
+            if not self._delta_timer.isActive():
+                self._delta_timer.start()
+            return
+        self._flush_runtime_deltas()
+        self.agentEvent.emit(event_json)
         if event_type in {"agent.tool.updated", "agent.artifact.updated"}:
             return  # The selected execution panel consumes this bounded update.
         if event_type == "agent.runtime.interaction":
@@ -216,9 +300,18 @@ class _TaskCanvasBridge(QObject):
         ):
             self._publish_snapshot()
 
+    @Slot()
+    def _flush_runtime_deltas(self) -> None:
+        self._delta_timer.stop()
+        pending, self._pending_deltas = self._pending_deltas, []
+        for event in pending:
+            self.agentEvent.emit(self._json(event))
+
     @Slot(int)
     def _cleanup(self, _result: int = 0) -> None:
         self._snapshot_timer.stop()
+        self._delta_timer.stop()
+        self._pending_deltas.clear()
         self._snapshot_active = False
         self._snapshot_pending = False
         for attribute in ("_unsubscribe_sessions", "_unsubscribe_tasks", "_unsubscribe_knowledge"):
@@ -640,10 +733,15 @@ class _TaskCanvasBridge(QObject):
 class TaskCanvasWindow(QDialog):
     """Web 桌宠空间窗口。"""
 
+    settings_created = Signal(object)
+
     def __init__(self, manager, parent=None) -> None:
         super().__init__(parent)
         self._manager = manager
-        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self.settings_center = None
+        self._workspace_page = ""
+        # A close only hides this cached workspace. Teardown is explicit at exit.
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
         self.setWindowTitle("桌宠空间")
         self.resize(1180, 760)
         self.setMinimumSize(960, 620)
@@ -652,8 +750,10 @@ class TaskCanvasWindow(QDialog):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
+        self._content_stack = QStackedWidget(self)
+        root.addWidget(self._content_stack, 1)
         self.view = QWebEngineView(self)
-        root.addWidget(self.view, 1)
+        self._content_stack.addWidget(self.view)
 
         self.channel = QWebChannel(self.view.page())
         self.bridge = _TaskCanvasBridge(manager, self)
@@ -667,6 +767,31 @@ class TaskCanvasWindow(QDialog):
                 MISSING_FRONTEND_HTML,
                 QUrl("https://personai.local/task-canvas/"),
             )
+
+    def show_settings(self, page_key: str = "models") -> None:
+        from .settings_center import SettingsCenter
+
+        if self.settings_center is None:
+            self.settings_center = SettingsCenter(self)
+            self.settings_center.workspace_requested.connect(self.show_workspace)
+            self._content_stack.addWidget(self.settings_center)
+            self.settings_created.emit(self.settings_center)
+        self.settings_center.open_page(page_key)
+        self._content_stack.setCurrentWidget(self.settings_center)
+        if self.bridge is not None:
+            self.bridge.set_snapshot_active(False)
+
+    def show_workspace(self, page_key: str = "") -> None:
+        if self.view is None:
+            return
+        if page_key and page_key not in {"dashboard", "workspace", "tasks", "archive"}:
+            raise ValueError("Unknown workspace page")
+        self._content_stack.setCurrentWidget(self.view)
+        if self.bridge is not None:
+            if page_key:
+                self._workspace_page = page_key
+                self.bridge.workspaceNavigation.emit(page_key)
+            self.bridge.set_snapshot_active(self.isVisible())
 
     def reject(self) -> None:
         """Esc/点 X 关闭 = 只隐藏窗口,WebEngine 保活,下次打开秒开。
@@ -685,7 +810,7 @@ class TaskCanvasWindow(QDialog):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         if self.bridge is not None:
-            self.bridge.set_snapshot_active(True)
+            self.bridge.set_snapshot_active(self._content_stack.currentWidget() is self.view)
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
@@ -732,9 +857,7 @@ class TaskCanvasWindow(QDialog):
             except Exception:  # noqa: BLE001
                 pass
         try:
-            layout = self.layout()
-            if layout is not None:
-                layout.removeWidget(view)
+            self._content_stack.removeWidget(view)
             view.hide()
             view.setParent(None)
         except Exception:  # noqa: BLE001

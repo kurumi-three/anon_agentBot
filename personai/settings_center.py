@@ -1,151 +1,239 @@
-"""统一设置中心：带侧栏导航的 FluentWindow。
-
-托盘「⚙ 设置」打开此窗口。外观跟随系统深浅色；子页共用 settings_ui 主题色。
-信号转发：
-- vision_settings_changed（模型页）→ 重启 vision_watcher
-- tts_preview_requested（模型页）→ 主桌宠 VoicePlayer
-- active_changed（项目页）→ 重启 code_watcher
-"""
+"""Lazy settings workspace, embedded alongside the existing Web workspace."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor
+from importlib import import_module
 
-from qfluentwidgets import (
-    FluentIcon as FIF,
-    FluentWindow,
-    NavigationItemPosition,
-    SingleDirectionScrollArea,
-    Theme,
-    setTheme,
-    setThemeColor,
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
+    QStackedWidget, QVBoxLayout, QWidget,
+)
+from qfluentwidgets import FluentIcon as FIF, Theme, setTheme, setThemeColor
+
+from . import settings_ui as sui, theme_presets
+
+
+# Only these page keys can be opened through the desktop bridge.
+SETTINGS_PAGES = {
+    "models": ("模型与感知", "连接模型，配置语音、屏幕感知与桌宠形象。", "settings_dialog", "ModelSettingsPage", FIF.ROBOT),
+    "capabilities": ("能力开关", "选择桌宠可以使用的能力与自动行为。", "capabilities_page", "CapabilitiesPage", FIF.DEVELOPER_TOOLS),
+    "appearance": ("外观", "为整个桌宠空间选择配色与明暗。", "appearance_page", "AppearancePage", FIF.PALETTE),
+    "qq": ("QQ 连接", "管理 QQ 私聊连接与允许访问的账号。", "qq_channel_page", "QQChannelPage", FIF.CHAT),
+    "workspaces": ("项目", "管理当前项目与桌宠工作的目录。", "workspaces_dialog", "WorkspacesPage", FIF.FOLDER),
+    "packs": ("知识包", "整理桌宠可以查阅的资料。", "packs_dialog", "PacksPage", FIF.BOOK_SHELF),
+    "memory": ("长期记忆", "查看和维护桌宠记住的信息。", "memory_dialog", "MemoryPage", FIF.HISTORY),
+    "plugins": ("插件", "安装、启用与管理扩展能力。", "plugins_page", "PluginsPage", FIF.DEVELOPER_TOOLS),
+    "data": ("数据管理", "备份、恢复与管理本地数据。", "data_page", "DataPage", FIF.ZIP_FOLDER),
+    "diagnostics": ("运行状态", "检查连接、后台服务与异常信息。", "diagnostics_page", "DiagnosticsPage", FIF.INFO),
+}
+SETTINGS_GROUPS = (
+    ("助手设置", ("models", "capabilities", "appearance", "qq")),
+    ("资源管理", ("workspaces", "packs", "memory", "plugins")),
+    ("系统", ("data", "diagnostics")),
 )
 
-from .settings_dialog import ModelSettingsPage
-from .capabilities_page import CapabilitiesPage
-from .workspaces_dialog import WorkspacesPage
-from .packs_dialog import PacksPage
-from .plugins_page import PluginsPage
-from .memory_dialog import MemoryPage
-from .data_page import DataPage
-from .diagnostics_page import DiagnosticsPage
 
-
-def _make_icon() -> QIcon:
-    """与托盘同款的运行时图标，避免依赖 assets。"""
-    pm = QPixmap(32, 32)
-    pm.fill(QColor(0, 0, 0, 0))
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setBrush(QColor(59, 130, 246))
-    p.setPen(QColor(0, 0, 0, 0))
-    p.drawEllipse(2, 2, 28, 28)
-    p.setPen(QColor(255, 255, 255))
-    p.drawText(pm.rect(), Qt.AlignmentFlag.AlignCenter, "AI")
-    p.end()
-    return QIcon(pm)
-
-
-class SettingsCenter(FluentWindow):
-    """侧栏导航：模型 / 项目 / 知识包 / 记忆 / 数据 / 运行状态。"""
+class SettingsCenter(QWidget):
+    """Same-window navigation; cached pages keep unsaved form edits."""
 
     vision_settings_changed = Signal()
     active_changed = Signal()
+    appearance_changed = Signal(str, str)
     tts_preview_requested = Signal(str, str, object)
     tts_preview_cancel_requested = Signal(str)
+    workspace_requested = Signal(str)
     closed = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        setTheme(Theme.AUTO)
-        # 统一强调色，列表选中与主按钮更协调
-        try:
-            setThemeColor("#3b82f6")
-        except Exception:  # noqa: BLE001
-            pass
+        self.setObjectName("settingsWorkspace")
+        self.setWindowTitle("PersonAI · 设置")
+        self.resize(1180, 760)
+        self._pages: dict[str, QWidget] = {}
+        self._hosts: dict[str, QWidget] = {}
+        self._nav_buttons: dict[str, QPushButton] = {}
+        self._icon_buttons = []
+        self._current_key = ""
+        self._theme_key = None
+        self._build_ui()
+        self.apply_theme()
 
-        self.setWindowTitle("PersonAI 设置")
-        self.setWindowIcon(_make_icon())
-        self.resize(980, 680)
-        self.setMinimumSize(780, 520)
+    def _build_ui(self) -> None:
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        self.sidebar = QFrame()
+        self.sidebar.setObjectName("settingsSidebar")
+        self.sidebar.setFixedWidth(204)
+        side = QVBoxLayout(self.sidebar)
+        side.setContentsMargins(12, 20, 12, 12)
+        side.setSpacing(10)
+        brand = QLabel("PersonAI")
+        brand.setObjectName("settingsBrand")
+        side.addWidget(brand)
+        caption = QLabel("设置中心")
+        caption.setObjectName("settingsBrandCaption")
+        side.addWidget(caption)
+        self.back_button = None
+        if self.parent() is not None:
+            self.back_button = self._nav_button("返回桌宠空间", FIF.RETURN)
+            self.back_button.setObjectName("settingsBackButton")
+            self.back_button.clicked.connect(lambda _checked=False: self.workspace_requested.emit(""))
+            side.addWidget(self.back_button)
+        nav_scroll = QScrollArea()
+        nav_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        nav_scroll.setWidgetResizable(True)
+        nav_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        nav = QWidget()
+        links = QVBoxLayout(nav)
+        links.setContentsMargins(0, 12, 0, 0)
+        links.setSpacing(3)
+        for title, keys in SETTINGS_GROUPS:
+            self._group_label(links, title)
+            for key in keys:
+                label, _, _, _, icon = SETTINGS_PAGES[key]
+                button = self._nav_button(label, icon)
+                button.setCheckable(True)
+                button.clicked.connect(lambda _checked=False, target=key: self.open_page(target))
+                self._nav_buttons[key] = button
+                links.addWidget(button)
+        links.addStretch(1)
+        nav_scroll.setWidget(nav)
+        side.addWidget(nav_scroll, 1)
+        footer = QLabel("设置中心 · 本地配置")
+        footer.setObjectName("settingsFooter")
+        side.addWidget(footer)
+        root.addWidget(self.sidebar)
 
-        self.model_page = ModelSettingsPage(self)
-        self.capabilities_page = CapabilitiesPage(self)
-        self.workspaces_page = WorkspacesPage(self)
-        self.packs_page = PacksPage(self)
-        self.plugins_page = PluginsPage(self)
-        self.memory_page = MemoryPage(self)
-        self.data_page = DataPage(self)
-        self.diagnostics_page = DiagnosticsPage(self)
+        content = QWidget()
+        content.setObjectName("settingsContent")
+        body = QVBoxLayout(content)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        top = QFrame()
+        top.setObjectName("settingsTopbar")
+        head = QVBoxLayout(top)
+        head.setContentsMargins(24, 18, 24, 18)
+        head.setSpacing(5)
+        self.breadcrumb = QLabel("助手设置")
+        self.breadcrumb.setObjectName("settingsBreadcrumb")
+        self.title = QLabel("设置")
+        self.title.setObjectName("settingsTitle")
+        self.description = QLabel("")
+        self.description.setObjectName("settingsDescription")
+        self.description.setWordWrap(True)
+        head.addWidget(self.breadcrumb)
+        head.addWidget(self.title)
+        head.addWidget(self.description)
+        body.addWidget(top)
+        self.stack = QStackedWidget()
+        body.addWidget(self.stack, 1)
+        root.addWidget(content, 1)
 
-        # 模型页自带内部滚动，直接挂；其它页包一层竖向滚动
-        self.addSubInterface(self.model_page, FIF.ROBOT, "模型与能力")
-        self.addSubInterface(
-            self._wrap_scroll(self.capabilities_page, "capabilitiesScroll"),
-            FIF.DEVELOPER_TOOLS,
-            "能力开关",
-        )
-        self.addSubInterface(
-            self._wrap_scroll(self.workspaces_page, "workspacesScroll"),
-            FIF.FOLDER,
-            "项目",
-        )
-        self.addSubInterface(
-            self._wrap_scroll(self.packs_page, "packsScroll"),
-            FIF.BOOK_SHELF,
-            "知识包",
-        )
-        self.addSubInterface(
-            self._wrap_scroll(self.plugins_page, "pluginsScroll"),
-            FIF.DEVELOPER_TOOLS,
-            "插件",
-        )
-        self.addSubInterface(
-            self._wrap_scroll(self.memory_page, "memoryScroll"),
-            FIF.HISTORY,
-            "长期记忆",
-        )
-        self.addSubInterface(
-            self._wrap_scroll(self.data_page, "dataScroll"),
-            FIF.ZIP_FOLDER,
-            "数据",
-        )
-        self.addSubInterface(
-            self._wrap_scroll(self.diagnostics_page, "diagnosticsScroll"),
-            FIF.INFO,
-            "运行状态",
-            NavigationItemPosition.BOTTOM,
-        )
+    def _group_label(self, layout, text: str) -> None:
+        label = QLabel(text)
+        label.setObjectName("settingsNavGroup")
+        layout.addWidget(label)
 
-        self.model_page.vision_settings_changed.connect(self.vision_settings_changed)
-        self.model_page.tts_preview_requested.connect(
-            self.tts_preview_requested.emit
-        )
-        self.model_page.tts_preview_cancel_requested.connect(
-            self.tts_preview_cancel_requested.emit
-        )
-        self.workspaces_page.active_changed.connect(self.active_changed)
+    def _nav_button(self, label: str, icon) -> QPushButton:
+        button = QPushButton(icon.icon(), "  " + label)
+        button.setProperty("settingsNav", True)
+        button.setMinimumHeight(36)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._icon_buttons.append((button, icon))
+        return button
 
-    def set_tts_preview_state(
-        self,
-        request_id: str,
-        state: str,
-        message: str,
-    ) -> None:
-        self.model_page.handle_tts_preview_state(
-            request_id,
-            state,
-            message,
-        )
+    def open_page(self, key: str = "models") -> None:
+        if key not in SETTINGS_PAGES:
+            raise ValueError("Unknown settings page")
+        self.apply_theme()
+        label, description, module, class_name, _icon = SETTINGS_PAGES[key]
+        if key not in self._pages:
+            page = getattr(import_module(f".{module}", __package__), class_name)(self)
+            self._pages[key] = page
+            if key == "models":
+                page.vision_settings_changed.connect(self.vision_settings_changed.emit)
+                page.tts_preview_requested.connect(self.tts_preview_requested.emit)
+                page.tts_preview_cancel_requested.connect(self.tts_preview_cancel_requested.emit)
+                host = page
+            else:
+                host = QScrollArea()
+                host.setWidgetResizable(True)
+                host.setFrameShape(QFrame.Shape.NoFrame)
+                host.setWidget(page)
+                if key == "workspaces":
+                    page.active_changed.connect(self.active_changed.emit)
+                elif key == "appearance":
+                    page.changed.connect(self._appearance_changed)
+            self._hosts[key] = host
+            self.stack.addWidget(host)
+        self._current_key = key
+        self.title.setText(label)
+        self.description.setText(description)
+        self.breadcrumb.setText("设置 / " + next(title for title, keys in SETTINGS_GROUPS if key in keys))
+        for name, button in self._nav_buttons.items():
+            button.setChecked(name == key)
+        self.stack.setCurrentWidget(self._hosts[key])
 
-    def _wrap_scroll(self, page, object_name: str) -> SingleDirectionScrollArea:
-        scroll = SingleDirectionScrollArea(self, orient=Qt.Orientation.Vertical)
-        scroll.setObjectName(object_name)
-        scroll.setWidget(page)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(SingleDirectionScrollArea.Shape.NoFrame)
-        scroll.enableTransparentBackground()
-        return scroll
+    def apply_theme(self) -> None:
+        theme = theme_presets.load_ui_theme()
+        dark = theme_presets.resolve_dark_mode(theme["mode"])
+        key = (theme["presetId"], theme["mode"], dark)
+        if key == self._theme_key:
+            return
+        self._theme_key = key
+        setTheme({"Light": Theme.LIGHT, "Dark": Theme.DARK}.get(theme["mode"], Theme.AUTO))
+        palette = theme_presets.resolve_colors(theme["presetId"], dark)
+        setThemeColor(palette["brand"])
+        for button, icon in self._icon_buttons:
+            button.setIcon(icon.icon())
+        c = sui.colors()
+        bg, panel = ("#171a21", "#20242e") if dark else ("#f6f5f2", "#ffffff")
+        self.setStyleSheet(f"""
+            QWidget#settingsWorkspace, QWidget#settingsContent {{ background:{bg}; }}
+            QFrame#settingsSidebar, QFrame#settingsTopbar {{ background:{panel}; border:0; }}
+            QFrame#settingsSidebar {{ border-right:1px solid {c['border']}; }}
+            QFrame#settingsTopbar {{ border-bottom:1px solid {c['border']}; }}
+            QLabel {{ color:{c['text']}; background:transparent; }}
+            QLabel#settingsBrand {{ font-size:20px; font-weight:700; padding-left:10px; }}
+            QLabel#settingsBrandCaption {{ color:{c['text_secondary']}; padding-left:10px; }}
+            QLabel#settingsNavGroup {{ color:{c['text_muted']}; font-size:11px; padding:14px 10px 5px; }}
+            QLabel#settingsFooter {{ color:{c['text_secondary']}; padding:10px; border-top:1px solid {c['border']}; }}
+            QLabel#settingsTitle {{ font-size:23px; font-weight:600; }}
+            QLabel#settingsBreadcrumb, QLabel#settingsDescription {{ color:{c['text_secondary']}; }}
+            QPushButton[settingsNav="true"] {{ text-align:left; border:1px solid transparent;
+                border-radius:8px; padding:5px 10px; background:transparent; color:{c['text']}; }}
+            QPushButton[settingsNav="true"]:hover {{ background:{c['hover']}; }}
+            QPushButton[settingsNav="true"]:checked {{ background:{c['accent_fill']};
+                color:{c['accent_ink']}; border-color:{c['accent_line']}; font-weight:600; }}
+            QPushButton[settingsNav="true"]:focus {{ border-color:{c['brand']}; }}
+            QScrollArea, QScrollArea > QWidget > QWidget {{ background:transparent; border:0; }}
+            QScrollBar:vertical {{ background:transparent; width:8px; margin:0; }}
+            QScrollBar::handle:vertical {{ background:{c['border_strong']}; border-radius:4px; min-height:28px; }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height:0; }}
+        """)
+        appearance = self._pages.get("appearance")
+        if appearance is not None:
+            appearance.refresh()
+
+    def _appearance_changed(self, preset_id: str, mode: str) -> None:
+        self.apply_theme()
+        self.appearance_changed.emit(preset_id, mode)
+
+    def set_tts_preview_state(self, request_id: str, state: str, message: str) -> None:
+        page = self._pages.get("models")
+        if page is not None:
+            page.handle_tts_preview_state(request_id, state, message)
+
+    def resizeEvent(self, event) -> None:
+        self.sidebar.setFixedWidth(172 if self.width() < 1100 else 204)
+        super().resizeEvent(event)
+
+    def showEvent(self, event) -> None:
+        self.apply_theme()
+        if not self._current_key:
+            self.open_page()
+        super().showEvent(event)
 
     def closeEvent(self, event) -> None:
         self.closed.emit()

@@ -144,7 +144,7 @@ class WorkspacesPage(QWidget):
         try:
             self._items = workspaces.list_workspaces()
         except Exception as e:  # noqa: BLE001
-            QMessageBox.critical(self, "读取失败", f"无法读取项目列表：{e}")
+            self._error_dialog("读取失败", f"无法读取项目列表：{e}")
             self._items = []
 
         self.list.blockSignals(True)
@@ -202,6 +202,42 @@ class WorkspacesPage(QWidget):
         self.state_label.setText(text)
         self.state_label.setStyleSheet(sui.pill_style(tone))
 
+    def _confirm_dialog(self, title: str, message: str) -> bool:
+        """手动构造 QMessageBox，避免深色主题下文字不可见。"""
+        dialog = QMessageBox()
+        dialog.setWindowTitle(title)
+        dialog.setIcon(QMessageBox.Icon.Question)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(message)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        dialog.setDefaultButton(QMessageBox.StandardButton.No)
+        dialog.setStyleSheet(
+            "QMessageBox{background:#2d2d30;color:#e8eaed}"
+            "QMessageBox QLabel{color:#e8eaed}"
+            "QMessageBox QPushButton{min-width:72px;min-height:28px;border:1px solid #5a5a5e;"
+            "border-radius:4px;background:#3c3c3c;color:#e8eaed;padding:0 16px}"
+            "QMessageBox QPushButton:hover{background:#505050;border-color:#7a7a7e}"
+        )
+        return dialog.exec() == QMessageBox.StandardButton.Yes
+
+    def _error_dialog(self, title: str, message: str) -> None:
+        """手动构造 QMessageBox.critical 替代，避免深色主题下文字不可见。"""
+        dialog = QMessageBox()
+        dialog.setWindowTitle(title)
+        dialog.setIcon(QMessageBox.Icon.Critical)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(message)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
+        dialog.setDefaultButton(QMessageBox.StandardButton.Ok)
+        dialog.setStyleSheet(
+            "QMessageBox{background:#2d2d30;color:#e8eaed}"
+            "QMessageBox QLabel{color:#e8eaed}"
+            "QMessageBox QPushButton{min-width:72px;min-height:28px;border:1px solid #5a5a5e;"
+            "border-radius:4px;background:#3c3c3c;color:#e8eaed;padding:0 16px}"
+            "QMessageBox QPushButton:hover{background:#505050;border-color:#7a7a7e}"
+        )
+        dialog.exec()
+
     # —— 操作 ——
 
     def _add(self) -> None:
@@ -211,7 +247,7 @@ class WorkspacesPage(QWidget):
         try:
             entry = workspaces.add_workspace(directory)
         except ValueError as e:
-            QMessageBox.warning(self, "无法添加", str(e))
+            self._error_dialog("无法添加", str(e))
             return
         was_first = len(self._items) == 0
         self._reload()
@@ -228,18 +264,16 @@ class WorkspacesPage(QWidget):
         w = self._find(wid)
         if not w:
             return
-        confirm = QMessageBox.question(
-            self,
+        if not self._confirm_dialog(
             "删除项目",
             f"从列表移除「{w['name']}」？\n（只移除记录，不会删除磁盘上的项目文件。）",
-        )
-        if confirm != QMessageBox.StandardButton.Yes:
+        ):
             return
         was_active = w["is_active"]
         try:
             workspaces.remove_workspace(wid)
         except Exception as e:  # noqa: BLE001
-            QMessageBox.critical(self, "删除失败", str(e))
+            self._error_dialog("删除失败", str(e))
             return
         self._reload()
         InfoBar.success("已删除", "", parent=self, position=InfoBarPosition.TOP)

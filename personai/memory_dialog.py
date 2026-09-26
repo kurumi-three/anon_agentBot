@@ -108,7 +108,49 @@ class MemoryPage(QWidget):
         btns.addStretch(1)
         root.addLayout(btns)
 
-    # —— 数据 ——
+    # —— 主题安全的确认/错误弹窗 ——
+
+    @staticmethod
+    def _confirm_dialog(title: str, message: str) -> bool:
+        """手动构造 QMessageBox 并附加色样，避免 FluentWindow 深色主题下文字不可见。"""
+        from PySide6.QtWidgets import QMessageBox
+
+        dialog = QMessageBox()
+        dialog.setWindowTitle(title)
+        dialog.setIcon(QMessageBox.Icon.Question)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(message)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        dialog.setDefaultButton(QMessageBox.StandardButton.No)
+        dialog.setStyleSheet(
+            "QMessageBox{background:#2d2d30;color:#e8eaed}"
+            "QMessageBox QLabel{color:#e8eaed}"
+            "QMessageBox QPushButton{min-width:72px;min-height:28px;border:1px solid #5a5a5e;"
+            "border-radius:4px;background:#3c3c3c;color:#e8eaed;padding:0 16px}"
+            "QMessageBox QPushButton:hover{background:#505050;border-color:#7a7a7e}"
+        )
+        return dialog.exec() == QMessageBox.StandardButton.Yes
+
+    @staticmethod
+    def _error_dialog(title: str, message: str) -> None:
+        """手动构造 QMessageBox.critical 替代，避免深色主题下文字不可见。"""
+        from PySide6.QtWidgets import QMessageBox
+
+        dialog = QMessageBox()
+        dialog.setWindowTitle(title)
+        dialog.setIcon(QMessageBox.Icon.Critical)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(message)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
+        dialog.setDefaultButton(QMessageBox.StandardButton.Ok)
+        dialog.setStyleSheet(
+            "QMessageBox{background:#2d2d30;color:#e8eaed}"
+            "QMessageBox QLabel{color:#e8eaed}"
+            "QMessageBox QPushButton{min-width:72px;min-height:28px;border:1px solid #5a5a5e;"
+            "border-radius:4px;background:#3c3c3c;color:#e8eaed;padding:0 16px}"
+            "QMessageBox QPushButton:hover{background:#505050;border-color:#7a7a7e}"
+        )
+        dialog.exec()
 
     def _reload(self) -> None:
         # 开关状态
@@ -121,7 +163,7 @@ class MemoryPage(QWidget):
         try:
             habits = conversation_habits.list_entries()
         except Exception as e:  # noqa: BLE001
-            QMessageBox.critical(self, "读取失败", f"无法读取对话习惯：{e}")
+            self._error_dialog("读取失败", f"无法读取对话习惯：{e}")
             habits = []
 
         if habits:
@@ -138,7 +180,7 @@ class MemoryPage(QWidget):
         try:
             entries = memory.list_entries()
         except Exception as e:  # noqa: BLE001
-            QMessageBox.critical(self, "读取失败", f"无法读取记忆：{e}")
+            self._error_dialog("读取失败", f"无法读取记忆：{e}")
             entries = []
 
         last_label = None
@@ -172,7 +214,7 @@ class MemoryPage(QWidget):
         try:
             memory.set_auto_memory_enabled(checked)
         except Exception as e:  # noqa: BLE001
-            QMessageBox.critical(self, "保存失败", str(e))
+            self._error_dialog("保存失败", str(e))
             return
         InfoBar.success(
             "自动记忆已开启" if checked else "自动记忆已关闭",
@@ -184,7 +226,7 @@ class MemoryPage(QWidget):
         try:
             conversation_habits.set_enabled(checked)
         except Exception as e:  # noqa: BLE001
-            QMessageBox.critical(self, "保存失败", str(e))
+            self._error_dialog("保存失败", str(e))
             return
         InfoBar.success(
             "对话习惯已开启" if checked else "对话习惯已关闭",
@@ -198,9 +240,10 @@ class MemoryPage(QWidget):
         entry = item.data(Qt.ItemDataRole.UserRole) if item else None
         if not isinstance(entry, dict):
             return
-        if QMessageBox.question(
-            self, "删除记忆", f"删除这条记忆？\n\n{entry['title']}\n{entry['detail']}"
-        ) != QMessageBox.StandardButton.Yes:
+        answer = self._confirm_dialog(
+            "删除记忆", f"删除这条记忆？\n\n{entry['title']}\n{entry['detail']}"
+        )
+        if answer is not True:
             return
         if entry.get("group") == _HABIT_GROUP:
             ok = conversation_habits.delete_entry(entry["key"])
@@ -218,17 +261,17 @@ class MemoryPage(QWidget):
         self._reload()
 
     def _clear_all(self) -> None:
-        if QMessageBox.question(
-            self, "清空全部记忆",
+        if self._confirm_dialog(
+            "清空全部记忆",
             "确定清空所有长期记忆和对话习惯？此操作不可撤销。\n"
             "（不影响聊天记录，只清掉沉淀的记忆。）",
-        ) != QMessageBox.StandardButton.Yes:
+        ) is not True:
             return
         try:
             memory.clear_all_memories()
             conversation_habits.clear_all()
         except Exception as e:  # noqa: BLE001
-            QMessageBox.critical(self, "清空失败", str(e))
+            self._error_dialog("清空失败", str(e))
             return
         InfoBar.success("已清空全部记忆", "", parent=self, position=InfoBarPosition.TOP)
         self._reload()
