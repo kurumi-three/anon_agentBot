@@ -14,6 +14,7 @@ import json
 import os
 import time
 from dataclasses import dataclass
+from itertools import chain
 from typing import Iterable, Optional
 
 import httpx
@@ -67,11 +68,15 @@ class ModelConfig:
     api_key: str
     model: str
     temperature: float
+    # 仅用于用量统计归属（按 provider 查单价）；环境变量兜底配置没有 id
+    provider_id: str = ""
+    provider_name: str = ""
 
     def __repr__(self) -> str:
         return (
             f"ModelConfig(base_url={self.base_url!r}, api_key={_redact(self.api_key)}, "
-            f"model={self.model!r}, temperature={self.temperature!r})"
+            f"model={self.model!r}, temperature={self.temperature!r}, "
+            f"provider_id={self.provider_id!r})"
         )
 
 
@@ -201,7 +206,8 @@ def resolve_model_config(mode: Mode = "default") -> ModelConfig:
             active = _get_active_provider(providers, selected_id)
             if active and active.base_url and active.model:
                 return ModelConfig(
-                    active.base_url, active.api_key, active.model, active.temperature
+                    active.base_url, active.api_key, active.model, active.temperature,
+                    provider_id=active.id, provider_name=active.name,
                 )
     except Exception as e:  # 读取失败静默回退 env，不阻塞
         _log.warning(f"读配置失败，回退 env: {e}")
@@ -219,7 +225,10 @@ def resolve_model_config_by_id(provider_id: Optional[str]) -> Optional[ModelConf
     try:
         for p in load_providers():
             if p.id == provider_id and p.base_url and p.model:
-                return ModelConfig(p.base_url, p.api_key, p.model, p.temperature)
+                return ModelConfig(
+                    p.base_url, p.api_key, p.model, p.temperature,
+                    provider_id=p.id, provider_name=p.name,
+                )
     except Exception as e:  # noqa: BLE001
         _log.warning(f"按 id 解析配置失败: {e}")
     return None
@@ -255,6 +264,43 @@ def resolve_vision_model_config() -> Optional[ModelConfig]:
 
 
 # ---------- 聊天补全 ----------
+
+# 流式请求默认带 stream_options.include_usage：DashScope/Ollama 等不带就不回传用量。
+# 少数端点（如 Mistral）会拒绝这个字段：收到 400/422 时去掉字段重发一次，
+# 重发成功才记住这个地址，之后不再发送。非流式请求一律不带——DeepSeek 对
+# 非流式请求带 stream_options 直接 400。
+_STREAM_USAGE_REJECTED: set[str] = set()
+
+
+def _record_usage(cfg: ModelConfig, raw_usage, *, messages: list[dict],
+                  output_text: str = '', tool_calls=None, tools=None,
+                  streamed: bool, status: str, timer) -> None:
+    from .usage import record_call
+    record_call(raw_usage, messages=messages, output_text=output_text,
+                tool_calls=tool_calls, tools=tools, provider_id=cfg.provider_id,
+                provider_name=cfg.provider_name, model=cfg.model,
+                streamed=streamed, status=status, latency_ms=timer.elapsed_ms())
+
+
+def _chunk_usage(obj: dict):
+    """从一帧 SSE 里取 usage：顶层（OpenAI/DeepSeek/OpenRouter）或旧版 Kimi 的 choices[].usage。"""
+    usage = obj.get("usage")
+    if isinstance(usage, dict) and usage:
+        return usage
+    for choice in obj.get("choices") or []:
+        if isinstance(choice, dict) and isinstance(choice.get("usage"), dict):
+            return choice["usage"]
+    return None
+
+
+def _chunk_delta(obj: dict) -> str:
+    # include_usage 的末帧 choices 为空列表，不能直接 [0]
+    choices = obj.get("choices") or [{}]
+    first = choices[0] if isinstance(choices[0], dict) else {}
+    delta = first.get("delta")
+    content = delta.get("content") if isinstance(delta, dict) else ""
+    return content if isinstance(content, str) else ""
+
 
 def _post_with_retry(
     url: str, headers: dict, payload: dict, timeout: float, retries: int, should_stop=None
@@ -357,33 +403,43 @@ def complete_chat_result(
         if tool_choice is not None:
             payload["tool_choice"] = tool_choice
     headers = _request_headers(cfg.api_key)
+    from .usage import CallTimer
+
+    timer = CallTimer()
     resp = _post_with_retry(url, headers, payload, timeout, retries, should_stop)
     if resp.status_code >= 400:
         raise RuntimeError(f"Provider request failed: {resp.status_code} {resp.text}")
-    body = resp.text
-    # 个别兼容端点会无视 stream:false 返回 SSE，做一次兜底（通常无 tool_calls）
-    if body.lstrip().startswith("data:"):
-        text = _parse_sse(body)
-        return ChatCompletionResult(content=text, finish_reason="stop")
-    data = resp.json()
-    choice = (data.get("choices") or [{}])[0]
-    message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
-    content = message.get("content")
-    if content is None:
-        content = ""
-    if not isinstance(content, str):
-        content = str(content)
-    tool_calls = _parse_tool_calls(message)
-    finish_reason = str(choice.get("finish_reason") or "")
-    # tool_calls 时 content 可为空，这是合法的
-    if not tool_calls and not content.strip():
-        raise RuntimeError("Provider response did not include assistant content.")
-    return ChatCompletionResult(
-        content=content,
-        tool_calls=tool_calls,
-        finish_reason=finish_reason,
-        raw_message=message,
-    )
+    raw_usage, content, tool_calls, status = None, "", [], "error"
+    try:
+        body = resp.text
+        # 个别兼容端点会无视 stream:false 返回 SSE，仍由同一出口记一次。
+        if body.lstrip().startswith("data:"):
+            content, raw_usage = _parse_sse_with_usage(body, require_content=False)
+            if not content.strip():
+                raise RuntimeError("Provider SSE response did not include content.")
+            status = "ok"
+            return ChatCompletionResult(content=content, finish_reason="stop")
+        data = resp.json()
+        raw_usage = data.get("usage") if isinstance(data, dict) else None
+        choice = (data.get("choices") or [{}])[0]
+        message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+        content = message.get("content")
+        if content is None:
+            content = ""
+        if not isinstance(content, str):
+            content = str(content)
+        tool_calls = _parse_tool_calls(message)
+        finish_reason = str(choice.get("finish_reason") or "")
+        # tool_calls 时 content 可为空，这是合法的。
+        if not tool_calls and not content.strip():
+            raise RuntimeError("Provider response did not include assistant content.")
+        status = "ok"
+        return ChatCompletionResult(content=content, tool_calls=tool_calls,
+                                    finish_reason=finish_reason, raw_message=message)
+    finally:
+        # A 2xx response may contain billable usage even when its content is invalid.
+        _record_usage(cfg, raw_usage, messages=messages, output_text=content,
+                      tool_calls=tool_calls, tools=tools, streamed=False, status=status, timer=timer)
 
 
 def complete_chat(
@@ -463,7 +519,12 @@ def test_connection(config: ModelConfig, *, timeout: float = 15.0) -> tuple[bool
 
 
 def _parse_sse(body: str) -> str:
+    return _parse_sse_with_usage(body)[0]
+
+
+def _parse_sse_with_usage(body: str, *, require_content: bool = True) -> tuple[str, Optional[dict]]:
     full = []
+    usage = None
     for line in body.splitlines():
         if not line.startswith("data:"):
             continue
@@ -472,15 +533,18 @@ def _parse_sse(body: str) -> str:
             break
         try:
             chunk = json.loads(payload)
-            delta = chunk.get("choices", [{}])[0].get("delta", {}).get("content", "")
-            if delta:
-                full.append(delta)
         except json.JSONDecodeError:
             continue
+        if not isinstance(chunk, dict):
+            continue
+        usage = _chunk_usage(chunk) or usage
+        delta = _chunk_delta(chunk)
+        if delta:
+            full.append(delta)
     text = "".join(full)
-    if not text:
+    if not text and require_content:
         raise RuntimeError("Provider SSE response did not include content.")
-    return text
+    return text, usage
 
 
 def stream_chat(
@@ -511,24 +575,51 @@ def stream_chat(
     if max_tokens is not None and max_tokens > 0:
         payload["max_tokens"] = int(max_tokens)
     headers = _request_headers(cfg.api_key)
+    usage_key = cfg.base_url.rstrip("/")
+    from .usage import CallTimer
 
     attempts = max(0, retries) + 1
-    for attempt in range(1, attempts + 1):
+    attempt = 0
+    skip_usage_field = False
+    while attempt < attempts:
+        attempt += 1
         # 每次尝试前查取消:重试前用户可能已点停,不该再开新连接产出内容
         if should_stop and should_stop():
             return ""
+        with_usage = not skip_usage_field and usage_key not in _STREAM_USAGE_REJECTED
+        request_payload = (
+            {**payload, "stream_options": {"include_usage": True}} if with_usage else payload
+        )
         collected: list[str] = []
+        usage_raw = None
+        responded = False
+        cancelled = False
+        timer = CallTimer()
         try:
             with httpx.stream(
-                "POST", url, headers=headers, json=payload, timeout=timeout
+                "POST", url, headers=headers, json=request_payload, timeout=timeout
             ) as resp:
                 if resp.status_code >= 400:
+                    body_text = resp.read().decode("utf-8", "ignore")
+                    if with_usage and resp.status_code in (400, 422):
+                        # 可能是端点不认 stream_options:去掉重发一次,不占重试次数。
+                        # 只有重发成功才记住这个地址——否则会把「上下文超长」之类的
+                        # 400 误判成不支持,让这个端点从此再也拿不到用量
+                        skip_usage_field = True
+                        attempt -= 1
+                        continue
                     raise RuntimeError(
-                        f"Provider request failed: {resp.status_code} {resp.read().decode('utf-8', 'ignore')}"
+                        f"Provider request failed: {resp.status_code} {body_text}"
                     )
+                responded = True
+                if skip_usage_field and usage_key not in _STREAM_USAGE_REJECTED:
+                    _STREAM_USAGE_REJECTED.add(usage_key)
+                    _log.info("端点不接受 stream_options,之后不再发送: %s", usage_key)
                 buffer = ""
-                for chunk in resp.iter_text():
+                # Flush a final SSE usage line even if the gateway omitted its newline.
+                for chunk in chain(resp.iter_text(), ("\n",)):
                     if should_stop and should_stop():
+                        cancelled = True
                         break
                     buffer += chunk
                     lines = buffer.split("\n")
@@ -536,6 +627,7 @@ def stream_chat(
                     done = False
                     for line in lines:
                         if should_stop and should_stop():
+                            cancelled = True
                             done = True
                             break
                         if not line.startswith("data:"):
@@ -548,19 +640,36 @@ def stream_chat(
                             obj = json.loads(payload_line)
                         except json.JSONDecodeError:
                             continue
-                        delta = obj.get("choices", [{}])[0].get("delta", {}).get("content", "")
+                        if not isinstance(obj, dict):
+                            continue
+                        # 有的网关把 usage 放倒数第二帧、末帧给空值,取最后一次非空
+                        usage_raw = _chunk_usage(obj) or usage_raw
+                        delta = _chunk_delta(obj)
                         if delta:
                             collected.append(delta)
                             if on_delta:
                                 on_delta(delta)
                     if done:
                         break
-            return "".join(collected)
+            text = "".join(collected)
+            _record_usage(cfg, usage_raw, messages=messages, output_text=text, streamed=True,
+                          status="cancelled" if cancelled else "ok", timer=timer)
+            return text
         except _RETRIABLE_ERRORS as e:
             # 只有连接阶段就失败(还没产出)才重试;否则已回调过 on_delta,重试会重复
+            if responded:
+                _record_usage(cfg, usage_raw, messages=messages, output_text="".join(collected),
+                              streamed=True, status="error", timer=timer)
+                raise
             if collected or attempt >= attempts:
                 raise
             _log.warning("流式连接失败,准备第 %d/%d 次重试:%s", attempt, attempts - 1, e)
             if _interruptible_sleep(_RETRY_BACKOFF_SECONDS * attempt, should_stop):
                 raise  # 退避期间被取消:放弃重试,向上抛原始连接错误
+        except Exception:
+            # 已开始产出后断流:服务端多半已计费,按已收到的内容估算记一笔
+            if responded:
+                _record_usage(cfg, usage_raw, messages=messages, output_text="".join(collected),
+                              streamed=True, status="error", timer=timer)
+            raise
     raise AssertionError("unreachable")  # 循环要么 return 要么 raise

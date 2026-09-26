@@ -348,13 +348,15 @@ def review_session(
                 + artifact_excerpts(normalized, delivery['items']))
     if complete is None:
         from .provider_client import complete_chat, resolve_model_config_by_id
+        from .usage import usage_source
 
         config = resolve_model_config_by_id(settings["provider_id"])
 
         def complete(msgs: list[dict]) -> str:  # noqa: E306
-            return complete_chat(
-                msgs, config=config, max_tokens=900, timeout=settings["timeout"],
-            )
+            with usage_source("evaluation"):
+                return complete_chat(
+                    msgs, config=config, max_tokens=900, timeout=settings["timeout"],
+                )
 
     if not deliverable.strip():
         parsed = {

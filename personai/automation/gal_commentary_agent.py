@@ -219,13 +219,16 @@ class GalCommentaryAgent:
         else:
             messages = [{"role": "user", "content": prompt}]
 
-        result = complete_chat_result(
-            messages,
-            mode=self._config.provider_mode,
-            config=vision_cfg,
-            max_tokens=self._config.max_tokens,
-            timeout=self._config.timeout,
-        )
+        from ..usage import usage_source
+
+        with usage_source("automation"):
+            result = complete_chat_result(
+                messages,
+                mode=self._config.provider_mode,
+                config=vision_cfg,
+                max_tokens=self._config.max_tokens,
+                timeout=self._config.timeout,
+            )
         return (result.content or "").strip()
 
     def _parse(

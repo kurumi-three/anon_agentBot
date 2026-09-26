@@ -21,11 +21,9 @@ from typing import Any, Optional
 
 from .config import get_personai_dir
 from .log import get_logger
+from .reporting_time import LOGICAL_DAY_CUTOFF_HOUR
 
 _log = get_logger("diary")
-
-# 日界线：凌晨 4 点前算前一天
-LOGICAL_DAY_CUTOFF_HOUR = 4
 
 DIARY_DIR_NAME = "diary"
 
@@ -232,14 +230,16 @@ def write_diary(day: Optional[str] = None, *, force: bool = False) -> Optional[P
     body = render_material(material)
     try:
         from .provider_client import complete_chat
+        from .usage import usage_source
 
-        text = complete_chat(
-            [
-                {"role": "system", "content": build_diary_prompt()},
-                {"role": "user", "content": f"今天（{target_day}）的痕迹：\n\n{body}"},
-            ],
-            timeout=60.0,
-        )
+        with usage_source("diary"):
+            text = complete_chat(
+                [
+                    {"role": "system", "content": build_diary_prompt()},
+                    {"role": "user", "content": f"今天（{target_day}）的痕迹：\n\n{body}"},
+                ],
+                timeout=60.0,
+            )
     except Exception as exc:  # noqa: BLE001
         _log.warning("日记生成失败: %s", exc)
         return None

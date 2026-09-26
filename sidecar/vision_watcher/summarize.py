@@ -136,6 +136,14 @@ def generate_summary(base64_image: str, provider: dict[str, Any]) -> str:
     }
 
     try:
+        from personai import usage as usage_log
+
+        timer = usage_log.CallTimer()
+    except Exception:  # noqa: BLE001
+        usage_log = None
+        timer = None
+
+    try:
         response = httpx.post(
             f"{base_url}/chat/completions", headers=headers, json=payload, timeout=30
         )
@@ -145,6 +153,17 @@ def generate_summary(base64_image: str, provider: dict[str, Any]) -> str:
 
         # 提取回复内容
         content = data["choices"][0]["message"]["content"]
+        if usage_log is not None:
+            # 同进程服务里记录;独立进程跑时这条数据进不了主库,但不能因此中断摘要
+            try:
+                usage_log.record_call(
+                    data.get("usage"), messages=payload["messages"], output_text=str(content),
+                    provider_id=str(provider.get("id") or ""),
+                    provider_name=str(provider.get("name") or ""), model=model, source="vision",
+                    latency_ms=timer.elapsed_ms() if timer else None,
+                )
+            except Exception:  # noqa: BLE001
+                pass
         return content.strip()
 
     except httpx.HTTPError as e:

@@ -417,17 +417,20 @@ def _summarize_tasks(
         user_prompt += "\n\n" + instruction_context
 
     try:
+        from .usage import usage_source
+
         started = time.perf_counter()
-        summary = complete_chat(
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            config=default_cfg,
-            max_tokens=900,
-            timeout=30.0,
-            should_stop=exec_ctx._cancelled.is_set,
-        )
+        with usage_source("task", str(getattr(exec_ctx, "session_id", "") or "")):
+            summary = complete_chat(
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                config=default_cfg,
+                max_tokens=900,
+                timeout=30.0,
+                should_stop=exec_ctx._cancelled.is_set,
+            )
         elapsed = time.perf_counter() - started
 
         if exec_ctx._cancelled.is_set():

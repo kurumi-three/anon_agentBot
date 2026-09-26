@@ -561,10 +561,13 @@ def extract_from_conversation(
         )
         # 抽取走统一默认解析，避免和对话本身抢同一份温度/模型语义；
         # 实际仍复用同一份 provider 配置。
-        raw = complete_chat(
-            [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            timeout=20.0,
-        )
+        from .usage import usage_source
+
+        with usage_source("memory"):
+            raw = complete_chat(
+                [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                timeout=20.0,
+            )
     except Exception as e:  # noqa: BLE001
         _log.warning(f"LLM 抽取失败，跳过: {e}")
         return 0
