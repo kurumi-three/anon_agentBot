@@ -79,7 +79,7 @@ class RequiredArgumentsTest(unittest.TestCase):
         with patch.object(manager, "list_plugins", return_value=[record]):
             manager.register_tools(self.registry)
         spec = next(s for s in self.registry.list_specs() if s.name.startswith("plg_"))
-        self.assertIn(spec.name, triage.build_questions(self.registry))
+        self.assertIn(spec.name, triage.build_questions(self.registry)["tool"]["criteria"])
         self.assertTrue(spec.requires_confirmation)
         self.assertEqual(spec.risk, "high")
         self.assertIsNotNone(self.registry.validate_arguments(ToolCall("c1", spec.name, {})))
