@@ -169,7 +169,15 @@ class DiagnosticsPage(QWidget):
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setInterval(3000)
         self._refresh_timer.timeout.connect(self.refresh)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.refresh()
         self._refresh_timer.start()
+
+    def hideEvent(self, event) -> None:
+        self._refresh_timer.stop()
+        super().hideEvent(event)
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)

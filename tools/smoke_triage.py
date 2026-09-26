@@ -15,29 +15,28 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-# Historical group labels are kept only for exp_triage.py's offline baseline.
-# Runtime advice derives its questions from the registry, not these labels.
-CASES: list[tuple[str, set[str]]] = [
-    ("今天天气怎么样", {"web"}),
-    ("帮我查一下 Python 3.14 有什么新特性", {"web"}),
-    ("最近有什么好看的电影", {"web"}),
-    ("英伟达现在股价多少", {"web"}),
-    ("我现在在干嘛", {"screen"}),
-    ("屏幕上这个是什么游戏", {"screen"}),
-    ("你看我这局打得怎么样", {"screen"}),
-    ("帮我看看这段代码为什么报错", {"workspace"}),
-    ("我刚才改了哪些文件", {"workspace"}),
-    ("这个项目的入口在哪", {"workspace"}),
-    ("你好呀", set()),
-    ("我今天好累", set()),
-    ("讲个笑话", set()),
-    ("你叫什么名字", set()),
-    ("帮我把明天早上八点的提醒设一下", set()),
-    ("1+1 等于几", set()),
-    ("给我写一首关于秋天的诗", set()),
-    ("记住我喜欢喝美式", set()),
-    ("你觉得我该学 Rust 还是 Go", set()),
-    ("把刚才那个网页再打开看看", {"web"}),
+# Observation samples only; tool choices come from the current registry.
+CASES: list[str] = [
+    "今天天气怎么样",
+    "帮我查一下 Python 3.14 有什么新特性",
+    "最近有什么好看的电影",
+    "英伟达现在股价多少",
+    "我现在在干嘛",
+    "屏幕上这个是什么游戏",
+    "你看我这局打得怎么样",
+    "帮我看看这段代码为什么报错",
+    "我刚才改了哪些文件",
+    "这个项目的入口在哪",
+    "你好呀",
+    "我今天好累",
+    "讲个笑话",
+    "你叫什么名字",
+    "帮我把明天早上八点的提醒设一下",
+    "1+1 等于几",
+    "给我写一首关于秋天的诗",
+    "记住我喜欢喝美式",
+    "你觉得我该学 Rust 还是 Go",
+    "把刚才那个网页再打开看看",
 ]
 
 
@@ -52,7 +51,7 @@ def main() -> None:
         return
     print(f"评估 {len(questions['tool']['criteria']) - 1} 个工具（只给建议，不执行工具、不隐藏工具）。")
     times = []
-    for text, _historical_groups in CASES:
+    for text in CASES:
         start = time.perf_counter()
         answers = decision.decide(triage.build_state(text), questions,
                                   scene="smoke-capability-advice-v2", force=True)

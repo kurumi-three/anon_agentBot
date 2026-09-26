@@ -15,6 +15,19 @@ application at startup.
 
 - `smoke_task_canvas.py` checks the desktop task-canvas bridge.
 
+## Local capability advice
+
+- `smoke_triage.py` inspects suggestions against the current tool registry.
+- `smoke_decision.py` compares the local model with voice-confirmation rules.
+
+These are manual checks, not startup tasks. They can load or download model
+weights, so run them explicitly when needed. The obsolete three-group triage
+experiment has been removed; runtime advice uses the registered tools.
+
+For live CPU/memory/thread counts and GUI stalls, use the application's
+`resource_monitor` and `ui_watchdog` logs. The standalone thread-listing script
+was removed because it only inspected its own process, not a running pet.
+
 ## Automation
 
 - `probe_game_state.py` inspects the state detected by the game automation

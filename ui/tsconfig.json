@@ -16,7 +16,5 @@
     "noEmit": true,
     "jsx": "react-jsx"
   },
-  "include": ["src"],
-  "exclude": ["src/_backup_pre_im"],
-  "references": [{ "path": "./tsconfig.node.json" }]
+  "include": ["src"]
 }
