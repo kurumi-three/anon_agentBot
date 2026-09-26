@@ -115,7 +115,7 @@ class DecisionDegradeTest(unittest.TestCase):
         self._config(model="nonsense", device="AUTO")
         cfg = decision.load_decision_config()
         self.assertFalse(cfg["enabled"])
-        self.assertEqual(cfg["model"], "typed-decisions")
+        self.assertEqual(cfg["model"], "multilingual")
         self.assertIsNone(cfg["device"])
 
     def test_env_override_forces_off_without_loading(self) -> None:
