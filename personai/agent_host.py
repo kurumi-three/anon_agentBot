@@ -571,9 +571,18 @@ class AgentHost:
             return None
         return getter(session_id, normalized_submit_id)
 
-    def _runtime_messages(self, session_id: str) -> list[dict[str, str]]:
+    def _runtime_messages(self, session_id: str, conversation: Optional[dict] = None) -> list[dict[str, str]]:
         messages: list[dict[str, str]] = []
-        for message in self._store.list_messages(session_id, limit=500):
+        spec_reader = getattr(self._store, "get_harness_spec", None)
+        spec = (spec_reader(session_id) or {}) if callable(spec_reader) else {}
+        profile = conversation if conversation is not None else spec.get("conversation")
+        recent_reader = getattr(self._store, "list_conversation_messages", None)
+        if profile and callable(recent_reader):
+            from .conversation import history_limit
+            rows = recent_reader(session_id, limit=history_limit())
+        else:
+            rows = self._store.list_messages(session_id, limit=500)
+        for message in rows:
             if str(message.get("kind") or "") == "error":
                 continue
             role = str(message.get("role") or "user").strip()
@@ -707,6 +716,7 @@ class AgentHost:
         max_tokens: Optional[int] = None,
         timeout: float = 60.0,
         events: Optional[RuntimeEvents] = None,
+        conversation: Optional[dict] = None,
     ) -> dict:
         normalized_id = str(session_id or "").strip()
         session = self.get_session(normalized_id)
@@ -743,6 +753,7 @@ class AgentHost:
             timeout=timeout,
             events=events,
             operation="send_input",
+            conversation=conversation,
         )
 
     def resume_session(
@@ -1205,6 +1216,7 @@ class AgentHost:
         timeout: float,
         events: Optional[RuntimeEvents],
         operation: str,
+        conversation: Optional[dict] = None,
     ) -> dict:
         with self._submit_lock:
             session_id = str(session.get("id") or "")
@@ -1254,12 +1266,13 @@ class AgentHost:
                 target,
                 turn,
                 adapter,
-                messages=self._runtime_messages(session_id),
+                messages=self._runtime_messages(session_id, conversation),
                 mode=mode,
                 max_tokens=max_tokens,
                 timeout=timeout,
                 events=events,
                 operation=operation,
+                conversation=conversation,
             )
 
     def _launch_runtime_turn(
@@ -1275,6 +1288,7 @@ class AgentHost:
         timeout: float,
         events: Optional[RuntimeEvents],
         operation: str,
+        conversation: Optional[dict] = None,
     ) -> dict:
         session_id = str(session.get("id") or "")
         turn_id = str(turn.get("id") or "")
@@ -1505,6 +1519,7 @@ class AgentHost:
         spec_reader = getattr(self._store, "get_harness_spec", None)
         launch_spec = (spec_reader(session_id) or {}) if callable(spec_reader) else {}
         request = RuntimeRequest(
+            conversation=conversation if conversation is not None else launch_spec.get("conversation"),
             task_contract=launch_spec.get("taskContract"),
             approved_plan=launch_spec.get('approvedPlan'),
             session_id=session_id,

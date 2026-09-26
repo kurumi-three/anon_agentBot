@@ -35,6 +35,7 @@ datas = [(str(source), target) for source, target in required_data]
 binaries = []
 feature_packages = {
     "api": ("fastapi", "uvicorn", "websockets"),
+    "qq": ("websockets",),
     "web": ("ddgs", "trafilatura"),
     "live2d": ("live2d", "OpenGL", "numpy"),
     "speech": ("sherpa_onnx", "edge_tts", "pypinyin", "numpy"),

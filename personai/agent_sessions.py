@@ -919,6 +919,28 @@ def list_messages(
     return [dict(row) for row in rows]
 
 
+def list_conversation_messages(session_id: str, *, limit: int = 60) -> list[dict]:
+    """Latest conversational context, without failed/cancelled attempts or UI receipts.
+
+    Select from the end before applying the limit: a long-running desktop/QQ
+    conversation must never get stuck on its first 500 messages. This changes
+    only model context, not the durable archive. Non-positive means unlimited.
+    """
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT m.* FROM agent_messages m
+            LEFT JOIN agent_turns t ON t.id = m.turn_id
+            WHERE m.session_id = ? AND m.role IN ('user', 'assistant')
+              AND m.kind NOT IN ('error', 'interaction_response')
+              AND (t.id IS NULL OR t.status IN ('running', 'completed'))
+            ORDER BY m.version DESC LIMIT ?
+            """,
+            (session_id, int(limit) if int(limit) > 0 else -1),
+        ).fetchall()
+    return [dict(row) for row in reversed(rows)]
+
+
 def latest_error_message(session_id: str) -> Optional[dict]:
     """Read the latest error, including messages beyond the first page."""
     with _connect() as conn:

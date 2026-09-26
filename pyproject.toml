@@ -18,6 +18,7 @@ dependencies = { file = ["requirements-core.txt"] }
 
 [tool.setuptools.dynamic.optional-dependencies]
 api = { file = ["requirements-api.txt"] }
+qq = { file = ["requirements-qq.txt"] }
 web = { file = ["requirements-web.txt"] }
 live2d = { file = ["requirements-live2d.txt"] }
 speech = { file = ["requirements-speech.txt"] }

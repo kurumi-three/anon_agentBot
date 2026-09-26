@@ -1,0 +1,2 @@
+# Optional QQ transport. NapCat runs separately; no AstrBot dependency.
+websockets>=15,<17

@@ -45,6 +45,7 @@ class RuntimeRequest:
     provider_session_id: str = ""
     task_contract: Optional[dict[str, Any]] = None
     approved_plan: Optional[dict[str, Any]] = None
+    conversation: Optional[dict[str, Any]] = None
 
 
 @dataclass
