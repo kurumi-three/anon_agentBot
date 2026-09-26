@@ -363,7 +363,7 @@ class MemberEditDialog(QDialog):
     def _use_builtin_avatar(self, filename: str, tint: str) -> None:
         path = _builtin_avatar_path(filename)
         if not path.exists():
-            QMessageBox.warning(self, "素材不存在", f"找不到内置素材：{path}")
+            self._error_dialog("素材不存在", f"找不到内置素材：{path}")
             return
         self._avatar = {"kind": "image", "path": str(path)}
         self._tint = tint
@@ -390,6 +390,42 @@ class MemberEditDialog(QDialog):
         self._avatar = {"kind": "placeholder", "path": ""}
         self._refresh_avatar_preview()
 
+    def _confirm_dialog(self, title: str, message: str) -> bool:
+        """手动构造 QMessageBox，避免深色主题下文字不可见。"""
+        dialog = QMessageBox()
+        dialog.setWindowTitle(title)
+        dialog.setIcon(QMessageBox.Icon.Question)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(message)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        dialog.setDefaultButton(QMessageBox.StandardButton.No)
+        dialog.setStyleSheet(
+            "QMessageBox{background:#2d2d30;color:#e8eaed}"
+            "QMessageBox QLabel{color:#e8eaed}"
+            "QMessageBox QPushButton{min-width:72px;min-height:28px;border:1px solid #5a5a5e;"
+            "border-radius:4px;background:#3c3c3c;color:#e8eaed;padding:0 16px}"
+            "QMessageBox QPushButton:hover{background:#505050;border-color:#7a7a7e}"
+        )
+        return dialog.exec() == QMessageBox.StandardButton.Yes
+
+    def _error_dialog(self, title: str, message: str) -> None:
+        """手动构造 QMessageBox.critical 替代，避免深色主题下文字不可见。"""
+        dialog = QMessageBox()
+        dialog.setWindowTitle(title)
+        dialog.setIcon(QMessageBox.Icon.Critical)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(message)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
+        dialog.setDefaultButton(QMessageBox.StandardButton.Ok)
+        dialog.setStyleSheet(
+            "QMessageBox{background:#2d2d30;color:#e8eaed}"
+            "QMessageBox QLabel{color:#e8eaed}"
+            "QMessageBox QPushButton{min-width:72px;min-height:28px;border:1px solid #5a5a5e;"
+            "border-radius:4px;background:#3c3c3c;color:#e8eaed;padding:0 16px}"
+            "QMessageBox QPushButton:hover{background:#505050;border-color:#7a7a7e}"
+        )
+        dialog.exec()
+
     def _load(self, member: dict) -> None:
         profile = member_profiles.normalized_member_profile(member)
         preset_id = profile["profilePresetId"]
@@ -413,11 +449,11 @@ class MemberEditDialog(QDialog):
     def _on_ok(self) -> None:
         name = self.name_input.text().strip()
         if not name:
-            QMessageBox.warning(self, "缺少信息", "请填写帮手名字。")
+            self._error_dialog("缺少信息", "请填写帮手名字。")
             return
         description = self.description_input.toPlainText().strip()
         if not description:
-            QMessageBox.warning(self, "缺少信息", "请填写这个帮手的职责简介。")
+            self._error_dialog("缺少信息", "请填写这个帮手的职责简介。")
             return
         instructions = self.instructions_input.toPlainText().strip()
         call_conditions = member_profiles.normalize_call_conditions(
@@ -452,6 +488,6 @@ class MemberEditDialog(QDialog):
                     avatar=self._avatar,
                 )
         except ValueError as e:
-            QMessageBox.warning(self, "无法保存", str(e))
+            self._error_dialog("无法保存", str(e))
             return
         self.accept()

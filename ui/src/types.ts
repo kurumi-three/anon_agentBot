@@ -533,6 +533,24 @@ export type WorkspaceSnapshot = {
   };
 };
 
+/** 外观主题。由 Python 侧解析后下发——前端不做系统明暗判断，
+ *  也不持有预设表、不重算派生色，避免两边各有一套真相。 */
+export type ThemeState = {
+  presetId: string;
+  /** "Light" | "Dark" | "Auto"（与 qfluentwidgets 的字面量一致） */
+  mode: string;
+  /** mode 已解析后的结果；Auto 的判定只在 Python 侧做一次。 */
+  dark: boolean;
+  brand: string;
+  accent: string;
+  /** 品牌派生色阶，与 Qt 侧 settings_ui 同一套算法算好后下发。 */
+  brandInk?: string;
+  brandFill?: string;
+  brandLine?: string;
+  /** 主按钮填充，比 brandFill 实一些。 */
+  brandSoft?: string;
+};
+
 export type Snapshot = {
   assistant?: {
     id: string;
@@ -549,6 +567,7 @@ export type Snapshot = {
   agentSessions: AgentSessionSnapshot;
   workspace?: WorkspaceSnapshot;
   knowledge?: KnowledgeCard[];
+  theme?: ThemeState;
 };
 
 export type Selection =
@@ -556,3 +575,90 @@ export type Selection =
   | { type: 'task'; id: string }
   | { type: 'session'; id: string }
   | null;
+
+/** 仪表盘：单个逻辑日的分桶。与 diary 的逻辑日口径一致（本地时间 04:00 分界）。 */
+export type StatsDayBucket = {
+  day: string;
+  sessions: number;
+  messages: number;
+  toolCalls: number;
+  toolFailures: number;
+};
+
+/** 单个工具的聚合。avgDurationMs 在无可用耗时时为 null。 */
+export type StatsToolRow = {
+  toolName: string;
+  runs: number;
+  failures: number;
+  avgDurationMs: number | null;
+};
+
+export type StatsEvaluations = {
+  accepted: number;
+  rejected: number;
+  blocked: number;
+  evaluating: number;
+  total: number;
+};
+
+export type DashboardStats = {
+  generatedAt: string;
+  days: number;
+  totals: {
+    sessions: number;
+    messages: number;
+    toolCalls: number;
+    toolFailures: number;
+    evaluations: number;
+  };
+  series: StatsDayBucket[];
+  tools: StatsToolRow[];
+  evaluations: StatsEvaluations;
+};
+
+/** dashboardStats 的原始回包；stats 为 null 表示后端聚合失败。 */
+export type DashboardStatsReply = {
+  ok: boolean;
+  reason?: string;
+  stats: DashboardStats | null;
+};
+
+/** 一处用量聚合。cost 为 null 表示这段调用都没有可用的单价（不是花了 0 元）。 */
+export type UsageBucket = {
+  calls: number;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  reasoningTokens: number;
+  cost: number | null;
+};
+
+export type UsageDayBucket = UsageBucket & { day: string };
+
+export type UsageModelRow = UsageBucket & {
+  providerId: string;
+  providerName: string;
+  model: string;
+  priced: boolean;
+};
+
+export type UsageSourceRow = UsageBucket & { source: string };
+
+/** usageStats 的聚合结果，与 Python usage_overview 一一对应。 */
+export type UsageStats = {
+  generatedAt: string;
+  days: number;
+  currency: string;
+  totals: UsageBucket & { estimatedCalls: number; unpricedCalls: number };
+  series: UsageDayBucket[];
+  byModel: UsageModelRow[];
+  bySource: UsageSourceRow[];
+  /** 最早一条记录的时间；null 表示库还是空的。 */
+  firstRecordAt: string | null;
+};
+
+export type UsageStatsReply = {
+  ok: boolean;
+  reason?: string;
+  stats: UsageStats | null;
+};

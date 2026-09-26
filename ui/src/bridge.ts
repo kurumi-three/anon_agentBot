@@ -9,6 +9,8 @@ import type {
   AgentSessionTurn,
   AgentTarget,
   DiscussionControlResponse,
+  DashboardStats,
+  DashboardStatsReply,
   EvaluationResponse,
   Helper,
   InteractionResponse,
@@ -20,6 +22,8 @@ import type {
   SessionInputResponse,
   Snapshot,
   Task,
+  UsageStats,
+  UsageStatsReply,
 } from './types';
 
 type NativeCallback = (payload: string) => void;
@@ -32,6 +36,9 @@ import type { ToolExecutionPage, ToolExecution, ArtifactPage, ArtifactCheck, Art
 import { originalCriteria, taskContractDraft } from './lib/task-contract';
 
 type NativeBridge = {
+  openSettings?(page: string, callback: NativeCallback): void;
+  workspacePage?(callback: NativeCallback): void;
+  workspaceNavigation?: NativeSignal;
   artifactChecked?: NativeSignal;
   artifacts(sessionId: string, before: number, limit: number, callback: NativeCallback): void;
   artifactEvidence(sessionId: string, artifactId: string, callback: NativeCallback): void;
@@ -110,6 +117,9 @@ type NativeBridge = {
   addHelper(callback: NativeCallback): void;
   editHelper(memberId: string, callback: NativeCallback): void;
   removeKnowledge(cardId: string, callback: NativeCallback): void;
+  setTheme(presetId: string, mode: string, callback: NativeCallback): void;
+  dashboardStats(days: number, callback: NativeCallback): void;
+  usageStats(days: number, callback: NativeCallback): void;
   beginEvaluation(sessionId: string, criteriaJson: string, callback: NativeCallback): void;
   submitEvaluation(
     sessionId: string,
@@ -143,7 +153,7 @@ const emptySessionCounts: AgentSessionCounts = {
   byKind: {},
 };
 
-function parseSnapshot(payload: string): Snapshot {
+export function parseSnapshot(payload: string): Snapshot {
   try {
     const parsed = JSON.parse(payload || '{}') as Snapshot;
     const agentSessions = parsed.agentSessions;
@@ -163,6 +173,10 @@ function parseSnapshot(payload: string): Snapshot {
       },
       workspace: parsed.workspace,
       knowledge: Array.isArray(parsed.knowledge) ? parsed.knowledge : [],
+      // 注意：这里逐字段重建，不在列出的键会被静默丢弃。
+      // 新增快照字段时务必同时加到 ParseSnapshot 的白名单里，否则
+      // 后端下发正常、前端却永远拿到 undefined。
+      theme: parsed.theme,
     };
   } catch {
     return {
@@ -172,6 +186,9 @@ function parseSnapshot(payload: string): Snapshot {
       tasks: [],
       agentSessions: { counts: emptySessionCounts, sessions: [] },
       knowledge: [],
+      // 解析失败时保持主题为空（applyTheme 会退回 styles.css 的默认品牌色），
+      // 而不是把界面闪成默认色——空值比错误值安全。
+      theme: undefined,
     };
   }
 }
@@ -512,12 +529,153 @@ function speakerLine(helper: { id: string; name: string }, round: number): strin
   return arr[Math.min(round, arr.length - 1)];
 }
 
+/** 浏览器回退用的预设色。真机走 Python 下发（theme_presets.snapshot_theme），
+ *  这里只为 dev 模式能看出切换效果——所以浅深两套都要有，
+ *  否则切深色时会回退到 styles.css 里按浅色调的派生色（会出现刺眼的浅色高亮）。 */
+const MOCK_PRESET_COLORS: Record<
+  string,
+  { light: { brand: string; accent: string }; dark: { brand: string; accent: string } }
+> = {
+  personai: { light: { brand: '#3b82f6', accent: '#8a7bd8' }, dark: { brand: '#60a5fa', accent: '#a78bfa' } },
+  kolo: { light: { brand: '#EA5252', accent: '#9C6ADE' }, dark: { brand: '#E05252', accent: '#A07BE0' } },
+  sakura: { light: { brand: '#FF9BB3', accent: '#7986CB' }, dark: { brand: '#F06292', accent: '#5C6BC0' } },
+  aqua: { light: { brand: '#5D9CEC', accent: '#EC87C0' }, dark: { brand: '#4A89DC', accent: '#D770AD' } },
+  matcha: { light: { brand: '#66BB6A', accent: '#FFB74D' }, dark: { brand: '#4CAF50', accent: '#FFA726' } },
+  lilac: { light: { brand: '#9575CD', accent: '#4DB6AC' }, dark: { brand: '#7E57C2', accent: '#26A69A' } },
+};
+
+/** 把 hex 往 base 上混，与 Python theme_presets.blend 同算法。 */
+function mixColor(color: string, alpha: number, base: string): string {
+  const parse = (value: string): [number, number, number] | null => {
+    const text = value.trim().replace('#', '');
+    const full = text.length === 3 ? text.split('').map((c) => c + c).join('') : text;
+    if (full.length !== 6 || !/^[0-9a-f]{6}$/i.test(full)) return null;
+    return [
+      parseInt(full.slice(0, 2), 16),
+      parseInt(full.slice(2, 4), 16),
+      parseInt(full.slice(4, 6), 16),
+    ];
+  };
+  const from = parse(color);
+  const to = parse(base);
+  if (!from || !to) return color;
+  const mix = (a: number, b: number) => Math.round(a * alpha + b * (1 - alpha));
+  return (
+    '#' +
+    [mix(from[0], to[0]), mix(from[1], to[1]), mix(from[2], to[2])]
+      .map((v) => v.toString(16).padStart(2, '0'))
+      .join('')
+  );
+}
+
+function prefersDark(): boolean {
+  try {
+    return !!window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+  } catch {
+    return false;
+  }
+}
+
+/** 浏览器回退用的假统计：形状与 Python stats_overview 一致，
+ *  数值是确定的伪随机，便于 dev 模式下看折线图的渲染效果。 */
+function mockStats(days: number, sessionCount: number): DashboardStats {
+  const total = Math.max(1, Math.min(days, 30));
+  const series = Array.from({ length: total }, (_, index) => {
+    const date = new Date();
+    date.setDate(date.getDate() - (total - 1 - index));
+    const wave = Math.sin(index / 2) + 1;
+    return {
+      day: date.toISOString().slice(0, 10),
+      sessions: Math.round(wave),
+      messages: Math.round(wave * 6),
+      toolCalls: Math.round(wave * 8),
+      toolFailures: index % 4 === 0 ? 1 : 0,
+    };
+  });
+  return {
+    generatedAt: new Date().toISOString(),
+    days: total,
+    totals: {
+      sessions: sessionCount,
+      messages: series.reduce((sum, item) => sum + item.messages, 0),
+      toolCalls: series.reduce((sum, item) => sum + item.toolCalls, 0),
+      toolFailures: series.reduce((sum, item) => sum + item.toolFailures, 0),
+      evaluations: 0,
+    },
+    series,
+    tools: [
+      { toolName: 'web_search', runs: 12, failures: 1, avgDurationMs: 2100 },
+      { toolName: 'list_files', runs: 8, failures: 0, avgDurationMs: 12 },
+      { toolName: 'web_fetch', runs: 3, failures: 2, avgDurationMs: 1800 },
+    ],
+    evaluations: { accepted: 0, rejected: 0, blocked: 0, evaluating: 0, total: 0 },
+  };
+}
+
+/** 浏览器回退用的假用量：形状与 Python usage_overview 一致。 */
+function mockUsage(days: number): UsageStats {
+  const total = Math.max(1, Math.min(days, 30));
+  const series = Array.from({ length: total }, (_, index) => {
+    const date = new Date();
+    date.setDate(date.getDate() - (total - 1 - index));
+    const wave = Math.sin(index / 2) + 1.6;
+    const promptTokens = Math.round(wave * 12000);
+    const completionTokens = Math.round(wave * 3000);
+    return {
+      day: date.toISOString().slice(0, 10),
+      calls: Math.round(wave * 6),
+      promptTokens,
+      completionTokens,
+      cachedTokens: Math.round(promptTokens * 0.4),
+      reasoningTokens: Math.round(completionTokens * 0.2),
+      cost: Number(((promptTokens * 0.8 + completionTokens * 2) / 1e6 * 7).toFixed(4)),
+    };
+  });
+  const sum = (pick: (item: (typeof series)[number]) => number) =>
+    series.reduce((acc, item) => acc + pick(item), 0);
+  return {
+    generatedAt: new Date().toISOString(),
+    days: total,
+    currency: 'CNY',
+    totals: {
+      calls: sum((item) => item.calls),
+      promptTokens: sum((item) => item.promptTokens),
+      completionTokens: sum((item) => item.completionTokens),
+      cachedTokens: sum((item) => item.cachedTokens),
+      reasoningTokens: sum((item) => item.reasoningTokens),
+      cost: Number(sum((item) => item.cost ?? 0).toFixed(4)),
+      estimatedCalls: 2,
+      unpricedCalls: 3,
+    },
+    series,
+    byModel: [
+      {
+        providerId: 'p_mock_deepseek', providerName: 'DeepSeek', model: 'deepseek-v4-pro',
+        priced: true, calls: 24, promptTokens: 182400, completionTokens: 46800,
+        cachedTokens: 71000, reasoningTokens: 9100, cost: 1.2374,
+      },
+      {
+        providerId: 'p_mock_grok', providerName: '中转', model: 'grok-4.5',
+        priced: false, calls: 9, promptTokens: 44200, completionTokens: 12300,
+        cachedTokens: 0, reasoningTokens: 0, cost: null,
+      },
+    ],
+    bySource: [
+      { source: 'desktop', calls: 18, promptTokens: 121000, completionTokens: 30400, cachedTokens: 52000, reasoningTokens: 6400, cost: 0.9124 },
+      { source: 'task', calls: 8, promptTokens: 63400, completionTokens: 15200, cachedTokens: 19000, reasoningTokens: 2700, cost: 0.325 },
+      { source: 'diary', calls: 4, promptTokens: 31200, completionTokens: 8100, cachedTokens: 0, reasoningTokens: 0, cost: null },
+      { source: 'memory', calls: 3, promptTokens: 11000, completionTokens: 5400, cachedTokens: 0, reasoningTokens: 0, cost: null },
+    ],
+    firstRecordAt: new Date(Date.now() - total * 86400000).toISOString(),
+  };
+}
+
 function createMockBridge(): NativeBridge {
   const signal = new MockSignal();
   const eventSignal = new MockSignal();
   let simTimers: ReturnType<typeof setTimeout>[] = [];
   let eventSequence = 0;
-
+  const mockTheme = { presetId: 'personai', mode: 'Auto' };
   const currentSnapshot = (): Snapshot => ({
     schemaVersion: 2,
     assistant: { id: 'pet', name: '桌宠', roleId: '', targetId: 'agent-target-personai-pet',
@@ -527,6 +685,25 @@ function createMockBridge(): NativeBridge {
     tasks: sampleTasks,
     agentSessions: { counts: computeCounts(), sessions: mockSessions.map(stripInternal) },
     knowledge: mockKnowledge,
+    theme: (() => {
+      const dark = mockTheme.mode === 'Dark' || (mockTheme.mode === 'Auto' && prefersDark());
+      const preset = MOCK_PRESET_COLORS[mockTheme.presetId] || MOCK_PRESET_COLORS.personai;
+      const palette = dark ? preset.dark : preset.light;
+      const base = dark ? '#24232a' : '#fffdf9';
+      return {
+        presetId: mockTheme.presetId,
+        mode: mockTheme.mode,
+        dark,
+        brand: palette.brand,
+        accent: palette.accent,
+        brandInk: dark
+          ? mixColor(palette.brand, 0.6, '#ffffff')
+          : mixColor(palette.brand, 0.8, '#000000'),
+        brandFill: mixColor(palette.brand, dark ? 0.16 : 0.1, base),
+        brandLine: mixColor(palette.brand, dark ? 0.42 : 0.32, base),
+        brandSoft: mixColor(palette.brand, dark ? 0.34 : 0.26, base),
+      };
+    })(),
   });
   const snapshotStr = () => asJson(currentSnapshot());
   const publish = () => signal.emit(snapshotStr());
@@ -1738,7 +1915,7 @@ function createMockBridge(): NativeBridge {
         sessionId,
         command,
       });
-      if (['agent', 'task'].includes(found.kind)) {
+      if (['agent', 'task', 'chat'].includes(found.kind)) {
         respondControl(callback, {
           ok: true, reason: 'instruction_queued', sessionId,
           duplicate: false, commandId: command.id, command,
@@ -2029,6 +2206,18 @@ function createMockBridge(): NativeBridge {
       callback(snapshotStr());
       publish();
     },
+    setTheme(presetId, mode, callback) {
+      mockTheme.presetId = presetId;
+      mockTheme.mode = mode;
+      callback(snapshotStr());
+      publish();
+    },
+    dashboardStats(days, callback) {
+      callback(asJson({ ok: true, stats: mockStats(days, mockSessions.length) }));
+    },
+    usageStats(days, callback) {
+      callback(asJson({ ok: true, stats: mockUsage(days) }));
+    },
     beginEvaluation(sessionId, criteriaJson, callback) {
       const found = mockSessions.find((s) => s.id === sessionId);
       if (!found) {
@@ -2233,6 +2422,8 @@ export type SessionDeleteResult = {
 };
 
 export type TaskBridgeClient = {
+  openSettings(page: string): Promise<{ ok: boolean; reason?: string }>;
+  subscribeWorkspaceNavigation(listener: (page: string) => void): () => void;
   native: boolean;
   subscribe(listener: (snapshot: Snapshot) => void): () => void;
   subscribeAgentEvents(listener: (event: AgentEvent) => void): () => void;
@@ -2302,6 +2493,9 @@ export type TaskBridgeClient = {
   addHelper(): Promise<Snapshot>;
   editHelper(memberId: string): Promise<Snapshot>;
   removeKnowledge(cardId: string): Promise<Snapshot>;
+  setTheme(presetId: string, mode: string): Promise<Snapshot>;
+  dashboardStats(days: number): Promise<DashboardStatsReply>;
+  usageStats(days: number): Promise<UsageStatsReply>;
   beginEvaluation(
     sessionId: string,
     criteria: Array<string | { id?: string; label: string; required?: boolean }>,
@@ -2380,6 +2574,21 @@ function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBridgeClie
 
   return {
     native,
+    openSettings: (page) => nativeBridge.openSettings
+      ? callJson('openSettings', { ok: false, reason: '无法打开设置，请重新启动桌宠后重试。' }, page)
+      : Promise.resolve({ ok: false, reason: '设置需在桌面版中打开；浏览器预览不连接本地配置。' }),
+    subscribeWorkspaceNavigation(listener) {
+      let active = true;
+      const signal = nativeBridge.workspaceNavigation;
+      const handler: NativeCallback = page => { if (active && page) listener(page); };
+      signal?.connect(handler);
+      // A tray entry can be used while the Web page is still loading.
+      nativeBridge.workspacePage?.(payload => {
+        const value = parseJson<{ page?: string }>(payload, {});
+        if (active && value.page) listener(value.page);
+      });
+      return () => { active = false; signal?.disconnect?.(handler); };
+    },
     artifacts: (sessionId, before = 0, limit = 50) => callJson<ArtifactPage | null>('artifacts', null, sessionId, before, limit),
     artifactEvidence: (sessionId, artifactId) => callJson<ToolExecution | null>('artifactEvidence', null, sessionId, artifactId),
     verifyArtifact: (sessionId, artifactId) => artifactJob<ArtifactCheck>('verifyArtifact', sessionId, artifactId),
@@ -2528,6 +2737,9 @@ function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBridgeClie
     addHelper: () => call('addHelper'),
     editHelper: (memberId) => call('editHelper', memberId),
     removeKnowledge: (cardId) => call('removeKnowledge', cardId),
+    setTheme: (presetId, mode) => call('setTheme', presetId, mode),
+    dashboardStats: (days) => callJson('dashboardStats', { ok: false, stats: null }, days),
+    usageStats: (days) => callJson('usageStats', { ok: false, stats: null }, days),
     beginEvaluation: (sessionId, criteria) =>
       callJson(
         'beginEvaluation',

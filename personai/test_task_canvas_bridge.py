@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
 import unittest
 from unittest.mock import patch
 
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+
 from PySide6.QtCore import QObject, Signal
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
 from personai import agent_discussion_control_service, agent_session_service
 from personai.event_bus import get_event_bus
@@ -22,6 +27,10 @@ class _FakeManager:
 
 
 class TaskCanvasBridgeTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
     def setUp(self) -> None:
         self.bus = get_event_bus()
         self.bus.clear_history()
@@ -50,23 +59,75 @@ class TaskCanvasBridgeTest(unittest.TestCase):
             for event_type in sorted(_TASK_EVENT_TYPES):
                 self.bus.publish(event_type, {"taskId": "task-test"}, source="test")
 
-            self.assertEqual(len(snapshots), len(_TASK_EVENT_TYPES))
+            self.assertEqual(snapshots, [])
             self.assertEqual(agent_events, [])
 
             # 知识库变化也走快照通道刷新
             self.bus.publish("knowledge.updated", {"count": 1}, source="test")
-            self.assertEqual(len(snapshots), len(_TASK_EVENT_TYPES) + 1)
+            self.assertEqual(snapshots, [])
+            QTest.qWait(220)
+            self.assertEqual(len(snapshots), 1)
 
             self.bus.publish("unrelated.event", {}, source="test")
-            self.assertEqual(len(snapshots), len(_TASK_EVENT_TYPES) + 1)
+            self.assertEqual(len(snapshots), 1)
 
             window.finished.emit(0)
             bridge._cleanup()
             self.assertEqual(self.bus.subscriber_count, baseline)
 
             self.bus.publish("task.updated", {"taskId": "task-test"}, source="test")
-            self.assertEqual(len(snapshots), len(_TASK_EVENT_TYPES) + 1)
+            self.assertEqual(len(snapshots), 1)
             self.assertEqual(agent_events, [])
+
+    def test_hidden_snapshot_work_is_deferred_until_reopen(self) -> None:
+        class Manager(QObject):
+            canvas_changed = Signal()
+        window, manager = _FakeWindow(), Manager()
+        bridge = _TaskCanvasBridge(manager, window)
+        self.addCleanup(bridge._cleanup)
+        with patch.object(bridge, 'snapshot', return_value='{}') as snapshot:
+            bridge.set_snapshot_active(False)
+            for _ in range(30):
+                manager.canvas_changed.emit()
+                self.bus.publish('task.updated', {})
+            QTest.qWait(200)
+            snapshot.assert_not_called()
+            bridge.set_snapshot_active(True)
+            QTest.qWait(220)
+            snapshot.assert_called_once()
+
+    def test_delta_batch_preserves_text_turns_and_control_order(self) -> None:
+        window = _FakeWindow()
+        bridge = _TaskCanvasBridge(_FakeManager(), window)
+        self.addCleanup(bridge._cleanup)
+        events = []
+        bridge.agentEvent.connect(lambda raw: events.append(json.loads(raw)))
+        def emit(kind, session='one', turn='a', **payload):
+            bridge._publish_session_event(json.dumps({'type': kind, 'payload': {
+                'sessionId': session, 'turnId': turn, **payload}}))
+        for _ in range(100):
+            emit('agent.runtime.delta', text='字')
+        self.assertEqual(events, [])
+        emit('agent.runtime.interaction', interaction={'type': 'response_reset'})
+        self.assertEqual(events[0]['payload']['text'], '字' * 100)
+        self.assertEqual(events[1]['type'], 'agent.runtime.interaction')
+        emit('agent.runtime.delta', text='新')
+        emit('agent.runtime.delta', session='two', text='旁')
+        emit('agent.runtime.delta', turn='b', text='轮')
+        emit('agent.runtime.finished')
+        self.assertEqual([event['payload'].get('text') for event in events[2:]], ['新', '旁', '轮', None])
+        # A continuing stream is flushed by time, not only by a terminal event.
+        emit('agent.runtime.delta', text='尾')
+        QTest.qWait(90)
+        self.assertEqual(events[-1]['payload']['text'], '尾')
+        bridge.set_snapshot_active(False)
+        emit('agent.runtime.delta', text='隐藏')
+        bridge.set_snapshot_active(True)
+        self.assertEqual(events[-1]['payload']['text'], '隐藏')
+        emit('agent.runtime.delta', text='销毁后不发送')
+        bridge._cleanup()
+        QTest.qWait(90)
+        self.assertEqual(events[-1]['payload']['text'], '隐藏')
 
     def test_continue_session_forwards_input_and_returns_snapshot(self) -> None:
         window = _FakeWindow()

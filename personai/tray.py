@@ -14,6 +14,9 @@ from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QMessageBox
 
 from . import workspaces
+from .log import get_logger
+
+_log = get_logger("tray")
 
 
 def _present(window) -> None:
@@ -136,6 +139,44 @@ class TrayController(QObject):
             6000,
         )
 
+    @staticmethod
+    def _tray_confirm(title: str, message: str) -> bool:
+        """手动构造 QMessageBox，避免深色主题下文字不可见。"""
+        dialog = QMessageBox()
+        dialog.setWindowTitle(title)
+        dialog.setIcon(QMessageBox.Icon.Question)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(message)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        dialog.setDefaultButton(QMessageBox.StandardButton.No)
+        dialog.setStyleSheet(
+            "QMessageBox{background:#2d2d30;color:#e8eaed}"
+            "QMessageBox QLabel{color:#e8eaed}"
+            "QMessageBox QPushButton{min-width:72px;min-height:28px;border:1px solid #5a5a5e;"
+            "border-radius:4px;background:#3c3c3c;color:#e8eaed;padding:0 16px}"
+            "QMessageBox QPushButton:hover{background:#505050;border-color:#7a7a7e}"
+        )
+        return dialog.exec() == QMessageBox.StandardButton.Yes
+
+    @staticmethod
+    def _tray_warning(title: str, message: str) -> None:
+        """手动构造 QMessageBox.warning 替代，避免深色主题下文字不可见。"""
+        dialog = QMessageBox()
+        dialog.setWindowTitle(title)
+        dialog.setIcon(QMessageBox.Icon.Warning)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(message)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
+        dialog.setDefaultButton(QMessageBox.StandardButton.Ok)
+        dialog.setStyleSheet(
+            "QMessageBox{background:#2d2d30;color:#e8eaed}"
+            "QMessageBox QLabel{color:#e8eaed}"
+            "QMessageBox QPushButton{min-width:72px;min-height:28px;border:1px solid #5a5a5e;"
+            "border-radius:4px;background:#3c3c3c;color:#e8eaed;padding:0 16px}"
+            "QMessageBox QPushButton:hover{background:#505050;border-color:#7a7a7e}"
+        )
+        dialog.exec()
+
     def _refresh_menu_status(self) -> None:
         active = workspaces.get_active()
         if active is None:
@@ -177,22 +218,19 @@ class TrayController(QObject):
             self._refresh_menu_status()
             return
         if checked:
-            answer = QMessageBox.question(
-                self._pet, "开启后台屏幕感知？",
+            if not self._tray_confirm(
+                "开启后台屏幕感知？",
                 "开启后会定时截取屏幕。画面变化达到阈值时，截图会发送给配置的视觉模型服务商分析；"
                 "没有可用模型时可能使用本地 OCR。此循环保存文字摘要，不逐帧保存截图。\n\n"
                 "关闭后停止后续采集，已经发出的请求无法撤回。是否开启？",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
+            ):
                 self._refresh_menu_status()
                 return
         try:
             save_vision_settings({"enabled": bool(checked)})
             self._on_vision_changed()
         except Exception as e:  # noqa: BLE001
-            QMessageBox.warning(self._pet, "屏幕感知切换失败", str(e))
+            self._tray_warning("屏幕感知切换失败", str(e))
         finally:
             self._refresh_menu_status()
 
@@ -235,34 +273,30 @@ class TrayController(QObject):
         self._pet.activateWindow()
 
     def _open_settings_center(self) -> None:
-        """统一设置中心：单例懒建，关窗即弃，下次打开重建拿最新数据。
-
-        FluentWindow 本身已是正常顶层窗，不需要 _present 的 flag 操作。
-        """
+        """Both the tray and workspace sidebar open the same settings pages."""
+        if self._workspace_manager is not None:
+            self._open_task_canvas()
+            self._task_canvas.show_settings("models")
+            return
+        # Standalone fallback for installations without a workspace manager.
         if self._settings_center is None:
-            # 设置中心带 qfluentwidgets 和全部子页,启动时 import 会拖几百毫秒。
-            # 点「设置」再加载,打开桌宠不必为没打开的窗口付账。
             from .settings_center import SettingsCenter
-
-            self._settings_center = SettingsCenter(None)
+            self._connect_settings_center(SettingsCenter(None))
             self._settings_center.closed.connect(self._on_center_closed)
-            self._settings_center.tts_preview_requested.connect(
-                self._on_tts_preview_requested
-            )
-            self._settings_center.tts_preview_cancel_requested.connect(
-                self._on_tts_preview_cancel_requested
-            )
-            if self._on_vision_changed is not None:
-                self._settings_center.vision_settings_changed.connect(
-                    self._on_vision_changed
-                )
-            if self._on_workspace_changed is not None:
-                self._settings_center.active_changed.connect(
-                    self._on_workspace_changed
-                )
+        self._settings_center.open_page("models")
         self._settings_center.show()
         self._settings_center.raise_()
         self._settings_center.activateWindow()
+
+    def _connect_settings_center(self, center) -> None:
+        self._settings_center = center
+        center.tts_preview_requested.connect(self._on_tts_preview_requested)
+        center.tts_preview_cancel_requested.connect(self._on_tts_preview_cancel_requested)
+        if self._on_vision_changed is not None:
+            center.vision_settings_changed.connect(self._on_vision_changed)
+        if self._on_workspace_changed is not None:
+            center.active_changed.connect(self._on_workspace_changed)
+        center.appearance_changed.connect(self._on_appearance_changed)
 
     def _on_tts_preview_requested(
         self,
@@ -305,6 +339,21 @@ class TrayController(QObject):
     def _on_center_closed(self) -> None:
         self._settings_center = None
 
+    def _on_appearance_changed(self, preset_id: str, mode: str) -> None:
+        """设置中心换了外观 → 让桌宠空间重推快照，两边不必各自读盘。
+
+        窗口可能还没建过，或已隐藏；两种情况都不该报错：
+        没建过时下次打开自然会读到新值。
+        """
+        canvas = self._task_canvas
+        bridge = getattr(canvas, "bridge", None) if canvas is not None else None
+        publish = getattr(bridge, "_publish_snapshot_now", None)
+        if callable(publish):
+            try:
+                publish()
+            except Exception:  # noqa: BLE001
+                _log.warning("外观变更后重推快照失败", exc_info=True)
+
     def _open_task_canvas(self) -> None:
         """打开桌宠空间。"""
         if self._workspace_manager is None:
@@ -315,11 +364,15 @@ class TrayController(QObject):
         if canvas is not None and getattr(canvas, "view", None) is None:
             canvas.deleteLater()
             self._task_canvas = canvas = None
+            self._settings_center = None
         if canvas is None:
             from .task_canvas_window import TaskCanvasWindow
 
             canvas = TaskCanvasWindow(self._workspace_manager, None)
             self._task_canvas = canvas
+            created = getattr(canvas, "settings_created", None)
+            if created is not None:
+                created.connect(self._connect_settings_center)
             destroyed = getattr(canvas, "destroyed", None)
             if destroyed is not None:
                 destroyed.connect(
@@ -327,6 +380,9 @@ class TrayController(QObject):
                         owned
                     )
                 )
+        show_workspace = getattr(canvas, "show_workspace", None)
+        if callable(show_workspace):
+            show_workspace()
         _present(self._task_canvas)
 
     def _forget_task_canvas(self, canvas) -> None:
@@ -337,6 +393,7 @@ class TrayController(QObject):
         """
         if self._task_canvas is canvas:
             self._task_canvas = None
+            self._settings_center = None
 
     def _request_quit(self) -> None:
         """退出入口：先趁事件循环还活着拆掉 WebEngine/窗口，再真正 quit。
@@ -396,7 +453,10 @@ class TrayController(QObject):
             if callable(teardown):
                 teardown()
 
-        for window in (self._settings_center, self._task_canvas):
+        windows = [self._task_canvas]
+        if self._settings_center is not None and self._settings_center.parent() is None:
+            windows.append(self._settings_center)
+        for window in windows:
             if window is not None:
                 window.close()
 

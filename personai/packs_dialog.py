@@ -119,6 +119,42 @@ class PacksPage(QWidget):
 
         root.addWidget(right_host, 2)
 
+    def _confirm_dialog(self, title: str, message: str) -> bool:
+        """手动构造 QMessageBox，避免深色主题下文字不可见。"""
+        dialog = QMessageBox()
+        dialog.setWindowTitle(title)
+        dialog.setIcon(QMessageBox.Icon.Question)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(message)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        dialog.setDefaultButton(QMessageBox.StandardButton.No)
+        dialog.setStyleSheet(
+            "QMessageBox{background:#2d2d30;color:#e8eaed}"
+            "QMessageBox QLabel{color:#e8eaed}"
+            "QMessageBox QPushButton{min-width:72px;min-height:28px;border:1px solid #5a5a5e;"
+            "border-radius:4px;background:#3c3c3c;color:#e8eaed;padding:0 16px}"
+            "QMessageBox QPushButton:hover{background:#505050;border-color:#7a7a7e}"
+        )
+        return dialog.exec() == QMessageBox.StandardButton.Yes
+
+    def _error_dialog(self, title: str, message: str) -> None:
+        """手动构造 QMessageBox.critical 替代，避免深色主题下文字不可见。"""
+        dialog = QMessageBox()
+        dialog.setWindowTitle(title)
+        dialog.setIcon(QMessageBox.Icon.Critical)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(message)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
+        dialog.setDefaultButton(QMessageBox.StandardButton.Ok)
+        dialog.setStyleSheet(
+            "QMessageBox{background:#2d2d30;color:#e8eaed}"
+            "QMessageBox QLabel{color:#e8eaed}"
+            "QMessageBox QPushButton{min-width:72px;min-height:28px;border:1px solid #5a5a5e;"
+            "border-radius:4px;background:#3c3c3c;color:#e8eaed;padding:0 16px}"
+            "QMessageBox QPushButton:hover{background:#505050;border-color:#7a7a7e}"
+        )
+        dialog.exec()
+
     # —— 数据 ——
 
     def _reload(self) -> None:
@@ -126,7 +162,7 @@ class PacksPage(QWidget):
         try:
             self._summaries = pack_loader.list_pack_summaries()
         except Exception as e:  # noqa: BLE001
-            QMessageBox.critical(self, "读取失败", f"无法读取知识包：{e}")
+            self._error_dialog("读取失败", f"无法读取知识包：{e}")
             self._summaries = []
 
         self.pack_list.blockSignals(True)
@@ -193,7 +229,7 @@ class PacksPage(QWidget):
         try:
             updated = pack_loader.set_pack_enabled(pack_id, checked)
         except Exception as e:  # noqa: BLE001
-            QMessageBox.critical(self, "保存失败", str(e))
+            self._error_dialog("保存失败", str(e))
             self._reload()
             return
         # 同步内存概要 + 列表项文字，避免整窗重建丢选中。

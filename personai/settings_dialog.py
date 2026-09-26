@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QScrollArea,
+    QSizePolicy,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -62,6 +64,8 @@ def _cfg_float(value: object, fallback: float) -> float:
         return float(fallback)
 
 from .provider_edit_dialog import PROVIDER_TYPES, ProviderEditDialog
+from .config import load_app_config
+from .usage_values import normalize_pricing
 from .settings_store import (
     load_provider_settings,
     load_vision_settings,
@@ -172,19 +176,20 @@ class ModelSettingsPage(QWidget):
         root.setContentsMargins(*sui.page_margins())
         root.setSpacing(sui.page_spacing())
 
-        header = QVBoxLayout()
-        header.setSpacing(4)
-        header.addWidget(SubtitleLabel("模型与能力"))
-        head_hint = CaptionLabel(
-            "管理已接入的模型，并配置屏幕感知、语音输入输出与桌宠形象。"
-            "添加/编辑模型会打开独立窗口。"
+        self.sections = QTabWidget()
+        self.sections.setObjectName("modelSettingsSections")
+        self.sections.setDocumentMode(True)
+        self.sections.setStyleSheet(
+            "QTabWidget::pane{border:0;background:transparent;}"
+            "QTabBar::tab{padding:12px 18px;border:0;border-bottom:2px solid transparent;}"
+            "QTabBar::tab:selected{border-bottom:2px solid palette(highlight);font-weight:600;}"
         )
-        head_hint.setWordWrap(True)
-        header.addWidget(head_hint)
-        root.addLayout(header)
-
-        content = QHBoxLayout()
-        content.setSpacing(18)
+        root.addWidget(self.sections, 1)
+        models_host = QWidget()
+        models_layout = QVBoxLayout(models_host)
+        models_layout.setContentsMargins(0, 14, 0, 0)
+        models_layout.setSpacing(14)
+        self.sections.addTab(models_host, "模型服务")
 
         # —— 左：已配置的模型列表 ——
         left_panel = QWidget()
@@ -221,45 +226,45 @@ class ModelSettingsPage(QWidget):
         list_hint = CaptionLabel("双击列表项可快速编辑")
         left.addWidget(list_hint)
 
-        content.addWidget(left_panel, 2)
-
-        # —— 右：模型分配 + 屏幕感知 + 语音 + 形象 ——
-        right_scroll = QScrollArea()
-        right_scroll.setWidgetResizable(True)
-        right_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        right_scroll.setStyleSheet(
-            "QScrollArea{background:transparent; border:none;}"
-            "QScrollBar:vertical{background:transparent;width:8px;}"
-            "QScrollBar::handle:vertical{background:rgba(128,128,128,90);border-radius:4px;}"
-            "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}"
-        )
-        right_host = QWidget()
-        right_host.setStyleSheet("background:transparent;")
-        right = QVBoxLayout(right_host)
-        right.setContentsMargins(0, 0, 4, 0)
-        right.setSpacing(14)
-
-        assign = SettingCardGroup("默认模型", right_host)
+        assign = SettingCardGroup("默认模型", models_host)
         self.default_combo = ComboBox()
         card = SettingCard(
-            FIF.ROBOT, "当前使用的模型", "聊天、桌宠空间和帮手协作都会优先使用它"
+            FIF.ROBOT, "当前使用的模型", "桌宠聊天与任务执行默认使用这个模型"
         )
         self.default_combo.setMinimumWidth(260)
         card.hBoxLayout.addWidget(self.default_combo)
         card.hBoxLayout.addSpacing(12)
         assign.addSettingCard(card)
-        right.addWidget(assign)
+        models_layout.addWidget(assign)
+        models_layout.addWidget(left_panel, 1)
         self.default_combo.currentIndexChanged.connect(self._on_assignment_changed)
 
-        self._build_vision_section(right)
-        self._build_speech_section(right)
-        self._build_tts_section(right)
-        self._build_avatar_section(right)
-        right.addStretch(1)
+        for title, build in (
+            ("屏幕感知", self._build_vision_section),
+            ("语音输入", self._build_speech_section),
+            ("语音输出", self._build_tts_section),
+            ("桌宠形象", self._build_avatar_section),
+        ):
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+            host = QWidget()
+            layout = QVBoxLayout(host)
+            layout.setContentsMargins(0, 14, 4, 0)
+            layout.setSpacing(14)
+            build(layout)
+            layout.addStretch(1)
+            scroll.setWidget(host)
+            self.sections.addTab(scroll, title)
 
-        right_scroll.setWidget(right_host)
-        content.addWidget(right_scroll, 3)
-        root.addLayout(content, 1)
+        # Long help text must wrap beside inputs, including at 125%/150% DPI.
+        for setting in self.findChildren(SettingCard):
+            setting.contentLabel.setWordWrap(True)
+            setting.contentLabel.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            setting.vBoxLayout.setAlignment(setting.contentLabel, Qt.AlignmentFlag(0))
+            setting.hBoxLayout.setStretch(2, 1)
+            setting.hBoxLayout.setStretch(4, 0)
+            setting.setFixedHeight(104)
 
         bottom_host = QWidget()
         bottom_host.setObjectName("modelSettingsBottomBar")
@@ -267,7 +272,8 @@ class ModelSettingsPage(QWidget):
         bottom = QHBoxLayout(bottom_host)
         bottom.setContentsMargins(14, 10, 14, 10)
         bottom.setSpacing(12)
-        self.status_label = CaptionLabel("修改后点「保存」写入磁盘")
+        self.status_label = CaptionLabel("切换分类会保留修改；完成后保存设置。")
+        self.status_label.setWordWrap(True)
         save_btn = PrimaryPushButton(FIF.SAVE, "保存设置")
         save_btn.setMinimumWidth(120)
         save_btn.clicked.connect(self._save)
@@ -695,6 +701,7 @@ class ModelSettingsPage(QWidget):
         )
         if not path:
             return
+        self._settings.app_config = load_app_config()
         self._settings.app_config["companionLive2D"] = path
         save_app_config(self._settings.app_config)
         self._refresh_avatar_card()
@@ -704,6 +711,7 @@ class ModelSettingsPage(QWidget):
         )
 
     def _clear_companion_live2d(self) -> None:
+        self._settings.app_config = load_app_config()
         self._settings.app_config.pop("companionLive2D", None)
         save_app_config(self._settings.app_config)
         self._refresh_avatar_card()
@@ -1199,7 +1207,14 @@ class ModelSettingsPage(QWidget):
         chips = QHBoxLayout()
         chips.setContentsMargins(0, 0, 0, 0)
         chips.setSpacing(5)
-        chip_labels = assignments if assignments else ["未设为默认"]
+        chip_labels = list(assignments) if assignments else ["未设为默认"]
+        # 单价直接标在列表上，用户不用逐个点开编辑框确认有没有配
+        pricing = normalize_pricing(provider.get("pricing"))
+        chip_labels.append(
+            f"输入 ¥{pricing['input']:g}/M · 输出 ¥{pricing['output']:g}/M"
+            if pricing
+            else "未定价"
+        )
         for label in chip_labels:
             chip = QLabel(label)
             chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1319,6 +1334,42 @@ class ModelSettingsPage(QWidget):
         self._refresh_vision_provider_combo()
         self._refresh_speech_provider_combo()
 
+    def _confirm_dialog(self, title: str, message: str) -> bool:
+        """手动构造 QMessageBox，避免深色主题下文字不可见。"""
+        dialog = QMessageBox()
+        dialog.setWindowTitle(title)
+        dialog.setIcon(QMessageBox.Icon.Question)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(message)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        dialog.setDefaultButton(QMessageBox.StandardButton.No)
+        dialog.setStyleSheet(
+            "QMessageBox{background:#2d2d30;color:#e8eaed}"
+            "QMessageBox QLabel{color:#e8eaed}"
+            "QMessageBox QPushButton{min-width:72px;min-height:28px;border:1px solid #5a5a5e;"
+            "border-radius:4px;background:#3c3c3c;color:#e8eaed;padding:0 16px}"
+            "QMessageBox QPushButton:hover{background:#505050;border-color:#7a7a7e}"
+        )
+        return dialog.exec() == QMessageBox.StandardButton.Yes
+
+    def _error_dialog(self, title: str, message: str) -> None:
+        """手动构造 QMessageBox.critical 替代，避免深色主题下文字不可见。"""
+        dialog = QMessageBox()
+        dialog.setWindowTitle(title)
+        dialog.setIcon(QMessageBox.Icon.Critical)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(message)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
+        dialog.setDefaultButton(QMessageBox.StandardButton.Ok)
+        dialog.setStyleSheet(
+            "QMessageBox{background:#2d2d30;color:#e8eaed}"
+            "QMessageBox QLabel{color:#e8eaed}"
+            "QMessageBox QPushButton{min-width:72px;min-height:28px;border:1px solid #5a5a5e;"
+            "border-radius:4px;background:#3c3c3c;color:#e8eaed;padding:0 16px}"
+            "QMessageBox QPushButton:hover{background:#505050;border-color:#7a7a7e}"
+        )
+        dialog.exec()
+
     def _delete_selected(self) -> None:
         item = self.provider_list.currentItem()
         if item is None:
@@ -1335,7 +1386,7 @@ class ModelSettingsPage(QWidget):
         if provider is None:
             return
         name = provider.get("name") or provider_id
-        answer = QMessageBox.question(self, "删除模型", f"确定删除 {name} 吗？")
+        answer = self._confirm_dialog("删除模型", f"确定删除 {name} 吗？")
         if answer != QMessageBox.StandardButton.Yes:
             return
 
@@ -1381,6 +1432,8 @@ class ModelSettingsPage(QWidget):
             k: self._vision.get(k) for k in new_vision
         }
         try:
+            # Other cached settings pages may have saved theme/capabilities meanwhile.
+            self._settings.app_config = load_app_config()
             self._settings.app_config["speechInputEnabled"] = new_speech["enabled"]
             self._settings.app_config["speechAlwaysListeningEnabled"] = new_speech[
                 "always_listening"
@@ -1408,7 +1461,7 @@ class ModelSettingsPage(QWidget):
             save_provider_settings(self._settings)
             save_vision_settings(new_vision)
         except OSError as e:
-            QMessageBox.critical(self, "保存失败", str(e))
+            self._error_dialog("保存失败", str(e))
             return
         self._vision.update(new_vision)
         self._speech.update(new_speech)

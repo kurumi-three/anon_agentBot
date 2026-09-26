@@ -56,3 +56,27 @@ def configure_application(app) -> None:
         from PySide6.QtGui import QFont
 
         app.setFont(QFont("Microsoft YaHei UI", 9))
+    install_theme()
+
+
+def install_theme() -> None:
+    """在启动时应用外观预设的主色。
+
+    此前 setTheme/setThemeColor 只在 SettingsCenter.__init__ 里调用，
+    所以托盘菜单、首跑向导、桌宠窗口从未拿到主题、一直用 qfluentwidgets 默认色。
+    全局控件与桌宠空间使用同一份配色和明暗设置。
+
+    失败不影响启动：外观是次要功能，不该阻断应用。
+    """
+    try:
+        from qfluentwidgets import Theme, setTheme, setThemeColor
+
+        from . import theme_presets
+
+        theme = theme_presets.load_ui_theme()
+        dark = theme_presets.resolve_dark_mode(theme["mode"])
+        colors = theme_presets.resolve_colors(theme["presetId"], dark)
+        setTheme({"Light": Theme.LIGHT, "Dark": Theme.DARK}.get(theme["mode"], Theme.AUTO))
+        setThemeColor(colors["brand"])
+    except Exception:  # noqa: BLE001
+        pass
