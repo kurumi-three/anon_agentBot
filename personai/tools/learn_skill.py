@@ -84,22 +84,24 @@ def _review_content(name: str, content: str, cfg: LearnSkillConfig) -> tuple[boo
     try:
         from ..config import load_app_config
         from ..provider_client import complete_chat, resolve_model_config_by_id
+        from ..usage import usage_source
 
         moderator_id = load_app_config().get("moderatorProviderId")
         review_cfg = resolve_model_config_by_id(
             moderator_id if isinstance(moderator_id, str) else None
         )
-        raw = complete_chat(
-            [
-                {"role": "system", "content": _REVIEW_SYSTEM},
-                {
-                    "role": "user",
-                    "content": f"技能名：{name}\n\n内容：\n{content[:_REVIEW_CLIP]}",
-                },
-            ],
-            config=review_cfg,
-            timeout=cfg.review_timeout_seconds,
-        )
+        with usage_source("skill"):
+            raw = complete_chat(
+                [
+                    {"role": "system", "content": _REVIEW_SYSTEM},
+                    {
+                        "role": "user",
+                        "content": f"技能名：{name}\n\n内容：\n{content[:_REVIEW_CLIP]}",
+                    },
+                ],
+                config=review_cfg,
+                timeout=cfg.review_timeout_seconds,
+            )
     except Exception as exc:  # noqa: BLE001
         _log.warning("技能安全审查调用失败: %s", exc)
         return False, "安全审查不可用，为安全起见拒绝本次学习"

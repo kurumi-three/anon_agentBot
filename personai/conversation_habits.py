@@ -409,21 +409,23 @@ def learn_from_conversation(user_message: str, assistant_response: str) -> int:
         if len(str(user_message or "").strip()) < 8:
             return 0
         from .provider_client import complete_chat
+        from .usage import usage_source
 
-        raw = complete_chat(
-            [
-                {"role": "system", "content": _habit_extraction_prompt()},
-                {
-                    "role": "user",
-                    "content": (
-                        "用户最新消息：\n" + str(user_message) + "\n\n"
-                        "助手回复：\n" + str(assistant_response or "") + "\n\n"
-                        "这轮里用户展现了什么互动偏好？没有就返回空数组。"
-                    ),
-                },
-            ],
-            timeout=20.0,
-        )
+        with usage_source("memory"):
+            raw = complete_chat(
+                [
+                    {"role": "system", "content": _habit_extraction_prompt()},
+                    {
+                        "role": "user",
+                        "content": (
+                            "用户最新消息：\n" + str(user_message) + "\n\n"
+                            "助手回复：\n" + str(assistant_response or "") + "\n\n"
+                            "这轮里用户展现了什么互动偏好？没有就返回空数组。"
+                        ),
+                    },
+                ],
+                timeout=20.0,
+            )
     except Exception as e:  # noqa: BLE001
         _log.warning(f"习惯抽取失败，跳过: {e}")
         return 0

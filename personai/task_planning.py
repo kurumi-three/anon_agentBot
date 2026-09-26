@@ -63,8 +63,10 @@ def view(task: dict) -> dict | None:
 
 def _complete(messages: list[dict]) -> str:
     from .provider_client import complete_chat
+    from .usage import usage_source
     # No tools/loop. A plan cannot edit files or execute commands.
-    return complete_chat(messages, mode='default', max_tokens=1800, timeout=45.0)
+    with usage_source("task"):
+        return complete_chat(messages, mode='default', max_tokens=1800, timeout=45.0)
 
 
 def _messages(task: dict) -> list[dict]:

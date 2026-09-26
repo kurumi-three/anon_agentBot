@@ -287,14 +287,16 @@ def study_repo(
 
     try:
         from .provider_client import complete_chat
+        from .usage import usage_source
 
-        text = complete_chat(
-            [
-                {"role": "system", "content": build_study_prompt()},
-                {"role": "user", "content": render_material(material)},
-            ],
-            timeout=timeout,
-        )
+        with usage_source("study"):
+            text = complete_chat(
+                [
+                    {"role": "system", "content": build_study_prompt()},
+                    {"role": "user", "content": render_material(material)},
+                ],
+                timeout=timeout,
+            )
     except Exception as exc:  # noqa: BLE001
         return "", f"精读调用失败：{type(exc).__name__}: {exc}"
 
