@@ -156,7 +156,18 @@ class ChatApiRuntimeHandle:
         except Exception:
             return False
 
+    def _usage_source(self) -> str:
+        channel = str((self.request.conversation or {}).get("channel") or "")
+        return channel if channel in {"desktop", "qq"} else "task"
+
     def _run(self) -> None:
+        from ..usage import usage_source
+
+        # 工作线程是新线程、contextvar 为空；整轮（含工具环里的每一跳）都记到这个来源
+        with usage_source(self._usage_source(), self.request.session_id):
+            self._run_turn()
+
+    def _run_turn(self) -> None:
         _safe_emit(self.events.on_started)
         if self._stop.is_set():
             _safe_emit(self.events.on_finished, "cancelled")
@@ -169,15 +180,25 @@ class ChatApiRuntimeHandle:
         try:
             config = self._config()
             if self.request.target.get("assistantId") == "pet":
-                from ..assistant_identity import build_task_prompt
-
                 # Refresh identity and relevant memory on the worker thread.
                 # Legacy sessions keep their original worker prompts.
                 user_message = next((str(m.get("content") or "") for m in
                                      reversed(self._messages) if m.get("role") == "user"), "")
+                history = [m for m in self._messages if m.get("role") != "system"]
+                if self.request.conversation:
+                    from ..conversation import build_conversation_prompt, tail_history
+                    from ..emotion import parse_leading_emotion
+                    prompt = build_conversation_prompt(user_message, self.request.conversation)
+                    history = tail_history(history)
+                    # Live2D expression markers are presentation, not user history.
+                    history = [{**m, "content": parse_leading_emotion(m["content"])[1]}
+                               if m.get("role") == "assistant" else m for m in history]
+                else:
+                    from ..assistant_identity import build_task_prompt
+                    prompt = build_task_prompt(user_message)
                 self._messages = [
-                    {"role": "system", "content": build_task_prompt(user_message)},
-                    *(m for m in self._messages if m.get("role") != "system"),
+                    {"role": "system", "content": prompt},
+                    *history,
                 ]
             from ..task_contract import contract_prompt
             contract_text = contract_prompt(self.request.task_contract)

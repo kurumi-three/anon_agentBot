@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$Python = "",
-    [ValidateSet("api", "web", "live2d", "speech", "vision", "automation")]
+    [ValidateSet("api", "qq", "web", "live2d", "speech", "vision", "automation")]
     [string[]]$Features = @(),
     [switch]$SkipFrontend,
     [switch]$NoZip,

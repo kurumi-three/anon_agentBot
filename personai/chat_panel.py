@@ -28,8 +28,8 @@ from PySide6.QtWidgets import (
 
 from . import memory
 from . import emotion as emotion_mod
-from .prompt_builder import build_system_prompt
-from .provider_client import load_providers, stream_chat
+from .desktop_chat import DesktopConversation
+from .provider_client import load_providers
 from .settings_store import load_provider_settings
 from .config import load_app_config
 
@@ -98,31 +98,6 @@ _MD_ITALIC_UNDER_RE = re.compile(r"(?<![A-Za-z0-9_])_(?!\s)([^_\n]+?)(?<!\s)_(?!
 _MD_HEADING_RE = re.compile(r"^(\s{0,3})#{1,6}\s+", re.M)
 _MD_QUOTE_RE = re.compile(r"^(\s{0,3})>\s?", re.M)
 _MD_BULLET_RE = re.compile(r"^(\s*)[-*+]\s+", re.M)
-# 上发历史的默认条数上限:桌宠常驻跑几天,_messages 只增不减,全量上发会让
-# token 成本与首字延迟随聊天时长线性涨。UI 气泡与本地列表不受此限。
-DEFAULT_HISTORY_MAX_MESSAGES = 60
-
-
-def _tail_history(messages: list[dict]) -> list[dict]:
-    """取最近 N 条上发(app-config `chatHistoryMaxMessages`,0/负数 = 不限)。
-
-    从头部丢弃时保证不以 assistant 开头(有些 provider 对
-    user/assistant 交替有要求,且孤零零的回答没上文也没意义)。
-    """
-    try:
-        limit = int(
-            load_app_config().get(
-                "chatHistoryMaxMessages", DEFAULT_HISTORY_MAX_MESSAGES
-            )
-        )
-    except (TypeError, ValueError):
-        limit = DEFAULT_HISTORY_MAX_MESSAGES
-    if limit <= 0 or len(messages) <= limit:
-        return list(messages)
-    tail = messages[-limit:]
-    while tail and tail[0].get("role") == "assistant":
-        tail = tail[1:]
-    return tail
 
 
 def join_speech_fragments(prev: str, nxt: str) -> str:
@@ -147,6 +122,7 @@ def join_speech_fragments(prev: str, nxt: str) -> str:
 
 class _Signals(QObject):
     delta = Signal(str)
+    reset = Signal()
     done = Signal(str, bool)
     failed = Signal(str)
     # 工具确认请求：worker 线程 → UI 线程。(interaction, box, evt)
@@ -315,6 +291,7 @@ class ChatPanel(QWidget):
         super().__init__()
         self._mode = "default"
         self._messages: list[dict] = []
+        self._conversation = DesktopConversation()
         self._busy = False
         self._cur_bubble: _Bubble | None = None
         self._cur_text = ""
@@ -372,6 +349,7 @@ class ChatPanel(QWidget):
         self._confirm_timer.timeout.connect(self._tick_confirm)
         self._signals = _Signals()
         self._signals.delta.connect(self._append_delta)
+        self._signals.reset.connect(self._reset_response)
         self._signals.done.connect(self._on_done)
         self._signals.failed.connect(self._on_failed)
         self._signals.confirm.connect(self._on_confirm_request)
@@ -466,6 +444,7 @@ class ChatPanel(QWidget):
         )
         status_row.addWidget(self.retry_btn)
         self.clear_btn = QPushButton("清空")
+        self.clear_btn.setToolTip("清空当前气泡并开始新对话；历史记录可在桌宠空间查看或删除")
         self.clear_btn.clicked.connect(self._clear_messages)
         self.clear_btn.setVisible(False)
         self.clear_btn.setStyleSheet(
@@ -564,7 +543,7 @@ class ChatPanel(QWidget):
 
     def _on_confirm_request(self, interaction: object, box: dict, evt: threading.Event) -> None:
         """UI 线程：收到 worker 的确认请求 → 念出问题并开始听回答。"""
-        if getattr(self, "_shutting_down", False):
+        if getattr(self, "_shutting_down", False) or box.get("expired"):
             box["expired"] = True
             evt.set()
             return
@@ -619,7 +598,7 @@ class ChatPanel(QWidget):
         if pending["box"].get("expired"):
             # worker 已按超时拒绝并继续了，这边只收尾
             self._clear_pending_confirm()
-            self._set_status("确认超时，已按拒绝处理")
+            self._set_status("确认超时，已按拒绝处理" if pending["box"].get("timeout") else "确认已结束")
             return
         if (
             self._speech_suspended  # 桌宠还在念问题（无 barge-in 的暂停路径）
@@ -1222,6 +1201,7 @@ class ChatPanel(QWidget):
         self._bubble_animations.clear()
         self._bubble_effects.clear()
         self._messages.clear()
+        self._conversation.reset()
         self._last_failed_user = None
         self._remove_error_action()
         self.retry_btn.setVisible(False)
@@ -1381,145 +1361,31 @@ class ChatPanel(QWidget):
         self._scroll_to_bottom()
 
     def _run_stream(self, cancel_event: threading.Event) -> None:
+        """Desktop output adapter; all model/tool execution belongs to AgentHost."""
         try:
-            # 每轮按最新用户消息重算 system 提示词：
-            # 角色人设 + 命中的 pack 上下文。system 不进 self._messages，
-            # 这样下一轮命中别的 pack 时不会残留上一轮的领域上下文。
-            last_user = next(
-                (m["content"] for m in reversed(self._messages) if m["role"] == "user"),
-                "",
+            last_user = next((m["content"] for m in reversed(self._messages)
+                              if m["role"] == "user"), "")
+            full, cancelled = self._conversation.run(
+                last_user, cancel_event=cancel_event,
+                on_delta=self._signals.delta.emit,
+                notify_confirmation=self._signals.confirm.emit,
+                emotion_enabled=self._emotion_enabled,
+                via_voice=self._last_input_via_voice,
+                on_reset=self._signals.reset.emit,
             )
-            system = build_system_prompt(self._mode, last_user)
-            if self._emotion_enabled:
-                system = system + "\n\n" + emotion_mod.emotion_instruction()
-            # 工具引导统一由 run_tool_loop_with_fallback 注入,这里只判断开关
-            try:
-                from .tools.policy import load_tools_config
+            self._signals.done.emit(full, cancelled)
+        except Exception as exc:
+            self._signals.failed.emit(str(exc))
 
-                tools_on = load_tools_config().enabled
-            except Exception:  # noqa: BLE001
-                tools_on = False
-            api_messages = [
-                {"role": "system", "content": system},
-                *_tail_history(self._messages),
-            ]
-
-            full = ""
-            if tools_on:
-                # 不再包 try/except:环内失败 helper 已含单次纯流式兜底;
-                # helper 之外的异常(配置缺失等)直接走 failed 错误气泡——
-                # 原先「except → 外层再兜一次」在 provider 全挂时会双倍请求。
-                from .provider_client import complete_chat_result, resolve_model_config
-                from .tools.loop import run_tool_loop_with_fallback
-                from .tools.policy import load_tools_config
-                from .tools.registry import get_default_registry
-
-                cfg = resolve_model_config(self._mode)
-                tools_cfg = load_tools_config()
-
-                # Shared loop derives optional advice from this complete registry.
-                registry = get_default_registry()
-
-                def complete_fn(messages, **kwargs):
-                    return complete_chat_result(
-                        messages,
-                        mode=self._mode,
-                        config=cfg,
-                        tools=kwargs.get("tools"),
-                        tool_choice=kwargs.get("tool_choice"),
-                        should_stop=cancel_event.is_set,
-                        # 默认 30s 对推理模型太短:它要先想清楚该不该调工具再回,
-                        # 超时会退化成无工具请求,模型转而在正文里编造工具调用
-                        timeout=tools_cfg.tool_timeout_seconds,
-                    )
-
-                def stream_fn(messages, **kwargs):
-                    return stream_chat(
-                        messages,
-                        mode=self._mode,
-                        config=cfg,
-                        on_delta=kwargs.get("on_delta"),
-                        should_stop=kwargs.get("should_stop") or cancel_event.is_set,
-                    )
-
-                def request_approval(interaction):
-                    """worker 线程：把确认请求交给 UI 线程（桌宠语音问），阻塞等回答。
-
-                    set_capability 有免打扰快速通道（降权/已开启/已授权过），
-                    其余情况超时（默认 25s）或用户点停止 → 拒绝/取消。
-                    expired 标记让 UI 侧知道不用再等。
-                    """
-                    from .tools.policy import load_selfconfig_config
-                    from .tools.self_config import (
-                        precheck_capability_confirmation,
-                        remember_approval_if_capability,
-                    )
-                    from .tools.voice_confirm import rejected
-
-                    payload = interaction if isinstance(interaction, dict) else {}
-                    fast = precheck_capability_confirmation(payload)
-                    if fast is not None:
-                        return fast
-
-                    try:
-                        timeout_s = load_selfconfig_config().confirm_timeout_seconds
-                    except Exception:  # noqa: BLE001
-                        timeout_s = 25.0
-                    # 25s 是按「口头答一句」定的;打字回答要切窗口、看清问题、敲字,
-                    # 给到至少 60s,否则用户还没打完就被判拒绝,模型接着就开始编
-                    if not self._last_input_via_voice:
-                        timeout_s = max(timeout_s, 60.0)
-                    box: dict = {}
-                    evt = threading.Event()
-                    self._signals.confirm.emit(interaction, box, evt)
-                    deadline = time.monotonic() + timeout_s
-                    while not evt.wait(0.1):
-                        if cancel_event.is_set():
-                            box["expired"] = True
-                            return {"decision": "cancel", "content": "用户停止了本轮回复"}
-                        if time.monotonic() >= deadline:
-                            box["expired"] = True
-                            return rejected(
-                                f"等了 {int(timeout_s)} 秒没有得到明确回答，操作没有执行。"
-                                "不要再次调用这个工具，也不要说已经完成；"
-                                "直接告诉用户你在等确认但没等到，需要的话让用户再说一次。"
-                            )
-                    approval = box.get("approval")
-                    if not isinstance(approval, dict):
-                        return rejected("语音确认失败")
-                    if approval.get("decision") == "approve":
-                        # 用户要求同一能力只问一次:同意后记住,之后不再打扰
-                        remember_approval_if_capability(payload)
-                    return approval
-
-                full = run_tool_loop_with_fallback(
-                    api_messages,
-                    registry=registry,
-                    complete_fn=complete_fn,
-                    stream_fn=stream_fn,
-                    plain_stream=lambda msgs: stream_chat(
-                        msgs,
-                        mode=self._mode,
-                        config=cfg,
-                        on_delta=None,
-                        should_stop=cancel_event.is_set,
-                    ),
-                    max_rounds=tools_cfg.max_rounds,
-                    on_delta=self._signals.delta.emit,
-                    request_approval=request_approval,
-                    should_stop=cancel_event.is_set,
-                    log_tag="chat_panel",
-                )
-            elif not cancel_event.is_set():
-                full = stream_chat(
-                    api_messages,
-                    mode=self._mode,
-                    on_delta=self._signals.delta.emit,
-                    should_stop=cancel_event.is_set,
-                )
-            self._signals.done.emit(full, cancel_event.is_set())
-        except Exception as e:  # noqa: BLE001
-            self._signals.failed.emit(str(e))
+    def _reset_response(self) -> None:
+        """A revised requirement starts a fresh response in the same bubble."""
+        if getattr(self, "_shutting_down", False):
+            return
+        self._cur_text = ""
+        self._emo_buf = ""
+        self._emo_pending = self._emotion_enabled
+        self._stream_dirty = True
+        self._stream_paint_timer.start()
 
     # —— UI 更新（UI 线程）——
 

@@ -164,27 +164,27 @@ class CaptureControlTests(unittest.TestCase):
         self.restart.assert_not_called()
 
     def test_disable_persists_and_restarts_without_confirmation(self):
-        with patch.object(QMessageBox, "question") as question:
+        with patch.object(self.tray, "_tray_confirm") as question:
             self.tray._toggle_vision(False)
         question.assert_not_called()
         self.save.assert_called_once_with({"enabled": False})
         self.restart.assert_called_once_with()
 
     def test_rejected_enable_does_not_change_settings(self):
-        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
+        with patch.object(self.tray, "_tray_confirm", return_value=False):
             self.tray._toggle_vision(True)
         self.save.assert_not_called()
         self.restart.assert_not_called()
 
     def test_enable_requires_confirmation(self):
-        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+        with patch.object(self.tray, "_tray_confirm", return_value=True):
             self.tray._toggle_vision(True)
         self.save.assert_called_once_with({"enabled": True})
         self.restart.assert_called_once_with()
 
     def test_save_failure_does_not_restart(self):
         self.save.side_effect = OSError("denied")
-        with patch.object(QMessageBox, "warning") as warning:
+        with patch.object(self.tray, "_tray_warning") as warning:
             self.tray._toggle_vision(False)
         warning.assert_called_once()
         self.restart.assert_not_called()

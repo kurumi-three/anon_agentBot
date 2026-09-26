@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from personai import chat_panel as cp  # noqa: E402
+from personai import conversation as cp  # noqa: E402
 from personai.chat_panel import join_speech_fragments  # noqa: E402
 
 
@@ -70,14 +70,14 @@ class TailHistoryTests(unittest.TestCase):
     def test_short_history_passes_through(self) -> None:
         msgs = self._msgs(3)
         with patch.object(cp, "load_app_config", return_value={}):
-            self.assertEqual(cp._tail_history(msgs), msgs)
+            self.assertEqual(cp.tail_history(msgs), msgs)
 
     def test_long_history_keeps_recent_tail(self) -> None:
         msgs = self._msgs(100)  # 200 条
         with patch.object(
             cp, "load_app_config", return_value={"chatHistoryMaxMessages": 10}
         ):
-            tail = cp._tail_history(msgs)
+            tail = cp.tail_history(msgs)
         self.assertEqual(len(tail), 10)
         self.assertEqual(tail[-1], msgs[-1])
         self.assertEqual(tail[0]["role"], "user", "截断后不许以 assistant 开头")
@@ -87,7 +87,7 @@ class TailHistoryTests(unittest.TestCase):
         with patch.object(
             cp, "load_app_config", return_value={"chatHistoryMaxMessages": 9}
         ):
-            tail = cp._tail_history(msgs)
+            tail = cp.tail_history(msgs)
         # 9 条切进来必然以 assistant 开头 → 丢 1 条
         self.assertEqual(len(tail), 8)
         self.assertEqual(tail[0]["role"], "user")
@@ -97,14 +97,14 @@ class TailHistoryTests(unittest.TestCase):
         with patch.object(
             cp, "load_app_config", return_value={"chatHistoryMaxMessages": 0}
         ):
-            self.assertEqual(len(cp._tail_history(msgs)), 200)
+            self.assertEqual(len(cp.tail_history(msgs)), 200)
 
     def test_garbage_config_falls_back_to_default(self) -> None:
         msgs = self._msgs(100)
         with patch.object(
             cp, "load_app_config", return_value={"chatHistoryMaxMessages": "很多"}
         ):
-            tail = cp._tail_history(msgs)
+            tail = cp.tail_history(msgs)
         self.assertEqual(len(tail), cp.DEFAULT_HISTORY_MAX_MESSAGES)
 
     def test_does_not_mutate_original(self) -> None:
@@ -112,7 +112,7 @@ class TailHistoryTests(unittest.TestCase):
         with patch.object(
             cp, "load_app_config", return_value={"chatHistoryMaxMessages": 10}
         ):
-            cp._tail_history(msgs)
+            cp.tail_history(msgs)
         self.assertEqual(len(msgs), 200)
 
 

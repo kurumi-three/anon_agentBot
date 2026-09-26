@@ -78,6 +78,7 @@ pip install -r requirements.txt
 | 文件 | 能力 |
 | --- | --- |
 | `requirements-api.txt` | 本机/局域网 HTTP + WebSocket Agent API |
+| `requirements-qq.txt` | 本机 NapCat / OneBot v11 QQ 私聊 |
 | `requirements-web.txt` | 模型联网搜索与网页正文抽取 |
 | `requirements-live2d.txt` | Live2D 渲染 |
 | `requirements-speech.txt` | sherpa-onnx 语音输入与 Edge TTS |
@@ -137,6 +138,11 @@ GPT-SoVITS 模式不会在本地服务失败后自动转发到 Edge，避免用�
 本项目只负责调用推理服务、播放音频和驱动口型。
 
 ## Agent 会话接口
+
+QQ 私聊现已提供可选的本机 OneBot v11 接入：在「设置 → QQ 私聊」配置 NapCat
+WebSocket 地址、机器人账号、主人账号和口令；不依赖 AstrBot，也不需要启用下面的 HTTP API。
+支持文字连续对话、状态、停止和新对话，工具授权暂时仍在桌宠空间完成。
+安装与安全边界见 [QQ 渠道说明](docs/qq-channel.md)。
 
 安装 `requirements-api.txt` 后，桌面进程可启用同进程 FastAPI + WebSocket
 服务，读取会话/增量消息、创建或续问

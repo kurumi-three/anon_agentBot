@@ -39,6 +39,27 @@ def acquire_instance_lock(data_dir):
     return lock
 
 
+def _app_info_dialog(title: str, message: str) -> None:
+    """手动构造 QMessageBox.information 替代，避免深色主题下文字不可见。"""
+    from PySide6.QtWidgets import QMessageBox
+
+    dialog = QMessageBox()
+    dialog.setWindowTitle(title)
+    dialog.setIcon(QMessageBox.Icon.Information)
+    dialog.setTextFormat(Qt.TextFormat.PlainText)
+    dialog.setText(message)
+    dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
+    dialog.setDefaultButton(QMessageBox.StandardButton.Ok)
+    dialog.setStyleSheet(
+        "QMessageBox{background:#2d2d30;color:#e8eaed}"
+        "QMessageBox QLabel{color:#e8eaed}"
+        "QMessageBox QPushButton{min-width:72px;min-height:28px;border:1px solid #5a5a5e;"
+        "border-radius:4px;background:#3c3c3c;color:#e8eaed;padding:0 16px}"
+        "QMessageBox QPushButton:hover{background:#505050;border-color:#7a7a7e}"
+    )
+    dialog.exec()
+
+
 def run() -> int:
     prepare_qt_application()
     from PySide6.QtWidgets import QApplication
@@ -59,11 +80,7 @@ def run() -> int:
         _log.info("已有实例在运行,本实例退出")
         from PySide6.QtWidgets import QMessageBox
 
-        QMessageBox.information(
-            None,
-            "PersonAI",
-            "PersonAI 已经在运行了——在系统托盘里找它吧。",
-        )
+        _app_info_dialog("PersonAI", "PersonAI 已经在运行了——在系统托盘里找它吧。")
         return 0
 
     # Only recover after acquiring the data-directory lock and before any
@@ -126,6 +143,8 @@ def run() -> int:
     # 可选的本机/局域网 Agent API 与桌宠共用同一个进程内 AgentHost。
     # 默认关闭；启用后由独立 daemon 线程运行 Uvicorn，不占用 Qt 主线程。
     agent_api = get_agent_api_service()
+    from .services.qq_channel_service import get_qq_channel_service
+    qq_channel = get_qq_channel_service()
 
     # 托盘的「项目」窗切换活跃项目后，重启 watcher 去监听新项目；
     # 「模型设置」改了屏幕感知配置后，重启 vision_watcher 让其立即生效。
@@ -168,6 +187,7 @@ def run() -> int:
     lifecycle.add("资源诊断", resource_monitor.stop)
     lifecycle.add("代码监听", code_watcher.stop)
     lifecycle.add("Agent API", agent_api.stop)
+    lifecycle.add("QQ 渠道", qq_channel.stop)
     lifecycle.add("任务运行时", workspace_manager.shutdown)
     from .plugins.manager import shutdown_plugins
     lifecycle.add("插件进程", shutdown_plugins)
@@ -205,6 +225,7 @@ def run() -> int:
             ("定时任务", scheduler.start),
             # 网络服务永远是可选能力，异常不能阻止桌宠主进程启动。
             ("Agent API", agent_api.start),
+            ("QQ 渠道", qq_channel.start),
             ("环境感知", env.start),
         ):
             try:

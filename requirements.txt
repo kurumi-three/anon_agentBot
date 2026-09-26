@@ -2,6 +2,7 @@
 # and add only the optional capability groups selected for that build.
 -r requirements-core.txt
 -r requirements-api.txt
+-r requirements-qq.txt
 -r requirements-web.txt
 -r requirements-live2d.txt
 -r requirements-speech.txt

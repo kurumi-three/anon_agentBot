@@ -25,7 +25,7 @@ class PackagingContractTests(unittest.TestCase):
         self.assertNotIn("Path(SPECPATH).resolve().parent.parent", source)
         self.assertIn("PERSONAI_BUILD_FEATURES", source)
         self.assertIn("all_optional_packages - selected_packages", source)
-        for feature in ("api", "web", "live2d", "speech", "vision", "automation"):
+        for feature in ("api", "qq", "web", "live2d", "speech", "vision", "automation"):
             self.assertIn(f'"{feature}":', source)
         self.assertNotIn('include_optional("qfluentwidgets")', source)
 
@@ -48,6 +48,7 @@ class PackagingContractTests(unittest.TestCase):
         for name in (
             "requirements-core.txt",
             "requirements-api.txt",
+            "requirements-qq.txt",
             "requirements-web.txt",
             "requirements-live2d.txt",
             "requirements-speech.txt",
@@ -65,7 +66,7 @@ class PackagingContractTests(unittest.TestCase):
         self.assertEqual(
             set(groups),
             {
-                "api", "web", "live2d", "speech", "vision",
+                "api", "qq", "web", "live2d", "speech", "vision",
                 "automation", "security", "study",
             },
         )

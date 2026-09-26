@@ -720,7 +720,7 @@ def acceptance_state(card: Mapping[str, Any]) -> str:
     ``stale``: the newest verdict judged an older output of this session.
     Otherwise the record's own status, or "" when acceptance does not apply.
     """
-    if str(card.get("status") or "") != "completed":
+    if str(card.get("status") or "") != "completed" or card.get("kind") == "chat":
         return ""
     evaluation = card.get("evaluation")
     if not isinstance(evaluation, Mapping):
