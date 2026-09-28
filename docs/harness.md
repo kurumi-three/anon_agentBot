@@ -18,6 +18,8 @@ harness/
     src/stream.rs         流式分片词汇与用量
     src/error.rs          提供方无关的失败分类
     src/assembler.rs      分片 → 完整回合的增量组装（协议无关）
+    src/context/mod.rs    上下文注入契约：ContextSource / ContextSection / ContextBundle
+    src/compaction/mod.rs 窗口预算：TokenBudget / WindowState（基于服务端 usage）
   harness-core/         实现层：依赖契约，反向不成立（lib + 薄 bin）
     src/lib.rs            实现层出口：pub mod provider
     src/main.rs           命令行入口，只做参数解析与调用
@@ -28,6 +30,8 @@ harness/
       wire.rs             线格式（请求 / 流式帧 / 错误信封）
       translate.rs        契约类型 ↔ 线格式
     src/provider/deepseek.rs  DeepSeek 预设（复用 openai/）
+    src/context/mod.rs        上下文采集器（ContextCollector）
+    src/context/sources/      内置来源：time / workspace / instructions
   target/               统一构建产物（已忽略，不提交）
 ```
 
@@ -61,6 +65,8 @@ harness-api/           harness-core/
 | 能力 | 状态 |
 | --- | --- |
 | 模型层：流式补全、工具调用解析、推理内容、用量、错误分类、取消 | **已完成**，已跑通真实请求（含工具调用往返链路） |
+| 上下文注入：时间 / 工作区 / 项目指令，按优先级裁剪 | **已完成** |
+| 窗口管理：TokenBudget 与 WindowState（依据服务端 usage） | **已完成**（压缩策略未实现） |
 | agent loop（多轮工具执行、审批钩子） | 未开始 |
 | 会话与消息持久化 | 未开始 |
 | 与主模块的交互契约 | 未定型 |
@@ -79,7 +85,7 @@ DEEPSEEK_API_KEY=sk-xxx cargo run --manifest-path harness/Cargo.toml -p harness-
     --model deepseek-v4-pro --thinking max "查一下现在几点了"
 ```
 
-参数：`--model <名字>`、`--thinking off|low|high|max`、`--no-tools`。
+参数：`--model <名字>`、`--thinking off|low|high|max`、`--no-tools`、`--workspace <目录>`。
 需要在 IDE 中单独打开时直接打开 `harness/Cargo.toml` 即可；仓库根的项目已注册该 workspace。
 
 ## 模型层设计
@@ -106,6 +112,27 @@ DEEPSEEK_API_KEY=sk-xxx cargo run --manifest-path harness/Cargo.toml -p harness-
 
 **接入新提供方**：实现 `ChatProvider`（把自家协议翻译成 `StreamChunk`），用 `ProviderRegistry::register` 注册即可；
 若只是另一个 OpenAI 兼容端点，直接用 `OpenAiConfig::new(base_url)` 配置，无需新代码。
+
+## 上下文管理
+
+分成两个子模块，对齐 DeepSeek Harness 的 `context/` 与 `compaction/` 划分：
+
+| 子模块 | 管什么 | 契约 | 实现 |
+| --- | --- | --- | --- |
+| `context` | **注入什么**：时间、工作区、项目指令 | `ContextSource` / `ContextSection` / `ContextBundle` | `core/context/`（采集器 + 三个内置来源） |
+| `compaction` | **窗口还装不装得下**：预算与压力判断 | `TokenBudget` / `WindowState` | 暂无需实现（纯计算） |
+
+**注入**：来源实现 `ContextSource`，一次采集得到若干 `ContextSection`；
+`ContextBundle` 负责渲染与**按优先级裁剪**（预算不足时先丢 `Priority::Low`，片段顺序不变）。
+采集失败一律跳过——拿不到某段上下文不该让整次请求失败。
+
+**计量**：token 数只有一个权威来源，即服务端返回的 `usage`，**不做本地估算、不引入 tokenizer**。
+`Usage` 完整对应 DeepSeek 的字段（`prompt_tokens`、命中/未命中缓存、`completion_tokens`、
+`completion_tokens_details.reasoning_tokens`）；`WindowState::observe` 累计真实用量并给出
+窗口占用率、剩余预算与是否需要压缩。
+
+**压缩**：本版只判断压力，不做压缩动作。真要做时的落点是 `WindowState::needs_compaction()`
+的调用方；任何压缩都必须保证不拆散 `assistant.tool_calls` 与其对应的 `tool` 结果。
 
 ## DeepSeek 适配要点（实测确认）
 

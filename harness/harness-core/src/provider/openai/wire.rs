@@ -154,9 +154,15 @@ pub struct WireUsage {
     /// DeepSeek 的缓存命中字段。
     #[serde(default)]
     pub prompt_cache_hit_tokens: Option<u32>,
-    /// OpenAI 口径的缓存命中字段。
+    /// DeepSeek 的缓存未命中字段。
+    #[serde(default)]
+    pub prompt_cache_miss_tokens: Option<u32>,
+    /// OpenAI 口径的输入明细。
     #[serde(default)]
     pub prompt_tokens_details: Option<PromptTokensDetails>,
+    /// 输出明细（推理 token 数在这里）。
+    #[serde(default)]
+    pub completion_tokens_details: Option<CompletionTokensDetails>,
 }
 
 /// OpenAI 口径的输入明细。
@@ -164,6 +170,13 @@ pub struct WireUsage {
 pub struct PromptTokensDetails {
     #[serde(default)]
     pub cached_tokens: u32,
+}
+
+/// OpenAI 口径的输出明细。
+#[derive(Debug, Default, Deserialize)]
+pub struct CompletionTokensDetails {
+    #[serde(default)]
+    pub reasoning_tokens: u32,
 }
 
 /// 错误响应信封。

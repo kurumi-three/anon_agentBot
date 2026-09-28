@@ -9,13 +9,19 @@
 //!
 //! 推理内容写到 stderr，正文写到 stdout，因此 `... > answer.txt` 只留下答案。
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use futures::StreamExt;
+use harness_api::compaction::{TokenBudget, WindowState};
 use harness_api::{ChatProvider, ChatRequest, Message, ReasoningEffort, StreamChunk, ToolSpec};
 use tokio_util::sync::CancellationToken;
 
+use harness_core::context::ContextCollector;
 use harness_core::provider::deepseek;
+
+/// 模型没声明窗口时的兜底值。
+const DEFAULT_CONTEXT_WINDOW: u32 = 1_048_576;
 
 /// 演示用的工具声明：验证工具调用链路，本入口不执行它。
 const DEMO_TOOL_NAME: &str = "get_current_time";
@@ -44,6 +50,8 @@ struct Args {
     model: String,
     thinking: ReasoningEffort,
     tools: bool,
+    /// 采集上下文用的工作区根目录；缺省用当前目录。
+    workspace: Option<PathBuf>,
 }
 
 impl Default for Args {
@@ -53,6 +61,7 @@ impl Default for Args {
             model: "deepseek-flash".to_string(),
             thinking: ReasoningEffort::Low,
             tools: true,
+            workspace: None,
         }
     }
 }
@@ -70,6 +79,10 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 args.thinking = parse_thinking(&value)?;
             }
             "--no-tools" => args.tools = false,
+            "--workspace" => {
+                let value = iter.next().ok_or("--workspace 需要一个取值")?;
+                args.workspace = Some(PathBuf::from(value));
+            }
             "--help" | "-h" => return Err(usage()),
             other => prompt_parts.push(other.to_string()),
         }
@@ -94,7 +107,8 @@ fn parse_thinking(value: &str) -> Result<ReasoningEffort, String> {
 }
 
 fn usage() -> String {
-    "用法：harness-core [--model <名字>] [--thinking off|low|high|max] [--no-tools] <问题>".to_string()
+    "用法：harness-core [--model <名字>] [--thinking off|low|high|max] [--no-tools] [--workspace <目录>] <问题>"
+        .to_string()
 }
 
 #[tokio::main]
@@ -128,10 +142,26 @@ async fn run(args: Args, api_key: String) -> Result<(), String> {
     let provider = deepseek::provider(api_key)
         .map_err(|err| format!("初始化提供方失败 [{}]：{err}", err.code()))?;
 
+    let workspace = args
+        .workspace
+        .clone()
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
+
+    let collector = ContextCollector::with_defaults(Some(workspace));
+    let bundle = collector.collect();
+
+    eprintln!(
+        "→ 上下文来源：{}（{} 片段 / {} 字符）",
+        collector.source_names().join("、"),
+        bundle.len(),
+        bundle.char_count()
+    );
+
     let mut request = ChatRequest::new(
         args.model.clone(),
         vec![
-            Message::system("你是 PersonAI 助手，回答简洁准确。"),
+            Message::system(system_prompt(bundle.render())),
             Message::user(args.prompt.clone()),
         ],
     )
@@ -152,6 +182,15 @@ async fn run(args: Args, api_key: String) -> Result<(), String> {
         args.thinking.as_str(),
         if args.tools { "，带工具" } else { "" }
     );
+
+    let mut window = WindowState::new(TokenBudget::from_model(
+        provider
+            .models()
+            .iter()
+            .find(|spec| spec.id == args.model)
+            .map(|spec| spec.context_window),
+        DEFAULT_CONTEXT_WINDOW,
+    ));
 
     let mut stream = provider
         .stream(request, cancel)
@@ -192,12 +231,23 @@ async fn run(args: Args, api_key: String) -> Result<(), String> {
                 eprintln!("[工具调用 #{index}] id={id:?} name={name:?} 参数片段={arguments:?}");
             }
             StreamChunk::Usage(usage) => {
+                window.observe(usage);
+
                 eprintln!(
-                    "\n[用量] 输入 {}（缓存命中 {}）/ 输出 {} / 合计 {}",
+                    "\n[用量] 输入 {}（命中缓存 {} / 未命中 {}）/ 输出 {}（推理 {}）/ 合计 {}",
                     usage.prompt_tokens,
                     usage.cached_tokens,
+                    usage.cache_miss_tokens,
                     usage.completion_tokens,
+                    usage.reasoning_tokens,
                     usage.total_tokens
+                );
+                eprintln!(
+                    "[窗口] 占用 {:.1}%（{} / {}），剩余 {}",
+                    window.pressure() * 100.0,
+                    window.last_prompt_tokens(),
+                    window.budget().input_limit(),
+                    window.remaining()
                 );
             }
             StreamChunk::Finish(reason) => eprintln!("[结束] {}", reason.as_str()),
@@ -209,6 +259,18 @@ async fn run(args: Args, api_key: String) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+/// 把注入上下文拼进系统提示词。
+fn system_prompt(context: Option<String>) -> String {
+    let mut text = String::from("你是 PersonAI 助手，回答简洁准确。");
+
+    if let Some(context) = context {
+        text.push_str("\n\n# 环境上下文\n\n");
+        text.push_str(&context);
+    }
+
+    text
 }
 
 /// Ctrl+C 触发取消，让适配器尽快断开连接。

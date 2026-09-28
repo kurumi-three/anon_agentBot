@@ -14,13 +14,56 @@ use futures::Stream;
 use crate::error::ProviderError;
 
 /// 一次调用的 token 用量。
+///
+/// 全部取自服务端返回的 `usage`，不做本地估算——提供方是唯一权威。
+/// DeepSeek 会把用量附在最后一个内容帧上，字段对应关系见
+/// `harness-core` 的 `provider/openai/translate.rs`。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Usage {
+    /// 输入 token 合计（= 命中缓存 + 未命中缓存）。
     pub prompt_tokens: u32,
+    /// 输出 token 合计（含推理 token）。
     pub completion_tokens: u32,
     pub total_tokens: u32,
-    /// 命中前缀缓存的输入 token（DeepSeek 等提供方会上报）。
+    /// 命中前缀缓存的输入 token。
     pub cached_tokens: u32,
+    /// 未命中前缀缓存的输入 token。
+    pub cache_miss_tokens: u32,
+    /// 输出中的推理 token（thinking 模式）。
+    pub reasoning_tokens: u32,
+}
+
+impl Usage {
+    /// 缓存命中率（0.0–1.0）；没有输入 token 时返回 0。
+    ///
+    /// 用它判断前缀是否被复用：命中率突然掉到 0 通常意味着历史被改写，
+    /// 而这恰好是压缩策略最容易造成的副作用。
+    pub fn cache_hit_ratio(&self) -> f64 {
+        if self.prompt_tokens == 0 {
+            return 0.0;
+        }
+
+        f64::from(self.cached_tokens) / f64::from(self.prompt_tokens)
+    }
+
+    /// 是否携带了任何用量数据。
+    ///
+    /// 部分兼容端点不返回 `usage`，此时整个结构保持为零值。
+    pub fn is_empty(&self) -> bool {
+        self.total_tokens == 0
+    }
+
+    /// 合并两次用量（多轮累计）。
+    pub fn merge(self, other: Self) -> Self {
+        Self {
+            prompt_tokens: self.prompt_tokens + other.prompt_tokens,
+            completion_tokens: self.completion_tokens + other.completion_tokens,
+            total_tokens: self.total_tokens + other.total_tokens,
+            cached_tokens: self.cached_tokens + other.cached_tokens,
+            cache_miss_tokens: self.cache_miss_tokens + other.cache_miss_tokens,
+            reasoning_tokens: self.reasoning_tokens + other.reasoning_tokens,
+        }
+    }
 }
 
 /// 本次生成结束的原因。
