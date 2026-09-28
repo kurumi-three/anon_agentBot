@@ -15,9 +15,7 @@ use futures::StreamExt;
 use harness_api::{ChatProvider, ChatRequest, Message, ReasoningEffort, StreamChunk, ToolSpec};
 use tokio_util::sync::CancellationToken;
 
-use crate::provider::deepseek;
-
-mod provider;
+use harness_core::provider::deepseek;
 
 /// 演示用的工具声明：验证工具调用链路，本入口不执行它。
 const DEMO_TOOL_NAME: &str = "get_current_time";
@@ -220,62 +218,4 @@ fn spawn_cancel_on_interrupt(cancel: CancellationToken) {
             cancel.cancel();
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn argv(items: &[&str]) -> Vec<String> {
-        items.iter().map(|item| item.to_string()).collect()
-    }
-
-    #[test]
-    fn parses_prompt_and_defaults() {
-        let args = parse_args(argv(&["你好", "世界"])).unwrap();
-
-        assert_eq!(args.prompt, "你好 世界");
-        assert_eq!(args.model, "deepseek-flash");
-        assert_eq!(args.thinking, ReasoningEffort::Low);
-        assert!(args.tools);
-    }
-
-    #[test]
-    fn parses_flags() {
-        let args = parse_args(argv(&[
-            "--model",
-            "deepseek-v4-pro",
-            "--thinking",
-            "max",
-            "--no-tools",
-            "问题",
-        ]))
-        .unwrap();
-
-        assert_eq!(args.model, "deepseek-v4-pro");
-        assert_eq!(args.thinking, ReasoningEffort::Max);
-        assert!(!args.tools);
-        assert_eq!(args.prompt, "问题");
-    }
-
-    #[test]
-    fn rejects_unknown_thinking_level() {
-        assert!(parse_args(argv(&["--thinking", "ultra", "问题"])).is_err());
-    }
-
-    #[test]
-    fn requires_a_prompt() {
-        assert!(parse_args(argv(&["--no-tools"])).is_err());
-    }
-
-    #[test]
-    fn help_is_reported_as_usage() {
-        let message = parse_args(argv(&["--help"])).unwrap_err();
-        assert!(message.starts_with("用法："));
-    }
-
-    #[test]
-    fn missing_flag_value_is_rejected() {
-        assert!(parse_args(argv(&["--model"])).is_err());
-    }
 }

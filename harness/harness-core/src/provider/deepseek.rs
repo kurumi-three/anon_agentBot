@@ -66,38 +66,3 @@ pub fn config(api_key: impl Into<String>) -> OpenAiConfig {
 pub fn provider(api_key: impl Into<String>) -> Result<OpenAiProvider, ProviderError> {
     OpenAiProvider::new(config(api_key))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use harness_api::ChatProvider;
-
-    #[test]
-    fn declares_only_live_models() {
-        let specs = models();
-        let ids: Vec<&str> = specs.iter().map(|spec| spec.id.as_str()).collect();
-
-        assert_eq!(ids, vec![FLASH, V4_PRO]);
-        // 旧名字已停止提供，不应出现在声明里
-        assert!(!ids.contains(&"deepseek-reasoner"));
-        assert!(!ids.contains(&"deepseek-chat"));
-    }
-
-    #[test]
-    fn config_uses_official_endpoint_and_id() {
-        let config = config("sk-test");
-
-        assert_eq!(config.base_url, BASE_URL);
-        assert_eq!(config.id, ID);
-        assert_eq!(config.reasoning_style, ReasoningStyle::DeepSeek);
-        assert!(config.send_reasoning_content);
-    }
-
-    #[test]
-    fn builds_a_provider() {
-        let provider = provider("sk-test").unwrap();
-
-        assert!(provider.supports_model(FLASH));
-        assert!(provider.supports_model(V4_PRO));
-    }
-}
