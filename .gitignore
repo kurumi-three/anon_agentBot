@@ -1,3 +1,8 @@
+*/target/*
+
+# harness
+./harness/harness.iml
+
 # Python
 __pycache__/
 *.py[cod]
