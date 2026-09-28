@@ -1,7 +1,8 @@
 # harness 模块（Rust）
 
 `harness/` 是与主模块并列的独立模块，用 Rust 编写，按 cargo workspace 组织。
-它不导入 `personai/` 的源码，主模块也不导入 harness 的源码；两个模块各自构建、各自发布产物。
+目标是做成一套自己的 agent harness（对标 DeepSeek Harness 的精简实现），
+它不导入 `personai/` 的源码，主模块也不导入它的源码；两个模块各自构建、各自发布产物。
 
 ## 目录结构
 
@@ -9,11 +10,20 @@
 harness/
   Cargo.toml          workspace 清单（虚拟清单，不产出根包）
   Cargo.lock          workspace 统一锁文件
-  harness-api/        对外契约层，库 crate
-    Cargo.toml
-    src/lib.rs
-  harness-core/       可执行入口，依赖 harness-api
-    Cargo.toml
+  harness-api/        模型接入层：领域类型 + provider 抽象 + 内置适配器
+    src/lib.rs          公共导出与模块标识
+    src/message.rs      消息与角色
+    src/tool.rs         工具声明、工具调用与结果
+    src/stream.rs       流式分片词汇与用量
+    src/error.rs        提供方无关的失败分类
+    src/provider.rs     ChatProvider trait、请求与注册表
+    src/assembler.rs    分片 → 完整回合的增量组装
+    src/providers/openai_compat/
+      mod.rs            适配器与配置（含 DeepSeek 预设）
+      wire.rs           OpenAI 兼容协议的线格式
+      translate.rs      领域类型 ↔ 线格式
+      sse.rs            SSE 分帧
+  harness-core/       可执行入口（当前是模型层的命令行验证工具）
     src/main.rs
   target/             统一构建产物（已忽略，不提交）
 ```
@@ -23,33 +33,81 @@ harness/
 `包名 = { path = "../目录名" }` —— 左侧是包名、右侧是目录路径，改名时两者要分别对应。
 子 crate 不单独声明 `Cargo.lock` 与 `target/`，两者一律由 workspace 统一管理。
 
+## 当前进度
+
+| 能力 | 状态 |
+| --- | --- |
+| 模型层：流式补全、工具调用解析、推理内容、用量、错误分类、取消 | **已完成**，已跑通真实请求（含工具调用往返链路） |
+| agent loop（多轮工具执行、审批钩子） | 未开始 |
+| 会话与消息持久化 | 未开始 |
+| 与主模块的交互契约 | 未定型 |
+
 ## 构建与运行
 
 ```bash
-# 构建整个模块（在仓库根执行）
+# 构建 / 测试（在仓库根执行）
 cargo build --manifest-path harness/Cargo.toml
+cargo test  --manifest-path harness/Cargo.toml
 
-# 运行可执行 crate
-cargo run --manifest-path harness/Cargo.toml -p harness-core
-
-# 仅检查契约层
-cargo check --manifest-path harness/Cargo.toml -p harness-api
+# 跑一次真实请求（推理内容走 stderr，正文走 stdout）
+DEEPSEEK_API_KEY=sk-xxx cargo run --manifest-path harness/Cargo.toml -p harness-core -- "你好"
+DEEPSEEK_API_KEY=sk-xxx cargo run --manifest-path harness/Cargo.toml -p harness-core -- \
+    --thinking off --no-tools "你好"
+DEEPSEEK_API_KEY=sk-xxx cargo run --manifest-path harness/Cargo.toml -p harness-core -- \
+    --model deepseek-v4-pro --thinking max "查一下现在几点了"
 ```
 
-需要在 IDE 中单独打开时，直接打开 `harness/Cargo.toml` 即可；仓库根的项目已注册该 workspace，
-无需为 harness 另建 IDE 项目。
+参数：`--model <名字>`、`--thinking off|low|high|max`、`--no-tools`。
+需要在 IDE 中单独打开时直接打开 `harness/Cargo.toml` 即可；仓库根的项目已注册该 workspace。
+
+## 模型层设计
+
+**逻辑约定与提供方无关，适配器拥有协议**（这条来自 DeepSeek Harness 的设计基线）：
+
+| 层 | 位置 | 职责 |
+| --- | --- | --- |
+| 领域类型 | `message.rs`、`tool.rs`、`stream.rs` | 消息、工具、分片词汇，不含任何协议字段 |
+| 契约 | `provider.rs` | `ChatProvider` trait（`stream`/`complete`）、`ChatRequest`、`ProviderRegistry` |
+| 适配器 | `providers/openai_compat/` | 只做翻译：请求体投影、SSE 帧投影、错误映射 |
+| 组装 | `assembler.rs` | 拼接文本、按 `index` 合并工具参数、收集用量 |
+
+两条硬约束（上层可以依赖它们）：
+
+1. **分片顺序**：`Usage` 必定先于 `Finish`，`Finish` 之后不再有任何分片；
+2. **工具参数保持原始 JSON 字符串**，流出期间不解析（解析失败也只是字符串，由上层决定怎么办）。
+
+失败分类固定为 `AUTH` / `QUOTA` / `RATE_LIMIT` / `CONTEXT_WINDOW_EXCEEDED` / `INVALID_REQUEST` /
+`SERVER` / `TRANSPORT` / `ABORTED` / `TIMEOUT` / `MALFORMED_RESPONSE` / `STREAM_CLOSED` /
+`EMPTY_RESPONSE`，`ProviderError::is_retryable()` 标出其中可重试的几类。
+
+**接入新提供方**：实现 `ChatProvider`（把自家协议翻译成 `StreamChunk`），用 `ProviderRegistry::register` 注册即可；
+若只是另一个 OpenAI 兼容端点，直接用 `OpenAiCompatConfig::new(base_url)` 配置，无需新代码。
+
+## DeepSeek 适配要点（实测确认）
+
+| 项 | 事实 | 对实现的影响 |
+| --- | --- | --- |
+| 现役模型 | `deepseek-flash`、`deepseek-v4-pro`（上下文 1,048,576 / 最大输出 393,216） | 适配器只声明这两个；`deepseek-chat`、`deepseek-reasoner` 已于 2026-07-24 停止提供，请求旧名虽仍返回 200 但会被改写 |
+| thinking | 默认**开启**（档位 high）；开关 `{"thinking":{"type":"enabled"｜"disabled"}}`，档位 `reasoning_effort: low｜high｜max` | `ReasoningEffort::Off` 映射为 `disabled`，其余映射为 `enabled` + 档位 |
+| 推理内容 | `delta.reasoning_content` 与 `content` 同级 | 独立分片 `StreamChunk::ReasoningDelta` |
+| **回传要求** | 带 `tools` 的助手消息**必须**把 `reasoning_content` 原样回传，否则 400 `Missing reasoning_content field ...` | `Message::reasoning` 字段 + 配置项 `send_reasoning_content`（DeepSeek 预设开启，其他端点默认关闭） |
+| 用量 | 附在**最后一个内容帧**上，没有独立的 usage 帧 | 同一帧内按「内容 → usage → finish」拆分片 |
+| 保活 | 流为空闲时会收到 SSE 注释行 `: keep-alive` | SSE 解码器忽略 `:` 开头的行 |
+| 流式工具调用 | 首帧带 `id`/`name`，后续帧只有 `index` 与 `arguments` 片段 | 按 `index` 累积字符串，末尾整体解析 |
+| 超时 | 长回答可能持续数分钟 | 用 `read_timeout`（帧间空闲超时），**不要**用整体请求超时 |
+| 并发 | 账号级 flash 2500 / v4-pro 500，超限 429 | `RATE_LIMIT` 归入可重试 |
 
 ## 与主模块的边界
 
 | 事项 | 现状 |
 | --- | --- |
-| 通信方式 | **待定**（候选：子进程 stdio、本地 HTTP、原生扩展） |
-| 契约位置 | 契约定型后落在 `harness/harness-api/src/lib.rs`，并在 `docs/project-structure.md` 登记 |
-| 版本协商 | `harness_api::PROTOCOL_VERSION` 占位，协议未定型前保持 `0` |
+| 通信方式 | **待定**（候选：子进程 stdio JSON-RPC、本地 HTTP、原生扩展） |
+| 契约位置 | `harness-api/src/lib.rs` 的 `MODULE_NAME` / `PROTOCOL_VERSION`（当前为 `0`） |
 | 启动方式 | 待定，主模块暂不在启动流程中拉起 harness |
+| 当前耦合 | 无。两侧互不导入源码，可独立构建运行 |
 
-契约定型时需要同步更新：本文件的边界表、`docs/project-structure.md` 的顶层模块表，
-以及主模块在 `personai/` 下对应的调用方。
+契约定型时需要同步更新：本文件的边界表、`docs/project-structure.md` 的顶层模块表、
+工作空间的 `info.md` 架构图与 `index.md` 同步规则。
 
 ## 命名区分
 
@@ -59,9 +117,20 @@ cargo check --manifest-path harness/Cargo.toml -p harness-api
 
 ## 验证
 
-模块当前没有自动化测试，改动后以构建与运行结果为准：
-
 ```bash
-cargo build --manifest-path harness/Cargo.toml
-cargo run --manifest-path harness/Cargo.toml -p harness-core
+# 单元测试：SSE 分帧、工具参数拼接、用量与结束原因顺序、错误分类、请求投影
+cargo test --manifest-path harness/Cargo.toml
+
+# 真实请求（两条最小用例，实测结果如下）
+cargo run -p harness-core -- --thinking off --no-tools "只回答四个字：链路已通"
+#   → 正文 "链路已通"；[用量] 输入 23 / 输出 3 / 合计 26；[结束] stop
+
+cargo run -p harness-core -- --thinking low "查一下现在几点了"
+#   → [思考] …（reasoning_content 流式到达）
+#     [工具调用 #0] id=Some("call_00_…") name=Some("get_current_time") 参数片段=""
+#     [工具调用 #0] id=None name=None 参数片段="{}"
+#     [结束] tool_calls
 ```
+
+调研依据：[Rust harness 库生态调研](harness-library-survey.md)（选型结论：自研编排层）、
+DeepSeek API 实测记录（工作空间 `.workspace/deepseek-rust-research.md`）。
