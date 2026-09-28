@@ -9,17 +9,18 @@
 harness/
   Cargo.toml          workspace 清单（虚拟清单，不产出根包）
   Cargo.lock          workspace 统一锁文件
-  api/                harness-api：对外契约层，库 crate
+  harness-api/        对外契约层，库 crate
     Cargo.toml
     src/lib.rs
-  core/               harness-core：可执行入口，依赖 harness-api
+  harness-core/       可执行入口，依赖 harness-api
     Cargo.toml
     src/main.rs
   target/             统一构建产物（已忽略，不提交）
 ```
 
-约定：**子目录名即 crate 名去掉 `harness-` 前缀**（`api/` → `harness-api`，`core/` → `harness-core`），
-新增 crate 时沿用此规则并在根 `Cargo.toml` 的 `members` 中登记。
+约定：**子目录名与包名保持一致**（`harness-api/` ↔ `harness-api`），包名用小写 kebab-case。
+新增 crate 时在根 `Cargo.toml` 的 `members` 中登记**目录名**，引用它的依赖写成
+`包名 = { path = "../目录名" }` —— 左侧是包名、右侧是目录路径，改名时两者要分别对应。
 子 crate 不单独声明 `Cargo.lock` 与 `target/`，两者一律由 workspace 统一管理。
 
 ## 构建与运行
@@ -43,7 +44,7 @@ cargo check --manifest-path harness/Cargo.toml -p harness-api
 | 事项 | 现状 |
 | --- | --- |
 | 通信方式 | **待定**（候选：子进程 stdio、本地 HTTP、原生扩展） |
-| 契约位置 | 契约定型后落在 `harness/api/src/lib.rs`，并在 `docs/project-structure.md` 登记 |
+| 契约位置 | 契约定型后落在 `harness/harness-api/src/lib.rs`，并在 `docs/project-structure.md` 登记 |
 | 版本协商 | `harness_api::PROTOCOL_VERSION` 占位，协议未定型前保持 `0` |
 | 启动方式 | 待定，主模块暂不在启动流程中拉起 harness |
 

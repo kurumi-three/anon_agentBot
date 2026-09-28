@@ -236,8 +236,8 @@ roles/                   主桌宠的分层人设
 knowledge/、study/        知识和教材资料
 tools/                   构建、诊断与冒烟脚本
 harness/                 harness 模块（Rust workspace，独立构建）
-  api/                   harness-api：对外契约层
-  core/                  harness-core：可执行入口（依赖 api）
+  harness-api/           对外契约层（库 crate）
+  harness-core/          可执行入口（依赖 harness-api）
 ```
 
 模块职责、依赖方向和旧路径对应关系见 [代码结构与开发入口](docs/project-structure.md)；
