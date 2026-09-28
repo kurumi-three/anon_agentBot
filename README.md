@@ -208,8 +208,9 @@ Web 管理后台 → **系统 → 备份**：手动下载配置、记忆和运�
 ## 模块与目录结构
 
 仓库由两个独立构建的模块组成：**主模块**（仓库根，Python + uv）负责桌宠助手本体，
-**harness 模块**（`harness/`，Rust cargo workspace）独立演进。两者不互相导入源码，
-交互契约尚未定型，详见 [harness 模块](docs/harness.md)。
+**harness 模块**（`harness/`，Rust cargo workspace）是一套自研的 agent harness，
+两者不互相导入源码，交互契约尚未定型，详见 [harness 模块](docs/harness.md)。
+harness 目前完成了模型层（流式补全、工具调用、推理内容、错误分类、取消），已跑通真实请求。
 
 ```text
 main.py                  应用入口（主模块）
@@ -236,8 +237,8 @@ roles/                   主桌宠的分层人设
 knowledge/、study/        知识和教材资料
 tools/                   构建、诊断与冒烟脚本
 harness/                 harness 模块（Rust workspace，独立构建）
-  harness-api/           对外契约层（库 crate）
-  harness-core/          可执行入口（依赖 harness-api）
+  harness-api/           模型接入层：领域类型、provider 抽象、OpenAI 兼容适配器
+  harness-core/          可执行入口（模型层的命令行验证工具）
 ```
 
 模块职责、依赖方向和旧路径对应关系见 [代码结构与开发入口](docs/project-structure.md)；
