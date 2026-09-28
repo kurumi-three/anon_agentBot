@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from personai import task_execution
+from personai.agent import execution as task_execution
 
 
 class TaskExecutionBasicTests(unittest.TestCase):
@@ -24,7 +24,7 @@ class TaskExecutionBasicTests(unittest.TestCase):
         ]
 
         # Mock run_member_agent 返回 AgentTurnOutcome
-        from personai.agent_collaboration import AgentTurnOutcome
+        from personai.agent.collaboration import AgentTurnOutcome
 
         def fake_run(member, **kwargs):
             member_name = member.get("name", "")
@@ -74,7 +74,7 @@ class TaskExecutionBasicTests(unittest.TestCase):
 
         participants = [{"id": "a", "name": "帮手A"}]
 
-        from personai.agent_collaboration import AgentTurnOutcome
+        from personai.agent.collaboration import AgentTurnOutcome
 
         with patch.object(task_execution, "run_member_agent", side_effect=lambda *a, **k: AgentTurnOutcome("completed", "output", None)), \
              patch("personai.provider_client.resolve_model_config", return_value={"provider": "test"}):

@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from personai import window_pet as wp  # noqa: E402
+from personai.desktop import pet_window as wp  # noqa: E402
 
 
 def _ensure_app() -> QApplication:
@@ -169,7 +169,7 @@ class Live2DCropMathTests(unittest.TestCase):
     """set_bottom_crop 必须基于**未裁剪**的原始比例重算,不能在已裁过的值上再乘。"""
 
     def test_crop_is_recomputed_from_base_aspect(self) -> None:
-        from personai.live2d_pet import Live2DPet
+        from personai.desktop.live2d_pet import Live2DPet
 
         pet = Live2DPet.__new__(Live2DPet)
         pet._base_aspect = 2.0
@@ -189,7 +189,7 @@ class Live2DCropMathTests(unittest.TestCase):
         self.assertEqual(applied, [240, 240])
 
     def test_same_crop_is_a_noop(self) -> None:
-        from personai.live2d_pet import Live2DPet
+        from personai.desktop.live2d_pet import Live2DPet
 
         pet = Live2DPet.__new__(Live2DPet)
         pet._base_aspect = 2.0
@@ -200,7 +200,7 @@ class Live2DCropMathTests(unittest.TestCase):
         Live2DPet.set_bottom_crop(pet, 0.45)
 
     def test_display_state_applies_crop_and_size_once(self) -> None:
-        from personai.live2d_pet import Live2DPet
+        from personai.desktop.live2d_pet import Live2DPet
 
         pet = Live2DPet.__new__(Live2DPet)
         pet._base_aspect = 2.0
@@ -221,7 +221,7 @@ class Live2DCropMathTests(unittest.TestCase):
         self.assertAlmostEqual(pet._aspect, 0.6)
 
     def test_clipped_display_state_keeps_canvas_geometry_stable(self) -> None:
-        from personai.live2d_pet import Live2DPet
+        from personai.desktop.live2d_pet import Live2DPet
 
         pet = Live2DPet.__new__(Live2DPet)
         pet._base_aspect = 2.0
@@ -251,7 +251,7 @@ class Live2DCropMathTests(unittest.TestCase):
         self.assertEqual(pet._aspect, pet._base_aspect)
 
     def test_crop_is_clamped(self) -> None:
-        from personai.live2d_pet import MAX_BOTTOM_CROP, Live2DPet
+        from personai.desktop.live2d_pet import MAX_BOTTOM_CROP, Live2DPet
 
         pet = Live2DPet.__new__(Live2DPet)
         pet._base_aspect = 2.0
@@ -270,7 +270,7 @@ class Live2DCropMathTests(unittest.TestCase):
         全身模型头部只占顶上 20~25%,旧的 0.6 上限切出来还是「大半身被砍一刀」,
         根本到不了参考图那种规整半身像。
         """
-        from personai.live2d_pet import MAX_BOTTOM_CROP, Live2DPet
+        from personai.desktop.live2d_pet import MAX_BOTTOM_CROP, Live2DPet
 
         self.assertGreaterEqual(MAX_BOTTOM_CROP, 0.7)
 

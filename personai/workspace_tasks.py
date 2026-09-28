@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Optional
 
 from .config import atomic_write_json, get_personai_dir
-from .task_contract import normalize_contract
+from personai.agent.contract import normalize_contract
 
 # 可持久化的任务状态(running 是纯运行时状态,故不在此列)
 _PERSISTED_STATUSES = {"pending", "done", "error"}

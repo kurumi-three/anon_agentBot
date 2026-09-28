@@ -10,12 +10,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from personai import agent_sessions, tool_evidence
-from personai.agent_host import AgentHost
-from personai.agent_runtime import RuntimeEvents
+from personai.agent import sessions as agent_sessions, tool_evidence
+from personai.agent.host import AgentHost
+from personai.agent.runtime import RuntimeEvents
 from personai.assistant_identity import ASSISTANT_TARGET_ID
 from personai.plugins.manager import PluginManager
-from personai.runtimes.chat_api import ChatApiRuntimeAdapter
+from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
 from personai.tools.registry import ToolRegistry, reset_default_registry_for_tests
 from personai.tools.types import ChatCompletionResult, ToolCall
 
@@ -54,7 +54,7 @@ class PluginHostTest(unittest.TestCase):
                     resolve_default=lambda _: SimpleNamespace(api_key="test-key"), tools_enabled=True,
                 ), replace=True)
                 with (
-                    patch("personai.agent_host._default_host", host),
+                    patch("personai.agent.host._default_host", host),
                     patch("personai.assistant_identity.build_task_prompt", return_value="Pet"),
                     patch("personai.tools.registry.get_default_registry", return_value=registry),
                 ):

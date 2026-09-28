@@ -543,7 +543,7 @@ export type ThemeState = {
   dark: boolean;
   brand: string;
   accent: string;
-  /** 品牌派生色阶，与 Qt 侧 settings_ui 同一套算法算好后下发。 */
+  /** 品牌派生色阶，由统一主题算法算好后下发。 */
   brandInk?: string;
   brandFill?: string;
   brandLine?: string;

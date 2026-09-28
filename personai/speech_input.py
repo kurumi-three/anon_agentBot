@@ -345,7 +345,11 @@ def _load_kws_spotter(model_dir: Path, keywords_file: Path):
             decoder=str(files[1]),
             joiner=str(files[2]),
             keywords_file=str(keywords_file),
-            num_threads=2,
+            # Encoder/decoder/joiner each create an ORT pool. With 2 threads,
+            # their idle spin waits keep multiple cores busy between 200 ms
+            # audio batches. This small model runs faster than real time on
+            # the existing kws-decoder thread; avoid nested worker pools.
+            num_threads=1,
             keywords_threshold=key[2],
         )
         _kws_cache.clear()

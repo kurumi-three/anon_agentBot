@@ -10,13 +10,16 @@ import unittest
 from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QCoreApplication, QObject, Signal
-from personai import agent_sessions, task_service, task_planning as plans, workspace_tasks
-from personai.agent_harness import HarnessRuntime, HarnessSpec
-from personai.agent_host import AgentHost
-from personai.agent_runtime import RuntimeEvents
-from personai.task_canvas_window import _TaskCanvasBridge
-from personai.workspace_manager import WorkspaceManager
-from personai.runtimes.chat_api import ChatApiRuntimeAdapter
+from personai.agent import sessions as agent_sessions
+from personai import task_service
+from personai.agent import planning as plans
+from personai import workspace_tasks
+from personai.agent.harness import HarnessRuntime, HarnessSpec
+from personai.agent.host import AgentHost
+from personai.agent.runtime import RuntimeEvents
+from personai.desktop.task_window import _TaskCanvasBridge
+from personai.desktop.workspace_manager import WorkspaceManager
+from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
 from personai.tools.registry import ToolRegistry
 from personai.tools.types import ChatCompletionResult, ToolCall, ToolSpec
 
@@ -36,7 +39,7 @@ class PlanningTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {'PERSONAI_DATA_DIR': temp.name}))
         self.enterContext(patch('personai.assistant_identity.build_task_prompt', return_value='Pet identity'))
         self.host = AgentHost()
-        self.enterContext(patch('personai.agent_host._default_host', self.host))
+        self.enterContext(patch('personai.agent.host._default_host', self.host))
         self.addCleanup(self.host.clear_runtime_bindings)
         self.manager = WorkspaceManager()
         self.window = Window()

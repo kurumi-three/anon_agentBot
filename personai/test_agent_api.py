@@ -11,9 +11,9 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from personai.agent_api import AgentEventBroker, create_agent_api_app
-from personai.agent_api_commands import AgentApiCommandStore
-from personai.agent_runtime import (
+from personai.agent.api import AgentEventBroker, create_agent_api_app
+from personai.agent.api_commands import AgentApiCommandStore
+from personai.agent.runtime import (
     AgentTargetDisabled,
     AgentTargetNotFound,
     RuntimeAdapterNotFound,

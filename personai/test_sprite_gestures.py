@@ -23,7 +23,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QPoint, QPointF, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
-from personai.live2d_pet import _TOUCH_RULES, Live2DPet  # noqa: E402
+from personai.desktop.live2d_pet import _TOUCH_RULES, Live2DPet  # noqa: E402
 
 
 def _ensure_app() -> QApplication:
@@ -181,7 +181,7 @@ class DoroSpriteGestureTests(unittest.TestCase):
         cls._app = _ensure_app()
 
     def _doro(self):
-        from personai.pet_sprite import PetSprite
+        from personai.desktop.pet_sprite import PetSprite
 
         sprite = PetSprite.__new__(PetSprite)
         QWidget.__init__(sprite)
@@ -195,14 +195,14 @@ class DoroSpriteGestureTests(unittest.TestCase):
         return sprite
 
     def test_single_click_does_not_toggle(self) -> None:
-        from personai.pet_sprite import PetSprite
+        from personai.desktop.pet_sprite import PetSprite
 
         sprite = self._doro()
         PetSprite.mouseReleaseEvent(sprite, _FakeEvent())
         self.assertEqual(sprite.toggles, [])
 
     def test_double_click_toggles(self) -> None:
-        from personai.pet_sprite import PetSprite
+        from personai.desktop.pet_sprite import PetSprite
 
         sprite = self._doro()
         PetSprite.mouseDoubleClickEvent(sprite, _FakeEvent())

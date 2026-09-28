@@ -330,7 +330,7 @@ class ProviderIntegrationTest(_IsolatedDataDir):
             "choices": [{"message": {"content": "hi"}}],
             "usage": {"prompt_tokens": 42, "completion_tokens": 7},
         }
-        with patch("personai.provider_client.httpx.post",
+        with patch("personai.provider_client._post",
                    return_value=_FakeResponse(payload=payload)):
             with usage_log.usage_source("desktop"):
                 complete_chat([{"role": "user", "content": "hi"}], config=cfg)
@@ -343,7 +343,7 @@ class ProviderIntegrationTest(_IsolatedDataDir):
     def test_missing_usage_is_estimated_and_flagged(self) -> None:
         cfg = ModelConfig("http://host/v1", "k", "model-x", 0.3, provider_id="p1")
         payload = {"choices": [{"message": {"content": "中文回复内容"}}]}
-        with patch("personai.provider_client.httpx.post",
+        with patch("personai.provider_client._post",
                    return_value=_FakeResponse(payload=payload)):
             complete_chat([{"role": "user", "content": "你好，请回答"}], config=cfg)
         totals = usage_log.usage_overview(days=7)["totals"]
@@ -360,7 +360,7 @@ class ProviderIntegrationTest(_IsolatedDataDir):
             "data: [DONE]\n",
         ]
         provider_client._STREAM_USAGE_REJECTED.discard("http://host/v1")
-        with patch("personai.provider_client.httpx.stream",
+        with patch("personai.provider_client._stream",
                    return_value=_FakeStream(chunks)) as stream:
             text = stream_chat([{"role": "user", "content": "hi"}], config=cfg)
         self.assertEqual(text, "你好")
@@ -379,7 +379,7 @@ class ProviderIntegrationTest(_IsolatedDataDir):
             "data: [DONE]\n",
         ]
         provider_client._STREAM_USAGE_REJECTED.discard("http://host/v1")
-        with patch("personai.provider_client.httpx.stream",
+        with patch("personai.provider_client._stream",
                    return_value=_FakeStream(chunks)):
             stream_chat([{"role": "user", "content": "hi"}], config=cfg)
         self.assertEqual(usage_log.usage_overview(days=7)["totals"]["promptTokens"], 33)
@@ -392,7 +392,7 @@ class ProviderIntegrationTest(_IsolatedDataDir):
         rejected = _FakeStream([], status_code=400)
         provider_client._STREAM_USAGE_REJECTED.discard("http://picky/v1")
         try:
-            with patch("personai.provider_client.httpx.stream",
+            with patch("personai.provider_client._stream",
                        side_effect=[rejected, good]) as stream:
                 self.assertEqual(stream_chat([{"role": "user", "content": "hi"}], config=cfg), "ok")
             first, second = stream.call_args_list
@@ -410,7 +410,7 @@ class ProviderIntegrationTest(_IsolatedDataDir):
         """
         cfg = ModelConfig("http://host2/v1", "k", "model-x", 0.3, provider_id="p1")
         provider_client._STREAM_USAGE_REJECTED.discard("http://host2/v1")
-        with patch("personai.provider_client.httpx.stream",
+        with patch("personai.provider_client._stream",
                    return_value=_FakeStream([], status_code=400)) as stream:
             with self.assertRaises(RuntimeError):
                 stream_chat([{"role": "user", "content": "hi"}], config=cfg)

@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from personai import window_pet as wp  # noqa: E402
+from personai.desktop import pet_window as wp  # noqa: E402
 
 
 def _ensure_app() -> QApplication:
@@ -161,7 +161,7 @@ class ChatLayoutTests(unittest.TestCase):
         self.assertEqual(self.pet.size(), first)
 
     def test_bubble_fits_inside_column(self) -> None:
-        from personai.chat_panel import _Bubble
+        from personai.desktop.chat_panel import _Bubble
 
         bubble = _Bubble("测试文本", "assistant")
         self.assertLess(

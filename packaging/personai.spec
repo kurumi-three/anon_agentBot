@@ -36,6 +36,7 @@ binaries = []
 feature_packages = {
     "api": ("fastapi", "uvicorn", "websockets"),
     "qq": ("websockets",),
+    "memory": ("faiss", "numpy"),
     "web": ("ddgs", "trafilatura"),
     "live2d": ("live2d", "OpenGL", "numpy"),
     "speech": ("sherpa_onnx", "edge_tts", "pypinyin", "numpy"),
@@ -54,6 +55,8 @@ if unknown_features:
     raise SystemExit(
         "Unknown PERSONAI_BUILD_FEATURES: " + ", ".join(sorted(unknown_features))
     )
+# The settings UI needs the local API in every desktop build.
+requested_features.add("api")
 selected_packages = {
     package
     for feature in requested_features

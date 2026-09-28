@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from personai.member_avatar import _normalize_sheet_grid
+from personai.desktop.member_avatar import _normalize_sheet_grid
 
 
 class SheetGridParsingTest(unittest.TestCase):

@@ -1,0 +1,239 @@
+import type {
+  AgentEvent,
+  AgentSessionCard,
+  AgentSessionDetail,
+  AgentSessionUpdates,
+  DiscussionControlResponse,
+  DashboardStatsReply,
+  EvaluationResponse,
+  InteractionResponse,
+  ReworkRequest,
+  ReworkResponse,
+  SessionCancelResponse,
+  SessionInputResponse,
+  Snapshot,
+  UsageStatsReply,
+} from '../types';
+
+import type {
+  ToolExecutionPage,
+  ToolExecution,
+  ArtifactPage,
+  ArtifactCheck,
+  ArtifactContent,
+  TaskContract,
+  ConfirmedTaskResponse,
+} from '../types';
+
+export type NativeCallback = (payload: string) => void;
+export type NativeSignal = {
+  connect(callback: NativeCallback): void;
+  disconnect?(callback: NativeCallback): void;
+};
+
+
+
+
+export type NativeBridge = {
+  openSettings?(page: string, callback: NativeCallback): void;
+  workspacePage?(callback: NativeCallback): void;
+  workspaceNavigation?: NativeSignal;
+  artifactChecked?: NativeSignal;
+  artifacts(sessionId: string, before: number, limit: number, callback: NativeCallback): void;
+  artifactEvidence(sessionId: string, artifactId: string, callback: NativeCallback): void;
+  verifyArtifact(sessionId: string, artifactId: string, requestId: string, callback: NativeCallback): void;
+  artifactContent(sessionId: string, artifactId: string, requestId: string, callback: NativeCallback): void;
+  snapshotChanged?: NativeSignal;
+  agentEvent?: NativeSignal;
+  snapshot(callback: NativeCallback): void;
+  createTask(title: string, desc: string, callback: NativeCallback): void;
+  createConfirmedTask(title: string, desc: string, contractJson: string, callback: NativeCallback): void;
+  createPlannedTask(title: string, desc: string, contractJson: string, callback: NativeCallback): void;
+  reviewTaskPlan(taskId: string, revision: number, action: string, feedback: string, callback: NativeCallback): void;
+  startTask(taskId: string, callback: NativeCallback): void;
+  stopTask(taskId: string, callback: NativeCallback): void;
+  removeTask(taskId: string, callback: NativeCallback): void;
+  deleteSession(sessionId: string, callback: NativeCallback): void;
+  sessionDetail(sessionId: string, callback: NativeCallback): void;
+  toolExecutions(sessionId: string, before: number, limit: number, callback: NativeCallback): void;
+  sessionUpdates(
+    sessionId: string,
+    afterVersion: number,
+    limit: number,
+    callback: NativeCallback,
+  ): void;
+  listSessions(
+    status: string,
+    kind: string,
+    includeChildren: boolean,
+    limit: number,
+    callback: NativeCallback,
+  ): void;
+  cancelSession(sessionId: string, callback: NativeCallback): void;
+  continueSession(
+    sessionId: string,
+    content: string,
+    clientSubmitId: string,
+    callback: NativeCallback,
+  ): void;
+  respondInteraction(
+    sessionId: string,
+    interactionId: string,
+    decision: string,
+    content: string,
+    clientSubmitId: string,
+    callback: NativeCallback,
+  ): void;
+  appendDiscussionInstruction(
+    sessionId: string,
+    content: string,
+    target: string,
+    clientSubmitId: string,
+    callback: NativeCallback,
+  ): void;
+  pauseDiscussion(
+    sessionId: string,
+    clientSubmitId: string,
+    callback: NativeCallback,
+  ): void;
+  resumeDiscussion(
+    sessionId: string,
+    clientSubmitId: string,
+    callback: NativeCallback,
+  ): void;
+  retryDiscussionAgent(
+    sessionId: string,
+    agentId: string,
+    clientSubmitId: string,
+    callback: NativeCallback,
+  ): void;
+  reconvergeDiscussion(
+    sessionId: string,
+    clientSubmitId: string,
+    callback: NativeCallback,
+  ): void;
+  attachHelperToTask(memberId: string, taskId: string, callback: NativeCallback): void;
+  addHelper(callback: NativeCallback): void;
+  editHelper(memberId: string, callback: NativeCallback): void;
+  removeKnowledge(cardId: string, callback: NativeCallback): void;
+  setTheme(presetId: string, mode: string, callback: NativeCallback): void;
+  dashboardStats(days: number, callback: NativeCallback): void;
+  usageStats(days: number, callback: NativeCallback): void;
+  beginEvaluation(sessionId: string, criteriaJson: string, callback: NativeCallback): void;
+  submitEvaluation(
+    sessionId: string,
+    status: string,
+    resultsJson: string,
+    summary: string,
+    callback: NativeCallback,
+  ): void;
+  reworkRequest(sessionId: string, note: string, callback: NativeCallback): void;
+  createReworkTask(sessionId: string, note: string, callback: NativeCallback): void;
+  autoReview(sessionId: string, callback: NativeCallback): void;
+};
+
+declare global {
+  interface Window {
+    qt?: { webChannelTransport: unknown };
+    QWebChannel?: new (
+      transport: unknown,
+      callback: (channel: { objects: { taskBridge: NativeBridge } }) => void,
+    ) => void;
+  }
+}
+
+export type SessionDeleteResult = {
+  ok: boolean;
+  error?: string;
+  snapshot: Snapshot;
+};
+
+export type TaskBridgeClient = {
+  openSettings(page: string): Promise<{ ok: boolean; reason?: string }>;
+  subscribeWorkspaceNavigation(listener: (page: string) => void): () => void;
+  native: boolean;
+  subscribe(listener: (snapshot: Snapshot) => void): () => void;
+  subscribeAgentEvents(listener: (event: AgentEvent) => void): () => void;
+  snapshot(): Promise<Snapshot>;
+  sessionDetail(sessionId: string): Promise<AgentSessionDetail | null>;
+  toolExecutions(sessionId: string, before?: number, limit?: number): Promise<ToolExecutionPage | null>;
+  artifacts(sessionId: string, before?: number, limit?: number): Promise<ArtifactPage | null>;
+  artifactEvidence(sessionId: string, artifactId: string): Promise<ToolExecution | null>;
+  verifyArtifact(sessionId: string, artifactId: string): Promise<ArtifactCheck>;
+  artifactContent(sessionId: string, artifactId: string): Promise<ArtifactContent>;
+  sessionUpdates(
+    sessionId: string,
+    afterVersion: number,
+    limit?: number,
+  ): Promise<AgentSessionUpdates | null>;
+  listSessions(
+    status?: string,
+    kind?: string,
+    includeChildren?: boolean,
+    limit?: number,
+  ): Promise<AgentSessionCard[]>;
+  cancelSession(sessionId: string): Promise<SessionCancelResponse>;
+  continueSession(
+    sessionId: string,
+    content: string,
+    clientSubmitId: string,
+  ): Promise<SessionInputResponse>;
+  respondInteraction(
+    sessionId: string,
+    interactionId: string,
+    decision: string,
+    content: string,
+    clientSubmitId: string,
+  ): Promise<InteractionResponse>;
+  appendDiscussionInstruction(
+    sessionId: string,
+    content: string,
+    target: string,
+    clientSubmitId: string,
+  ): Promise<DiscussionControlResponse>;
+  pauseDiscussion(
+    sessionId: string,
+    clientSubmitId: string,
+  ): Promise<DiscussionControlResponse>;
+  resumeDiscussion(
+    sessionId: string,
+    clientSubmitId: string,
+  ): Promise<DiscussionControlResponse>;
+  retryDiscussionAgent(
+    sessionId: string,
+    agentId: string,
+    clientSubmitId: string,
+  ): Promise<DiscussionControlResponse>;
+  reconvergeDiscussion(
+    sessionId: string,
+    clientSubmitId: string,
+  ): Promise<DiscussionControlResponse>;
+  createTask(title: string, desc: string): Promise<Snapshot>;
+  createConfirmedTask(title: string, desc: string, contract: TaskContract): Promise<ConfirmedTaskResponse>;
+  createPlannedTask(title: string, desc: string, contract: TaskContract): Promise<ConfirmedTaskResponse>;
+  reviewTaskPlan(taskId: string, revision: number, action: string, feedback: string): Promise<ConfirmedTaskResponse>;
+  startTask(taskId: string): Promise<Snapshot>;
+  stopTask(taskId: string): Promise<Snapshot>;
+  removeTask(taskId: string): Promise<Snapshot>;
+  deleteSession(sessionId: string): Promise<SessionDeleteResult>;
+  attachHelperToTask(memberId: string, taskId: string): Promise<Snapshot>;
+  addHelper(): Promise<Snapshot>;
+  editHelper(memberId: string): Promise<Snapshot>;
+  removeKnowledge(cardId: string): Promise<Snapshot>;
+  setTheme(presetId: string, mode: string): Promise<Snapshot>;
+  dashboardStats(days: number): Promise<DashboardStatsReply>;
+  usageStats(days: number): Promise<UsageStatsReply>;
+  beginEvaluation(
+    sessionId: string,
+    criteria: Array<string | { id?: string; label: string; required?: boolean }>,
+  ): Promise<EvaluationResponse>;
+  submitEvaluation(
+    sessionId: string,
+    status: string,
+    results: Array<Record<string, unknown>>,
+    summary: string,
+  ): Promise<EvaluationResponse>;
+  reworkRequest(sessionId: string, note: string): Promise<ReworkRequest>;
+  createReworkTask(sessionId: string, note: string): Promise<ReworkResponse>;
+  autoReview(sessionId: string): Promise<EvaluationResponse>;
+};

@@ -128,7 +128,7 @@
 - `_read_available()` — 主循环：KWS armed 且未命中 → 只喂 KWS 不积累音频
 - `_on_worker_failed()` — KWS 确认后识别失败 → 打招呼
 
-**`personai/chat_panel.py`**：
+**`personai/desktop/chat_panel.py`**：
 - 读 `speech_input.last_cycle_wake_confirmed` → KWS 已确认时跳过文本门槛
 
 **新增测试**：
@@ -162,7 +162,7 @@
 
 ## 文件清单
 
-- 修改：`personai/speech_input.py`（+206 行）、`personai/chat_panel.py`（+10 行）
+- 修改：`personai/speech_input.py`（+206 行）、`personai/desktop/chat_panel.py`（+10 行）
 - 修改：`personai/test_speech_input.py`（+10 个测试）
 - 新增：`docs/speech-wake-optimization.md`（本文档）
 - 资源：`.personai/speech-models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/`（15MB，用户首次启用时自动下载或手动下载）

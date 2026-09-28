@@ -5,8 +5,8 @@ import unittest
 from dataclasses import replace
 from unittest.mock import Mock, patch
 
-from personai.agent_runtime import RuntimeBusyError, RuntimeEvents, RuntimeRequest
-from personai.runtimes.chat_api import ChatApiRuntimeAdapter
+from personai.agent.runtime import RuntimeBusyError, RuntimeEvents, RuntimeRequest
+from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
 
 
 def _request(*, provider_id: str = "") -> RuntimeRequest:

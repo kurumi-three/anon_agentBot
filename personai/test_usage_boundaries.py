@@ -37,7 +37,7 @@ class AccountingBoundariesTest(_IsolatedDataDir):
         response = _FakeResponse({'choices': [{'message': {'content': 'ok'}}]})
         schema = [{'type': 'function', 'function': {'name': 'test', 'description': 'd' * 1000,
                                                    'parameters': {'type': 'object'}}}]
-        with patch('personai.provider_client.httpx.post', return_value=response):
+        with patch('personai.provider_client._post', return_value=response):
             provider_client.complete_chat([{'role': 'user', 'content': 'hi'}], config=CFG)
             provider_client.complete_chat([{'role': 'user', 'content': 'hi'}], config=CFG, tools=schema)
         with closing(sqlite3.connect(self.db)) as conn:
@@ -48,7 +48,7 @@ class AccountingBoundariesTest(_IsolatedDataDir):
     def test_usage_at_eof_without_newline_is_not_lost(self):
         chunks = ['data: {"choices":[{"delta":{"content":"ok"}}]}\n',
                   'data: {"choices":[],"usage":{"prompt_tokens":17,"completion_tokens":3}}']
-        with patch('personai.provider_client.httpx.stream', return_value=_FakeStream(chunks)):
+        with patch('personai.provider_client._stream', return_value=_FakeStream(chunks)):
             self.assertEqual(provider_client.stream_chat([{'role': 'user', 'content': 'hi'}], config=CFG), 'ok')
         totals = usage.usage_overview(7)['totals']
         self.assertEqual((totals['calls'], totals['promptTokens'], totals['estimatedCalls']), (1, 17, 0))
@@ -61,7 +61,7 @@ class AccountingBoundariesTest(_IsolatedDataDir):
                         yield 'data: {"choices":[{"delta":{"content":"partial"}}]}\n'
                     raise httpx.ConnectError('after response accepted')
             with self.subTest(with_content=with_content), patch(
-                'personai.provider_client.httpx.stream', return_value=BrokenStream([])) as stream:
+                'personai.provider_client._stream', return_value=BrokenStream([])) as stream:
                 with self.assertRaises(httpx.ConnectError):
                     provider_client.stream_chat([{'role': 'user', 'content': 'hi'}], config=CFG)
                 self.assertEqual(stream.call_count, 1)
@@ -70,7 +70,7 @@ class AccountingBoundariesTest(_IsolatedDataDir):
         self.assertEqual(rows, [('error', 1), ('error', 1)])
 
     def test_unaccepted_request_is_not_recorded_as_consumption(self):
-        with patch('personai.provider_client.httpx.stream', side_effect=httpx.ConnectError('not connected')):
+        with patch('personai.provider_client._stream', side_effect=httpx.ConnectError('not connected')):
             with self.assertRaises(httpx.ConnectError):
                 provider_client.stream_chat([{'role': 'user', 'content': 'hi'}], config=CFG, retries=0)
         self.assertFalse(self.db.exists())
@@ -78,7 +78,7 @@ class AccountingBoundariesTest(_IsolatedDataDir):
     def test_invalid_success_response_keeps_usage_with_error_status(self):
         response = _FakeResponse({'choices': [{'message': {'content': ''}}],
                                   'usage': {'prompt_tokens': 20, 'completion_tokens': 5}})
-        with patch('personai.provider_client.httpx.post', return_value=response):
+        with patch('personai.provider_client._post', return_value=response):
             with self.assertRaises(RuntimeError):
                 provider_client.complete_chat([{'role': 'user', 'content': 'hi'}], config=CFG)
         self.assertEqual(self.read_scalar('SELECT status, prompt_tokens, estimated FROM llm_usage'),
@@ -89,7 +89,7 @@ class AccountingBoundariesTest(_IsolatedDataDir):
         stop = threading.Event()
         response = _FakeStream(['data: {"choices":[{"delta":{"content":"partial"}}]}\n',
                                 'data: {"choices":[{"delta":{"content":"late"}}]}\n'])
-        with patch('personai.provider_client.httpx.stream', return_value=response):
+        with patch('personai.provider_client._stream', return_value=response):
             result = provider_client.stream_chat([{'role': 'user', 'content': 'hi'}], config=CFG,
                                                   on_delta=lambda _: stop.set(), should_stop=stop.is_set)
         self.assertEqual(result, 'partial')
@@ -119,7 +119,7 @@ class AccountingBoundariesTest(_IsolatedDataDir):
     def test_database_write_failure_does_not_change_reply(self):
         response = _FakeResponse({'choices': [{'message': {'content': 'still works'}}],
                                   'usage': {'prompt_tokens': 10, 'completion_tokens': 2}})
-        with patch('personai.provider_client.httpx.post', return_value=response), patch(
+        with patch('personai.provider_client._post', return_value=response), patch(
             'personai.usage_store.db_path', side_effect=OSError('read-only directory')):
             with self.assertLogs('personai.usage', level='WARNING'):
                 self.assertEqual(provider_client.complete_chat([{'role': 'user', 'content': 'hi'}], config=CFG), 'still works')
@@ -154,11 +154,11 @@ class AccountingBoundariesTest(_IsolatedDataDir):
         self.assertEqual(usage.usage_overview(7)['totals']['calls'], 2)
 
     def test_runtime_worker_tags_desktop_qq_and_task_sessions(self):
-        from personai.agent_host import AgentHost
-        from personai.agent_runtime import RuntimeAdapterRegistry, RuntimeEvents
+        from personai.agent.host import AgentHost
+        from personai.agent.runtime import RuntimeAdapterRegistry, RuntimeEvents
         from personai.assistant_identity import ASSISTANT_TARGET_ID
-        from personai.conversation import ConversationService
-        from personai.runtimes.chat_api import ChatApiRuntimeAdapter
+        from personai.agent.conversation import ConversationService
+        from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
         registry = RuntimeAdapterRegistry()
         registry.register(ChatApiRuntimeAdapter(resolve_default=lambda _: CFG, tools_enabled=False))
         host = AgentHost(runtime_registry=registry)
@@ -168,7 +168,7 @@ class AccountingBoundariesTest(_IsolatedDataDir):
         response = _FakeStream(['data: {"choices":[{"delta":{"content":"ok"}}]}\n',
                                 'data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2}}\n',
                                 'data: [DONE]\n'])
-        with patch('personai.provider_client.httpx.stream', return_value=response), patch(
+        with patch('personai.provider_client._stream', return_value=response), patch(
             'personai.prompt_builder.build_system_prompt', return_value='pet'), patch(
             'personai.assistant_identity.build_task_prompt', return_value='pet task'):
             for source in ('desktop', 'qq', 'task'):

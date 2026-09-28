@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from personai import members
-from personai.agent_targets import AgentTargetCatalog
+from personai.agent.targets import AgentTargetCatalog
 
 
 class AgentTargetCatalogTest(unittest.TestCase):

@@ -9,12 +9,14 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from personai import agent_sessions, agent_session_service, event_bus, tool_evidence
-from personai.agent_host import AgentHost
-from personai.agent_harness import HarnessRuntime
-from personai.agent_runtime import RuntimeEvents
+from personai.agent import sessions as agent_sessions, session_service as agent_session_service
+from personai import event_bus
+from personai.agent import tool_evidence
+from personai.agent.host import AgentHost
+from personai.agent.harness import HarnessRuntime
+from personai.agent.runtime import RuntimeEvents
 from personai.assistant_identity import ASSISTANT_TARGET_ID
-from personai.runtimes.chat_api import ChatApiRuntimeAdapter
+from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
 from personai.tools.loop import ToolEvidenceError, run_tool_loop, run_tool_loop_with_fallback
 from personai.tools.policy import ToolsConfig
 from personai.tools.registry import ToolRegistry
@@ -231,7 +233,7 @@ class ToolEvidenceRuntimeTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {'PERSONAI_DATA_DIR': temp.name}))
         self.enterContext(patch('personai.assistant_identity.build_task_prompt', return_value='Pet'))
         self.host = AgentHost()
-        self.enterContext(patch('personai.agent_host._default_host', self.host))
+        self.enterContext(patch('personai.agent.host._default_host', self.host))
         self.done, self.release, self.entered = threading.Event(), threading.Event(), threading.Event()
         self.events, self.calls = [], []
         self.addCleanup(event_bus.subscribe(self.events.append, event_types={'agent.tool.updated'}))
@@ -277,7 +279,7 @@ class ToolEvidenceRuntimeTest(unittest.TestCase):
         self.assertEqual(self.calls[-1][-1]['content'], 'provider-secret-value echoed')
         self.host.clear_runtime_bindings()
         event_bus.get_event_bus().clear_history()
-        with patch('personai.agent_host._default_host', AgentHost()):
+        with patch('personai.agent.host._default_host', AgentHost()):
             evidence = HarnessRuntime().detail(self.session_id)['toolExecutions']
         self.assertEqual(evidence['total'], 1)
         self.assertEqual(evidence['items'][0]['status'], 'completed')

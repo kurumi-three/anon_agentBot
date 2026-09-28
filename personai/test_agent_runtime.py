@@ -5,9 +5,10 @@ import tempfile
 import threading
 import unittest
 
-from personai import agent_sessions, members
-from personai.agent_host import AgentHost
-from personai.agent_runtime import (
+from personai.agent import sessions as agent_sessions
+from personai import members
+from personai.agent.host import AgentHost
+from personai.agent.runtime import (
     AgentTargetDisabled,
     RuntimeAdapterNotFound,
     RuntimeAdapterRegistry,
@@ -15,7 +16,7 @@ from personai.agent_runtime import (
     RuntimeEvents,
     RuntimeLaunchError,
 )
-from personai.agent_targets import AgentTargetCatalog
+from personai.agent.targets import AgentTargetCatalog
 from personai.event_bus import get_event_bus
 
 

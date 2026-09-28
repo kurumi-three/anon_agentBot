@@ -4,8 +4,8 @@ import os
 import tempfile
 import unittest
 
-from personai import agent_sessions
-from personai.agent_host import AgentHost
+from personai.agent import sessions as agent_sessions
+from personai.agent.host import AgentHost
 from personai.event_bus import get_event_bus
 
 

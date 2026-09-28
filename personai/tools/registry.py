@@ -117,12 +117,6 @@ def get_default_registry() -> ToolRegistry:
         from .documents import register_document_tool
         register_document_tool(reg)
         try:
-            from ..selfedit.tool import maybe_register_selfedit_tool
-
-            maybe_register_selfedit_tool(reg)
-        except Exception:  # noqa: BLE001 — selfedit 不可用不拖垮基础工具
-            _log.warning("selfedit 工具注册失败", exc_info=True)
-        try:
             from ..automation.tools import maybe_register_uiautomation_tools
 
             maybe_register_uiautomation_tools(reg)

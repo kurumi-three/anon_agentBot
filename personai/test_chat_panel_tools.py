@@ -11,12 +11,12 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from personai import chat_panel  # noqa: E402
-from personai.agent_host import AgentHost
-from personai.agent_runtime import RuntimeAdapterRegistry
-from personai.conversation import ConversationService
-from personai.desktop_chat import DesktopConversation
-from personai.runtimes.chat_api import ChatApiRuntimeAdapter
+from personai.desktop import chat_panel  # noqa: E402
+from personai.agent.host import AgentHost
+from personai.agent.runtime import RuntimeAdapterRegistry
+from personai.agent.conversation import ConversationService
+from personai.desktop.conversation import DesktopConversation
+from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
 from personai.tools.policy import ToolsConfig
 from personai.tools.registry import ToolRegistry
 from personai.tools.types import ChatCompletionResult, ToolCall, ToolSpec
@@ -73,7 +73,7 @@ class ChatPanelToolsTest(unittest.TestCase):
         self.addCleanup(host.clear_runtime_bindings)
         panel._conversation = DesktopConversation(service=ConversationService(host=host))
         with (
-            patch("personai.conversation.build_conversation_prompt", return_value="Pet persona"),
+            patch("personai.agent.conversation.build_conversation_prompt", return_value="Pet persona"),
             patch("personai.tools.registry.get_default_registry", return_value=registry),
             patch("personai.tools.policy.load_tools_config",
                   return_value=ToolsConfig(max_rounds=2 if fallback else 1)),

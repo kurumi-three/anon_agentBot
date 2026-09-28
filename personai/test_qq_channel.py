@@ -9,12 +9,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from personai import agent_sessions
-from personai.agent_host import AgentHost
-from personai.agent_runtime import RuntimeAdapterRegistry
+from personai.agent import sessions as agent_sessions
+from personai.agent.host import AgentHost
+from personai.agent.runtime import RuntimeAdapterRegistry
 from personai.qq_channel import (PrivateMessage, QQRouter, QQSettings, QQStore,
     load_qq_settings, parse_private_message, save_qq_settings)
-from personai.runtimes.chat_api import ChatApiRuntimeAdapter
+from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
 
 
 def settings():
@@ -121,7 +121,7 @@ class QQChannelTest(unittest.TestCase):
             seen.append(messages)
             return '桌宠回复'
         router, host = self._router_with_host(stream)
-        with patch('personai.conversation.build_conversation_prompt', return_value='same pet identity'):
+        with patch('personai.agent.conversation.build_conversation_prompt', return_value='same pet identity'):
             message = parse_private_message(incoming(), self.config)
             router.handle(message)
             sid = self.store.binding(message.bot_id, message.peer_id)

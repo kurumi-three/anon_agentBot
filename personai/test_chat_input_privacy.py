@@ -7,8 +7,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication, QWidget, QMessageBox
 
-from personai.chat_panel import ChatPanel
-from personai.tray import TrayController
+from personai.desktop.chat_panel import ChatPanel
+from personai.desktop.tray import TrayController
 
 
 class ReplyInputTests(unittest.TestCase):
@@ -17,7 +17,7 @@ class ReplyInputTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        self.config = patch("personai.chat_panel.load_app_config", return_value={})
+        self.config = patch("personai.desktop.chat_panel.load_app_config", return_value={})
         self.config.start()
         self.addCleanup(self.config.stop)
         self.panel = ChatPanel()
@@ -77,7 +77,7 @@ class ReplyInputTests(unittest.TestCase):
         speech.is_recording = False
         self.panel._speech_input = speech
         box: dict = {}
-        with patch("personai.chat_panel.load_app_config", return_value={"speechInputEnabled": True}):
+        with patch("personai.desktop.chat_panel.load_app_config", return_value={"speechInputEnabled": True}):
             self.panel._on_confirm_request({"name": "import_study_material"}, box, threading.Event())
             self.panel._tick_confirm()
         speech.start_recording.assert_not_called()
@@ -93,7 +93,7 @@ class ReplyInputTests(unittest.TestCase):
         speech = Mock()
         speech.is_recording = False
         self.panel._speech_input = speech
-        with patch("personai.chat_panel.load_app_config", return_value={"speechInputEnabled": True}):
+        with patch("personai.desktop.chat_panel.load_app_config", return_value={"speechInputEnabled": True}):
             self.panel._on_confirm_request({"name": "import_study_material"}, {}, threading.Event())
             self.panel._tick_confirm()
         speech.start_recording.assert_not_called()
@@ -108,7 +108,7 @@ class ReplyInputTests(unittest.TestCase):
         speech = Mock()
         speech.is_recording = False
         self.panel._speech_input = speech
-        with patch("personai.chat_panel.load_app_config", return_value={"speechInputEnabled": True}):
+        with patch("personai.desktop.chat_panel.load_app_config", return_value={"speechInputEnabled": True}):
             self.panel._on_confirm_request({"name": "import_study_material"}, {}, threading.Event())
             self.panel._tick_confirm()
         speech.start_recording.assert_called_once()
@@ -118,7 +118,7 @@ class ReplyInputTests(unittest.TestCase):
         # 时间线是「问 → 答 → 结果」,气泡顺序也必须是;占位气泡要挪到问题后面
         import threading
 
-        from personai.chat_panel import _Bubble
+        from personai.desktop.chat_panel import _Bubble
 
         self.panel._cur_text = ""
         self.panel._cur_bubble = self.panel._add_bubble("▍", "assistant")

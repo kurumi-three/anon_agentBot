@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from .live2d_render import _load_expression_parameter_ops
+from personai.desktop.live2d_render import _load_expression_parameter_ops
 
 
 class ExpressionParameterOpsTests(unittest.TestCase):

@@ -2,12 +2,14 @@
 
 默认不注册（tools.selfConfig.enabled 缺省 false）：关着时模型连 schema 都看不到。
 开着时也有三重约束：
-  1. 白名单只有 webAccess / uiAutomation —— selfEdit（自改代码）与 selfConfig
-     自身被物理排除，模型没法给自己扩权，也没法把这条路径反锁；
+  1. 白名单只有 webAccess / uiAutomation —— selfConfig
+     自身不在可修改范围内，模型没法给自己扩权，也没法把这条路径反锁；
   2. requires_confirmation=True —— 每次都要用户点头（桌宠语音问，用户口头答）；
   3. 每次执行都重查配置 —— 注册后用户把 selfConfig 关掉，立即失效。
 """
 from __future__ import annotations
+
+from personai.storage import serialized_app_config
 
 from typing import Any, Optional
 
@@ -77,6 +79,7 @@ def is_capability_approved(capability: str) -> bool:
         return False
 
 
+@serialized_app_config
 def remember_capability_approval(capability: str) -> None:
     """记录一次口头授权；失败只降级为下次再问，不抛。"""
     name = str(capability or "").strip()
@@ -152,6 +155,7 @@ def remember_approval_if_capability(interaction: dict[str, Any]) -> None:
         remember_capability_approval(str(args.get("capability") or ""))
 
 
+@serialized_app_config
 def tool_set_capability(args: dict[str, Any]) -> ToolResult:
     """开关一项能力（只限白名单内），写回 app-config 并让工具表重建。"""
     # 注册后用户可能又把总开关关了 —— 每次都重查

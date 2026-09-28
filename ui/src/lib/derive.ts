@@ -306,7 +306,6 @@ const TOOL_LABELS: Record<string, string> = {
   read_file: '读取文件',
   list_files: '列出文件',
   search_knowledge: '查本地知识',
-  propose_code_change: '准备代码修改提案',
 };
 
 // tool_call 事件是「进行中的动作」而非「等待你确认」。返回 running 提示串；

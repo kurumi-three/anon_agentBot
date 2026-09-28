@@ -10,7 +10,7 @@ from .types import ToolResult, ToolSpec
 
 
 def save_document(args: dict, *, config=None) -> ToolResult:
-    from ..artifacts import MAX_CHECK_BYTES, safe_local_path
+    from personai.agent.artifacts import MAX_CHECK_BYTES, safe_local_path
     cfg = config or load_tools_config()
     name, content = args.get('filename'), args.get('content')
     if not cfg.enabled:

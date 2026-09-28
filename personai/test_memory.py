@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from personai.memory import (
+from personai.memory.facts import (
     MAX_CONCLUSION_LEN,
     _parse_extraction,
     build_memory_section,
@@ -227,13 +227,13 @@ class ParseExtractionTest(unittest.TestCase):
 
 class ExtractFromConversationTest(MemoryTestBase):
     def test_short_message_skips_llm(self) -> None:
-        with patch("personai.memory.complete_chat") as mock_chat:
+        with patch("personai.memory.facts.complete_chat") as mock_chat:
             self.assertEqual(extract_from_conversation("短", "回复"), 0)
             mock_chat.assert_not_called()
 
     def test_disabled_auto_memory_skips_llm(self) -> None:
         set_auto_memory_enabled(False)
-        with patch("personai.memory.complete_chat") as mock_chat:
+        with patch("personai.memory.facts.complete_chat") as mock_chat:
             self.assertEqual(
                 extract_from_conversation("我主要用 Unity 2022.3 开发游戏", "好的"), 0
             )
@@ -248,13 +248,13 @@ class ExtractFromConversationTest(MemoryTestBase):
                 ]
             }
         )
-        with patch("personai.memory.complete_chat", return_value=raw):
+        with patch("personai.memory.facts.complete_chat", return_value=raw):
             written = extract_from_conversation("我主要用 Unity 2022.3 开发游戏", "了解")
         self.assertEqual(written, 2)
         mem = load_memory()
         self.assertEqual(mem["userPreferences"]["primary_tool"]["value"], "Unity")
         # project_context 按活跃工作区隔离；无活跃项目 → _global
-        from personai.memory import GLOBAL_PROJECT_SCOPE
+        from personai.memory.facts import GLOBAL_PROJECT_SCOPE
 
         self.assertEqual(
             mem["projectContext"][GLOBAL_PROJECT_SCOPE]["tool_version"]["value"],
@@ -263,7 +263,7 @@ class ExtractFromConversationTest(MemoryTestBase):
         self.assertEqual(mem["userPreferences"]["primary_tool"]["source"], "extracted")
 
     def test_llm_failure_swallowed_returns_zero(self) -> None:
-        with patch("personai.memory.complete_chat", side_effect=RuntimeError("boom")):
+        with patch("personai.memory.facts.complete_chat", side_effect=RuntimeError("boom")):
             self.assertEqual(
                 extract_from_conversation("我主要用 Unity 2022.3 开发游戏", "了解"), 0
             )
@@ -377,7 +377,7 @@ class KnowledgeRelevanceTest(MemoryTestBase):
 
 class ProjectScopeTest(MemoryTestBase):
     def test_legacy_flat_project_context_migrates_to_global(self) -> None:
-        from personai.memory import GLOBAL_PROJECT_SCOPE
+        from personai.memory.facts import GLOBAL_PROJECT_SCOPE
 
         self.memory_path.parent.mkdir(parents=True)
         self.memory_path.write_text(
@@ -402,7 +402,7 @@ class ProjectScopeTest(MemoryTestBase):
         )
 
     def test_remember_project_context_scoped_by_active_workspace(self) -> None:
-        from personai.memory import GLOBAL_PROJECT_SCOPE
+        from personai.memory.facts import GLOBAL_PROJECT_SCOPE
 
         mem = load_memory()
         with patch(
@@ -420,7 +420,7 @@ class ProjectScopeTest(MemoryTestBase):
         self.assertNotIn(GLOBAL_PROJECT_SCOPE, mem["projectContext"])
 
     def test_inject_merges_global_and_active_project(self) -> None:
-        from personai.memory import GLOBAL_PROJECT_SCOPE
+        from personai.memory.facts import GLOBAL_PROJECT_SCOPE
 
         mem = load_memory()
         mem["projectContext"] = {

@@ -68,7 +68,7 @@ class MaterialTest(unittest.TestCase):
         with patch("personai.task_service.list_tasks", return_value=tasks), patch(
             "personai.decision_cards.list_cards", return_value=[]
         ), patch(
-            "personai.agent_session_service.list_session_cards", return_value=[]
+            "personai.agent.session_service.list_session_cards", return_value=[]
         ), patch(
             "personai.growth.list_reflections", return_value=[]
         ):
@@ -80,7 +80,7 @@ class MaterialTest(unittest.TestCase):
         with patch(
             "personai.task_service.list_tasks", side_effect=RuntimeError("坏了")
         ), patch("personai.decision_cards.list_cards", return_value=[]), patch(
-            "personai.agent_session_service.list_session_cards", return_value=[]
+            "personai.agent.session_service.list_session_cards", return_value=[]
         ), patch(
             "personai.growth.list_reflections", return_value=[]
         ):

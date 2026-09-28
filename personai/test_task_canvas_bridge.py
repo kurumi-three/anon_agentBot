@@ -13,9 +13,12 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from personai import agent_discussion_control_service, agent_session_service
+from personai.agent import (
+    collaboration_control as agent_discussion_control_service,
+    session_service as agent_session_service,
+)
 from personai.event_bus import get_event_bus
-from personai.task_canvas_window import _TASK_EVENT_TYPES, _TaskCanvasBridge
+from personai.desktop.task_window import _TASK_EVENT_TYPES, _TaskCanvasBridge
 
 
 class _FakeWindow(QObject):

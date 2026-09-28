@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from personai import workspace_tasks
-from personai.workspace_manager import WorkspaceManager, _TaskRunBridge
+from personai.desktop.workspace_manager import WorkspaceManager, _TaskRunBridge
 
 
 class _FakeHost:
@@ -54,7 +54,7 @@ class TaskRunBridgeTest(unittest.TestCase):
         errors: list[str] = []
         finished: list[_TaskRunBridge] = []
         with patch(
-            "personai.workspace_manager.get_agent_host",
+            "personai.desktop.workspace_manager.get_agent_host",
             return_value=self.host,
         ):
             bridge = _TaskRunBridge(
@@ -102,7 +102,7 @@ class TaskRunBridgeTest(unittest.TestCase):
         finished: list[_TaskRunBridge] = []
         missing = {**self.member, "id": "missing"}
         with patch(
-            "personai.workspace_manager.get_agent_host",
+            "personai.desktop.workspace_manager.get_agent_host",
             return_value=self.host,
         ):
             bridge = _TaskRunBridge(
@@ -141,7 +141,7 @@ class WorkspaceManagerPersistenceTest(unittest.TestCase):
 
     def test_capability_binding_survives_manager_restart(self) -> None:
         with patch(
-            "personai.workspace_manager.members_store.get_member",
+            "personai.desktop.workspace_manager.members_store.get_member",
             side_effect=lambda member_id: (
                 dict(self.member) if member_id == self.member["id"] else None
             ),
@@ -177,7 +177,7 @@ class WorkspaceManagerPersistenceTest(unittest.TestCase):
         host = _FakeHost()
         with (
             patch(
-                "personai.workspace_manager.members_store.get_member",
+                "personai.desktop.workspace_manager.members_store.get_member",
                 side_effect=lambda member_id: (
                     dict(self.member)
                     if member_id == self.member["id"]
@@ -185,7 +185,7 @@ class WorkspaceManagerPersistenceTest(unittest.TestCase):
                 ),
             ),
             patch(
-                "personai.workspace_manager.get_agent_host",
+                "personai.desktop.workspace_manager.get_agent_host",
                 return_value=host,
             ),
         ):

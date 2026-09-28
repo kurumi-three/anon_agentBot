@@ -17,7 +17,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from personai import chat_panel as cp  # noqa: E402
+from personai.desktop import chat_panel as cp  # noqa: E402
 
 
 def _ensure_app() -> QApplication:

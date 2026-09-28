@@ -5,12 +5,14 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   base: './',
   plugins: [react()],
+  build: { rollupOptions: { input: { index: 'index.html', admin: 'admin.html' } } },
   server: {
     host: '127.0.0.1',
     port: 5173,
+    proxy: { '/api': 'http://127.0.0.1:8765' },
   },
   test: {
     environment: 'node',
-    include: ['src/**/*.test.ts'],
+    include: ['src/**/*.test.{ts,tsx}'],
   },
 });

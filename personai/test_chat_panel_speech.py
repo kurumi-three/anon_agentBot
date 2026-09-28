@@ -10,8 +10,8 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from personai import conversation as cp  # noqa: E402
-from personai.chat_panel import join_speech_fragments  # noqa: E402
+from personai.agent import conversation as cp  # noqa: E402
+from personai.desktop.chat_panel import join_speech_fragments  # noqa: E402
 
 
 class JoinSpeechFragmentsTests(unittest.TestCase):

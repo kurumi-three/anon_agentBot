@@ -13,7 +13,7 @@ from PySide6.QtCore import QEvent, Qt  # noqa: E402
 from PySide6.QtGui import QKeyEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from personai import window_pet as wp  # noqa: E402
+from personai.desktop import pet_window as wp  # noqa: E402
 
 
 def _ensure_app() -> QApplication:

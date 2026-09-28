@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
-from personai import agent_sessions
-from personai.discussion_sessions import create_persisted_events
+from personai.agent import sessions as agent_sessions
+from personai.agent.collaboration_sessions import create_persisted_events
 from personai.event_bus import get_event_bus
 
 

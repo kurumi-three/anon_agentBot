@@ -5,7 +5,7 @@ import threading
 import unittest
 from pathlib import Path
 
-from personai.agent_api_commands import AgentApiCommandStore
+from personai.agent.api_commands import AgentApiCommandStore
 
 
 class AgentApiCommandStoreTest(unittest.TestCase):

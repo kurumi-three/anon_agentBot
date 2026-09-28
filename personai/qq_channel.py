@@ -17,9 +17,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import agent_sessions
-from .agent_host import get_agent_host
-from .agent_runtime import RuntimeEvents
+from personai.agent import sessions as agent_sessions
+from personai.agent.host import get_agent_host
+from personai.agent.runtime import RuntimeEvents
 from .config import atomic_write_json, get_personai_dir, load_json_guarded
 from .secret_store import SecretStoreError, protect_secret, unprotect_secret
 
@@ -237,7 +237,7 @@ class QQRouter:
     def __init__(self, settings: QQSettings, store: QQStore, *, host=None, wake=lambda: None):
         self.settings, self.store = settings, store
         self.host = host or get_agent_host()
-        from .conversation import ConversationService
+        from personai.agent.conversation import ConversationService
         self.conversations = ConversationService(host=self.host)
         self.wake = wake
         self._lock = threading.RLock()

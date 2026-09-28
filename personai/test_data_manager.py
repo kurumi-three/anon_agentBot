@@ -1,4 +1,4 @@
-"""data_manager: stats / export / clear behavior tests."""
+"""Manual backup preserves data and skips optional large files."""
 
 from __future__ import annotations
 
@@ -50,23 +50,6 @@ class DataManagerTestBase(unittest.TestCase):
         (self.root / "code-context.json").write_text("{}", encoding="utf-8")
 
 
-class StatsTest(DataManagerTestBase):
-    def test_stats_on_empty_dir(self) -> None:
-        stats = data_manager.data_dir_stats()
-        self.assertTrue(stats["exists"])
-        self.assertEqual(stats["path"], str(self.root.resolve()))
-        self.assertEqual(stats["file_count"], 0)
-
-    def test_stats_counts_files_and_sizes(self) -> None:
-        self._seed()
-        stats = data_manager.data_dir_stats()
-        self.assertGreater(stats["file_count"], 0)
-        self.assertGreater(stats["size"], 0)
-        names = {e["name"] for e in stats["entries"]}
-        self.assertIn("memory", names)
-        self.assertIn("packs", names)
-
-
 class ExportTest(DataManagerTestBase):
     def test_export_skips_models_and_logs_by_default(self) -> None:
         self._seed()
@@ -89,30 +72,6 @@ class ExportTest(DataManagerTestBase):
             names = set(zf.namelist())
         self.assertIn("speech-models/big.bin", names)
         self.assertIn("logs/personai.log", names)
-
-
-class ClearTest(DataManagerTestBase):
-    def test_clear_keeps_packs_and_providers(self) -> None:
-        self._seed()
-        result = data_manager.clear_runtime_data()
-        self.assertIn("memory", result["deleted"])
-        self.assertIn("workspace-tasks.json", result["deleted"])
-        self.assertIn("code-context.json", result["deleted"])
-        self.assertIn("logs", result["deleted"])
-        self.assertIn("packs", result["kept"])
-        self.assertIn("model-providers.json", result["kept"])
-        self.assertIn("app-config.json", result["kept"])
-        self.assertIn("speech-models", result["kept"])
-        self.assertFalse((self.root / "memory").exists())
-        self.assertTrue((self.root / "packs" / "demo" / "pack.json").is_file())
-        self.assertTrue((self.root / "model-providers.json").is_file())
-
-    def test_clear_with_custom_keep(self) -> None:
-        self._seed()
-        result = data_manager.clear_runtime_data(keep={"packs"})
-        self.assertIn("model-providers.json", result["deleted"])
-        self.assertIn("packs", result["kept"])
-        self.assertFalse((self.root / "model-providers.json").exists())
 
 
 if __name__ == "__main__":

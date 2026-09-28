@@ -9,15 +9,20 @@ import unittest
 from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QCoreApplication, QObject, Signal
-from personai import agent_sessions, agent_evaluation, agent_auto_evaluation, task_service
-from personai.agent_harness import HarnessRuntime, HarnessSpec
-from personai.agent_host import AgentHost
-from personai.agent_runtime import RuntimeEvents
+from personai.agent import (
+    sessions as agent_sessions,
+    evaluation as agent_evaluation,
+    auto_evaluation as agent_auto_evaluation,
+)
+from personai import task_service
+from personai.agent.harness import HarnessRuntime, HarnessSpec
+from personai.agent.host import AgentHost
+from personai.agent.runtime import RuntimeEvents
 from personai.assistant_identity import ASSISTANT_TARGET_ID
-from personai.runtimes.chat_api import ChatApiRuntimeAdapter
-from personai.task_contract import normalize_contract
-from personai.task_canvas_window import _TaskCanvasBridge
-from personai.workspace_manager import WorkspaceManager
+from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
+from personai.agent.contract import normalize_contract
+from personai.desktop.task_window import _TaskCanvasBridge
+from personai.desktop.workspace_manager import WorkspaceManager
 from personai.tools.registry import ToolRegistry
 from personai.tools.types import ChatCompletionResult, ToolCall, ToolSpec
 
@@ -40,7 +45,7 @@ class TaskContractTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {'PERSONAI_DATA_DIR': temp.name}))
         self.enterContext(patch('personai.assistant_identity.build_task_prompt', return_value='Pet persona and memory'))
         self.host = AgentHost()
-        self.enterContext(patch('personai.agent_host._default_host', self.host))
+        self.enterContext(patch('personai.agent.host._default_host', self.host))
         self.addCleanup(self.host.clear_runtime_bindings)
         self.harness = HarnessRuntime()
         self.manager = WorkspaceManager()
@@ -102,7 +107,7 @@ class TaskContractTest(unittest.TestCase):
             system = messages[0]['content']
             for text in ('Pet persona and memory', CONTRACT['scope'], CONTRACT['constraints'], 'Installation steps'):
                 self.assertIn(text, system)
-        with patch('personai.agent_host._default_host', AgentHost()):
+        with patch('personai.agent.host._default_host', AgentHost()):
             detail = HarnessRuntime().detail(result['sessionId'])
         self.assertEqual(detail['harnessSpec']['taskContract'], CONTRACT)
 

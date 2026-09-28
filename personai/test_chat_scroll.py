@@ -6,7 +6,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QApplication
-from personai.chat_panel import ChatPanel
+from personai.desktop.chat_panel import ChatPanel
 
 
 class ChatScrollTests(unittest.TestCase):
@@ -15,7 +15,7 @@ class ChatScrollTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        self.config = patch("personai.chat_panel.load_app_config", return_value={})
+        self.config = patch("personai.desktop.chat_panel.load_app_config", return_value={})
         self.config.start()
         self.addCleanup(self.config.stop)
         self.panel = ChatPanel()

@@ -5,7 +5,7 @@ import os
 import tempfile
 import unittest
 
-from . import theme_presets as tp
+from personai.desktop import theme_presets as tp
 
 
 class ThemePresetsTest(unittest.TestCase):

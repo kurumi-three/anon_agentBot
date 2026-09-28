@@ -7,11 +7,12 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from personai import agent_sessions, members
-from personai.agent_harness import HarnessController, HarnessRuntime, HarnessSpec
-from personai.agent_host import AgentHost
-from personai.agent_runtime import RuntimeAdapterRegistry, RuntimeEvents
-from personai.agent_targets import AgentTargetCatalog
+from personai.agent import sessions as agent_sessions
+from personai import members
+from personai.agent.harness import HarnessController, HarnessRuntime, HarnessSpec
+from personai.agent.host import AgentHost
+from personai.agent.runtime import RuntimeAdapterRegistry, RuntimeEvents
+from personai.agent.targets import AgentTargetCatalog
 from personai.event_bus import get_event_bus
 
 
@@ -91,7 +92,7 @@ class _HarnessStoreCase(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.enterContext(patch.dict(os.environ, {"PERSONAI_DATA_DIR": temp.name}))
         self.host = AgentHost()
-        self.enterContext(patch("personai.agent_host._default_host", self.host))
+        self.enterContext(patch("personai.agent.host._default_host", self.host))
         self.addCleanup(self.host.clear_runtime_bindings)
         self.bus = get_event_bus()
         self.bus.clear_history()
@@ -165,7 +166,7 @@ class HarnessRuntimeTest(_HarnessStoreCase):
         session = self.create()
         commands = []
         # Equal timestamps must still preserve insertion order across statuses.
-        with patch("personai.agent_sessions._now_iso", return_value="2026-09-17T00:00:00.000Z"):
+        with patch("personai.agent.sessions._now_iso", return_value="2026-09-17T00:00:00.000Z"):
             for index, status in enumerate(("completed", "failed", "cancelled", "pending", "processing", "pending")):
                 command = agent_sessions.create_session_command(
                     session["id"], "append_instruction", content=str(index), client_submit_id=str(index),
@@ -184,7 +185,7 @@ class HarnessRuntimeTest(_HarnessStoreCase):
         ):
             with self.subTest(kind=kind):
                 session = self.create(kind=kind, agent_target_id=target)
-                with patch("personai.agent_session_service.dispatch_session_command", return_value={"ok": True}) as dispatch:
+                with patch("personai.agent.session_service.dispatch_session_command", return_value={"ok": True}) as dispatch:
                     result = self.runtime.send(session["id"], "Update", client_submit_id="stable-id")
                 self.assertEqual(dispatch.call_args.args, (session["id"], expected))
                 self.assertEqual(dispatch.call_args.kwargs["client_submit_id"], "stable-id")
@@ -256,7 +257,7 @@ class HarnessRuntimeTest(_HarnessStoreCase):
 
 class HarnessMultiAgentFlowTest(_HarnessStoreCase):
     def run_sequential(self, *, cancel: bool) -> None:
-        from personai.collaboration_events import DiscussionEvents
+        from personai.agent.collaboration_events import DiscussionEvents
         from personai.test_agent_runtime import _FakeAdapter, _FakeHandle
 
         started, finished = threading.Event(), threading.Event()
@@ -283,7 +284,7 @@ class HarnessMultiAgentFlowTest(_HarnessStoreCase):
         )
         with (
             patch("personai.provider_client.resolve_model_config", return_value={}),
-            patch("personai.task_execution.complete_chat", return_value="Final summary") as summarize,
+            patch("personai.agent.execution.complete_chat", return_value="Final summary") as summarize,
         ):
             result = self.runtime.start(spec, collaboration_events=DiscussionEvents(on_finished=finished.set))
             run_id = result["runId"]
@@ -321,9 +322,9 @@ class HarnessMultiAgentFlowTest(_HarnessStoreCase):
         self.run_sequential(cancel=True)
 
     def test_sequential_controls_apply_at_safe_checkpoint(self) -> None:
-        from personai.collaboration_events import DiscussionEvents
+        from personai.agent.collaboration_events import DiscussionEvents
         from personai.test_agent_runtime import _FakeAdapter, _FakeHandle
-        from personai import agent_discussion_control_service
+        from personai.agent import collaboration_control as agent_discussion_control_service
 
         first_started = threading.Event()
         release_first = threading.Event()
@@ -358,7 +359,7 @@ class HarnessMultiAgentFlowTest(_HarnessStoreCase):
         )
         with (
             patch("personai.provider_client.resolve_model_config", return_value={}),
-            patch("personai.task_execution.complete_chat", return_value="Final summary"),
+            patch("personai.agent.execution.complete_chat", return_value="Final summary"),
         ):
             result = self.runtime.start(
                 spec,
@@ -406,15 +407,15 @@ class HarnessDesktopFlowTest(_HarnessStoreCase):
 
     def test_desktop_task_completion_followup_cancel_and_reopen(self) -> None:
         from PySide6.QtCore import QObject
-        from personai.task_canvas_window import _TaskCanvasBridge
+        from personai.desktop.task_window import _TaskCanvasBridge
         from personai.test_agent_runtime import _FakeAdapter
-        from personai.workspace_manager import WorkspaceManager
+        from personai.desktop.workspace_manager import WorkspaceManager
 
         adapter = _FakeAdapter()
         registry = RuntimeAdapterRegistry()
         registry.register(adapter)
         self.host = AgentHost(target_catalog=AgentTargetCatalog(), runtime_registry=registry)
-        self.enterContext(patch("personai.agent_host._default_host", self.host))
+        self.enterContext(patch("personai.agent.host._default_host", self.host))
         self.addCleanup(self.host.clear_runtime_bindings)
         manager = WorkspaceManager()
         window = QObject()
@@ -451,7 +452,7 @@ class HarnessDesktopFlowTest(_HarnessStoreCase):
         self.assertEqual(self.runtime.snapshot(run_id)["status"], "cancelled")
         bridge._cleanup()
         # A fresh host and bridge read the same durable records, with no cached state.
-        self.enterContext(patch("personai.agent_host._default_host", AgentHost()))
+        self.enterContext(patch("personai.agent.host._default_host", AgentHost()))
         reopened = _TaskCanvasBridge(WorkspaceManager(), window)
         self.addCleanup(reopened._cleanup)
         archived = json.loads(reopened.sessionDetail(run_id))

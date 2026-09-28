@@ -108,19 +108,6 @@ class VisionRetryTests(unittest.TestCase):
             self.assertFalse(any(s.get("lastError") for s in statuses))
             context.assert_not_called()
 
-    def test_diagnostics_distinguishes_configuration_backoff_pause_and_disabled(self):
-        from personai.diagnostics_page import _status_from_vision
-        runtime = {"running": True, "lastError": "problem", "nextRetryAt": "later",
-            "errorCategory": "configuration"}
-        state = {"enabled": True, "runtime": runtime}
-        self.assertEqual(_status_from_vision(state)[0], "请检查模型配置")
-        runtime["errorCategory"] = "timeout"
-        self.assertEqual(_status_from_vision(state)[0], "等待重试")
-        runtime["paused"] = True
-        self.assertEqual(_status_from_vision(state)[0], "暂停")
-        state["enabled"] = False
-        self.assertEqual(_status_from_vision(state)[0], "未启用")
-
     def test_pause_prevents_capture_even_with_pending_retry(self):
         service = VisionWatcherService()
         service._paused.set()

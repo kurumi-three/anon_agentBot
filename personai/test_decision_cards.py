@@ -161,7 +161,7 @@ class OnSummarySedimentTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_on_summary_writes_decision_card(self) -> None:
-        from personai.discussion_sessions import PersistedDiscussionEvents
+        from personai.agent.collaboration_sessions import PersistedDiscussionEvents
 
         events = PersistedDiscussionEvents(
             "sess-live",
@@ -181,7 +181,7 @@ class OnSummarySedimentTest(unittest.TestCase):
     def test_on_summary_survives_card_failure(self) -> None:
         from unittest.mock import patch
 
-        from personai.discussion_sessions import PersistedDiscussionEvents
+        from personai.agent.collaboration_sessions import PersistedDiscussionEvents
 
         host = _StubHost()
         events = PersistedDiscussionEvents(

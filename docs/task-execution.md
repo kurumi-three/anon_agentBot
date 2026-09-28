@@ -1,6 +1,6 @@
 # Task Execution：多帮手协作的唯一引擎
 
-桌宠空间里 ≥2 个帮手协作时，走 **顺序任务执行**（`personai/task_execution.py`）。
+桌宠空间里 ≥2 个帮手协作时，走 **顺序任务执行**（`personai/agent/execution.py`）。
 两套旧引擎都已删除：
 
 - `discussion.py` 协调器轮流发言模式，2026-09-14 删（提交 fb7db26）
@@ -54,7 +54,7 @@
 - 控制：`pause / resume / retry_agent / reconverge / append_instruction / cancel`，
   在 `_control_checkpoint` 安全点生效（见 `docs/agent-harness-architecture.md`）。
 - 事件：`collaboration_events.DiscussionEvents`（名字沿用旧叫法）。
-- 会话持久化：`discussion_sessions.py` 包装事件落 SQLite，`agent_discussion_control_service.py`
+- 会话持久化：`agent/collaboration_sessions.py` 包装事件落 SQLite，`agent/collaboration_control.py`
   提供无头控制。
 
 ## 技术细节

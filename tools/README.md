@@ -14,15 +14,19 @@ application at startup.
 ## Desktop workspace
 
 - `smoke_task_canvas.py` checks the desktop task-canvas bridge.
+- `smoke_memory_index.py` checks memory settings, embedding jobs, summary status
+  and semantic recall in the real admin window with a local fake model service.
+- `benchmark_memory_index.py` measures FAISS/HNSW versus exact retrieval using
+  synthetic vectors in a temporary database. Requires requirements-memory.txt.
+- `smoke_backup_restore.py` checks real WebEngine ZIP upload, confirmation,
+  cancellation and startup restore using disposable data and a local API.
 
-## Local capability advice
+## Reserved local model
 
-- `smoke_triage.py` inspects suggestions against the current tool registry.
 - `smoke_decision.py` compares the local model with voice-confirmation rules.
 
-These are manual checks, not startup tasks. They can load or download model
-weights, so run them explicitly when needed. The obsolete three-group triage
-experiment has been removed; runtime advice uses the registered tools.
+This manual check can load or download model weights. Desktop startup, chat
+and Harness tasks do not call the reserved model or request local tool advice.
 
 For live CPU/memory/thread counts and GUI stalls, use the application's
 `resource_monitor` and `ui_watchdog` logs. The standalone thread-listing script

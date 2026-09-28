@@ -8,8 +8,8 @@ from dataclasses import replace
 from threading import Event
 from unittest.mock import patch
 
-from personai.agent_runtime import RuntimeEvents, RuntimeRequest
-from personai.runtimes.chat_api import ChatApiRuntimeAdapter
+from personai.agent.runtime import RuntimeEvents, RuntimeRequest
+from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
 from personai.tools.registry import ToolRegistry
 from personai.tools.policy import ToolsConfig
 from personai.tools.types import ChatCompletionResult, ToolCall, ToolResult, ToolSpec

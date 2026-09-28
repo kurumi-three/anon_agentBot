@@ -18,7 +18,7 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 
-from . import agent_sessions
+from personai.agent import sessions as agent_sessions
 from .reporting_time import (
     DEFAULT_DAYS, MAX_DAYS,
     day_bounds as _day_bounds, local_logical_day as _local_logical_day,

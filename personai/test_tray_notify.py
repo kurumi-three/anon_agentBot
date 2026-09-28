@@ -17,7 +17,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QCoreApplication  # noqa: E402
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
-from personai.tray import TrayController  # noqa: E402
+from personai.desktop.tray import TrayController  # noqa: E402
 
 
 def _ensure_app() -> QApplication:

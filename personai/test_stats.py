@@ -11,7 +11,8 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from . import agent_sessions, stats
+from personai.agent import sessions as agent_sessions
+from personai import stats
 from .config import get_personai_dir
 
 
@@ -153,7 +154,7 @@ class StatsOverviewTest(unittest.TestCase):
 
     def _add_evaluation(self, session_id: str, moment: datetime, status: str) -> None:
         """用真实的 begin() 建表（建表只在写路径发生），再改状态到目标值。"""
-        from . import agent_evaluation
+        from personai.agent import evaluation as agent_evaluation
 
         begun = agent_evaluation.begin(session_id)
         self.assertTrue(begun.get("ok"), f"开验收失败: {begun}")
