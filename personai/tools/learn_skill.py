@@ -181,7 +181,7 @@ def tool_learn_skill(args: dict[str, Any]) -> ToolResult:
     except OSError as exc:
         return _err(f"写入失败：{exc}")
 
-    from ..artifacts import receipt_for_written_file
+    from personai.agent.artifacts import receipt_for_written_file
     from ..config import get_app_root
 
     try:

@@ -1,4 +1,5 @@
-# Core desktop shell, settings, task runtime and file watchers.
+# Core desktop shell, standalone Web management, task runtime and file watchers.
+-r requirements-api.txt
 PySide6>=6.6
 PySide6-Fluent-Widgets>=1.11
 httpx>=0.27

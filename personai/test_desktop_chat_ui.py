@@ -7,12 +7,12 @@ import unittest
 from unittest.mock import patch
 
 from PySide6.QtWidgets import QApplication
-from personai.agent_host import AgentHost
-from personai.agent_runtime import RuntimeAdapterRegistry
-from personai.chat_panel import ChatPanel
-from personai.conversation import ConversationService
-from personai.desktop_chat import DesktopConversation
-from personai.runtimes.chat_api import ChatApiRuntimeAdapter
+from personai.agent.host import AgentHost
+from personai.agent.runtime import RuntimeAdapterRegistry
+from personai.desktop.chat_panel import ChatPanel
+from personai.agent.conversation import ConversationService
+from personai.desktop.conversation import DesktopConversation
+from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
 
 
 class DesktopChatUiTest(unittest.TestCase):
@@ -27,9 +27,9 @@ class DesktopChatUiTest(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         for target, value in (
-            ('personai.chat_panel.load_app_config', {'speechInputEnabled': False}),
+            ('personai.desktop.chat_panel.load_app_config', {'speechInputEnabled': False}),
             ('personai.prompt_builder.build_system_prompt', 'current persona'),
-            ('personai.chat_panel.ChatPanel._extract_memory_async', None),
+            ('personai.desktop.chat_panel.ChatPanel._extract_memory_async', None),
         ):
             stub = patch(target, return_value=value)
             stub.start()
@@ -101,6 +101,7 @@ class DesktopChatUiTest(unittest.TestCase):
         self.until(lambda: bool(self.panel._conversation.session_id) and
                    not host.has_runtime(self.panel._conversation.session_id))
         self.assertEqual(host.get_session(self.panel._conversation.session_id)['status'], 'cancelled')
+
 
 
 if __name__ == '__main__':

@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from personai import agent_auto_evaluation as auto, agent_evaluation, agent_sessions
-from personai.agent_harness import HarnessRuntime
+from personai.agent import auto_evaluation as auto, evaluation as agent_evaluation, sessions as agent_sessions
+from personai.agent.harness import HarnessRuntime
 from personai.event_bus import get_event_bus
 from personai.services import auto_review_service as svc
 
@@ -254,8 +254,8 @@ class AutoReviewServiceTest(unittest.TestCase):
     def test_bridge_slot_starts_background_review_and_returns_snapshot(self) -> None:
         from PySide6.QtCore import QObject
 
-        from personai.task_canvas_window import _TaskCanvasBridge
-        from personai.workspace_manager import WorkspaceManager
+        from personai.desktop.task_window import _TaskCanvasBridge
+        from personai.desktop.workspace_manager import WorkspaceManager
 
         session = self._completed()
         agent_sessions.finish_session(session["id"], "completed")

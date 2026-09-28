@@ -17,8 +17,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 from PySide6.QtCore import QObject, Signal
 
-from personai import tray as tray_mod  # noqa: E402
-from personai.tray import TrayController  # noqa: E402
+from personai.desktop import tray as tray_mod  # noqa: E402
+from personai.desktop.tray import TrayController  # noqa: E402
 
 
 def _ensure_app() -> QApplication:
@@ -26,24 +26,14 @@ def _ensure_app() -> QApplication:
     return app if isinstance(app, QApplication) else QApplication([])
 
 
-class _FakeSettings(QObject):
-    tts_preview_requested = Signal(str, str, object)
-    tts_preview_cancel_requested = Signal(str)
-    vision_settings_changed = Signal()
-    active_changed = Signal()
-    appearance_changed = Signal(str, str)
-
-
 class _FakeCanvas(QObject):
-    settings_created = Signal(object)
+    admin_requested = Signal(str)
     instances: list["_FakeCanvas"] = []
 
     def __init__(self, manager, parent=None) -> None:
         super().__init__(parent)
         self.view = object()  # 活的 WebEngineView 替身
         self.deleted = False
-        self.settings_center = None
-        self.current_page = ""
         _FakeCanvas.instances.append(self)
 
     def deleteLater(self) -> None:
@@ -52,22 +42,17 @@ class _FakeCanvas(QObject):
     def close(self) -> None:
         pass
 
-    def show_settings(self, page):
-        if self.settings_center is None:
-            self.settings_center = _FakeSettings(self)
-            self.settings_created.emit(self.settings_center)
-        self.current_page = page
-
 
 class CanvasReopenTests(unittest.TestCase):
     def setUp(self) -> None:
-        _ensure_app()
+        self.app = _ensure_app()
         _FakeCanvas.instances = []
         self.tc = TrayController(QWidget(), workspace_manager=object())
+        self.addCleanup(self.tc.shutdown)
 
     def _open(self) -> None:
         with patch(
-            "personai.task_canvas_window.TaskCanvasWindow", _FakeCanvas
+            "personai.desktop.task_window.TaskCanvasWindow", _FakeCanvas
         ), patch.object(tray_mod, "_present"):
             self.tc._open_task_canvas()
 
@@ -114,27 +99,16 @@ class CanvasReopenTests(unittest.TestCase):
         self.tc._forget_task_canvas(current)
         self.assertIsNone(self.tc._task_canvas)
 
-    def test_tray_settings_reuses_workspace_and_wires_preview(self) -> None:
-        self._open()
-        canvas = self.tc._task_canvas
-        with patch.object(tray_mod, "_present"), patch.object(self.tc, "_on_tts_preview_requested") as preview:
-            self.tc._open_settings_center()
-            center = self.tc._settings_center
-            self.tc._open_settings_center()
-            self.assertIs(center, self.tc._settings_center)
-            self.assertIs(center, canvas.settings_center)
-            self.assertEqual(canvas.current_page, "models")
-            self.assertEqual(len(_FakeCanvas.instances), 1)
-            center.tts_preview_requested.emit("r", "hello", {})
-            preview.assert_called_once_with("r", "hello", {})
+    def test_tray_opens_web_admin(self) -> None:
+        with patch.object(self.tc._admin_launcher, "open") as open_admin:
+            self.tc._open_web_admin()
+            open_admin.assert_called_once_with()
 
-    def test_destroyed_workspace_forgets_its_settings(self) -> None:
-        self._open()
-        with patch.object(tray_mod, "_present"):
-            self.tc._open_settings_center()
-        self.assertIsNotNone(self.tc._settings_center)
-        self.tc._forget_task_canvas(self.tc._task_canvas)
-        self.assertIsNone(self.tc._settings_center)
+    def test_canvas_and_tray_share_admin_launcher(self) -> None:
+        with patch.object(self.tc._admin_launcher, "open") as open_admin:
+            self._open()
+            self.tc._task_canvas.admin_requested.emit("memory")
+            open_admin.assert_called_once_with("memory")
 
 
 if __name__ == "__main__":

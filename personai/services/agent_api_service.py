@@ -50,6 +50,8 @@ def _env_or(name: str, fallback: Any) -> Any:
 
 @dataclass(frozen=True)
 class AgentApiSettings:
+    # Opening the standalone admin window starts this service on demand.
+    # LAN binding still requires explicit opt-in.
     enabled: bool = False
     host: str = DEFAULT_HOST
     port: int = DEFAULT_PORT
@@ -165,6 +167,7 @@ class AgentApiService:
         self._finished = threading.Event()
         self._state = "disabled" if not self.settings.enabled else "stopped"
         self._error = ""
+        self._admin_token = ""
         self._lock = threading.RLock()
 
     @property
@@ -222,13 +225,14 @@ class AgentApiService:
                 ):
                     import uvicorn
 
-                    from ..agent_api import create_agent_api_app
+                    from personai.agent.api import create_agent_api_app
 
                     app_factory = app_factory or create_agent_api_app
                     config_factory = config_factory or uvicorn.Config
                     server_factory = server_factory or uvicorn.Server
                 api_token = self.settings.api_token or load_or_create_api_token()
                 api_app = app_factory(api_token=api_token)
+                self._admin_token = api_token
                 config = config_factory(
                     api_app,
                     host=self.settings.host,

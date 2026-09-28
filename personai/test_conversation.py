@@ -8,13 +8,13 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from personai import agent_sessions
-from personai.agent_host import AgentHost
-from personai.agent_runtime import RuntimeAdapterRegistry, RuntimeEvents
+from personai.agent import sessions as agent_sessions
+from personai.agent.host import AgentHost
+from personai.agent.runtime import RuntimeAdapterRegistry, RuntimeEvents
 from personai.assistant_identity import ASSISTANT_TARGET_ID
-from personai.conversation import ConversationService
-from personai.desktop_chat import DesktopConversation, request_desktop_confirmation
-from personai.runtimes.chat_api import ChatApiRuntimeAdapter
+from personai.agent.conversation import ConversationService
+from personai.desktop.conversation import DesktopConversation, request_desktop_confirmation
+from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
 from personai.tools.policy import ToolsConfig
 from personai.tools.registry import ToolRegistry
 from personai.tools.types import ChatCompletionResult, ToolCall, ToolSpec
@@ -77,12 +77,12 @@ class ConversationTest(unittest.TestCase):
         self.assertEqual(session['agent_target_id'], ASSISTANT_TARGET_ID)
         self.assertEqual(session['kind'], 'chat')
         self.assertEqual(session['status'], 'completed')
-        from personai.agent_auto_evaluation import reviewable
+        from personai.agent.auto_evaluation import reviewable
         self.assertEqual(reviewable(session), (False, 'unsupported_session_type'))
         self.assertEqual([m['content'] for m in self.requests[1][1:]], ['hello', 'answer', 'follow up'])
         self.assertNotIn('委托执行约定', self.requests[0][0]['content'])
         self.assertEqual(len(agent_sessions.list_messages(sid)), 4)
-        from personai.agent_session_service import acceptance_state
+        from personai.agent.session_service import acceptance_state
         self.assertEqual(acceptance_state({'kind': 'chat', 'status': 'completed'}), '')
 
     def test_desktop_and_qq_have_separate_sessions_but_same_core(self):
@@ -154,7 +154,7 @@ class ConversationTest(unittest.TestCase):
                 VALUES (?, ?, ?, ?, 'message', ?, 'completed', '2026-09-24')''',
                 [(f'm{i}', session['id'], i + 1, 'user' if i % 2 == 0 else 'assistant', f'old-{i}')
                  for i in range(520)])
-        with patch('personai.conversation.load_app_config', return_value={'chatHistoryMaxMessages': 4}):
+        with patch('personai.agent.conversation.load_app_config', return_value={'chatHistoryMaxMessages': 4}):
             self.run_chat(chat, 'newest')
         self.assertEqual([m['content'] for m in self.requests[-1][1:]], ['old-518', 'old-519', 'newest'])
         self.assertEqual(agent_sessions.message_stats(session['id'])['messageCount'], 522)
@@ -210,7 +210,7 @@ class ConversationTest(unittest.TestCase):
         self.assertEqual(self.run_chat(chat, notify_confirmation=confirm), ('answer', False))
         self.assertEqual(executed, [True])
         self.assertEqual(len(pending), 1)
-        from personai import tool_evidence
+        from personai.agent import tool_evidence
         self.assertIn('test_action', str(tool_evidence.page(chat.session_id)))
         self.assertTrue(any(m['kind'] == 'interaction_response' for m in agent_sessions.list_messages(chat.session_id)))
 

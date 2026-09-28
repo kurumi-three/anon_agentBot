@@ -12,12 +12,19 @@ from pathlib import Path
 from unittest.mock import patch
 
 from PySide6.QtCore import QCoreApplication, QObject, Signal
-from personai import agent_sessions, agent_evaluation, agent_auto_evaluation, agent_session_service, artifacts, tool_evidence
-from personai.agent_harness import HarnessRuntime, HarnessSpec
-from personai.agent_host import AgentHost
-from personai.agent_runtime import RuntimeEvents
-from personai.runtimes.chat_api import ChatApiRuntimeAdapter
-from personai.task_canvas_window import _TaskCanvasBridge
+from personai.agent import (
+    sessions as agent_sessions,
+    evaluation as agent_evaluation,
+    auto_evaluation as agent_auto_evaluation,
+    session_service as agent_session_service,
+    artifacts,
+    tool_evidence,
+)
+from personai.agent.harness import HarnessRuntime, HarnessSpec
+from personai.agent.host import AgentHost
+from personai.agent.runtime import RuntimeEvents
+from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
+from personai.desktop.task_window import _TaskCanvasBridge
 from personai.tools.documents import save_document, register_document_tool
 from personai.tools.loop import run_tool_loop, ToolEvidenceError
 from personai.tools.policy import ToolsConfig
@@ -33,7 +40,7 @@ class ArtifactsTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {'PERSONAI_DATA_DIR': str(self.root / 'data')}))
         self.cfg = ToolsConfig(workspace_root=self.root, allowed_paths=['deliverables/'])
         self.enterContext(patch('personai.tools.documents.load_tools_config', return_value=self.cfg))
-        self.enterContext(patch('personai.artifacts.load_tools_config', return_value=self.cfg))
+        self.enterContext(patch('personai.agent.artifacts.load_tools_config', return_value=self.cfg))
         self.session = agent_sessions.create_session(kind='task', harness_spec=HarnessSpec(objective='Write docs',
             task_contract={'acceptanceCriteria': ['Installation steps']}).to_dict())['id']
         self.turn = agent_sessions.start_turn(self.session)['id']
@@ -49,7 +56,7 @@ class ArtifactsTest(unittest.TestCase):
                 else ChatCompletionResult(content='Saved guide.md'))
         def evidence(event):
             if fail_persist and event['status'] == 'completed':
-                with patch('personai.artifacts.record_outputs', side_effect=OSError('disk full')):
+                with patch('personai.agent.artifacts.record_outputs', side_effect=OSError('disk full')):
                     tool_evidence.record(self.session, self.turn, event)
             else:
                 tool_evidence.record(self.session, self.turn, event)
@@ -68,7 +75,7 @@ class ArtifactsTest(unittest.TestCase):
         self.assertEqual(item['sha256'], hashlib.sha256(b'# Installation\nRun setup.').hexdigest())
         self.assertEqual(item['verification'], {})
         self.assertEqual(HarnessRuntime().artifact_evidence(self.session, item['id'])['status'], 'completed')
-        with patch('personai.artifacts.safe_local_path', side_effect=AssertionError('listing must not stat')):
+        with patch('personai.agent.artifacts.safe_local_path', side_effect=AssertionError('listing must not stat')):
             self.assertEqual(HarnessRuntime().artifacts(self.session)['items'], [item])
         with agent_sessions.read_snapshot():
             with patch.object(agent_sessions.sqlite3, 'connect', side_effect=AssertionError('nested connection')):
@@ -183,7 +190,7 @@ class ArtifactsTest(unittest.TestCase):
             messages.append(value)
             return json.dumps({'verdict': 'blocked', 'summary': 'Cannot judge file contents',
                 'results': [{'id': 'contract-1', 'passed': False, 'note': 'Need content review'}]})
-        with patch('personai.artifacts._check', side_effect=AssertionError('no implicit reads')):
+        with patch('personai.agent.artifacts._check', side_effect=AssertionError('no implicit reads')):
             result = agent_auto_evaluation.review_session(self.session, complete=complete)
         self.assertTrue(result['ok'])
         self.assertEqual(len(messages), 1)
@@ -226,7 +233,7 @@ class ArtifactsTest(unittest.TestCase):
             messages.append(value)
             return json.dumps({'verdict': 'rejected', 'summary': 'Guide is incomplete',
                 'results': [{'id': 'contract-1', 'passed': False, 'note': 'No launch steps'}]})
-        with patch('personai.agent_auto_evaluation.load_app_config',
+        with patch('personai.agent.auto_evaluation.load_app_config',
                    return_value={'autoReview': {'enabled': True, 'readArtifacts': True}}):
             result = agent_auto_evaluation.review_session(self.session, complete=complete)
         self.assertTrue(result['ok'])
@@ -239,7 +246,7 @@ class ArtifactsTest(unittest.TestCase):
         self.assertEqual(artifacts.get(self.session, changed['id'])['verification']['status'], 'changed')
         self.assertEqual(artifacts.get(self.session, item['id'])['verification']['status'], 'matches')
         # Default configuration keeps the original metadata-only contract.
-        with patch('personai.artifacts._check', side_effect=AssertionError('no implicit reads')):
+        with patch('personai.agent.artifacts._check', side_effect=AssertionError('no implicit reads')):
             agent_auto_evaluation.review_session(self.session, complete=complete, force=True)
         self.assertNotIn('【交付文件正文节选】', messages[1][-1]['content'])
 
@@ -286,7 +293,7 @@ class ArtifactsTest(unittest.TestCase):
             if len(calls) == 2:
                 path.write_text('changed concurrently', encoding='utf-8')
             return path
-        with patch('personai.artifacts.safe_local_path', side_effect=check):
+        with patch('personai.agent.artifacts.safe_local_path', side_effect=check):
             self.assertEqual(artifacts.verify(self.session, item['id'])['artifact']['verification']['status'], 'unstable')
 
     def test_live_artifact_event_does_not_refresh_entire_workspace(self):

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from personai.qt_runtime import configure_qt_environment
+from personai.desktop.qt_runtime import configure_qt_environment
 
 
 class QtRuntimeEnvironmentTests(unittest.TestCase):

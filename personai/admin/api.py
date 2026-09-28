@@ -1,0 +1,192 @@
+"""Browser management API. Mounted on the existing authenticated Agent API."""
+from __future__ import annotations
+
+from typing import Any, Literal
+from urllib.parse import urlsplit
+
+from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
+
+from personai.admin import store as store
+
+
+class Input(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+
+
+class Revision(Input):
+    revision: str = Field(min_length=64, max_length=64)
+
+
+class MemoryEdit(Revision):
+    category: Literal['facts', 'habits', 'conversations']
+    locator: dict[str, Any]
+    title: str = Field(default='', max_length=4000)
+    text: str = Field(default='', max_length=6000)
+
+
+class SettingsEdit(Revision):
+    selectedProviderId: str = Field(max_length=200)
+    autoMemoryEnabled: StrictBool
+    conversationHabitsEnabled: StrictBool
+
+
+class ProviderEdit(Revision):
+    id: str = Field(default='', max_length=200)
+    name: str = Field(min_length=1, max_length=100)
+    baseUrl: str = Field(min_length=1, max_length=2000)
+    model: str = Field(min_length=1, max_length=200)
+    temperature: float = Field(default=0.7, ge=0, le=2, allow_inf_nan=False)
+    enabled: StrictBool = True
+    credential: str | None = Field(default=None, max_length=8000, repr=False)
+
+    @field_validator('name', 'model', 'baseUrl')
+    @classmethod
+    def nonempty(cls, value):
+        if not value.strip():
+            raise ValueError('不能为空')
+        return value.strip()
+
+    @field_validator('baseUrl')
+    @classmethod
+    def valid_url(cls, value):
+        parsed = urlsplit(value)
+        if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise ValueError('请输入不含凭据或参数的 HTTP(S) 服务地址')
+        return value
+
+
+class ProviderCheck(Input):
+    operation: Literal['test', 'models']
+    id: str = Field(default='', max_length=200)
+    revision: str = Field(default='', max_length=64)
+    baseUrl: str = Field(min_length=1, max_length=2000)
+    model: str = Field(default='', max_length=200)
+    temperature: float = Field(default=0.7, ge=0, le=2, allow_inf_nan=False)
+    credential: str | None = Field(default=None, max_length=8000, repr=False)
+
+    @field_validator('baseUrl')
+    @classmethod
+    def valid_url(cls, value):
+        return ProviderEdit.valid_url(value.strip())
+
+
+class RecallPreview(Input):
+    sessionId: str = Field(min_length=1, max_length=200)
+    query: str = Field(min_length=1, max_length=2000)
+
+    @field_validator('query')
+    @classmethod
+    def nonempty(cls, value):
+        if not value.strip():
+            raise ValueError('请输入要试搜的问题')
+        return value.strip()
+
+
+def register_admin_routes(app, *, require_auth, success, sanitizer, tasks):
+    from personai.agent.api import ApiProblem
+    from personai import usage_stats
+
+    router = APIRouter(prefix='/api/v1/admin', dependencies=[Depends(require_auth)])
+
+    def operation(fn, *args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except store.EditConflict as exc:
+            raise ApiProblem(409, 'edit_conflict', str(exc)) from None
+        except ValueError as exc:
+            raise ApiProblem(422, 'invalid_request', str(exc)) from None
+
+    # Synchronous endpoints run in Starlette's worker pool, not the event loop
+    # that also serves live agent WebSockets.
+    @router.get('/logs')
+    def logs(request: Request, q: str = '', level: Literal['', 'DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'] = '',
+             offset: int = 0, limit: int = 100):
+        return success(request, store.logs(q[:200], level, max(0, offset), max(1, min(200, limit)), sanitizer))
+
+    @router.get('/usage')
+    def usage(request: Request, days: int = 30):
+        return success(request, usage_stats.usage_overview(max(1, min(90, days))))
+
+    @router.get('/memories')
+    def memories(request: Request, category: Literal['facts', 'habits', 'conversations'] = 'facts',
+                 q: str = '', offset: int = 0, before: int = 0, limit: int = 50):
+        limit, offset = max(1, min(100, limit)), max(0, offset)
+        if category == 'conversations':
+            return success(request, store.episode_rows(q[:200], max(0, before), limit))
+        rows = sanitizer(store.fact_rows() if category == 'facts' else store.habit_rows())
+        if q:
+            rows = [r for r in rows if q[:200].casefold() in (r['title'] + ' ' + r['text']).casefold()]
+        return success(request, {'items': rows[offset:offset + limit], 'total': len(rows)})
+
+    def edit_memory(body, *, delete=False):
+        if not delete and not body.text.strip():
+            raise ApiProblem(422, 'invalid_request', '记忆内容不能为空。')
+        loc = body.locator
+        if body.category == 'facts':
+            valid = (set(loc) == {'bucket', 'key', 'scope'} and isinstance(loc['bucket'], str)
+                     and isinstance(loc['scope'], str) and type(loc['key']) in (str, int))
+            edit = store.edit_fact
+        else:
+            key = 'key' if body.category == 'habits' else 'turnId'
+            valid = set(loc) == {key} and isinstance(loc[key], str) and bool(loc[key])
+            edit = store.edit_habit if body.category == 'habits' else store.edit_episode
+        if not valid:
+            raise ApiProblem(422, 'invalid_request', '记忆条目标识无效。')
+        if body.category == 'conversations' and not delete and not body.title.strip():
+            raise ApiProblem(422, 'invalid_request', '用户原话不能为空。')
+        args = {'text': body.text, 'delete': delete}
+        if body.category != 'habits':
+            args['title'] = body.title
+        operation(edit, loc, body.revision, **args)
+
+    @router.put('/memories')
+    def correct_memory(body: MemoryEdit, request: Request):
+        edit_memory(body)
+        return success(request, {'saved': True})
+
+    @router.delete('/memories')
+    def delete_memory(body: MemoryEdit, request: Request):
+        edit_memory(body, delete=True)
+        return success(request, {'deleted': True})
+
+    @router.get('/settings')
+    def settings(request: Request):
+        return success(request, store.settings_snapshot())
+
+    @router.put('/settings')
+    def save_settings(body: SettingsEdit, request: Request):
+        return success(request, operation(store.save_settings, body))
+
+    @router.put('/providers')
+    def save_provider(body: ProviderEdit, request: Request):
+        return success(request, operation(store.save_provider, body))
+
+    @router.delete('/providers/{provider_id}')
+    def delete_provider(provider_id: str, body: Revision, request: Request):
+        return success(request, operation(store.delete_provider, provider_id, body.revision))
+
+    from personai.admin import experience as admin_experience
+
+    @router.post('/providers/check')
+    def check_provider(body: ProviderCheck, request: Request):
+        return success(request, sanitizer(operation(admin_experience.check_provider, body)))
+
+    @router.get('/memories/sessions')
+    def recall_sessions(request: Request):
+        return success(request, sanitizer(admin_experience.recall_sessions()))
+
+    @router.post('/memories/preview')
+    def recall_preview(body: RecallPreview, request: Request):
+        return success(request, sanitizer(operation(admin_experience.preview_recall, body.sessionId, body.query)))
+
+    @router.get('/memories/source/{turn_id}')
+    def memory_source(turn_id: str, request: Request):
+        return success(request, sanitizer(operation(admin_experience.memory_source, turn_id)))
+
+    from personai.admin.management import register
+    register(router, success, operation, sanitizer)
+    from personai.admin.backup import register as register_backup
+    register_backup(router, success, operation)
+
+    app.include_router(router)

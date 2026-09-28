@@ -12,7 +12,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
-from . import context_provider, knowledge_loader, memory, pack_loader, prompt_protocols
+from personai import context_provider, knowledge_loader
+from personai.memory import facts as memory
+from personai import pack_loader, prompt_protocols
 from .role_loader import LoadedRole, load_default_role
 
 from .log import get_logger
@@ -195,7 +197,7 @@ def build_system_prompt(
         memory_section = ""
 
     try:
-        from . import conversation_habits
+        from personai.memory import habits as conversation_habits
 
         habits_section = conversation_habits.build_habits_section()
     except Exception as e:  # noqa: BLE001

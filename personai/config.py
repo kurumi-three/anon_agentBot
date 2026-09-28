@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .storage import atomic_write_json, json_transaction, update_json
+
 # 用 stdlib logger 而非 .log:config 是最底层模块,不能反向依赖日志模块
 _log = logging.getLogger("personai.config")
 
@@ -69,28 +71,6 @@ def _seed_default_packs(data_dir: Path) -> None:
                 shutil.copy2(pack, destination)
     except OSError as exc:
         _log.warning("播种默认 Pack 失败: %s", exc)
-
-
-def atomic_write_json(
-    path: Path | str,
-    data: Any,
-    *,
-    indent: int = 2,
-    ensure_ascii: bool = False,
-    trailing_newline: bool = False,
-) -> None:
-    """原子性写 JSON：先写同目录临时文件再 replace，防止写一半崩溃留下坏文件。
-
-    临时文件名为 `<stem><suffix>.tmp`（如 `foo.json` → `foo.json.tmp`）。
-    """
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(data, ensure_ascii=ensure_ascii, indent=indent)
-    if trailing_newline:
-        text += "\n"
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(text, "utf-8")
-    tmp.replace(path)
 
 
 def quarantine_corrupt_file(path: Path | str, reason: str = "") -> Path | None:

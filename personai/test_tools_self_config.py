@@ -2,7 +2,7 @@
 
 全部不碰真实 .personai/app-config.json：self_config 的读写是薄封装，
 测试里直接替换。重点验证两类安全面：
-  1. 白名单 —— 只能开关 webAccess/uiAutomation；selfEdit、未知能力、非布尔全拒；
+  1. 白名单 —— 只能开关 webAccess/uiAutomation；coding、未知能力、非布尔全拒；
   2. 语音确认判定 —— 否定优先、反问不当同意、听不清默认不放行。
 """
 from __future__ import annotations
@@ -131,13 +131,13 @@ class SetCapabilityTest(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertEqual(env.written, [])
 
-    def test_whitelist_blocks_selfedit(self) -> None:
+    def test_whitelist_blocks_coding(self) -> None:
         with _Patched(_cfg()) as env:
             result = self_config.tool_set_capability(
-                {"capability": "selfEdit", "enabled": True}
+                {"capability": "coding", "enabled": True}
             )
         self.assertFalse(result.ok)
-        self.assertIn("selfEdit", result.error)
+        self.assertIn("coding", result.error)
         self.assertEqual(env.written, [])
 
     def test_whitelist_blocks_selfconfig_itself(self) -> None:
@@ -253,7 +253,7 @@ class ApprovalMemoryTest(unittest.TestCase):
 
     def test_remember_rejects_non_whitelist(self) -> None:
         with _Patched(_cfg()) as env:
-            self_config.remember_capability_approval("selfEdit")
+            self_config.remember_capability_approval("coding")
         self.assertEqual(env.written, [])
 
     def test_other_tool_interaction_ignored(self) -> None:

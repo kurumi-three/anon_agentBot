@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from personai import memory
+from personai.memory import facts as memory
 from personai.tools.builtin import tool_recall_memory, tool_save_memory
 
 

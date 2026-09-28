@@ -116,7 +116,7 @@ class CasualNoDecisionCardTest(unittest.TestCase):
     """kind='casual' 的收敛不落决策卡；默认 kind 照落。"""
 
     def _summarize(self, kind: str) -> list:
-        from personai.discussion_sessions import PersistedDiscussionEvents
+        from personai.agent.collaboration_sessions import PersistedDiscussionEvents
 
         calls: list = []
 
@@ -139,7 +139,7 @@ class CasualNoDecisionCardTest(unittest.TestCase):
             kind=kind,
         )
         with patch(
-            "personai.discussion_sessions.decision_cards.add_card_from_summary",
+            "personai.agent.collaboration_sessions.decision_cards.add_card_from_summary",
             side_effect=lambda *a, **kw: calls.append(a),
         ):
             events.on_summary("聊完了")

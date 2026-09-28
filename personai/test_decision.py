@@ -56,6 +56,12 @@ class DecisionDegradeTest(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"PERSONAI_DECISION_ENABLED": ""})
         env.start()
         self.addCleanup(env.stop)
+        self._torch = mock.Mock()
+        self._torch.get_num_threads.return_value = 32
+        self._torch.get_num_interop_threads.return_value = 32
+        torch_patch = mock.patch.dict(sys.modules, {'torch': self._torch})
+        torch_patch.start()
+        self.addCleanup(torch_patch.stop)
 
     def _config(self, **cfg):
         patcher = mock.patch.object(decision, "load_app_config", return_value={"decision": cfg})
@@ -110,6 +116,32 @@ class DecisionDegradeTest(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"laya": _fake_laya(agent)}):
             out = decision.decide("x", {"q": {"type": "noul", "instructions": "y"}}, force=True)
         self.assertIsNotNone(out)
+
+    def test_enabled_does_not_preload_until_requested(self) -> None:
+        self._config(enabled=True)
+        with mock.patch.object(decision.threading, 'Thread') as thread:
+            decision.preload_in_background()
+        thread.assert_not_called()
+        self.assertFalse(decision.get_engine().loaded)
+
+    def test_explicit_preload_and_cpu_budget(self) -> None:
+        self._config(enabled=True, preload=True)
+        with mock.patch.object(decision.threading, 'Thread') as thread:
+            decision.preload_in_background()
+        thread.return_value.start.assert_called_once()
+        with mock.patch.dict(sys.modules, {'laya': _fake_laya(_FakeAgent({}))}):
+            self.assertTrue(decision.get_engine().preload())
+        self._torch.set_num_threads.assert_called_once_with(2)
+        self._torch.set_num_interop_threads.assert_called_once_with(2)
+
+    def test_smaller_thread_budget_is_preserved(self) -> None:
+        self._config(enabled=True)
+        self._torch.get_num_threads.return_value = 1
+        self._torch.get_num_interop_threads.return_value = 1
+        with mock.patch.dict(sys.modules, {'laya': _fake_laya(_FakeAgent({}))}):
+            self.assertTrue(decision.get_engine().preload())
+        self._torch.set_num_threads.assert_not_called()
+        self._torch.set_num_interop_threads.assert_not_called()
 
     def test_config_defaults(self) -> None:
         self._config(model="nonsense", device="AUTO")

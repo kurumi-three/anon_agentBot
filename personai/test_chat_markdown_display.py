@@ -16,7 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from personai.chat_panel import _Bubble, clean_markdown_for_display  # noqa: E402
+from personai.desktop.chat_panel import _Bubble, clean_markdown_for_display  # noqa: E402
 
 
 class CleanMarkdownTests(unittest.TestCase):

@@ -2,18 +2,18 @@
 
 ## 背景问题
 
-用户提出"我想让桌宠记住我和它对话的习惯"。现有 `memory.py` 覆盖不了这个需求——
+用户提出"我想让桌宠记住我和它对话的习惯"。现有 `memory/facts.py` 覆盖不了这个需求——
 它记的是**事实**，不是**互动方式**。
 
 按 LangMem 的记忆分类：
 
 | 类别 | 内容 | 现状 |
 |---|---|---|
-| semantic（语义） | "我用 Unity 2022.3"、"项目用 ECS 架构" | ✅ `memory.py` |
-| episodic（情节） | "上周三我们讨论过 X" | 未做（会话历史部分承担） |
-| **procedural（程序性）** | **"回复要短"、"别每次都问我"** | ❌ **本文档要补的** |
+| semantic（语义） | "我用 Unity 2022.3"、"项目用 ECS 架构" | ✅ `memory/facts.py` |
+| episodic（情节） | "上周三我们讨论过 X" | ✅ `memory/recall.py`，见 [长期记忆](long-term-memory.md) |
+| **procedural（程序性）** | **"回复要短"、"别每次都问我"** | ✅ `memory/habits.py`，本文档的实现 |
 
-而且这不是"改改抽取提示词"能解决的。`memory.py` 的抽取规则里明确写着：
+而且这不是"改改抽取提示词"能解决的。`memory/facts.py` 的抽取规则里明确写着：
 
 > 禁止把用户对本轮任务的一次性要求（"这次先别跑测试""这里用中文回复"）当成长期偏好
 
@@ -37,14 +37,16 @@
 - **LangMem** — 上表的三分法，直接定位了缺口。
 
 这些都是**服务端记忆层**，假设有向量库和独立 LLM 预算。本项目是本地优先、
-扁平 JSON 存储（`memory.py` 连向量检索都没有，`search_memory` 是关键词命中计数）。
-因此只借鉴概念分层与写入决策，**不引入向量库**。
+扁平 JSON 存储（`memory/facts.py` 连向量检索都没有，`search_memory` 是关键词命中计数）。
+因此习惯层只借鉴概念分层与写入决策，**不引入向量库**。
+2026-09-26 新增的对话情节层使用 SQLite 全文检索，可选外部/本地 embedding 接口，
+向量仍保存在本机 SQLite，默认不开启；不改变此处的习惯存储与学习策略。
 
 ## 方案
 
 ### 存储
 
-`.personai/memory/conversation-habits.json`，与 `memory.py` 完全同构：
+`.personai/memory/conversation-habits.json`，与 `memory/facts.py` 完全同构：
 `atomic_write_json` 原子写 + `load_json_guarded` 损坏隔离 + `threading.Lock` 写锁。
 
 ```jsonc
@@ -126,18 +128,18 @@
 
 ### UI 与开关
 
-`memory_dialog.MemoryPage` 里习惯排在事实之前（它直接影响每一句回复，更该被看见），
-观察期条目显示灰色并标注"还差 N 次"。
+Web 管理后台的“记忆”页面提供“对话习惯”标签，
+可查看、编辑和删除已学习的习惯。
 
 开关 `conversationHabitsEnabled` **独立于** `autoMemoryEnabled`——
 想要事实记忆但不想被揣摩性格是合理诉求。
 
 ## 新增文件
 
-- `personai/conversation_habits.py` — 存储、三层学习、证据机制、注入
+- `personai/memory/habits.py` — 存储、三层学习、证据机制、注入
 - `personai/test_conversation_habits.py` — 单测
-- 改动：`chat_panel.py`（学习入口 + 输入来源）、`prompt_builder.py`（注入）、
-  `memory_dialog.py`（管理 UI + 开关）
+- 改动：`desktop/chat_panel.py`（学习入口 + 输入来源）、`prompt_builder.py`（注入）、
+  Web 管理后台的记忆页面（管理 UI + 开关）
 
 `data_manager.py` 无需改动：新文件在 `.personai/memory/` 下，备份/清空规则已覆盖。
 

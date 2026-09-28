@@ -8,12 +8,12 @@ import time
 import unittest
 from unittest.mock import patch
 
-from personai import agent_sessions
-from personai.agent_harness import HarnessRuntime
-from personai.agent_host import AgentHost
-from personai.agent_runtime import RuntimeEvents
+from personai.agent import sessions as agent_sessions
+from personai.agent.harness import HarnessRuntime
+from personai.agent.host import AgentHost
+from personai.agent.runtime import RuntimeEvents
 from personai.assistant_identity import ASSISTANT_TARGET_ID
-from personai.runtimes.chat_api import ChatApiRuntimeAdapter
+from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
 from personai.tools.loop import run_tool_loop, run_tool_loop_with_fallback
 from personai.tools.registry import ToolRegistry
 from personai.tools.types import ChatCompletionResult, ToolCall, ToolResult, ToolSpec
@@ -26,7 +26,7 @@ class LiveAssistantControlTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"PERSONAI_DATA_DIR": temp.name}))
         self.enterContext(patch("personai.assistant_identity.build_task_prompt", return_value="Pet"))
         self.host = AgentHost()
-        self.enterContext(patch("personai.agent_host._default_host", self.host))
+        self.enterContext(patch("personai.agent.host._default_host", self.host))
         self.harness = HarnessRuntime()
         self.entered = threading.Event()
         self.release = threading.Event()

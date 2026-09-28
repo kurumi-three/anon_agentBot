@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import unittest
+from personai.provider_transport import RequestCancelled, RequestDeadlineExceeded
 from pathlib import Path
 from unittest.mock import patch
 
@@ -210,7 +211,7 @@ class CompleteChatTest(ProviderTestBase):
     def test_returns_assistant_content_and_builds_request(self) -> None:
         payload = {"choices": [{"message": {"content": "你好"}}]}
         with patch(
-            "personai.provider_client.httpx.post",
+            "personai.provider_client._post",
             return_value=_FakeResponse(payload=payload),
         ) as mock_post:
             reply = complete_chat(
@@ -228,7 +229,7 @@ class CompleteChatTest(ProviderTestBase):
         payload = {"choices": [{"message": {"content": "local"}}]}
         cfg = ModelConfig("http://localhost:11434/v1", "", "qwen", 0.3)
         with patch(
-            "personai.provider_client.httpx.post",
+            "personai.provider_client._post",
             return_value=_FakeResponse(payload=payload),
         ) as mock_post:
             self.assertEqual(
@@ -240,7 +241,7 @@ class CompleteChatTest(ProviderTestBase):
 
     def test_http_error_raises_runtime_error(self) -> None:
         with patch(
-            "personai.provider_client.httpx.post",
+            "personai.provider_client._post",
             return_value=_FakeResponse(status_code=401, text="unauthorized"),
         ):
             with self.assertRaises(RuntimeError) as ctx:
@@ -254,7 +255,7 @@ class CompleteChatTest(ProviderTestBase):
             "data: [DONE]\n"
         )
         with patch(
-            "personai.provider_client.httpx.post",
+            "personai.provider_client._post",
             return_value=_FakeResponse(text=body),
         ):
             reply = complete_chat([{"role": "user", "content": "hi"}], config=_CFG)
@@ -263,7 +264,7 @@ class CompleteChatTest(ProviderTestBase):
     def test_empty_content_raises(self) -> None:
         payload = {"choices": [{"message": {"content": ""}}]}
         with patch(
-            "personai.provider_client.httpx.post",
+            "personai.provider_client._post",
             return_value=_FakeResponse(payload=payload),
         ):
             with self.assertRaises(RuntimeError):
@@ -310,7 +311,7 @@ class StreamChatTest(ProviderTestBase):
     def test_empty_api_key_omits_authorization_header(self) -> None:
         cfg = ModelConfig("http://localhost:1234/v1", "", "local", 0.3)
         with patch(
-            "personai.provider_client.httpx.stream",
+            "personai.provider_client._stream",
             return_value=_FakeStream(_GOOD_STREAM_CHUNKS),
         ) as mock_stream:
             self.assertEqual(
@@ -331,7 +332,7 @@ class StreamChatTest(ProviderTestBase):
         ]
         deltas: list[str] = []
         with patch(
-            "personai.provider_client.httpx.stream",
+            "personai.provider_client._stream",
             return_value=_FakeStream(chunks),
         ):
             full = stream_chat(
@@ -348,7 +349,7 @@ class StreamChatTest(ProviderTestBase):
             'data: {"choices":[{"delta":{"content":"b"}}]}\n',
         ]
         with patch(
-            "personai.provider_client.httpx.stream",
+            "personai.provider_client._stream",
             return_value=_FakeStream(chunks),
         ):
             full = stream_chat(
@@ -360,7 +361,7 @@ class StreamChatTest(ProviderTestBase):
 
     def test_http_error_raises(self) -> None:
         with patch(
-            "personai.provider_client.httpx.stream",
+            "personai.provider_client._stream",
             return_value=_FakeStream([], status_code=500),
         ):
             with self.assertRaises(RuntimeError):
@@ -407,7 +408,7 @@ class RetryTest(ProviderTestBase):
             _FakeResponse(payload=_OK_PAYLOAD),
         ]
         with patch("personai.provider_client.time.sleep") as sleep, patch(
-            "personai.provider_client.httpx.post", side_effect=posts
+            "personai.provider_client._post", side_effect=posts
         ) as post:
             reply = complete_chat([{"role": "user", "content": "hi"}], config=_CFG)
         self.assertEqual(reply, "ok")
@@ -419,7 +420,7 @@ class RetryTest(ProviderTestBase):
 
     def test_complete_chat_exhausts_retries_and_raises(self) -> None:
         with patch("personai.provider_client.time.sleep"), patch(
-            "personai.provider_client.httpx.post",
+            "personai.provider_client._post",
             side_effect=httpx.ConnectTimeout("timeout"),
         ) as post:
             with self.assertRaises(httpx.ConnectTimeout):
@@ -429,7 +430,7 @@ class RetryTest(ProviderTestBase):
     def test_complete_chat_does_not_retry_read_timeout(self) -> None:
         # ReadTimeout:请求可能已送达并被处理,POST 非幂等,不能重试
         with patch("personai.provider_client.time.sleep") as sleep, patch(
-            "personai.provider_client.httpx.post",
+            "personai.provider_client._post",
             side_effect=httpx.ReadTimeout("read"),
         ) as post:
             with self.assertRaises(httpx.ReadTimeout):
@@ -439,7 +440,7 @@ class RetryTest(ProviderTestBase):
 
     def test_complete_chat_retries_zero_is_single_shot(self) -> None:
         with patch("personai.provider_client.time.sleep") as sleep, patch(
-            "personai.provider_client.httpx.post",
+            "personai.provider_client._post",
             side_effect=httpx.ConnectError("refused"),
         ) as post:
             with self.assertRaises(httpx.ConnectError):
@@ -450,7 +451,7 @@ class RetryTest(ProviderTestBase):
     def test_stream_chat_retries_connect_error_before_any_delta(self) -> None:
         deltas: list[str] = []
         with patch("personai.provider_client.time.sleep") as sleep, patch(
-            "personai.provider_client.httpx.stream",
+            "personai.provider_client._stream",
             side_effect=[httpx.ConnectError("refused"), _FakeStream(_GOOD_STREAM_CHUNKS)],
         ) as stream:
             full = stream_chat(
@@ -472,7 +473,7 @@ class RetryTest(ProviderTestBase):
         )
         deltas: list[str] = []
         with patch("personai.provider_client.time.sleep") as sleep, patch(
-            "personai.provider_client.httpx.stream",
+            "personai.provider_client._stream",
             side_effect=[raising, _FakeStream(_GOOD_STREAM_CHUNKS)],
         ) as stream:
             with self.assertRaises(httpx.ConnectError):
@@ -486,7 +487,7 @@ class RetryTest(ProviderTestBase):
     def test_stream_chat_reuses_request_payload_across_retries(self) -> None:
         # 回归:内层 SSE 变量曾名为 payload,会覆盖请求体;重试时第二次请求必须仍带完整 body
         with patch("personai.provider_client.time.sleep"), patch(
-            "personai.provider_client.httpx.stream",
+            "personai.provider_client._stream",
             side_effect=[httpx.ConnectError("x"), _FakeStream(_GOOD_STREAM_CHUNKS)],
         ) as stream:
             stream_chat([{"role": "user", "content": "hi"}], config=_CFG)
@@ -502,9 +503,9 @@ class CancelDuringRetryTest(ProviderTestBase):
     def test_complete_chat_cancel_during_backoff_raises_without_second_attempt(self) -> None:
         posts = [httpx.ConnectError("refused"), _FakeResponse(payload=_OK_PAYLOAD)]
         with patch("personai.provider_client.time.sleep"), patch(
-            "personai.provider_client.httpx.post", side_effect=posts
+            "personai.provider_client._post", side_effect=posts
         ) as post:
-            with self.assertRaises(httpx.ConnectError):
+            with self.assertRaises(RequestCancelled):
                 complete_chat(
                     [{"role": "user", "content": "hi"}],
                     config=_CFG,
@@ -515,7 +516,7 @@ class CancelDuringRetryTest(ProviderTestBase):
     def test_complete_chat_should_stop_false_does_not_block_retry(self) -> None:
         posts = [httpx.ConnectError("refused"), _FakeResponse(payload=_OK_PAYLOAD)]
         with patch("personai.provider_client.time.sleep"), patch(
-            "personai.provider_client.httpx.post", side_effect=posts
+            "personai.provider_client._post", side_effect=posts
         ) as post:
             reply = complete_chat(
                 [{"role": "user", "content": "hi"}],
@@ -526,7 +527,7 @@ class CancelDuringRetryTest(ProviderTestBase):
         self.assertEqual(post.call_count, 2)
 
     def test_stream_chat_cancelled_before_attempt_skips_connection(self) -> None:
-        with patch("personai.provider_client.httpx.stream") as stream:
+        with patch("personai.provider_client._stream") as stream:
             full = stream_chat(
                 [{"role": "user", "content": "hi"}],
                 config=_CFG,
@@ -545,10 +546,10 @@ class CancelDuringRetryTest(ProviderTestBase):
         with patch(
             "personai.provider_client.time.sleep", side_effect=flip_on_sleep
         ), patch(
-            "personai.provider_client.httpx.stream",
+            "personai.provider_client._stream",
             side_effect=[httpx.ConnectError("refused"), _FakeStream(_GOOD_STREAM_CHUNKS)],
         ) as stream:
-            with self.assertRaises(httpx.ConnectError):
+            with self.assertRaises(RequestCancelled):
                 stream_chat(
                     [{"role": "user", "content": "hi"}],
                     config=_CFG,
@@ -637,3 +638,16 @@ class ResolveVisionModelConfigTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DeadlineAcrossRetriesTest(ProviderTestBase):
+    def test_retry_backoff_uses_same_deadline_and_does_not_reconnect(self):
+        import time
+        for target, invoke in (('_post', complete_chat), ('_stream', stream_chat)):
+            with self.subTest(target=target):
+                start = time.monotonic()
+                with patch('personai.provider_client.' + target, side_effect=httpx.ConnectError('refused')) as request:
+                    with self.assertRaises(RequestDeadlineExceeded):
+                        invoke([{'role': 'user', 'content': 'test'}], config=_CFG, timeout=.12)
+                self.assertEqual(request.call_count, 1)
+                self.assertLess(time.monotonic() - start, .5)

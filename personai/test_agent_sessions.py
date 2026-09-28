@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from personai import agent_sessions
+from personai.agent import sessions as agent_sessions
 from personai.event_bus import get_event_bus
 
 
@@ -335,7 +335,7 @@ class PruneOldSessionsTest(unittest.TestCase):
 
     @staticmethod
     def _make_session(status: str, updated_at: str) -> str:
-        from personai import agent_sessions as s
+        from personai.agent import sessions as s
 
         session = s.create_session(kind="task", title="t", topic="t")
         sid = session["id"]
@@ -347,7 +347,7 @@ class PruneOldSessionsTest(unittest.TestCase):
         return sid
 
     def test_prunes_only_expired_terminal_sessions(self) -> None:
-        from personai import agent_sessions as s
+        from personai.agent import sessions as s
 
         old = "2020-01-01T00:00:00.000Z"
         fresh = "2099-01-01T00:00:00.000Z"
@@ -364,7 +364,7 @@ class PruneOldSessionsTest(unittest.TestCase):
         self.assertIn(fresh_done, remaining)
 
     def test_keep_min_protects_recent_terminal_even_if_expired(self) -> None:
-        from personai import agent_sessions as s
+        from personai.agent import sessions as s
 
         old = "2020-01-01T00:00:00.000Z"
         older = "2019-01-01T00:00:00.000Z"
@@ -379,7 +379,7 @@ class PruneOldSessionsTest(unittest.TestCase):
         self.assertNotIn(older_expired, remaining)
 
     def test_zero_days_disables(self) -> None:
-        from personai import agent_sessions as s
+        from personai.agent import sessions as s
 
         self._make_session("completed", "2020-01-01T00:00:00.000Z")
         self.assertEqual(s.prune_old_sessions(keep_days=0), 0)

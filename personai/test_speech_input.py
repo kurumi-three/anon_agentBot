@@ -324,14 +324,14 @@ class KwsSmokeTests(unittest.TestCase):
                 self.assertIn("@小喵", keywords.read_text("utf-8"))
                 files = _kws_model_files(_REAL_KWS_DIR)
                 self.assertIsNotNone(files)
-                spotter = sherpa_onnx.KeywordSpotter(
-                    tokens=str(_REAL_KWS_DIR / "tokens.txt"),
-                    encoder=str(files[0]),
-                    decoder=str(files[1]),
-                    joiner=str(files[2]),
-                    keywords_file=str(keywords),
-                    num_threads=1,
-                )
+                from personai import speech_input as speech
+                speech._kws_cache.clear()
+                self.addCleanup(speech._kws_cache.clear)
+                with patch.object(sherpa_onnx, 'KeywordSpotter', wraps=sherpa_onnx.KeywordSpotter) as create:
+                    spotter = speech._load_kws_spotter(_REAL_KWS_DIR, keywords)
+                    self.assertIs(spotter, speech._load_kws_spotter(_REAL_KWS_DIR, keywords))
+                    create.assert_called_once()
+                    self.assertEqual(create.call_args.kwargs['num_threads'], 1)
                 stream = spotter.create_stream()
                 self.assertIsNotNone(stream)
             finally:

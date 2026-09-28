@@ -371,7 +371,7 @@ class DropHelpersTests(unittest.TestCase):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtCore import QUrl
 
-        from personai.chat_panel import dropped_study_paths
+        from personai.desktop.chat_panel import dropped_study_paths
 
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
@@ -388,7 +388,7 @@ class DropHelpersTests(unittest.TestCase):
         self.assertEqual([Path(p).name for p in got], ["a.pdf", "sub"])
 
     def test_import_prompt_marks_subject_placeholder(self) -> None:
-        from personai.chat_panel import build_import_prompt
+        from personai.desktop.chat_panel import build_import_prompt
 
         text, start, length = build_import_prompt(["C:/x/a.pdf", "C:/x/b.pdf"])
         self.assertEqual(text[start : start + length], "？")

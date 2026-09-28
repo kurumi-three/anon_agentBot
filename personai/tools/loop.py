@@ -1,6 +1,8 @@
 """Multi-round tool calling loop (provider-agnostic)."""
 from __future__ import annotations
 
+from ..provider_transport import RequestCancelled, RequestDeadlineExceeded
+
 import json
 import re
 import time
@@ -134,14 +136,21 @@ def messages_with_tools_hint(
     return [{"role": "system", "content": hint}, *out]
 
 
+def _without_legacy_advice(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Discard transient advice from older in-memory conversation snapshots."""
+    return [dict(message) for message in messages if not (
+        message.get("role") == "system"
+        and str(message.get("content") or "").startswith("[PersonAI 本轮能力建议]"))]
+
+
 def without_tool_loop_prompts(
     messages: list[dict[str, Any]], registry: ToolRegistry
 ) -> list[dict[str, Any]]:
     """Remove only our temporary system instructions, preserving persona/evidence."""
     hint = build_tools_hint(registry)
-    from ..triage import without_hints
+
     out = []
-    for original in without_hints(messages):
+    for original in _without_legacy_advice(messages):
         msg = dict(original)
         if msg.get("role") == "system":
             content = str(msg.get("content") or "")
@@ -232,9 +241,7 @@ def run_tool_loop_with_fallback(
     收尾失败、证据写入失败与取消均不触发再次请求或工具重放。
     """
     logger = get_logger(log_tag)
-    from ..triage import messages_with_advice
-    working = messages_with_advice(messages_with_tools_hint(messages, registry), registry,
-                                   should_stop=should_stop)
+    working = messages_with_tools_hint(_without_legacy_advice(messages), registry)
     try:
         return run_tool_loop(
             working,
@@ -326,6 +333,8 @@ def _tool_attempt(call, registry, round_idx, deferred, checkpoint, stopped,
             try:
                 on_tool_evidence({**identity, "status": status, **fields})
             except Exception as exc:
+                if isinstance(exc, (RequestCancelled, RequestDeadlineExceeded)):
+                    raise
                 # The handler must not run if its start record cannot be saved.
                 raise ToolEvidenceError("Unable to persist tool execution evidence") from exc
 
@@ -343,6 +352,8 @@ def _tool_attempt(call, registry, round_idx, deferred, checkpoint, stopped,
             try:
                 approval = request_approval(interaction)
             except Exception as exc:
+                if isinstance(exc, (RequestCancelled, RequestDeadlineExceeded)):
+                    raise
                 approval = {"decision": "reject", "content": f"Confirmation failed: {exc}"}
         if not isinstance(approval, dict):
             approval = {}
@@ -445,8 +456,7 @@ def run_tool_loop(
     for round_idx in range(max_rounds):
         incoming = checkpoint()
         if incoming:
-            from ..triage import without_hints
-            working = without_hints(working)
+            working = _without_legacy_advice(working)
             working.extend(incoming)
         if stopped():
             return ""
@@ -461,6 +471,8 @@ def run_tool_loop(
         except ToolEvidenceError:
             raise
         except Exception as exc:  # noqa: BLE001
+            if isinstance(exc, (RequestCancelled, RequestDeadlineExceeded)):
+                raise
             _log.warning("tool-aware complete failed: %s", exc)
             raise ToolLoopError(
                 "本轮工具模型请求失败，未执行该请求的新操作。", working,
@@ -470,8 +482,7 @@ def run_tool_loop(
         if stopped():
             return ""
         if incoming:
-            from ..triage import without_hints
-            working = without_hints(working)
+            working = _without_legacy_advice(working)
             working.extend(incoming)
             # The plan was computed before the new requirement. Ask again
             # before executing any of its tool calls.
@@ -492,8 +503,7 @@ def run_tool_loop(
                     return ""
                 working.append(tool_result.as_tool_message())
             if deferred:
-                from ..triage import without_hints
-                working = without_hints(working)
+                working = _without_legacy_advice(working)
                 working.extend(deferred)
             continue
 

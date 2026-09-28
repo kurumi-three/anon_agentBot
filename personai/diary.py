@@ -145,7 +145,7 @@ def collect_material(day: str) -> dict[str, list[str]]:
         _log.warning("日记取决策卡素材失败", exc_info=True)
 
     try:
-        from . import agent_session_service
+        from personai.agent import session_service as agent_session_service
 
         for session in agent_session_service.list_session_cards(limit=60):
             if not _in_range(

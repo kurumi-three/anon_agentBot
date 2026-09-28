@@ -61,7 +61,7 @@ def build_fingerprint() -> str:
 
     # 关键源文件的修改时间:即使不是 git 仓库,也能看出跑的是不是新代码
     newest = 0.0
-    for name in ("personai/window_pet.py", "personai/live2d_pet.py", "personai/app.py"):
+    for name in ("personai/desktop/pet_window.py", "personai/desktop/live2d_pet.py", "personai/app.py"):
         try:
             newest = max(newest, (root / name).stat().st_mtime)
         except OSError:

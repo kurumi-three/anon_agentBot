@@ -9,8 +9,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from personai import agent_evaluation, agent_session_service, agent_sessions
-from personai.agent_harness import HarnessRuntime
+from personai.agent import (
+    evaluation as agent_evaluation,
+    session_service as agent_session_service,
+    sessions as agent_sessions,
+)
+from personai.agent.harness import HarnessRuntime
 from personai.config import get_personai_dir
 
 
@@ -365,8 +369,8 @@ class EvaluationBridgeTest(unittest.TestCase):
         from PySide6.QtCore import QObject
 
         from personai import members, task_service
-        from personai.task_canvas_window import _TaskCanvasBridge
-        from personai.workspace_manager import WorkspaceManager
+        from personai.desktop.task_window import _TaskCanvasBridge
+        from personai.desktop.workspace_manager import WorkspaceManager
 
         member = members.add_member("Builder", "Build the result")
         session = agent_sessions.create_session(

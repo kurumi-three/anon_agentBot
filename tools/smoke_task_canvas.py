@@ -106,17 +106,18 @@ def main() -> None:
         True,
     )
     mark("import-window")
-    from personai.task_canvas_window import TaskCanvasWindow
+    from personai.desktop.task_window import TaskCanvasWindow
 
     mark("window-imported")
     app = QApplication(sys.argv)
     mark("app-created")
-    from personai.workspace_manager import WorkspaceManager
+    from personai.desktop.workspace_manager import WorkspaceManager
 
     if args.task_contract or args.artifacts or args.plan_review:
-        from personai import agent_sessions, agent_evaluation, task_service
-        from personai.agent_host import get_agent_host
-        from personai.runtimes.chat_api import ChatApiRuntimeAdapter
+        from personai.agent import sessions as agent_sessions, evaluation as agent_evaluation
+        from personai import task_service
+        from personai.agent.host import get_agent_host
+        from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
         from unittest.mock import patch
 
         def contract_model(messages, **kwargs):
@@ -133,9 +134,9 @@ def main() -> None:
                 control['plans'].append(messages)
                 version = len(control['plans'])
                 return f'# 文档整理计划 v{version}\n\n1. 只整理 docs 目录，不改源码。\n2. 交付安装与启动说明。\n3. 检查说明是否完整。' + ('\n4. 补充示例。' if version > 1 else '')
-            patch('personai.task_planning._complete', side_effect=plan_model).start()
+            patch('personai.agent.planning._complete', side_effect=plan_model).start()
         if args.artifacts:
-            from personai import artifacts
+            from personai.agent import artifacts
             from personai.tools.documents import register_document_tool
             from personai.tools.policy import ToolsConfig
             from personai.tools.registry import ToolRegistry
@@ -145,7 +146,7 @@ def main() -> None:
             register_document_tool(registry)
             patch('personai.tools.registry.get_default_registry', return_value=registry).start()
             patch('personai.tools.documents.load_tools_config', return_value=cfg).start()
-            patch('personai.artifacts.load_tools_config', return_value=cfg).start()
+            patch('personai.agent.artifacts.load_tools_config', return_value=cfg).start()
             def artifact_model(messages, **kwargs):
                 control['seen'].append(list(messages))
                 if len(control['seen']) == 1:
@@ -157,11 +158,12 @@ def main() -> None:
 
     if args.tool_evidence:
         from unittest.mock import patch
-        from personai import agent_sessions, event_bus
-        from personai.agent_host import AgentHost, get_agent_host
-        from personai.agent_runtime import RuntimeEvents
+        from personai.agent import sessions as agent_sessions
+        from personai import event_bus
+        from personai.agent.host import AgentHost, get_agent_host
+        from personai.agent.runtime import RuntimeEvents
         from personai.assistant_identity import ASSISTANT_TARGET_ID
-        from personai.runtimes.chat_api import ChatApiRuntimeAdapter
+        from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
         from personai.tools.registry import ToolRegistry
         from personai.tools.types import ChatCompletionResult, ToolCall, ToolSpec
 
@@ -191,14 +193,15 @@ def main() -> None:
         # No event replay: the window below must query persisted history.
         host.clear_runtime_bindings()
         event_bus.get_event_bus().clear_history()
-        import personai.agent_host as host_module
+        import personai.agent.host as host_module
         host_module._default_host = AgentHost()
 
     if args.live_controls:
-        from personai import agent_sessions, event_bus
-        from personai.agent_host import get_agent_host
+        from personai.agent import sessions as agent_sessions
+        from personai import event_bus
+        from personai.agent.host import get_agent_host
         from personai.assistant_identity import ASSISTANT_TARGET_ID
-        from personai.runtimes.chat_api import ChatApiRuntimeAdapter
+        from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
 
         def simulated_model(messages, **kwargs):
             control["seen"].append([dict(message) for message in messages])
@@ -249,7 +252,7 @@ def main() -> None:
             "screenshotSaved": saved,
         }
         print(
-            "SPACE_SMOKE=" + json.dumps(output, ensure_ascii=False),
+            "SPACE_SMOKE=" + json.dumps(output, ensure_ascii=True),
             flush=True,
         )
         # Windows WebEngine teardown can hang; never leave a smoke GUI alive.
@@ -273,9 +276,11 @@ def main() -> None:
             ready: Boolean(document.querySelector('.app-shell')),
             brand: document.querySelector('.brand')?.textContent?.trim() || '',
             subtitle: document.querySelector('.brand-sub')?.textContent?.trim() || '',
-            summary: document.querySelector('.summary')?.textContent?.trim() || '',
+            summary: document.querySelector('.space-assistant-info')?.textContent || '',
+            currentPage: document.querySelector('.space-nav-item[aria-current="page"]')?.getAttribute('aria-label') || '',
+            connected: Boolean(document.querySelector('.space-nav-footer .connection-dot.connected')),
             hasAddHelper: [...document.querySelectorAll('button')].some(b => b.textContent.trim() === '新增帮手'),
-            hasAssistant: text.includes('我的桌宠'),
+            hasAssistant: Boolean(document.querySelector('.space-assistant-info strong')?.textContent?.trim()),
             hasDialog: Boolean(document.querySelector('[role="dialog"]')),
             planDialog: Boolean(document.querySelector('.plan-dialog')),
             planVersion2: document.querySelector('.plan-dialog')?.textContent.includes('第 2 版'),
@@ -323,6 +328,15 @@ def main() -> None:
                     value = json.loads(value)
                 except ValueError:
                     pass
+            if isinstance(value, dict) and value.get("ready") and value.get("connected"):
+                target_page = "委托箱" if (args.task_contract or args.artifacts or args.plan_review) else "工作会话"
+                if value.get("currentPage") != target_page:
+                    selector = '.space-nav-item[aria-label="' + target_page + '"]'
+                    window.view.page().runJavaScript(
+                        "document.querySelector(" + json.dumps(selector) + ")?.click()"
+                    )
+                    QTimer.singleShot(250, poll)
+                    return
             if isinstance(value, dict) and value.get("ready") and (
                 "已连接" in str(value.get("summary") or "")
                 or ((args.live_controls or args.tool_evidence or args.task_contract or args.artifacts or args.plan_review) and control["stage"] > 0)
@@ -343,8 +357,8 @@ def main() -> None:
                     check_live_controls(value)
                     return
                 valid = (
-                    value.get("brand") == "桌宠空间"
-                    and "委托与工作动态" in str(value.get("subtitle") or "")
+                    value.get("brand") == "工作会话"
+                    and "跟进执行过程" in str(value.get("subtitle") or "")
                     and not bool(value.get("hasAddHelper"))
                     and bool(value.get("hasAssistant"))
                     and not bool(value.get("hasPrivateChat"))

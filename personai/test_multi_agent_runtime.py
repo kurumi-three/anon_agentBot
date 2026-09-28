@@ -7,18 +7,18 @@ import time
 import unittest
 from unittest.mock import patch
 
-from personai import (
-    agent_discussion_control_service,
-    agent_sessions,
-    task_execution,
-    members,
+from personai.agent import (
+    collaboration_control as agent_discussion_control_service,
+    sessions as agent_sessions,
+    execution as task_execution,
 )
-from personai.agent_collaboration import AgentTurnOutcome
-from personai.agent_host import AgentHost
-from personai.agent_runtime import RuntimeAdapterRegistry
-from personai.agent_targets import AgentTargetCatalog
+from personai import members
+from personai.agent.collaboration import AgentTurnOutcome
+from personai.agent.host import AgentHost
+from personai.agent.runtime import RuntimeAdapterRegistry
+from personai.agent.targets import AgentTargetCatalog
 from personai.event_bus import get_event_bus
-from personai.collaboration_events import DiscussionEvents
+from personai.agent.collaboration_events import DiscussionEvents
 
 
 class _AutoHandle:
@@ -103,7 +103,7 @@ class MultiAgentRuntimeIntegrationTest(unittest.TestCase):
             target_catalog=AgentTargetCatalog(),
             runtime_registry=registry,
         )
-        self.enterContext(patch('personai.task_execution.get_agent_host', side_effect=lambda: self.host))
+        self.enterContext(patch('personai.agent.execution.get_agent_host', side_effect=lambda: self.host))
 
     def tearDown(self) -> None:
         self.host.clear_runtime_bindings()
@@ -115,9 +115,9 @@ class MultiAgentRuntimeIntegrationTest(unittest.TestCase):
 
     def _host_patches(self):
         return (
-            patch("personai.agent_host.get_agent_host", return_value=self.host),
-            patch("personai.discussion_sessions.get_agent_host", return_value=self.host),
-            patch("personai.agent_collaboration.get_agent_host", return_value=self.host),
+            patch("personai.agent.host.get_agent_host", return_value=self.host),
+            patch("personai.agent.collaboration_sessions.get_agent_host", return_value=self.host),
+            patch("personai.agent.collaboration.get_agent_host", return_value=self.host),
         )
 
     def test_sequential_participant_runs_as_child_agent_session(self) -> None:
@@ -130,7 +130,7 @@ class MultiAgentRuntimeIntegrationTest(unittest.TestCase):
             child_patch,
             patch("personai.provider_client.resolve_model_config", return_value=object()),
             patch(
-                "personai.task_execution.complete_chat",
+                "personai.agent.execution.complete_chat",
                 return_value="discussion summary",
             ),
         ):
@@ -216,7 +216,7 @@ class MultiAgentRuntimeIntegrationTest(unittest.TestCase):
             persistence_patch,
             child_patch,
             patch(
-                "personai.agent_discussion_control_service.get_agent_host",
+                "personai.agent.collaboration_control.get_agent_host",
                 return_value=self.host,
             ),
             patch(
@@ -224,11 +224,11 @@ class MultiAgentRuntimeIntegrationTest(unittest.TestCase):
                 return_value=object(),
             ),
             patch(
-                "personai.task_execution.run_member_agent",
+                "personai.agent.execution.run_member_agent",
                 side_effect=fake_member_agent,
             ),
             patch(
-                "personai.task_execution.complete_chat",
+                "personai.agent.execution.complete_chat",
                 side_effect=fake_complete,
             ),
         ):

@@ -13,7 +13,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from personai import artifacts, study_ingest
+from personai.agent import artifacts
+from personai import study_ingest
 from personai.tools import learn_skill, schedule
 from personai.tools.policy import LearnSkillConfig, ScheduleConfig, ToolsConfig
 
@@ -70,7 +71,7 @@ class ToolReceiptTest(unittest.TestCase):
         self.app_root = self.root / 'app'
         self.app_root.mkdir()
         self.cfg = ToolsConfig(workspace_root=self.app_root)
-        self.enterContext(patch('personai.artifacts.load_tools_config', return_value=self.cfg))
+        self.enterContext(patch('personai.agent.artifacts.load_tools_config', return_value=self.cfg))
         self.enterContext(patch.object(study_ingest, 'get_app_root', return_value=self.app_root))
 
     def _source(self, count: int) -> Path:
@@ -107,7 +108,7 @@ class ToolReceiptTest(unittest.TestCase):
 
         elsewhere = self.root / 'project'
         elsewhere.mkdir()
-        with patch('personai.artifacts.load_tools_config', return_value=ToolsConfig(workspace_root=elsewhere)):
+        with patch('personai.agent.artifacts.load_tools_config', return_value=ToolsConfig(workspace_root=elsewhere)):
             result = tool_import_study_material({'path': str(self._source(1)), 'subject': '数学'})
         self.assertTrue(result.ok, result.error)
         self.assertEqual(result.artifacts, [])
@@ -171,8 +172,8 @@ class ImportReceiptEvidenceTest(unittest.TestCase):
     """The receipt travels tools.loop → tool_evidence → agent_artifacts like save_document's."""
 
     def test_receipts_reach_agent_artifacts_and_verify(self):
-        from personai import agent_sessions, tool_evidence
-        from personai.agent_harness import HarnessSpec
+        from personai.agent import sessions as agent_sessions, tool_evidence
+        from personai.agent.harness import HarnessSpec
         from personai.tools.builtin import tool_import_study_material
         from personai.tools.loop import run_tool_loop
         from personai.tools.registry import ToolRegistry
@@ -187,7 +188,7 @@ class ImportReceiptEvidenceTest(unittest.TestCase):
             (src / 'a.md').write_text('# a\n正文\n', 'utf-8')
             cfg = ToolsConfig(workspace_root=app_root)
             with patch.dict(os.environ, {'PERSONAI_DATA_DIR': str(root / 'data')}), \
-                    patch('personai.artifacts.load_tools_config', return_value=cfg), \
+                    patch('personai.agent.artifacts.load_tools_config', return_value=cfg), \
                     patch.object(study_ingest, 'get_app_root', return_value=app_root):
                 session = agent_sessions.create_session(
                     kind='task', harness_spec=HarnessSpec(objective='导入教材').to_dict())['id']

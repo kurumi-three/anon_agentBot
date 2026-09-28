@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence
 
 from .config import load_app_config
+from .storage import serialized_app_config
 from .settings_store import (
     load_provider_settings,
     load_vision_settings,
@@ -73,6 +74,7 @@ def first_run_needed(
     return True
 
 
+@serialized_app_config
 def complete_first_run(
     *,
     provider: Mapping[str, Any] | None,

@@ -8,3 +8,4 @@
 -r requirements-speech.txt
 -r requirements-vision.txt
 -r requirements-automation.txt
+-r requirements-memory.txt

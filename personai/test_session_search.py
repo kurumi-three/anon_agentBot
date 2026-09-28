@@ -16,7 +16,7 @@ class SessionSearchTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory(prefix="sess_search_")
         self._old_env = os.environ.get("PERSONAI_DATA_DIR")
         os.environ["PERSONAI_DATA_DIR"] = self._tmp.name
-        from personai import agent_sessions
+        from personai.agent import sessions as agent_sessions
 
         importlib.reload(agent_sessions)
         self.store = agent_sessions
@@ -27,7 +27,7 @@ class SessionSearchTest(unittest.TestCase):
         else:
             os.environ["PERSONAI_DATA_DIR"] = self._old_env
         self._tmp.cleanup()
-        from personai import agent_sessions
+        from personai.agent import sessions as agent_sessions
 
         importlib.reload(agent_sessions)
 

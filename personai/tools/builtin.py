@@ -386,7 +386,7 @@ def tool_import_study_material(args: dict[str, Any]) -> ToolResult:
         return _err("\n".join(lines[1:]) or "没有文件转换成功")
     lines.append("之后问相关内容我会先用 search_study 查这些资料。")
     # 收据由本地回读刚写入的笔记得到，不由模型填报；笔记不在当前工具工作区内就不登记。
-    from ..artifacts import MAX_OUTPUTS, receipts_for_written_files
+    from personai.agent.artifacts import MAX_OUTPUTS, receipts_for_written_files
 
     receipts = receipts_for_written_files(report.notes)
     if receipts and len(report.notes) > MAX_OUTPUTS:
@@ -628,7 +628,7 @@ _MEMORY_KIND_MAP = {
 
 def tool_save_memory(args: dict[str, Any]) -> ToolResult:
     """把用户明说要记住的事写进长期记忆(跨对话持久,自动注入后续提示词)。"""
-    from .. import memory
+    from personai.memory import facts as memory
 
     kind = str(args.get("kind") or "").strip()
     key = str(args.get("key") or "").strip()
@@ -653,13 +653,18 @@ def tool_save_memory(args: dict[str, Any]) -> ToolResult:
 
 def tool_recall_memory(args: dict[str, Any]) -> ToolResult:
     """按关键词搜长期记忆——提示词只自动带最近几条,更早的用它找。"""
-    from .. import memory
+    from personai.memory import facts as memory
 
     query = str(args.get("query") or "").strip()
     if not query:
         return _err("query 不能为空")
     try:
         hits = memory.search_memory(query)
+        from personai.memory.recall import recall
+        for item in recall(query, limit=4):
+            hits.append(f"- [过往对话 {item['created_at']}，{item['channel']}，"
+                        f"会话 {item['session_id']} / 轮次 {item['turn_id']}] "
+                        f"用户当时说：{item['user']}；助手当时回复（未核实）：{item['assistant']}")
     except Exception as exc:  # noqa: BLE001
         return _err(f"搜索记忆失败：{exc}")
     if not hits:
@@ -718,7 +723,7 @@ def register_builtin_tools(
         ToolSpec(
             name="recall_memory",
             description=(
-                "按关键词搜索长期记忆（偏好/习惯/网站/结论/日期）。"
+                "搜索长期记忆（偏好/习惯/网站/结论/日期和带来源的过往对话）。"
                 "提示词里只自动带最近几条；用户问「我之前跟你说过的那个网站/"
                 "我上次说的…」或你不确定是否记过时，先用它查。"
             ),

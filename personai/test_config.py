@@ -235,7 +235,7 @@ class CorruptQuarantineTest(unittest.TestCase):
         self.assertEqual(load_app_config(), {})
 
     def test_load_memory_quarantines_corrupt(self) -> None:
-        from personai.memory import load_memory
+        from personai.memory.facts import load_memory
 
         mem_dir = self.data_dir / "memory"
         mem_dir.mkdir(parents=True)

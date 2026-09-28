@@ -1,0 +1,13 @@
+.market-summary p { margin: 8px 0 0; }
+.plugin-toolbar { flex-wrap: wrap; }
+.plugin-toolbar > select { width: auto; min-width: 110px; }
+.plugin-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 18px; }
+.plugin-card { display: flex; flex-direction: column; gap: 14px; margin-bottom: 0; min-width: 0; }
+.plugin-card p { margin-bottom: 0; line-height: 1.65; overflow-wrap: anywhere; }
+.plugin-card .form-actions { margin-top: auto; padding-top: 8px; flex-wrap: wrap; }
+.plugin-card-title { display: flex; gap: 12px; align-items: center; }
+.plugin-card-title h2 { margin: 0 0 5px; }
+.plugin-icon { display: grid; place-items: center; width: 42px; height: 42px; flex-shrink: 0; border-radius: 12px; background: #edf3ff; color: #3767d6; font-size: 21px; }
+.plugin-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.plugin-tags span { color: #506380; background: #f1f4f9; border-radius: 6px; font-size: 12px; padding: 4px 8px; }
+.editor { max-height: calc(100vh - 32px); overflow-y: auto; }

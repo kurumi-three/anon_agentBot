@@ -207,38 +207,6 @@ def is_tools_enabled_for_target(target: Optional[dict], config: Optional[ToolsCo
     return False
 
 
-# ── 自改代码(selfEdit):默认关闭,须在 app-config 显式开启 ──
-
-@dataclass(frozen=True)
-class SelfEditConfig:
-    enabled: bool = False
-    timeout_seconds: int = 600
-    cli_path: str = ""
-    max_diff_bytes: int = 1_000_000
-
-
-def load_selfedit_config(cfg: Optional[dict[str, Any]] = None) -> SelfEditConfig:
-    """读 tools.selfEdit 段。缺省全关:模型看不到 propose_code_change 工具。"""
-    root_cfg = cfg if isinstance(cfg, dict) else load_app_config()
-    tools = root_cfg.get("tools") if isinstance(root_cfg, dict) else None
-    section = tools.get("selfEdit") if isinstance(tools, dict) else None
-    if not isinstance(section, dict):
-        section = {}
-
-    enabled = bool(section.get("enabled", False))
-    timeout_s = int(section.get("timeoutSeconds") or 600)
-    timeout_s = max(60, min(timeout_s, 3600))
-    cli_path = str(section.get("cliPath") or "").strip()
-    max_diff = int(section.get("maxDiffBytes") or 1_000_000)
-    max_diff = max(10_000, min(max_diff, 20_000_000))
-    return SelfEditConfig(
-        enabled=enabled,
-        timeout_seconds=timeout_s,
-        cli_path=cli_path,
-        max_diff_bytes=max_diff,
-    )
-
-
 # ── UI 自动化(uiAutomation):默认关闭；开启后模型才看得到点击/按键工具 ──
 
 @dataclass(frozen=True)
@@ -366,8 +334,8 @@ def load_webaccess_config(cfg: Optional[dict[str, Any]] = None) -> WebAccessConf
 
 # ── 自管权限(selfConfig):桌宠自己开关能力。默认关闭 ──
 
-# 桌宠只能开关这两类能力。selfEdit(自改代码)与 selfConfig(本元能力)
-# 物理排除在外:前者能改代码、后者能自我提权,都不该由模型自己打开。
+# 桌宠只能开关这两类能力。编码委托与 selfConfig 自身由用户配置，
+# 不允许模型通过此工具开启编码执行或自我提权。
 SELF_CONFIG_ALLOWED_CAPABILITIES: tuple[str, ...] = ("webAccess", "uiAutomation")
 
 # 报给用户听的中文名（语音确认时念这个，不念驼峰英文）

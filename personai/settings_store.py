@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import random
 import time
+from functools import wraps
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,6 +14,17 @@ from .log import get_logger
 from .secret_store import ProviderSecretStore, SecretStoreError
 
 _log = get_logger("settings_store")
+from .storage import APP_CONFIG_LOCK, update_json
+
+_settings_lock = APP_CONFIG_LOCK
+
+
+def _serialized(function):
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        with _settings_lock:
+            return function(*args, **kwargs)
+    return wrapped
 
 
 @dataclass
@@ -76,6 +88,7 @@ def _provider_for_disk(
     return item
 
 
+@_serialized
 def load_provider_settings() -> ProviderSettings:
     raw_providers = _read_json("model-providers.json", [])
     if not isinstance(raw_providers, list):
@@ -153,6 +166,7 @@ def load_provider_settings() -> ProviderSettings:
     )
 
 
+@_serialized
 def save_provider_settings(settings: ProviderSettings) -> None:
     valid_ids = {
         str(p.get("id") or "")
@@ -206,6 +220,7 @@ def save_provider_settings(settings: ProviderSettings) -> None:
     _write_json("app-config.json", settings.app_config)
 
 
+@_serialized
 def save_app_config(app_config: dict[str, Any]) -> None:
     _write_json("app-config.json", app_config)
 
@@ -222,11 +237,9 @@ def load_vision_settings() -> dict[str, Any]:
 
 def save_vision_settings(vision: dict[str, Any]) -> None:
     """只更新 vision_watcher 段，保留 sidecar-config.json 中其他模块的配置。"""
-    cfg = _read_json("sidecar-config.json", {})
-    if not isinstance(cfg, dict):
-        cfg = {}
-    existing = cfg.get("vision_watcher")
-    merged = existing if isinstance(existing, dict) else {}
-    merged.update(vision)
-    cfg["vision_watcher"] = merged
-    _write_json("sidecar-config.json", cfg)
+    def update(cfg):
+        existing = cfg.get("vision_watcher")
+        merged = dict(existing) if isinstance(existing, dict) else {}
+        merged.update(vision)
+        cfg["vision_watcher"] = merged
+    update_json(ensure_personai_dir() / "sidecar-config.json", update)

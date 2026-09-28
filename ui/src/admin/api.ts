@@ -1,0 +1,32 @@
+export class ApiError extends Error { constructor(message: string, readonly status: number) { super(message); } }
+export class AdminClient {
+  constructor(private readonly token: string, private readonly expired: () => void = () => undefined) {}
+  async upload<T>(path: string, file: Blob): Promise<T> {
+    const response = await fetch('/api/v1/admin' + path, { method: 'POST', body: file, credentials: 'omit', cache: 'no-store', headers: { Authorization: 'Bearer ' + this.token, 'Content-Type': 'application/zip' } });
+    if (response.status === 401) { this.expired(); throw new ApiError('登录令牌无效或已过期', 401); }
+    const payload = await response.json().catch(() => null);
+    if (!response.ok || !payload?.ok) throw new ApiError(payload?.error?.message || '备份检查失败', response.status);
+    return payload.data as T;
+  }
+  async download(path: string): Promise<Blob> {
+    const response = await fetch('/api/v1/admin' + path, { cache: 'no-store', credentials: 'omit', headers: { Authorization: 'Bearer ' + this.token } });
+    if (response.status === 401) { this.expired(); throw new ApiError('登录令牌无效或已过期', 401); }
+    if (!response.ok) throw new ApiError('备份下载失败，请稍后重试或查看日志', response.status);
+    return response.blob();
+  }
+  async request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+    const response = await fetch('/api/v1/admin' + path, { method, cache: 'no-store', credentials: 'omit', headers: { Authorization: 'Bearer ' + this.token, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    if (response.status === 401) { this.expired(); throw new ApiError('登录令牌无效或已过期', 401); }
+    const payload = await response.json().catch(() => null) as { ok?: boolean; data?: T; error?: { message?: string } } | null;
+    if (!response.ok || !payload?.ok) throw new ApiError(response.status === 409 ? '数据已被其他窗口修改，请刷新后再保存' : payload?.error?.message || ('请求失败（' + response.status + '）'), response.status);
+    return payload.data as T;
+  }
+}
+export type UsageBucket = { calls: number; promptTokens: number; completionTokens: number; cachedTokens: number; reasoningTokens?: number; cost: number | null };
+export type Usage = { days: number; currency: string; totals: UsageBucket & { unpricedCalls: number; estimatedCalls: number }; series: (UsageBucket & { day: string })[]; byModel: (UsageBucket & { model: string; providerName: string; providerId: string })[]; bySource: (UsageBucket & { source: string })[] };
+export type MemoryCategory = 'facts' | 'habits' | 'conversations';
+export type MemoryRow = { locator: Record<string, string | number>; title: string; text: string; revision: string; label?: string; channel?: string; scope?: string; createdAt?: string; active?: boolean };
+export type MemoryPage = { items: MemoryRow[]; total: number; nextBefore?: number | null };
+export type LogPage = { items: { id: string; source: string; level: string; text: string }[]; total: number; truncated: boolean };
+export type Provider = { id: string; name: string; baseUrl: string; model: string; temperature: number; enabled: boolean; hasCredential: boolean };
+export type Settings = { revision: string; providers: Provider[]; selectedProviderId: string; autoMemoryEnabled: boolean; conversationHabitsEnabled: boolean };

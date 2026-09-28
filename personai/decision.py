@@ -1,25 +1,9 @@
-"""决策层：站在主模型前面的「系统一」判别器（本地 Laya 模型）。
+"""Reserved local Laya model API, loaded only by an explicit caller.
 
-主模型擅长生成，不擅长毫秒级的「是不是 / 选哪个 / 几分」。这里把这类判断
-收口到一个进程级单例：给一段 state（字符串或 dict）和若干带类型的问题，
-一次前向传播并行出答案与概率，不生成文本、不用解析 JSON。
-
-三种问题（与 TypeSafe Jev / Laya 同构，方便以后换后端）：
-    choice: {"type": "choice", "instructions": "...", "criteria": {"选项": "解释", ...}}
-    score:  {"type": "score",  "instructions": "...", "criteria": ["档0", "档1", ...]}
-    noul:   {"type": "noul",   "instructions": "这句话成立吗"}
-
-设计约束：
-  1. 可降级 —— 没装 laya / 没开开关 / 加载失败 / 推理异常，`decide()` 一律返回 None，
-     调用方按原有规则或主模型走，决策层只是加速器不是单点故障。
-  2. 懒加载 + 线程安全 —— 首次调用才加载权重（多语言检查点约 650MB，CPU 几秒），
-     之后常驻；`preload()` 可在启动时后台预热。
-  3. 每次决策落 JSONL 日志（state 摘要 / 问题 / 答案 / 置信度 / 耗时），这份日志就是
-     将来微调的训练集来源。
-
-开关：app-config `decision.enabled`（默认 false）、`decision.model`（english /
-multilingual / typed-decisions，默认 multilingual：中文单 choice 实测 200ms、
-有信号；typed-decisions 英文底座中文零准确率）、`decision.device`（auto / cpu / cuda）。
+The desktop startup, chat and Harness tool loop do not invoke this model.
+Existing weights, model/device settings, decide() and explicit preload helpers
+remain available for future integrations. Choice, score and noul questions keep
+their existing contracts; an unavailable or disabled model returns None.
 """
 from __future__ import annotations
 
@@ -69,6 +53,7 @@ def load_decision_config() -> dict[str, Any]:
         "model": model,
         "device": None if device in ("", "auto") else device,
         "log": bool(cfg.get("log", True)),
+        "preload": bool(cfg.get("preload", False)),
     }
 
 
@@ -141,6 +126,17 @@ class DecisionEngine:
                 return False
             started = time.perf_counter()
             try:
+                # PyTorch's default uses all logical cores. A small foreground
+                # helper must leave CPU time for Qt, audio and the compositor.
+                import torch
+                if torch.get_num_threads() > 2:
+                    torch.set_num_threads(2)
+                try:
+                    if torch.get_num_interop_threads() > 2:
+                        torch.set_num_interop_threads(2)
+                except RuntimeError:
+                    # Inter-op can only be configured before the first work.
+                    _log.debug("PyTorch inter-op 线程池已初始化，保留现有设置")
                 agent = laya.load(_REPO, device=cfg["device"], subfolder=_SUBFOLDERS[cfg["model"]])
             except Exception as exc:  # noqa: BLE001
                 self._load_error = f"加载失败: {exc}"
@@ -269,8 +265,9 @@ def decide(
 
 
 def preload_in_background() -> None:
-    """app 启动时调一次：开关开着就起线程预热，否则什么都不做。"""
-    if not is_enabled():
+    """Explicit opt-in helper; application startup never calls it."""
+    cfg = load_decision_config()
+    if not cfg['enabled'] or not cfg['preload']:
         return
     threading.Thread(target=get_engine().preload, name="decision-preload", daemon=True).start()
 

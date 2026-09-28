@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from personai import agent_session_service, agent_sessions
+from personai.agent import session_service as agent_session_service, sessions as agent_sessions
 from personai.event_bus import get_event_bus
 
 

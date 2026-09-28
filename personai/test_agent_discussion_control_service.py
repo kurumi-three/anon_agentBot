@@ -4,12 +4,12 @@ import os
 import tempfile
 import unittest
 
-from personai import (
-    agent_discussion_control_service as control_service,
-    agent_session_service,
-    agent_sessions,
+from personai.agent import (
+    collaboration_control as control_service,
+    session_service as agent_session_service,
+    sessions as agent_sessions,
 )
-from personai.agent_host import get_agent_host
+from personai.agent.host import get_agent_host
 from personai.event_bus import get_event_bus
 
 

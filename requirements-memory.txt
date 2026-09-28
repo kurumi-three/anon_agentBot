@@ -1,0 +1,2 @@
+# Optional local HNSW acceleration; no server, GPU or model weights required.
+faiss-cpu>=1.13,<2

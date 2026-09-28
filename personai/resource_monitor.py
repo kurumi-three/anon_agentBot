@@ -25,7 +25,7 @@ class ResourceMonitor:
             # 线程数异常时输出线程详情
             thread_detail = ""
             if threads >= 80:
-                thread_detail = self._get_thread_breakdown()
+                thread_detail = self._get_thread_breakdown(threads)
             _log.warning(
                 "资源偏高：cpu=%.1f%%（100%%约一个逻辑核） memory=%.0fMB threads=%d%s",
                 cpu, mem, threads, thread_detail,
@@ -34,7 +34,7 @@ class ResourceMonitor:
             _log.info("资源恢复：cpu=%.1f%% memory=%.0fMB threads=%d", cpu, mem, threads)
         self._was_high = high
 
-    def _get_thread_breakdown(self) -> str:
+    def _get_thread_breakdown(self, total: int | None = None) -> str:
         """获取线程名称分组统计。"""
         try:
             from collections import Counter
@@ -58,7 +58,10 @@ class ResourceMonitor:
             top5 = prefixes.most_common(5)
             if not top5:
                 return ""
-            parts = [f"{name}={count}" for name, count in top5]
+            parts = [f"Python线程={len(all_threads)}"]
+            if total is not None:
+                parts.append(f"原生/其他线程约={max(0, total - len(all_threads))}")
+            parts.extend(f"{name}={count}" for name, count in top5)
             return " [" + ", ".join(parts) + "]"
         except Exception:  # noqa: BLE001
             return ""

@@ -207,9 +207,9 @@ class PetChatService(QObject):
             _log.warning("互聊判定异常，跳过本轮", exc_info=True)
 
     def _start_chat(self, participants: list[dict], state: dict[str, Any]) -> None:
-        from ..collaboration_events import DiscussionEvents
-        from ..discussion_sessions import create_persisted_events
-        from ..task_execution import run_task_execution
+        from personai.agent.collaboration_events import DiscussionEvents
+        from personai.agent.collaboration_sessions import create_persisted_events
+        from personai.agent.execution import run_task_execution
 
         topic = build_casual_topic()
         names = "、".join(str(p.get("name") or "?") for p in participants)

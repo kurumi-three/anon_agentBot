@@ -6,7 +6,7 @@
      b) 第一个 enabled 的 provider。
   2) 全部失败回退到环境变量（AI_BASE_URL / AI_API_KEY / AI_MODEL 等）。
 
-用 httpx 同步发请求（PyQt 主循环之外用线程调用），非流式 + SSE 流式都支持。
+用可取消的 httpx 异步传输提供同步接口（PyQt 主循环之外用线程调用），非流式 + SSE 流式都支持。
 """
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from itertools import chain
 from typing import Iterable, Optional
 
 import httpx
+from .provider_transport import post as _post, stream as _stream, RequestCancelled, RequestDeadlineExceeded
 
 from .config import get_personai_dir
 
@@ -38,7 +39,7 @@ _RETRY_BACKOFF_SECONDS = 0.5    # 线性退避:第 n 次重试前等 0.5 * n 秒
 _RETRY_SLEEP_SLICE = 0.1        # 退避睡眠切片:每 0.1s 醒来查一次 should_stop
 
 
-def _interruptible_sleep(seconds: float, should_stop) -> bool:
+def _interruptible_sleep(seconds: float, should_stop, deadline=None) -> bool:
     """分片睡眠,期间可被 should_stop 打断。返回是否已被取消。
 
     退避不能用整段 time.sleep:用户在退避期间点了取消,不该等满再重试。
@@ -48,8 +49,16 @@ def _interruptible_sleep(seconds: float, should_stop) -> bool:
     while slept < seconds:
         if should_stop and should_stop():
             return True
-        time.sleep(min(_RETRY_SLEEP_SLICE, seconds - slept))
-        slept += _RETRY_SLEEP_SLICE
+        delay = min(_RETRY_SLEEP_SLICE, seconds - slept)
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RequestDeadlineExceeded('模型请求超过总等待时限')
+            delay = min(delay, remaining)
+        time.sleep(delay)
+        slept += delay
+    if deadline is not None and time.monotonic() >= deadline:
+        raise RequestDeadlineExceeded('模型请求超过总等待时限')
     return bool(should_stop and should_stop())
 
 def _redact(secret: str) -> str:
@@ -307,18 +316,19 @@ def _post_with_retry(
 ) -> httpx.Response:
     """发 POST;仅在连接阶段失败(请求没送达)时退避重试,守住 POST 非幂等。
 
-    should_stop 给定时,退避期间被取消就立刻抛出当前连接错误,不等满也不再重试。
+    should_stop 给定时,退避期间被取消就立刻抛出 RequestCancelled,不等满也不再重试。
     """
+    deadline = time.monotonic() + timeout
     attempts = max(0, retries) + 1
     for attempt in range(1, attempts + 1):
         try:
-            return httpx.post(url, headers=headers, json=payload, timeout=timeout)
+            return _post(url, headers=headers, json=payload, timeout=timeout, should_stop=should_stop, deadline=deadline)
         except _RETRIABLE_ERRORS as e:
             if attempt >= attempts:
                 raise
             _log.warning("连接失败,准备第 %d/%d 次重试:%s", attempt, attempts - 1, e)
-            if _interruptible_sleep(_RETRY_BACKOFF_SECONDS * attempt, should_stop):
-                raise  # 退避期间被取消:放弃重试,向上抛原始连接错误
+            if _interruptible_sleep(_RETRY_BACKOFF_SECONDS * attempt, should_stop, deadline):
+                raise RequestCancelled('模型请求已取消') from e
     raise AssertionError("unreachable")  # 循环要么 return 要么 raise
 
 
@@ -458,7 +468,7 @@ def complete_chat(
 
     config 显式给定时用它（多帮手协作里每个帮手挂各自模型）；否则用统一默认配置。
     retries：仅对连接阶段失败重试(见 _RETRIABLE_ERRORS)；0 表示只试一次。
-    should_stop：给定时,退避期间被取消就放弃重试并抛出连接错误。
+    should_stop：给定时,请求或退避期间取消会关闭连接并抛出 RequestCancelled。
     tools：可选 function calling schemas；若模型返回 tool_calls 且无文本，
     返回空串（调用方应改用 complete_chat_result）。
     """
@@ -578,6 +588,7 @@ def stream_chat(
     usage_key = cfg.base_url.rstrip("/")
     from .usage import CallTimer
 
+    deadline = time.monotonic() + timeout
     attempts = max(0, retries) + 1
     attempt = 0
     skip_usage_field = False
@@ -596,8 +607,8 @@ def stream_chat(
         cancelled = False
         timer = CallTimer()
         try:
-            with httpx.stream(
-                "POST", url, headers=headers, json=request_payload, timeout=timeout
+            with _stream(
+                "POST", url, headers=headers, json=request_payload, timeout=timeout, should_stop=should_stop, deadline=deadline
             ) as resp:
                 if resp.status_code >= 400:
                     body_text = resp.read().decode("utf-8", "ignore")
@@ -664,8 +675,13 @@ def stream_chat(
             if collected or attempt >= attempts:
                 raise
             _log.warning("流式连接失败,准备第 %d/%d 次重试:%s", attempt, attempts - 1, e)
-            if _interruptible_sleep(_RETRY_BACKOFF_SECONDS * attempt, should_stop):
-                raise  # 退避期间被取消:放弃重试,向上抛原始连接错误
+            if _interruptible_sleep(_RETRY_BACKOFF_SECONDS * attempt, should_stop, deadline):
+                raise RequestCancelled('模型请求已取消') from e
+        except RequestCancelled:
+            text = "".join(collected)
+            _record_usage(cfg, usage_raw, messages=messages, output_text=text, streamed=True,
+                          status="cancelled", timer=timer)
+            return text
         except Exception:
             # 已开始产出后断流:服务端多半已计费,按已收到的内容估算记一笔
             if responded:

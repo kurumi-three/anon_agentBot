@@ -20,10 +20,11 @@
 - [x] runtime 统一：chat_panel 与 chat_api 共用工具环编排（2026-08-18）
 - [x] 记忆护栏：knowledgeBase 容量上限 + 会话保留策略（2026-08-18）
 - [x] 首跑报错中文化 + 首跑向导（2026-08-18）
-- [ ] 安全审计补全（提示注入→工具链、语音确认口令面、selfedit 沙箱、agent_api 鉴权）
-- [ ] atomic_write_json 补 fsync 与 replace 重试（OneDrive/杀软场景）
+- [ ] 安全审计补全（提示注入→工具链、语音确认口令面、agent_api 鉴权）
+- [x] atomic_write_json 使用独立临时文件、fsync、Windows 短暂占用重试；常用配置读改写共用锁
 - [ ] 统一 JSON schema 版本号与迁移表（旧版本打开新数据会静默洗掉新字段）
-- [ ] 备份「恢复」入口（现在只能导出 zip，不能导入）
+- [x] 备份上传预检、明确确认、下次启动恢复、恢复前快照与失败/中断回退
+- [x] 模型 HTTP 等待可取消，连接/读取超时分开，并限制含重试的单次调用总时长
 
 ## P2 — 体验与观感
 
@@ -32,7 +33,7 @@
 - [ ] Live2D 每帧 GPU 回读复用缓冲
 - [ ] 设置入口多点化（桌宠右键/聊天面板；现在只有托盘，Win11 会折叠）
 - [ ] KWS 阈值、反作弊自动隐藏等 JSON-only 配置迁入设置页
-- [ ] 巨型文件拆分（agent_host 1797 行 / settings_dialog / chat_panel 语音状态机独立成类）
+- [ ] 巨型文件拆分（agent_host 1797 行 / chat_panel 语音状态机独立成类）
 
 ## 长期
 

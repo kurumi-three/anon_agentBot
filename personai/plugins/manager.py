@@ -175,7 +175,7 @@ class PluginManager:
                 reject_link(Path(root) / name)
         shutil.rmtree(path)
 
-    def install(self, source: Path) -> dict:
+    def install(self, source: Path, *, source_label: str | None = None) -> dict:
         manifest, files, digest = inspect_package(source)
         plugin_id = manifest["id"]
         with self._lock:
@@ -198,7 +198,7 @@ class PluginManager:
                 os.replace(stage, destination)
                 moved = True
                 record = {"id": plugin_id, "manifest": manifest, "digest": digest,
-                          "source": str(Path(source).absolute()),
+                          "source": source_label or str(Path(source).absolute()),
                           "enabled": False, "tools": [], "python": "", "error": "",
                           "generation": uuid.uuid4().hex}
                 state["plugins"][plugin_id] = record

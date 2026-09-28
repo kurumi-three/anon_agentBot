@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from personai.conversation_habits import (
+from personai.memory.habits import (
     ACTIVATE_THRESHOLD,
     MAX_EVIDENCE,
     MAX_HABITS,

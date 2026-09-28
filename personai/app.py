@@ -3,14 +3,14 @@ from __future__ import annotations
 
 from .config import ensure_personai_dir
 from .lifecycle import ApplicationLifecycle
-from .qt_runtime import configure_application, prepare_qt_application
+from personai.desktop.qt_runtime import configure_application, prepare_qt_application
 from .services.code_watcher_service import CodeWatcherService
 from .services.agent_api_service import get_agent_api_service
 from .services.env_awareness_service import EnvAwarenessService
 from .services.vision_watcher_service import VisionWatcherService
-from .tray import TrayController
-from .window_pet import PetWindow
-from .workspace_manager import WorkspaceManager
+from personai.desktop.tray import TrayController
+from personai.desktop.pet_window import PetWindow
+from personai.desktop.workspace_manager import WorkspaceManager
 
 from .log import get_logger
 
@@ -41,6 +41,7 @@ def acquire_instance_lock(data_dir):
 
 def _app_info_dialog(title: str, message: str) -> None:
     """手动构造 QMessageBox.information 替代，避免深色主题下文字不可见。"""
+    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QMessageBox
 
     dialog = QMessageBox()
@@ -71,7 +72,6 @@ def run() -> int:
     _log.info("PersonAI 启动：%s", build_fingerprint())
 
     app = QApplication([])
-    configure_application(app)
     app.setQuitOnLastWindowClosed(False)  # 有托盘，关窗不退出
     data_dir = ensure_personai_dir()
 
@@ -83,9 +83,20 @@ def run() -> int:
         _app_info_dialog("PersonAI", "PersonAI 已经在运行了——在系统托盘里找它吧。")
         return 0
 
+    from .backups.restore import apply_pending_restore
+    try:
+        restored = apply_pending_restore()
+        if restored.get("state") == "rolled_back":
+            _app_info_dialog("备份恢复", restored["message"])
+    except Exception:
+        _log.exception("备份恢复未完成，保留现场并停止启动")
+        _app_info_dialog("备份恢复未完成", "恢复未能完成，已停止启动以保护数据。请保留数据目录并查看日志。")
+        return 1
+    configure_application(app)
+
     # Only recover after acquiring the data-directory lock and before any
     # windows or background services can create new work.
-    from .agent_host import get_agent_host
+    from personai.agent.host import get_agent_host
 
     try:
         recovery = get_agent_host().recover(stale_session_status="interrupted", local_only=True)
@@ -97,10 +108,8 @@ def run() -> int:
 
     from .first_run import first_run_needed
 
-    if first_run_needed():
-        from .first_run_wizard import FirstRunWizard
-
-        FirstRunWizard().exec()
+    first_run_pending = first_run_needed()
+    # 首次配置也在独立 Web 管理窗口完成，避免出现两套设置模型。
 
     pet = PetWindow()
     pet.show()
@@ -171,7 +180,7 @@ def run() -> int:
     env = EnvAwarenessService(on_anti_cheat=anti_cheat.on_anti_cheat)
     # 主桌宠若用了 Live2D，退出时释放离屏 GL 上下文与 Cubism 框架。
     # 没用到时渲染器从未初始化，dispose 是空操作。
-    from .live2d_render import Live2DRenderer
+    from personai.desktop.live2d_render import Live2DRenderer
 
     lifecycle = ApplicationLifecycle()
     # 先拆可见 Qt/WebEngine，再停止所有生产新工作的服务，最后取消运行时。
@@ -198,7 +207,7 @@ def run() -> int:
     # 默认 60 天,0=关闭)。放启动而非定时:桌宠每天至少启动一次,够用。
     def _prune_sessions_once() -> None:
         try:
-            from . import agent_sessions
+            from personai.agent import sessions as agent_sessions
             from .config import load_app_config
 
             days = int(load_app_config().get("agentSessionRetentionDays", 60) or 0)
@@ -237,14 +246,6 @@ def run() -> int:
         _threading.Thread(
             target=_prune_sessions_once, name="session-prune", daemon=True
         ).start()
-        # 决策模型预热:开关开着才起线程加载(typed-decisions 检查点 CPU 上要
-        # 几十秒),否则第一句话会卡在冷加载上;关着时什么都不做。
-        try:
-            from . import decision
-
-            decision.preload_in_background()
-        except Exception as exc:  # noqa: BLE001 — 预热失败不影响启动,首次调用再懒加载
-            _log.warning("决策模型预热跳过: %s", exc)
 
     def _start_vision_watcher() -> None:
         # 屏幕感知第一轮就要截图 + 调 vision 模型(vision 密钥读不到时还会加载
@@ -254,6 +255,8 @@ def run() -> int:
         vision_watcher.start()
 
     QTimer.singleShot(400, _start_services)
+    if first_run_pending:
+        QTimer.singleShot(900, tray._open_web_admin)
     QTimer.singleShot(2500, _start_vision_watcher)
 
     # exec 返回后不走 QApplication 的 C++ 析构:开过 QWebEngineView 时,

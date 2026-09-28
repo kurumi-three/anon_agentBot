@@ -16,7 +16,7 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from personai.live2d_render import Live2DRenderer  # noqa: E402
+from personai.desktop.live2d_render import Live2DRenderer  # noqa: E402
 
 
 class _FakeModel:

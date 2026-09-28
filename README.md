@@ -29,10 +29,7 @@ Python + PySide6 实现,Windows 优先、跨平台可移植。前身是 Electron
   KWS 可用性选择带唤醒门监听或暂停监听，文字输入状态下不会自动开麦。
 - **反作弊防护**:命中内核级反作弊游戏时自动隐藏主桌宠并暂停截图,解除后恢复。
 - **能力目录与本地建议**:内置工具和已启用插件通过统一注册表描述能力、参数与确认要求,
-  新能力不需要修改分诊器。本地小模型(Laya)可选地根据工具描述给出相关性建议,
-  不再按固定业务分组隐藏工具,也不代替用户授权。缺少必填参数时不执行,由助手结合上下文补问。
-  「本地能力建议」默认关闭,沿用原 decision 配置与可选依赖;开启会增加本地推理和内存开销,
-  关闭后仍可由主模型选择全部已启用工具。详见 [能力目录与本地建议](docs/triage.md)。
+  新能力通过工具目录接入。Laya 本地模型与显式调用接口保留，当前不自动参与聊天、任务或启动预热；工具由聊天模型选择。详见 [工具选择与本地模型接口](docs/triage.md)。
 - **长期记忆**:对话中自动抽取用户事实,`.personai/memory/long-term.json`。
 - **知识库与角色**:`knowledge/` 存用户知识(对话时按关键词命中注入提示词),
   `study/` 存教材讲义等大体量资料(不注入,桌宠用 `search_study` 按 BM25 相关度
@@ -62,10 +59,11 @@ pip install -r requirements-core.txt
 python main.py
 ```
 
-首次启动会先打开向导，用于连接 OpenAI 兼容模型，并根据本机已安装的依赖选择
-语音输入、语音输出和屏幕感知。云端 Provider 的 API Key 由 Windows DPAPI
-加密保存；Ollama 和 LM Studio 等本地端点可以不填写 Key。完成后可从系统托盘
-打开桌宠空间，并在设置中心继续修改模型、能力和项目。
+源码运行前在 `ui` 目录执行 `npm install` 和 `npm run build`，构建桌宠空间与管理页面。
+首次启动自动打开独立 Web 管理窗口，用于连接 OpenAI 兼容模型、配置语音和屏幕感知。
+云端 Provider 的 API Key 由 Windows DPAPI 加密保存；Ollama 和 LM Studio 等本地端点可以不填写 Key。
+系统托盘的“Web 管理后台”和 Harness 的设置入口共用此窗口，关闭后可随时重新打开。
+使用说明见 [Web 管理后台](docs/admin-web.md)。
 
 完整开发环境仍可一次安装：
 
@@ -77,10 +75,11 @@ pip install -r requirements.txt
 
 | 文件 | 能力 |
 | --- | --- |
-| `requirements-api.txt` | 本机/局域网 HTTP + WebSocket Agent API |
+| `requirements-api.txt` | 本机 HTTP/WebSocket API 与管理后台（已由核心依赖引入） |
 | `requirements-qq.txt` | 本机 NapCat / OneBot v11 QQ 私聊 |
 | `requirements-web.txt` | 模型联网搜索与网页正文抽取 |
 | `requirements-live2d.txt` | Live2D 渲染 |
+| `requirements-memory.txt` | 本地 FAISS/HNSW 向量检索加速；无独立服务 |
 | `requirements-speech.txt` | sherpa-onnx 语音输入与 Edge TTS |
 | `requirements-vision.txt` | 截图与屏幕感知 |
 | `requirements-automation.txt` | 界面自动化与 OCR |
@@ -144,13 +143,13 @@ WebSocket 地址、机器人账号、主人账号和口令；不依赖 AstrBot�
 支持文字连续对话、状态、停止和新对话，工具授权暂时仍在桌宠空间完成。
 安装与安全边界见 [QQ 渠道说明](docs/qq-channel.md)。
 
-安装 `requirements-api.txt` 后，桌面进程可启用同进程 FastAPI + WebSocket
+核心依赖已包含 `requirements-api.txt`。桌面进程通过同进程 FastAPI + WebSocket
 服务，读取会话/增量消息、创建或续问
 单 Agent、取消运行会话，以及把任务放进桌宠空间的收件箱。当前供桌面端和本地
 开发客户端复用，手机端适配留到后续阶段。服务与桌宠共用同一个
 `AgentHost` 和 EventBus，不会另起一个争用 SQLite 的业务进程。
 
-网络服务**默认关闭且默认只绑定 `127.0.0.1`**。开发期可在
+网络服务默认只绑定 `127.0.0.1`；打开 Web 管理后台会按需启动服务。独立 Agent API 的自动启动默认关闭。开发期可在
 `.personai/app-config.json` 合并以下配置：
 
 ```json
@@ -201,28 +200,40 @@ HTTPS/WSS 和证书指纹固定尚未实现，因此不要把端口开放到公�
 | `packs/` | 领域 Pack |
 | `logs/personai.log` | 文件日志(DEBUG,轮转 1MB×3;控制台仅 INFO) |
 
-设置中心 → **数据**：可查看目录路径/体积、在资源管理器打开、导出 zip 备份、
-清空运行时数据(默认保留 packs 与 API/应用配置及本地下载模型)。
+Web 管理后台 → **系统 → 备份**：手动下载配置、记忆和运行记录的 ZIP 备份
+（保留配置、插件和项目登记）。同页可以上传 ZIP、检查内容并安排下次启动恢复。
+恢复覆盖同名文件，保留其他文件；开始前自动另存当前数据，失败或中断后回退。
+使用步骤及限制见 [备份与恢复](docs/backup-and-recovery.md)。
 
 ## 目录结构
 
+```text
+main.py                  应用入口
+personai/
+  app.py                 启动、服务接线和退出
+  agent/                 会话、运行时、任务、控制、证据、验收及 Agent API
+    runtimes/            模型执行适配器
+  desktop/               Qt 桌宠、聊天、任务窗口、托盘及 WebChannel 桥接
+  admin/                 Web 管理接口、资源管理与独立管理窗口
+  backups/               ZIP 校验、恢复预检和启动时回退
+  memory/                事实、习惯、混合召回、LLM 摘要、SQLite 与可选 FAISS/HNSW
+  tools/                 工具注册、执行循环和权限
+  plugins/               Python MCP 工具插件与市场
+  services/              进程内后台服务和渠道接线
+  automation/            窗口、输入、截图和 OCR
+  prompt_protocols/      内部任务与交付提示词
+  test_*.py              现有回归测试（保留测试模块名）
+ui/src/
+  bridge/                Qt 通信、类型、解析与按需加载的浏览器模拟
+  components/            桌宠任务空间界面
+  admin/                 Web 管理页面
+sidecar/                 由后台服务导入的代码监听和视觉感知库
+roles/                   主桌宠的分层人设
+knowledge/、study/        知识和教材资料
+tools/                   构建、诊断与冒烟脚本
 ```
-main.py                 入口
-personai/               主包
-  app.py                组装根:桌宠窗口、托盘、各服务接线
-  services/             进程内后台服务(code/vision/env watcher)
-  provider_client.py    OpenAI 兼容聊天补全客户端
-  memory.py             长期记忆(抽取、合并、原子写)
-  pack_loader.py        Pack 发现与启停
-  task_execution.py     多帮手顺序任务执行引擎(唯一协作引擎)
-  discussion_*.py       协作会话的事件封装与运行控制
-  prompt_protocols/     内部 Agent 的协调、Worker、Handoff 与交付协议模板
-  test_*.py             单元测试(与被测模块同目录)
-sidecar/                感知模块(code_watcher / vision_watcher,被 services/ 进程内当库导入)
-roles/                  主桌宠角色卡(json)与分层提示词(system/identity/soul/style)
-knowledge/              用户知识库
-tools/                  开发辅助脚本
-```
+
+模块职责、依赖方向和旧路径对应关系见 [代码结构与开发入口](docs/project-structure.md)。
 
 ## Prompt 结构
 
@@ -243,5 +254,8 @@ tools/                  开发辅助脚本
 标准库 unittest,无额外依赖:
 
 ```powershell
-venv\Scripts\python -m unittest discover -s . -p "test_*.py"
+venv\Scripts\python -m unittest discover -s personai -t . -p "test_*.py"
+venv\Scripts\python -m unittest discover -s sidecar -t . -p "test_*.py"
 ```
+
+涉及多个 Qt 界面测试模块时，应分进程运行，避免共享 QApplication 生命周期；单模块示例：`python -m unittest personai.test_task_canvas_bridge`。

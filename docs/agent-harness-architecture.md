@@ -1,5 +1,17 @@
 # PersonAI Agent Harness 架构
 
+## 过往对话记忆（2026-09-26）
+
+桌面和 QQ 在 `AgentHost` 成功持久化轮次后共用 `conversation_memory` 保存对话摘录。
+`ChatApiRuntime` 回复前按当前问题召回，`recall_memory` 工具复用同一范围上下文。
+`memory_store` 管理独立 SQLite/FTS5 和可选向量，`memory_embeddings` 封装可选接口；
+默认只用本地关键词索引，不额外调用模型或下载模型。
+
+事实、习惯和过往对话保持各自职责；设置中心的“长期记忆”统一提供管理和显式历史导入。
+新增片段按渠道和工作区（QQ 使用 bot/peer）隔离，不将助手旧回答视作已核实事实。
+手动删档案同步删除片段，自动过期清理保留片段；删除标记防止导入恢复。
+边界、配置、开销和验证方法见 [长期记忆](long-term-memory.md)。
+
 ## 模型用量的职责划分（2026-09-25）
 
 模型出口通过 `usage.record_call` 记录用量；ChatPanel、QQ 和 Harness 业务层不重复记账。
@@ -34,10 +46,10 @@ QQ → OneBot 连接 / QQRouter ────────────────
                                        └ SQLite 会话 / 工具证据 + EventBus
 ```
 
-- `conversation.py`：日常对话的启动、续聊、提示词和历史窗口策略；不依赖 Qt。
-- `desktop_chat.py`：桌面渠道的输出与确认适配，不调用 provider、不拥有模型运行实例。
+- `agent/conversation.py`：日常对话的启动、续聊、提示词和历史窗口策略；不依赖 Qt。
+- `desktop/conversation.py`：桌面渠道的输出与确认适配，不调用 provider、不拥有模型运行实例。
   沿用 `RuntimeEvents` 输出事件；把桌面文字/语音确认交回 Host，保留超时和现有能力确认规则。
-- `chat_panel.py`：负责输入、气泡、表情、语音联动与记忆抽取触发；不再有第二条工具执行流程。
+- `desktop/chat_panel.py`：负责输入、气泡、表情、语音联动与记忆抽取触发；不再有第二条工具执行流程。
 - `qq_channel.py`：继续负责发送者校验、消息去重、会话绑定和持久发件箱；不在 QQ 接受工具授权。
   桌面和 QQ 的会话独立，统一桌宠身份不等于共享完整聊天历史或跨渠道授权。
 - 新日常对话使用 `kind=chat`。空间可查看、继续、停止及删除这些记录，标为“日常对话”，
@@ -141,7 +153,7 @@ HarnessRuntime
 
 ### 单助手执行中控制（2026-09-18）
 
-- `runtime_controls.py` 在后台工作线程读取原有 `agent_session_commands`，不增加第二套队列或人设。重复 `client_submit_id` 复用同一指令；界面显示“已收到，等待处理”“已应用”“失败/已取消”。“已应用”表示加入后续模型上下文，不代表任务已经完成或通过验收。
+- `agent/controls.py` 在后台工作线程读取原有 `agent_session_commands`，不增加第二套队列或人设。重复 `client_submit_id` 复用同一指令；界面显示“已收到，等待处理”“已应用”“失败/已取消”。“已应用”表示加入后续模型上下文，不代表任务已经完成或通过验收。
 - 暂停请求先投影为 `pausing`；模型请求或正在执行的工具结束后，到达检查点才变为 `paused`。暂停时通过条件变量等待，不做循环查询；追加要求保持 pending，继续后按顺序注入。等待工具授权时也可暂停，继续仍保留原权限检查。
 - 新要求在模型计算工具计划期间到达，会丢弃未执行的旧计划。在一批工具之间到达，会保留已完成工具的结果，为其余调用补上明确的未执行结果，再交给模型重新判断，保持工具协议完整。
 - 最终回复期间收到补充要求，会清理界面上过时的流式片段，再调用模型处理补充内容；只有最终交付写为本轮 response。任务关闭与控制分发通过同一锁仲裁，结束瞬间的迟到要求明确返回失败，不能重新把终态会话改成运行中。
@@ -203,7 +215,7 @@ paddlepaddle / paddlex，改为 rapidocr>=3.9 + onnxruntime>=1.17；
 
 「发起委托」保留标题与任务说明，并新增默认收起的「执行前任务确认（可选）」：操作范围、限制要求、验收条件（一行一条）。简单委托可以留空；填写后与任务一并保存，执行记录上方可展开查看原约定，不增加独立页面或助手角色。
 
-- `task_contract.py` 统一校验和规范化 `scope / constraints / acceptanceCriteria`。范围和限制各最多 2000 字，验收条件最多 20 条、每条最多 500 字；去空白、去重复，拒绝未知字段或错误类型。桥接 `createConfirmedTask` 先校验再创建，只返回明确的任务 ID 和快照，不执行任务、不授予工具权限。界面收到创建成功后才调用已有的开始入口。
+- `agent/contract.py` 统一校验和规范化 `scope / constraints / acceptanceCriteria`。范围和限制各最多 2000 字，验收条件最多 20 条、每条最多 500 字；去空白、去重复，拒绝未知字段或错误类型。桥接 `createConfirmedTask` 先校验再创建，只返回明确的任务 ID 和快照，不执行任务、不授予工具权限。界面收到创建成功后才调用已有的开始入口。
 - 可选 `taskContract` 同时保存在委托记录和该次运行的 `HarnessSpec` 中。普通任务状态更新不能改写确认字段；会话启动规格作为本次运行的原始约定保留。旧任务、旧会话没有此字段时沿用原行为，不回填或猜测条件。
 - `AgentHost` 从持久启动规格读取约定，经 `RuntimeRequest` 传给 `ChatApiRuntimeHandle`。每轮刷新桌宠人设与记忆后，再附加任务约定，因此执行、追问和恢复不会因重建 system prompt 丢失要求。开始任务不新增模型规划请求，不增加后台轮询。
 - 人工与自动验收都经 `agent_evaluation.begin` 合并原始验收条件。原条件保留为必要条件，补充条件追加、按文本去重，调用方传空列表或同名非必要条件不能删除或降级原条件。自动评审同时收到原操作范围和限制要求，继续沿用原有结论校验及产出版本规则。
@@ -291,6 +303,16 @@ paddlepaddle / paddlex，改为 rapidocr>=3.9 + onnxruntime>=1.17；
 
 ## 明确的边界
 
+### 执行能力与记忆摘要（2026-09-28）
+
+独立 Claude Code 编码工作区及其运行时适配器已移除，现有项目文件、工作副本与历史记录保留。
+桌宠空间继续通过 AgentHost 和统一聊天运行时执行任务，规划、工具确认、取消与独立验收不变。
+本地 Laya 模型保留显式接口，工具循环不再自动请求本地能力建议。
+
+统一聊天运行时另接入增量摘要，每累积至少 6 轮窗口外对话调用当前模型压缩；片段更正使旧向量与摘要失效。
+语义检索仍须显式配置 embedding 接口，默认关键词检索；向量连接检测只使用固定样例。
+详见 [长期记忆](long-term-memory.md)。
+
 Harness Run 的 `completed` 只表示模型执行结束。`failed` 表示执行失败。独立验收是单独的记录表 `agent_session_evaluations`，状态为 `evaluating/accepted/rejected/blocked`，只有 `accepted` 才表示通过验收。验收失败不能回写成 provider runtime 执行失败；档案柜同时显示执行状态和验收状态，执行失败与验收未通过分开呈现。
 
 ### 验收与产出版本绑定
@@ -303,7 +325,7 @@ Harness Run 的 `completed` 只表示模型执行结束。`failed` 表示执行�
 
 ### 自动验收（独立评审节点）
 
-`personai/agent_auto_evaluation.py` 让一个模型节点对照委托要求、验收条件和交付结果给出结论，写进**同一条**验收记录（`evaluator_id=auto-reviewer`），与人工验收共用版本绑定与过期规则。触发方式两种：设置页「自动验收」开关（`autoReview.enabled`，默认关；可选 `autoReview.providerId` 指定模型）打开后，`services/auto_review_service.py` 订阅 `agent.session.finished`，根会话 `completed` 时后台线程评审；或在验收区点「让桌宠先审一遍」。
+`personai/agent/auto_evaluation.py` 让一个模型节点对照委托要求、验收条件和交付结果给出结论，写进**同一条**验收记录（`evaluator_id=auto-reviewer`），与人工验收共用版本绑定与过期规则。触发方式两种：设置页「自动验收」开关（`autoReview.enabled`，默认关；可选 `autoReview.providerId` 指定模型）打开后，`services/auto_review_service.py` 订阅 `agent.session.finished`，根会话 `completed` 时后台线程评审；或在验收区点「让桌宠先审一遍」。
 
 护栏：模型只能输出严格 JSON；必要条件被判不满足时 `accepted` 降为 `rejected`，有必要条件未判定时降为 `blocked`；解析失败、模型调用失败、交付文本为空一律 `blocked`，绝不误判通过。用户对当前产出已给出结论时自动验收不覆盖（`already_judged_by_user`）；反过来用户随时可「我来改判」。评审期间产出更新则结论作废（`evaluation_stale`）。同一产出只允许一次在途评审。结论通过系统通知提醒。
 
