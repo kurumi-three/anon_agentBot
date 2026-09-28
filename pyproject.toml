@@ -1,34 +1,40 @@
-# 项目元数据。核心与可选依赖分别从 requirements-*.txt 动态引入。
-# 桌面应用,暂不发布到 PyPI;此文件服务于工具链与将来的打包(PyInstaller)。
+[project]
+name = "personai-assistant-py"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "hanhan2000", email = "730521870@qq.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "ddgs>=9.0",
+    "edge-tts>=6.1",
+    "faiss-cpu>=1.13,<2",
+    "fastapi>=0.115",
+    "httpx>=0.27",
+    "live2d-py>=0.7",
+    "mss>=9.0",
+    "numpy>=2.0",
+    "onnxruntime>=1.17",
+    "pillow>=10.0",
+    "psutil>=5.9",
+    "pyopengl>=3.1",
+    "pypinyin>=0.53",
+    "pyside6>=6.6",
+    "pyside6-fluent-widgets>=1.11",
+    "pywin32>=306 ; sys_platform == 'win32'",
+    "rapidocr>=3.9",
+    "sherpa-onnx>=1.13",
+    "trafilatura>=2.0",
+    "uvicorn>=0.30",
+    "watchdog>=4.0",
+    "websockets>=15,<17",
+]
+
+[project.scripts]
+personai-assistant-py = "personai_assistant_py:main"
 
 [build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
-
-[project]
-name = "personai-assistant"
-version = "0.3.0"
-description = "本地优先的桌面 AI 助手/桌宠(PySide6),通用底座 + Packs 扩展"
-readme = "README.md"
-requires-python = ">=3.10"
-dynamic = ["dependencies", "optional-dependencies"]
-
-[tool.setuptools.dynamic]
-dependencies = { file = ["requirements-core.txt"] }
-
-[tool.setuptools.dynamic.optional-dependencies]
-api = { file = ["requirements-api.txt"] }
-qq = { file = ["requirements-qq.txt"] }
-web = { file = ["requirements-web.txt"] }
-live2d = { file = ["requirements-live2d.txt"] }
-speech = { file = ["requirements-speech.txt"] }
-vision = { file = ["requirements-vision.txt"] }
-automation = { file = ["requirements-automation.txt"] }
-security = { file = ["requirements-security.txt"] }
-study = { file = ["requirements-study.txt"] }
-
-[tool.setuptools.packages.find]
-include = ["personai*", "sidecar*"]
-
-[tool.setuptools.package-data]
-"personai.prompt_protocols" = ["*.md"]
+requires = ["uv_build>=0.12.17,<0.13.0"]
+build-backend = "uv_build"
