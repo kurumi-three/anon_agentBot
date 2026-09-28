@@ -1,10 +1,5 @@
-[[bin]]
-name = "personAi_assistant"
-path = "main.rs"
-
-[package]
-name = "harness"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
+# harness 模块：Rust 侧独立构建单元（虚拟 workspace，不产出根包）
+# 子 crate 目录与包名一一对应：api/ → harness-api，core/ → harness-core
+[workspace]
+members = ["api", "core"]
+resolver = "3"
