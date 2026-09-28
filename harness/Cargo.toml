@@ -1,5 +1,5 @@
 # harness 模块：Rust 侧独立构建单元（虚拟 workspace，不产出根包）
 # 子 crate 目录与包名一一对应：api/ → harness-api，core/ → harness-core
 [workspace]
-members = ["api", "core"]
+members = ["harness-api", "harness-core"]
 resolver = "3"
