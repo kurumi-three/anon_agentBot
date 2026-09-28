@@ -146,10 +146,25 @@ pub fn error_detail(body: &str) -> String {
     }
 }
 
+/// 把线格式用量投影成契约用量。
+///
+/// 两个口径并存：DeepSeek 直接给 `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`，
+/// OpenAI 把它们放在 `prompt_tokens_details.cached_tokens` 里。两条都认，
+/// 服务端没给未命中数时用「输入 − 命中」推算。
 fn to_usage(usage: &super::wire::WireUsage) -> Usage {
     let cached_tokens = usage
         .prompt_cache_hit_tokens
         .or_else(|| usage.prompt_tokens_details.as_ref().map(|detail| detail.cached_tokens))
+        .unwrap_or(0);
+
+    let cache_miss_tokens = usage
+        .prompt_cache_miss_tokens
+        .unwrap_or_else(|| usage.prompt_tokens.saturating_sub(cached_tokens));
+
+    let reasoning_tokens = usage
+        .completion_tokens_details
+        .as_ref()
+        .map(|detail| detail.reasoning_tokens)
         .unwrap_or(0);
 
     Usage {
@@ -157,6 +172,8 @@ fn to_usage(usage: &super::wire::WireUsage) -> Usage {
         completion_tokens: usage.completion_tokens,
         total_tokens: usage.total_tokens,
         cached_tokens,
+        cache_miss_tokens,
+        reasoning_tokens,
     }
 }
 
