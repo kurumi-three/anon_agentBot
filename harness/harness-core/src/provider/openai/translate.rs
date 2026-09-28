@@ -10,10 +10,10 @@
 use super::wire::{
     ChatCompletionChunk, WireFunctionCall, WireMessage, WireTool, WireToolCall, WireToolFunction,
 };
-use crate::error::ProviderError;
-use crate::message::Message;
-use crate::stream::{FinishReason, StreamChunk, Usage};
-use crate::tool::ToolSpec;
+use harness_api::error::ProviderError;
+use harness_api::message::Message;
+use harness_api::stream::{FinishReason, StreamChunk, Usage};
+use harness_api::tool::ToolSpec;
 
 /// 一帧的翻译结果。
 #[derive(Debug, Clone, PartialEq)]
@@ -176,7 +176,7 @@ fn brief(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::Role;
+    use harness_api::message::Role;
 
     #[test]
     fn translates_text_and_reasoning_deltas() {
@@ -321,7 +321,7 @@ mod tests {
             role: Role::Assistant,
             content: String::new(),
             reasoning: Some("先查".into()),
-            tool_calls: vec![crate::tool::ToolCall::new("call_1", "weather", "{\"city\":\"SZ\"}")],
+            tool_calls: vec![harness_api::tool::ToolCall::new("call_1", "weather", "{\"city\":\"SZ\"}")],
             tool_call_id: None,
         };
 

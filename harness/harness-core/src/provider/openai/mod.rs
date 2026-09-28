@@ -1,7 +1,7 @@
-//! OpenAI 兼容适配器（`/chat/completions` + SSE）。
+//! OpenAI 兼容协议适配器（`/chat/completions` + SSE）。
 //!
-//! 覆盖 DeepSeek 以及所有自称 OpenAI 兼容的端点（Ollama、LM Studio、其他厂商），
-//! 各家差异通过配置暴露：
+//! 覆盖所有自称 OpenAI 兼容的端点（Ollama、LM Studio、其他厂商），
+//! 也是 [`super::deepseek`] 的实现基础。各家差异通过配置暴露：
 //!
 //! | 差异点 | 处理方式 |
 //! | --- | --- |
@@ -10,7 +10,6 @@
 //! | 推理内容回传 | `send_reasoning_content`，DeepSeek thinking + 工具场景必须开启 |
 //! | 提供方专有字段 | `extra_body`，原样并入请求体 |
 
-mod sse;
 mod translate;
 mod wire;
 
@@ -18,33 +17,16 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::StreamExt;
+use harness_api::error::{ProviderError, classify_status};
+use harness_api::provider::{ChatProvider, ChatRequest, ModelSpec, ReasoningEffort};
+use harness_api::stream::{ChatStream, FinishReason, StreamChunk};
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use self::sse::SseDecoder;
-use self::translate::{
-    FrameOutcome, error_detail, to_wire_message, to_wire_tools, translate_frame,
-};
+use self::translate::{FrameOutcome, error_detail, to_wire_message, to_wire_tools, translate_frame};
 use self::wire::{ChatCompletionRequest, StreamOptions};
-use crate::error::{ProviderError, classify_status};
-use crate::provider::{ChatProvider, ChatRequest, ModelSpec, ReasoningEffort};
-use crate::stream::{ChatStream, FinishReason, StreamChunk};
-
-/// DeepSeek 官方端点。
-pub const DEEPSEEK_BASE_URL: &str = "https://api.deepseek.com";
-
-/// DeepSeek 现役模型：`deepseek-flash`。
-pub const DEEPSEEK_FLASH: &str = "deepseek-flash";
-
-/// DeepSeek 现役模型：`deepseek-v4-pro`。
-pub const DEEPSEEK_V4_PRO: &str = "deepseek-v4-pro";
-
-/// DeepSeek 两个现役模型的上下文窗口。
-const DEEPSEEK_CONTEXT_WINDOW: u32 = 1_048_576;
-
-/// DeepSeek 两个现役模型的最大输出。
-const DEEPSEEK_MAX_OUTPUT: u32 = 393_216;
+use super::sse::SseDecoder;
 
 /// 推理参数的注入风格。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +39,7 @@ pub enum ReasoningStyle {
 
 /// 适配器配置。
 #[derive(Debug, Clone)]
-pub struct OpenAiCompatConfig {
+pub struct OpenAiConfig {
     /// 提供方 id，同时是注册表的键。
     pub id: String,
     /// 端点根地址，不带结尾斜杠。
@@ -80,10 +62,10 @@ pub struct OpenAiCompatConfig {
     pub connect_timeout: Duration,
 }
 
-impl Default for OpenAiCompatConfig {
+impl Default for OpenAiConfig {
     fn default() -> Self {
         Self {
-            id: "openai-compat".to_string(),
+            id: "openai".to_string(),
             base_url: String::new(),
             api_key: None,
             models: Vec::new(),
@@ -97,37 +79,11 @@ impl Default for OpenAiCompatConfig {
     }
 }
 
-impl OpenAiCompatConfig {
+impl OpenAiConfig {
     /// 指向任意 OpenAI 兼容端点。
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
-            ..Self::default()
-        }
-    }
-
-    /// DeepSeek 预设。
-    ///
-    /// 说明：`deepseek-chat` 与 `deepseek-reasoner` 已于 2026-07-24 停止提供，
-    /// 请求旧名字虽然仍会返回 200，但会被改写为 `deepseek-flash`，因此这里只声明现役模型。
-    /// thinking 默认开启，推理内容回传也必须一并打开。
-    pub fn deepseek(api_key: impl Into<String>) -> Self {
-        Self {
-            id: "deepseek".to_string(),
-            base_url: DEEPSEEK_BASE_URL.to_string(),
-            api_key: Some(api_key.into()),
-            models: vec![
-                ModelSpec::new(DEEPSEEK_FLASH, DEEPSEEK_CONTEXT_WINDOW)
-                    .with_max_output_tokens(DEEPSEEK_MAX_OUTPUT)
-                    .with_tools()
-                    .with_reasoning(),
-                ModelSpec::new(DEEPSEEK_V4_PRO, DEEPSEEK_CONTEXT_WINDOW)
-                    .with_max_output_tokens(DEEPSEEK_MAX_OUTPUT)
-                    .with_tools()
-                    .with_reasoning(),
-            ],
-            send_reasoning_content: true,
-            reasoning_style: ReasoningStyle::DeepSeek,
             ..Self::default()
         }
     }
@@ -150,21 +106,27 @@ impl OpenAiCompatConfig {
         self
     }
 
-    /// 并入提供方专有字段。
-    pub fn with_extra_body(mut self, extra: Map<String, Value>) -> Self {
-        self.extra_body = extra;
+    /// 设置推理参数风格。
+    pub fn with_reasoning_style(mut self, style: ReasoningStyle) -> Self {
+        self.reasoning_style = style;
+        self
+    }
+
+    /// 是否把助手消息的推理内容回传给端点。
+    pub fn with_reasoning_content_round_trip(mut self, enabled: bool) -> Self {
+        self.send_reasoning_content = enabled;
         self
     }
 }
 
 /// OpenAI 兼容提供方。
-pub struct OpenAiCompatProvider {
-    config: OpenAiCompatConfig,
+pub struct OpenAiProvider {
+    config: OpenAiConfig,
     client: reqwest::Client,
 }
 
-impl OpenAiCompatProvider {
-    pub fn new(config: OpenAiCompatConfig) -> Result<Self, ProviderError> {
+impl OpenAiProvider {
+    pub fn new(config: OpenAiConfig) -> Result<Self, ProviderError> {
         if config.base_url.trim().is_empty() {
             return Err(ProviderError::InvalidRequest(
                 "base_url 不能为空".to_string(),
@@ -180,12 +142,7 @@ impl OpenAiCompatProvider {
         Ok(Self { config, client })
     }
 
-    /// DeepSeek 预设提供方。
-    pub fn deepseek(api_key: impl Into<String>) -> Result<Self, ProviderError> {
-        Self::new(OpenAiCompatConfig::deepseek(api_key))
-    }
-
-    pub fn config(&self) -> &OpenAiCompatConfig {
+    pub fn config(&self) -> &OpenAiConfig {
         &self.config
     }
 
@@ -236,7 +193,7 @@ impl OpenAiCompatProvider {
 }
 
 #[async_trait]
-impl ChatProvider for OpenAiCompatProvider {
+impl ChatProvider for OpenAiProvider {
     fn id(&self) -> &str {
         &self.config.id
     }
@@ -256,10 +213,7 @@ impl ChatProvider for OpenAiCompatProvider {
             return Err(ProviderError::Aborted);
         }
 
-        let mut http_request = self
-            .client
-            .post(self.chat_url())
-            .json(&self.build_body(&request));
+        let mut http_request = self.client.post(self.chat_url()).json(&self.build_body(&request));
 
         if let Some(api_key) = self.config.api_key.as_ref() {
             http_request = http_request.bearer_auth(api_key);
@@ -288,7 +242,7 @@ fn apply_reasoning(
     }
 
     let Some(effort) = effort else {
-        // 未显式指定就沿用服务端默认（DeepSeek 默认开启 thinking，档位 high）
+        // 未显式指定就沿用服务端默认
         return;
     };
 
@@ -411,19 +365,25 @@ fn map_http_error(err: reqwest::Error) -> ProviderError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::Message;
-    use crate::tool::ToolSpec;
+    use harness_api::message::Message;
+    use harness_api::tool::ToolSpec;
 
-    fn provider() -> OpenAiCompatProvider {
-        OpenAiCompatProvider::deepseek("sk-test").unwrap()
+    /// DeepSeek 风格的配置，用来验证参数注入。
+    fn provider() -> OpenAiProvider {
+        let config = OpenAiConfig::new("https://api.deepseek.com")
+            .with_id("deepseek")
+            .with_api_key("sk-test")
+            .with_reasoning_style(ReasoningStyle::DeepSeek)
+            .with_reasoning_content_round_trip(true);
+
+        OpenAiProvider::new(config).unwrap()
     }
 
     #[test]
     fn builds_chat_url_without_double_slash() {
-        let provider = OpenAiCompatProvider::new(
-            OpenAiCompatConfig::new("https://api.deepseek.com/v1/").with_id("x"),
-        )
-        .unwrap();
+        let provider =
+            OpenAiProvider::new(OpenAiConfig::new("https://api.deepseek.com/v1/").with_id("x"))
+                .unwrap();
 
         assert_eq!(
             provider.chat_url(),
@@ -433,7 +393,7 @@ mod tests {
 
     #[test]
     fn rejects_empty_base_url() {
-        let Err(err) = OpenAiCompatProvider::new(OpenAiCompatConfig::default()) else {
+        let Err(err) = OpenAiProvider::new(OpenAiConfig::default()) else {
             panic!("空 base_url 应当被拒绝");
         };
 
@@ -441,23 +401,11 @@ mod tests {
     }
 
     #[test]
-    fn deepseek_preset_declares_live_models() {
-        let provider = provider();
-        let ids: Vec<&str> = provider.models().iter().map(|spec| spec.id.as_str()).collect();
-
-        assert_eq!(ids, vec![DEEPSEEK_FLASH, DEEPSEEK_V4_PRO]);
-        assert!(provider.supports_model(DEEPSEEK_FLASH));
-        // 旧名字已停止提供，不应作为声明模型出现
-        assert!(!provider.supports_model("deepseek-reasoner"));
-    }
-
-    #[test]
     fn body_requests_usage_and_tools() {
-        let request = ChatRequest::new(DEEPSEEK_FLASH, vec![Message::user("你好")])
+        let request = ChatRequest::new("m", vec![Message::user("你好")])
             .with_tools(vec![ToolSpec::without_parameters("now", "当前时间")]);
 
-        let body = provider().build_body(&request);
-        let json = serde_json::to_value(&body).unwrap();
+        let json = serde_json::to_value(provider().build_body(&request)).unwrap();
 
         assert_eq!(json["stream"], true);
         assert_eq!(json["stream_options"]["include_usage"], true);
@@ -467,7 +415,7 @@ mod tests {
 
     #[test]
     fn body_injects_deepseek_thinking_parameters() {
-        let request = ChatRequest::new(DEEPSEEK_FLASH, vec![Message::user("你好")])
+        let request = ChatRequest::new("m", vec![Message::user("你好")])
             .with_reasoning_effort(ReasoningEffort::Max);
 
         let json = serde_json::to_value(provider().build_body(&request)).unwrap();
@@ -478,7 +426,7 @@ mod tests {
 
     #[test]
     fn off_effort_disables_thinking() {
-        let request = ChatRequest::new(DEEPSEEK_FLASH, vec![Message::user("你好")])
+        let request = ChatRequest::new("m", vec![Message::user("你好")])
             .with_reasoning_effort(ReasoningEffort::Off);
 
         let json = serde_json::to_value(provider().build_body(&request)).unwrap();
@@ -489,8 +437,9 @@ mod tests {
 
     #[test]
     fn passthrough_style_adds_nothing() {
-        let config = OpenAiCompatConfig::new("http://127.0.0.1:11434/v1").with_id("ollama");
-        let provider = OpenAiCompatProvider::new(config).unwrap();
+        let provider =
+            OpenAiProvider::new(OpenAiConfig::new("http://127.0.0.1:11434/v1").with_id("ollama"))
+                .unwrap();
         let request = ChatRequest::new("llama3", vec![Message::user("你好")])
             .with_reasoning_effort(ReasoningEffort::High);
 
@@ -501,9 +450,9 @@ mod tests {
     }
 
     #[test]
-    fn deepseek_preset_round_trips_reasoning_content() {
+    fn round_trips_reasoning_content_when_enabled() {
         let request = ChatRequest::new(
-            DEEPSEEK_FLASH,
+            "m",
             vec![Message::assistant("答案").with_reasoning("推理过程")],
         );
 
@@ -516,10 +465,7 @@ mod tests {
         // 模型名为空时必须在发请求之前失败
         let request = ChatRequest::new("", vec![Message::user("你好")]);
 
-        let Err(err) = provider()
-            .stream(request, CancellationToken::new())
-            .await
-        else {
+        let Err(err) = provider().stream(request, CancellationToken::new()).await else {
             panic!("空模型名应当被拒绝");
         };
 
