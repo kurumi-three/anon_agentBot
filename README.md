@@ -237,8 +237,8 @@ roles/                   主桌宠的分层人设
 knowledge/、study/        知识和教材资料
 tools/                   构建、诊断与冒烟脚本
 harness/                 harness 模块（Rust workspace，独立构建）
-  harness-api/           模型接入层：领域类型、provider 抽象、OpenAI 兼容适配器
-  harness-core/          可执行入口（模型层的命令行验证工具）
+  harness-api/           契约层：领域类型与 provider 抽象（不依赖 HTTP）
+  harness-core/          实现层：provider 适配器（openai / deepseek）与命令行入口
 ```
 
 模块职责、依赖方向和旧路径对应关系见 [代码结构与开发入口](docs/project-structure.md)；

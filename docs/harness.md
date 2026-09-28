@@ -8,25 +8,47 @@
 
 ```text
 harness/
-  Cargo.toml          workspace 清单（虚拟清单，不产出根包）
-  Cargo.lock          workspace 统一锁文件
-  harness-api/        模型接入层：领域类型 + provider 抽象 + 内置适配器
-    src/lib.rs          公共导出与模块标识
-    src/message.rs      消息与角色
-    src/tool.rs         工具声明、工具调用与结果
-    src/stream.rs       流式分片词汇与用量
-    src/error.rs        提供方无关的失败分类
-    src/provider.rs     ChatProvider trait、请求与注册表
-    src/assembler.rs    分片 → 完整回合的增量组装
-    src/providers/openai_compat/
-      mod.rs            适配器与配置（含 DeepSeek 预设）
-      wire.rs           OpenAI 兼容协议的线格式
-      translate.rs      领域类型 ↔ 线格式
-      sse.rs            SSE 分帧
-  harness-core/       可执行入口（当前是模型层的命令行验证工具）
-    src/main.rs
-  target/             统一构建产物（已忽略，不提交）
+  Cargo.toml            workspace 清单（虚拟清单，不产出根包）
+  Cargo.lock            workspace 统一锁文件
+  harness-api/          契约层：只有抽象，不依赖 HTTP/TLS/运行时
+    src/lib.rs            公共导出与模块标识
+    src/provider/mod.rs   ChatProvider trait、ChatRequest、ModelSpec、ProviderRegistry
+    src/message.rs        消息与角色
+    src/tool.rs           工具声明、工具调用与结果
+    src/stream.rs         流式分片词汇与用量
+    src/error.rs          提供方无关的失败分类
+    src/assembler.rs      分片 → 完整回合的增量组装（协议无关）
+  harness-core/         实现层：依赖契约，反向不成立
+    src/main.rs           命令行验证入口
+    src/provider/mod.rs   实现层入口与模块划分说明
+    src/provider/sse.rs   SSE 分帧（传输协议，与提供方平级）
+    src/provider/openai/
+      mod.rs              OpenAI 兼容适配器本体
+      wire.rs             线格式（请求 / 流式帧 / 错误信封）
+      translate.rs        契约类型 ↔ 线格式
+    src/provider/deepseek.rs  DeepSeek 预设（复用 openai/）
+  target/               统一构建产物（已忽略，不提交）
 ```
+
+**分层边界**（`harness-api` 与 `harness-core` 都有 `provider` 模块，对称但职责不同）：
+
+```text
+harness-api/           harness-core/
+  provider/   ──契约──▶  provider/
+    ChatProvider trait      openai/   实现（含 wire / translate）
+    ChatRequest             deepseek.rs 实现（复用 openai）
+    ProviderRegistry        sse.rs    传输层解码
+```
+
+依赖表（`cargo tree` 可直接核对）：
+
+| crate | 依赖 | 说明 |
+| --- | --- | --- |
+| `harness-api` | `async-trait`、`futures`、`serde_json`、`thiserror`、`tokio-util` | **没有 reqwest / serde / tokio 运行时**；tokio 仅在 dev-dependencies 里供测试用 |
+| `harness-core` | 上述之外加 `reqwest`、`serde`、`tokio` | HTTP、TLS、SSE 解析、并发收发都在这一侧 |
+
+新增提供方的落地位置：契约不用动（除非要扩展分片词汇），只在 `harness-core/src/provider/` 下加一个模块；
+若新提供方也说 OpenAI 兼容协议，则连实现都不用写，照 `deepseek.rs` 那样配一份 preset 即可。
 
 约定：**子目录名与包名保持一致**（`harness-api/` ↔ `harness-api`），包名用小写 kebab-case。
 新增 crate 时在根 `Cargo.toml` 的 `members` 中登记**目录名**，引用它的依赖写成
@@ -66,10 +88,12 @@ DEEPSEEK_API_KEY=sk-xxx cargo run --manifest-path harness/Cargo.toml -p harness-
 
 | 层 | 位置 | 职责 |
 | --- | --- | --- |
-| 领域类型 | `message.rs`、`tool.rs`、`stream.rs` | 消息、工具、分片词汇，不含任何协议字段 |
-| 契约 | `provider.rs` | `ChatProvider` trait（`stream`/`complete`）、`ChatRequest`、`ProviderRegistry` |
-| 适配器 | `providers/openai_compat/` | 只做翻译：请求体投影、SSE 帧投影、错误映射 |
-| 组装 | `assembler.rs` | 拼接文本、按 `index` 合并工具参数、收集用量 |
+| 领域类型 | `harness-api`：`message.rs`、`tool.rs`、`stream.rs` | 消息、工具、分片词汇，不含任何协议字段 |
+| 契约 | `harness-api/provider/mod.rs` | `ChatProvider` trait（`stream`/`complete`）、`ChatRequest`、`ProviderRegistry` |
+| 组装 | `harness-api/assembler.rs` | 拼接文本、按 `index` 合并工具参数、收集用量（协议无关） |
+| 适配器 | `harness-core/provider/openai/` | 只做翻译：请求体投影、SSE 帧投影、错误映射 |
+| 传输 | `harness-core/provider/sse.rs` | SSE 分帧，不认识任何提供方 |
+| 预设 | `harness-core/provider/deepseek.rs` | 固定端点、现役模型与 thinking 参数风格 |
 
 两条硬约束（上层可以依赖它们）：
 
@@ -81,7 +105,7 @@ DEEPSEEK_API_KEY=sk-xxx cargo run --manifest-path harness/Cargo.toml -p harness-
 `EMPTY_RESPONSE`，`ProviderError::is_retryable()` 标出其中可重试的几类。
 
 **接入新提供方**：实现 `ChatProvider`（把自家协议翻译成 `StreamChunk`），用 `ProviderRegistry::register` 注册即可；
-若只是另一个 OpenAI 兼容端点，直接用 `OpenAiCompatConfig::new(base_url)` 配置，无需新代码。
+若只是另一个 OpenAI 兼容端点，直接用 `OpenAiConfig::new(base_url)` 配置，无需新代码。
 
 ## DeepSeek 适配要点（实测确认）
 
