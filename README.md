@@ -205,10 +205,14 @@ Web 管理后台 → **系统 → 备份**：手动下载配置、记忆和运�
 恢复覆盖同名文件，保留其他文件；开始前自动另存当前数据，失败或中断后回退。
 使用步骤及限制见 [备份与恢复](docs/backup-and-recovery.md)。
 
-## 目录结构
+## 模块与目录结构
+
+仓库由两个独立构建的模块组成：**主模块**（仓库根，Python + uv）负责桌宠助手本体，
+**harness 模块**（`harness/`，Rust cargo workspace）独立演进。两者不互相导入源码，
+交互契约尚未定型，详见 [harness 模块](docs/harness.md)。
 
 ```text
-main.py                  应用入口
+main.py                  应用入口（主模块）
 personai/
   app.py                 启动、服务接线和退出
   agent/                 会话、运行时、任务、控制、证据、验收及 Agent API
@@ -231,9 +235,15 @@ sidecar/                 由后台服务导入的代码监听和视觉感知库
 roles/                   主桌宠的分层人设
 knowledge/、study/        知识和教材资料
 tools/                   构建、诊断与冒烟脚本
+harness/                 harness 模块（Rust workspace，独立构建）
+  api/                   harness-api：对外契约层
+  core/                  harness-core：可执行入口（依赖 api）
 ```
 
-模块职责、依赖方向和旧路径对应关系见 [代码结构与开发入口](docs/project-structure.md)。
+模块职责、依赖方向和旧路径对应关系见 [代码结构与开发入口](docs/project-structure.md)；
+harness 模块的构建方式与边界见 [harness 模块](docs/harness.md)。
+
+主模块的 `personai/agent/harness.py` 是任务规格与控制子系统，与 Rust `harness/` 模块同名但无关。
 
 ## Prompt 结构
 
