@@ -13,7 +13,7 @@
 //!   Anthropic 适配器、将来的 stdio JSON-RPC 传输都要用它。若再出现第二类传输，
 //!   应把它提升为独立的 `transport/` 模块。
 
-mod sse;
+pub mod sse;
 
 pub mod deepseek;
 pub mod openai;

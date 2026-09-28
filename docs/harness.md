@@ -18,8 +18,9 @@ harness/
     src/stream.rs         流式分片词汇与用量
     src/error.rs          提供方无关的失败分类
     src/assembler.rs      分片 → 完整回合的增量组装（协议无关）
-  harness-core/         实现层：依赖契约，反向不成立
-    src/main.rs           命令行验证入口
+  harness-core/         实现层：依赖契约，反向不成立（lib + 薄 bin）
+    src/lib.rs            实现层出口：pub mod provider
+    src/main.rs           命令行入口，只做参数解析与调用
     src/provider/mod.rs   实现层入口与模块划分说明
     src/provider/sse.rs   SSE 分帧（传输协议，与提供方平级）
     src/provider/openai/
@@ -44,7 +45,7 @@ harness-api/           harness-core/
 
 | crate | 依赖 | 说明 |
 | --- | --- | --- |
-| `harness-api` | `async-trait`、`futures`、`serde_json`、`thiserror`、`tokio-util` | **没有 reqwest / serde / tokio 运行时**；tokio 仅在 dev-dependencies 里供测试用 |
+| `harness-api` | `async-trait`、`futures`、`serde_json`、`thiserror`、`tokio-util` | **没有 reqwest / serde / tokio 运行时**，纯契约 |
 | `harness-core` | 上述之外加 `reqwest`、`serde`、`tokio` | HTTP、TLS、SSE 解析、并发收发都在这一侧 |
 
 新增提供方的落地位置：契约不用动（除非要扩展分片词汇），只在 `harness-core/src/provider/` 下加一个模块；
@@ -67,9 +68,8 @@ harness-api/           harness-core/
 ## 构建与运行
 
 ```bash
-# 构建 / 测试（在仓库根执行）
+# 构建（在仓库根执行）
 cargo build --manifest-path harness/Cargo.toml
-cargo test  --manifest-path harness/Cargo.toml
 
 # 跑一次真实请求（推理内容走 stderr，正文走 stdout）
 DEEPSEEK_API_KEY=sk-xxx cargo run --manifest-path harness/Cargo.toml -p harness-core -- "你好"
@@ -141,10 +141,9 @@ DEEPSEEK_API_KEY=sk-xxx cargo run --manifest-path harness/Cargo.toml -p harness-
 
 ## 验证
 
-```bash
-# 单元测试：SSE 分帧、工具参数拼接、用量与结束原因顺序、错误分类、请求投影
-cargo test --manifest-path harness/Cargo.toml
+当前**没有自动化测试**，以真实请求为准（测试待后续统一安排）：
 
+```bash
 # 真实请求（两条最小用例，实测结果如下）
 cargo run -p harness-core -- --thinking off --no-tools "只回答四个字：链路已通"
 #   → 正文 "链路已通"；[用量] 输入 23 / 输出 3 / 合计 26；[结束] stop

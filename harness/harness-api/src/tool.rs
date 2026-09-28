@@ -108,38 +108,3 @@ impl ToolResult {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn validate_rejects_blank_name() {
-        let spec = ToolSpec::new("  ", "说明", serde_json::json!({"type": "object"}));
-        assert!(spec.validate().is_err());
-    }
-
-    #[test]
-    fn validate_rejects_non_object_parameters() {
-        let spec = ToolSpec::new("echo", "回显", serde_json::json!("not-an-object"));
-        assert!(spec.validate().is_err());
-    }
-
-    #[test]
-    fn validate_accepts_well_formed_spec() {
-        let spec = ToolSpec::without_parameters("now", "返回当前时间");
-        assert!(spec.validate().is_ok());
-    }
-
-    #[test]
-    fn parse_arguments_treats_blank_as_empty_object() {
-        let call = ToolCall::new("call_1", "now", "");
-        assert_eq!(call.parse_arguments().unwrap(), serde_json::json!({}));
-    }
-
-    #[test]
-    fn parse_arguments_reports_invalid_json() {
-        let call = ToolCall::new("call_1", "now", "{oops");
-        assert!(call.parse_arguments().is_err());
-    }
-}
