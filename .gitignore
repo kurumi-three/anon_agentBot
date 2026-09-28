@@ -1,7 +1,6 @@
-*/target/*
-
-# harness
-./harness/harness.iml
+# Rust / harness 模块构建产物（workspace 统一在 harness/target）
+**/target/
+*.rs.bk
 
 # Python
 __pycache__/

@@ -3,7 +3,27 @@
 本项目按业务职责组织 Python 模块。启动入口仍是 `main.py → personai.app.run`。
 目录迁移不改变用户数据位置、数据库表、事件名称、HTTP 路由或任务状态。
 
-## 模块归属
+## 顶层模块划分
+
+仓库由两个独立构建的模块组成。两个模块各自持有依赖清单与构建配置，
+不共享构建产物，也不互相导入源码：
+
+| 模块 | 位置 | 语言 / 构建 | 职责 | 构建入口 |
+| --- | --- | --- | --- | --- |
+| 主模块 | 仓库根（`main.py`、`personai/`、`pyproject.toml`） | Python / uv | 桌宠助手本体：界面、会话、记忆、工具、管理后台 | `uv run main.py` |
+| harness 模块 | `harness/` | Rust 2024 edition / cargo workspace | 独立演进的能力模块，由 `harness-api`（契约）与 `harness-core`（可执行）两个 crate 组成 | `cargo build --manifest-path harness/Cargo.toml` |
+
+主模块不导入 harness 的源码，harness 也不依赖 Python 包。两者的交互方式
+（子进程 stdio、本地 HTTP 或原生扩展）尚未定型，定型后写入
+[harness 模块](harness.md)，并在本节更新通信契约。
+
+`ui/`、`sidecar/`、`roles/`、`knowledge/`、`study/`、`tools/` 属于主模块的资源与辅助代码，
+不单独成模块。
+
+注意区分：`harness/`（Rust 模块）与 `personai/agent/harness.py`（主模块内的任务规格与控制）
+是两个不同层次的同名概念，前者是独立模块，后者是主模块的一个业务子系统。
+
+## 主模块模块归属
 
 | 目录 | 职责 | 常用入口 |
 | --- | --- | --- |

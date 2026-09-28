@@ -33,8 +33,14 @@ dependencies = [
 ]
 
 [project.scripts]
-personai-assistant-py = "personai_assistant_py:main"
+personai-assistant-py = "personai.app:run"
 
 [build-system]
 requires = ["uv_build>=0.12.17,<0.13.0"]
 build-backend = "uv_build"
+
+# 主模块采用平铺布局（仓库根下的 personai/），不是 uv_build 默认的 src/ 布局
+[tool.uv.build-backend]
+module-name = "personai"
+module-root = ""
+
