@@ -12,9 +12,12 @@
 use std::process::ExitCode;
 
 use futures::StreamExt;
-use harness_api::providers::OpenAiCompatProvider;
 use harness_api::{ChatProvider, ChatRequest, Message, ReasoningEffort, StreamChunk, ToolSpec};
 use tokio_util::sync::CancellationToken;
+
+use crate::provider::deepseek;
+
+mod provider;
 
 /// 演示用的工具声明：验证工具调用链路，本入口不执行它。
 const DEMO_TOOL_NAME: &str = "get_current_time";
@@ -124,7 +127,7 @@ async fn main() -> ExitCode {
 }
 
 async fn run(args: Args, api_key: String) -> Result<(), String> {
-    let provider = OpenAiCompatProvider::deepseek(api_key)
+    let provider = deepseek::provider(api_key)
         .map_err(|err| format!("初始化提供方失败 [{}]：{err}", err.code()))?;
 
     let mut request = ChatRequest::new(
