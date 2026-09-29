@@ -19,7 +19,6 @@ harness/
     src/error.rs          提供方无关的失败分类
     src/assembler.rs      分片 → 完整回合的增量组装（协议无关）
     src/context/mod.rs    上下文注入契约：ContextSource / ContextSection / ContextBundle
-    src/compaction/mod.rs 窗口预算：TokenBudget / WindowState（基于服务端 usage）
   harness-core/         实现层：依赖契约，反向不成立（lib + 薄 bin）
     src/lib.rs            实现层出口：pub mod provider
     src/main.rs           命令行入口，只做参数解析与调用
@@ -66,7 +65,6 @@ harness-api/           harness-core/
 | --- | --- |
 | 模型层：流式补全、工具调用解析、推理内容、用量、错误分类、取消 | **已完成**，已跑通真实请求（含工具调用往返链路） |
 | 上下文注入：时间 / 工作区 / 项目指令，按优先级裁剪 | **已完成** |
-| 窗口管理：TokenBudget 与 WindowState（依据服务端 usage） | **已完成**（压缩策略未实现） |
 | agent loop（多轮工具执行、审批钩子） | 未开始 |
 | 会话与消息持久化 | 未开始 |
 | 与主模块的交互契约 | 未定型 |
@@ -115,24 +113,21 @@ DEEPSEEK_API_KEY=sk-xxx cargo run --manifest-path harness/Cargo.toml -p harness-
 
 ## 上下文管理
 
-分成两个子模块，对齐 DeepSeek Harness 的 `context/` 与 `compaction/` 划分：
+`context` 是唯一负责上下文装配的模块：来源实现 `ContextSource`，一次采集得到若干
+`ContextSection`，`ContextBundle` 负责渲染与**按优先级裁剪**（预算不足时先丢 `Priority::Low`，
+片段顺序不变）。采集失败一律跳过——拿不到某段上下文不该让整次请求失败。
 
-| 子模块 | 管什么 | 契约 | 实现 |
-| --- | --- | --- | --- |
-| `context` | **注入什么**：时间、工作区、项目指令 | `ContextSource` / `ContextSection` / `ContextBundle` | `core/context/`（采集器 + 三个内置来源） |
-| `compaction` | **窗口还装不装得下**：预算与压力判断 | `TokenBudget` / `WindowState` | 暂无需实现（纯计算） |
+内置来源（`harness-core/src/context/sources/`）：
 
-**注入**：来源实现 `ContextSource`，一次采集得到若干 `ContextSection`；
-`ContextBundle` 负责渲染与**按优先级裁剪**（预算不足时先丢 `Priority::Low`，片段顺序不变）。
-采集失败一律跳过——拿不到某段上下文不该让整次请求失败。
+| 来源 | 产出 |
+| --- | --- |
+| `time` | 本地时间（可选附 UTC） |
+| `workspace` | 工作区根目录 + Git 分支（直接读 `.git/HEAD`） |
+| `instructions` | `AGENTS.md` → `CLAUDE.md` → `HARNESS.md`，超长按字符截断 |
 
-**计量**：token 数只有一个权威来源，即服务端返回的 `usage`，**不做本地估算、不引入 tokenizer**。
-`Usage` 完整对应 DeepSeek 的字段（`prompt_tokens`、命中/未命中缓存、`completion_tokens`、
-`completion_tokens_details.reasoning_tokens`）；`WindowState::observe` 累计真实用量并给出
-窗口占用率、剩余预算与是否需要压缩。
+token 数取自服务端返回的 `usage`（`Usage` 完整对应 DeepSeek 字段），不做本地估算、不引入 tokenizer。
 
-**压缩**：本版只判断压力，不做压缩动作。真要做时的落点是 `WindowState::needs_compaction()`
-的调用方；任何压缩都必须保证不拆散 `assistant.tool_calls` 与其对应的 `tool` 结果。
+> 上下文的具体组织方式（分层、隔离、特殊处理）尚在讨论中，当前实现只是可用的起点。
 
 ## DeepSeek 适配要点（实测确认）
 
