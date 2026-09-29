@@ -13,15 +13,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use futures::StreamExt;
-use harness_api::compaction::{TokenBudget, WindowState};
 use harness_api::{ChatProvider, ChatRequest, Message, ReasoningEffort, StreamChunk, ToolSpec};
 use tokio_util::sync::CancellationToken;
 
 use harness_core::context::ContextCollector;
 use harness_core::provider::deepseek;
 
-/// 模型没声明窗口时的兜底值。
-const DEFAULT_CONTEXT_WINDOW: u32 = 1_048_576;
 
 /// 演示用的工具声明：验证工具调用链路，本入口不执行它。
 const DEMO_TOOL_NAME: &str = "get_current_time";
@@ -183,15 +180,6 @@ async fn run(args: Args, api_key: String) -> Result<(), String> {
         if args.tools { "，带工具" } else { "" }
     );
 
-    let mut window = WindowState::new(TokenBudget::from_model(
-        provider
-            .models()
-            .iter()
-            .find(|spec| spec.id == args.model)
-            .map(|spec| spec.context_window),
-        DEFAULT_CONTEXT_WINDOW,
-    ));
-
     let mut stream = provider
         .stream(request, cancel)
         .await
@@ -231,8 +219,6 @@ async fn run(args: Args, api_key: String) -> Result<(), String> {
                 eprintln!("[工具调用 #{index}] id={id:?} name={name:?} 参数片段={arguments:?}");
             }
             StreamChunk::Usage(usage) => {
-                window.observe(usage);
-
                 eprintln!(
                     "\n[用量] 输入 {}（命中缓存 {} / 未命中 {}）/ 输出 {}（推理 {}）/ 合计 {}",
                     usage.prompt_tokens,
@@ -241,13 +227,6 @@ async fn run(args: Args, api_key: String) -> Result<(), String> {
                     usage.completion_tokens,
                     usage.reasoning_tokens,
                     usage.total_tokens
-                );
-                eprintln!(
-                    "[窗口] 占用 {:.1}%（{} / {}），剩余 {}",
-                    window.pressure() * 100.0,
-                    window.last_prompt_tokens(),
-                    window.budget().input_limit(),
-                    window.remaining()
                 );
             }
             StreamChunk::Finish(reason) => eprintln!("[结束] {}", reason.as_str()),

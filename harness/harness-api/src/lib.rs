@@ -7,7 +7,6 @@
 //! 设计基线来自 DeepSeek Harness 的 LLM 层：**逻辑约定与提供方无关，适配器拥有协议**。
 
 pub mod assembler;
-pub mod compaction;
 pub mod context;
 pub mod error;
 pub mod message;
@@ -16,7 +15,6 @@ pub mod stream;
 pub mod tool;
 
 pub use assembler::{AssistantTurn, BlockAssembler, collect_turn};
-pub use compaction::{TokenBudget, WindowState};
 pub use context::{ContextBundle, ContextSection, ContextSource, Priority};
 pub use error::{ProviderError, classify_status};
 pub use message::{Message, Role};
