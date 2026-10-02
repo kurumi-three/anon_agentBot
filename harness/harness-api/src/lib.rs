@@ -1,29 +1,25 @@
-//! Harness 契约层：只有抽象，没有实现。
+//! Harness 契约层。
 //!
-//! 这一层定义与协议无关的领域类型（消息、工具、流式分片）、provider 抽象与失败分类。
-//! **实现一律不在这里**：具体提供方（OpenAI、DeepSeek 等）由 `harness-core` 提供，
-//! 因此本 crate 不依赖任何 HTTP / TLS 库——换提供方或换传输方式都不会波及契约。
+//! 这一层只有**类型与接口**，没有实现，也不依赖 HTTP / 异步运行时：
 //!
-//! 设计基线来自 DeepSeek Harness 的 LLM 层：**逻辑约定与提供方无关，适配器拥有协议**。
+//! - [`message`] / [`tool`] / [`usage`]：请求与响应用到的领域类型；
+//! - [`context`]：上下文服务契约（[`ContextService`]）与扩展点
+//!   （[`ContextSource`]、[`ToolSource`]），插件实现它们即可参与上下文装配；
+//! - [`service`]：服务容器（[`Services`]）与槽位映射（[`ServiceSlot`]），
+//!   默认实现由 `harness-core` 注册、插件可替换。
+//!
+//! 实现放在 `harness-core`；契约层不反向依赖实现。
 
-pub mod assembler;
 pub mod context;
-pub mod error;
 pub mod message;
-pub mod provider;
-pub mod stream;
+pub mod service;
 pub mod tool;
+pub mod usage;
+pub mod plugin;
+pub mod asd;
 
-pub use assembler::{AssistantTurn, BlockAssembler, collect_turn};
-pub use context::{ContextBundle, ContextSection, ContextSource, Priority};
-pub use error::{ProviderError, classify_status};
+pub use context::{ContextBuilder, ContextFragment, ContextService, ContextSource, ToolSource};
 pub use message::{Message, Role};
-pub use provider::{ChatProvider, ChatRequest, ModelSpec, ProviderRegistry, ReasoningEffort};
-pub use stream::{ChatStream, FinishReason, StreamChunk, Usage};
-pub use tool::{ToolCall, ToolResult, ToolSpec};
-
-/// 模块标识，供宿主在启动握手时确认 harness 可用。
-pub const MODULE_NAME: &str = "harness-api";
-
-/// 与宿主之间的协议版本；契约定型前保持 0。
-pub const PROTOCOL_VERSION: u32 = 0;
+pub use service::{Service, ServiceError, ServiceSlot, Services};
+pub use tool::{FunctionCall, Tool, ToolCall, ToolFunction, ToolKind};
+pub use usage::Usage;
