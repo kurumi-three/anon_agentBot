@@ -2,7 +2,7 @@
 
 use std::ffi::c_void;
 
-use api::{Plugin, RawStr, export_plugin, host, into_raw, service};
+use api::{Plugin, RawStr, export_plugin, into_raw, service};
 use user_api::{UserService, UserServiceVTable, release_raw};
 
 /// 服务实例（它自己的状态放这里）
@@ -60,8 +60,8 @@ impl Plugin for TestPlugin {
         // 只传句柄：接口名从 UserService::NAME 自动取
         service::register(handle);
 
-        // 日志走宿主的能力表
-        host::log("test-plugin 已注册 user-service");
+        // 日志走宿主的能力表（由 service 模块重导出）
+        service::log("test-plugin 已注册 user-service");
     }
 }
 

@@ -1,5 +1,4 @@
 pub mod abi;
-pub mod host;
 pub mod plugin;
 pub mod priority;
 pub mod provider;
@@ -35,7 +34,7 @@ macro_rules! export_plugin {
             pub extern "C" fn plugin_entry(
                 host: *const $crate::abi::HostApi,
             ) -> *const PluginVTable {
-                $crate::host::set_host(host);
+                $crate::service::set_host(host);
                 &VTABLE
             }
         };

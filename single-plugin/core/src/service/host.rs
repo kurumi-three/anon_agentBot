@@ -1,11 +1,11 @@
 //! 提供给插件的能力表实现（裸的 C ABI 层）。
 //!
-//! 宿主自己的 Rust 入口在 [`crate::service`]；两边访问的是同一个
-//! [`crate::registry::REGISTRY`]，只是插件那边必须过 C ABI。
+//! 宿主自己的 Rust 入口在 [`super`]；两边访问的是同一个
+//! [`registry::REGISTRY`]，只是插件那边必须过 C ABI。
 
 use api::{HostApi, RawService, RawStr, into_raw};
 
-use crate::registry::REGISTRY;
+use super::registry::REGISTRY;
 
 unsafe extern "C" fn host_log(args: RawStr) -> RawStr {
     let args = unsafe { args.to_string_lossy() };

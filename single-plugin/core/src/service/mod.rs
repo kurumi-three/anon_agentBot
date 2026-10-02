@@ -1,11 +1,19 @@
-//! 宿主侧的服务注册/取用入口（Rust API）。
+//! 宿主的服务模块。
 //!
-//! 和插件走的是同一个注册表 [`crate::registry::REGISTRY`]，
-//! 只是插件那边要过 C ABI（见 [`crate::host`]）。
+//! - [`registry`]：服务注册表（数据结构）
+//! - [`host`]：`HostApi` 的 C 函数实现（给插件用）
+//! - 本文件：宿主自己的 Rust 入口
+//!
+//! 两边访问的是同一个 [`registry::REGISTRY`]，只是插件那边必须过 C ABI。
+
+mod host;
+mod registry;
+
+pub(crate) use host::HOST_API;
 
 use api::{Priority, RawService, ServiceProvider};
 
-use crate::registry::REGISTRY;
+use self::registry::REGISTRY;
 
 /// 宿主注册自己的服务（和插件走同一个注册表）。
 ///
