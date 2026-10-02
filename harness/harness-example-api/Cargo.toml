@@ -1,0 +1,8 @@
+[package]
+name = "harness-example-api"
+version = "0.1.0"
+edition = "2024"
+
+# 示例服务的接口包：由**提供这个服务的插件**发布，别人依赖它来调用
+[dependencies]
+harness-api = { path = "../harness-api" }

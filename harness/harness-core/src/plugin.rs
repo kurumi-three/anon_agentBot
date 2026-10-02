@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use api::{HostApi, PluginVTable};
+use harness_api::{HostApi, PluginVTable};
 use libloading::{Library, Symbol};
 
 use crate::service::HOST_API;
