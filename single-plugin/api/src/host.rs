@@ -1,9 +1,15 @@
-//! 插件侧调用宿主的门面（插件作者不用碰 unsafe）。
+//! 宿主能力表的访问（底层）。
+//!
+//! 面向插件作者的 API 在 [`crate::service`]；这里只管"怎么跟宿主说话"：
+//! 保存能力表、调用它、归还内存。
+//!
+//! 为什么需要这一层：插件**不能**直接摸宿主的注册表或日志系统 ——
+//! `static` 在宿主和插件里各有一份（rlib 被静态链接了两次），插件那份是空的。
+//! 所以所有跟宿主打交道的事都必须走宿主给的能力表。
 
 use std::sync::atomic::{AtomicPtr, Ordering};
 
-use crate::abi::{HostApi, RawService, RawStr};
-use crate::priority::Priority;
+use crate::abi::{HostApi, RawStr};
 
 /// 宿主能力表。裸指针不是 Sync，所以用 AtomicPtr。
 static HOST: AtomicPtr<HostApi> = AtomicPtr::new(std::ptr::null_mut());
@@ -13,7 +19,8 @@ pub fn set_host(host: *const HostApi) {
     HOST.store(host as *mut HostApi, Ordering::Release);
 }
 
-fn host() -> Option<&'static HostApi> {
+/// 取宿主能力表；插件还没被宿主加载时是 `None`。
+pub(crate) fn api() -> Option<&'static HostApi> {
     let ptr = HOST.load(Ordering::Acquire);
     if ptr.is_null() {
         return None;
@@ -23,58 +30,22 @@ fn host() -> Option<&'static HostApi> {
     Some(unsafe { &*ptr })
 }
 
-/// 写日志。
+/// 写日志：宿主提供的通用能力。
 pub fn log(message: &str) -> String {
-    let Some(api) = host() else {
+    let Some(host) = api() else {
         return String::new();
     };
 
     let escaped = message.replace('\\', "\\\\").replace('"', "\\\"");
 
-    let raw = unsafe { (api.log)(RawStr::borrowed(format!(r#"{{"message":"{escaped}"}}"#).as_bytes())) };
+    let raw = unsafe {
+        (host.log)(RawStr::borrowed(
+            format!(r#"{{"message":"{escaped}"}}"#).as_bytes(),
+        ))
+    };
+
     let text = unsafe { raw.to_string_lossy() };
-    unsafe { (api.release)(raw) };
+    unsafe { (host.release)(raw) };
 
     text
-}
-
-/// 注册一个服务实现。
-///
-/// `handle` 必须是 `'static` 的（放 `static`，或 `Box::leak`）。
-pub fn register<T>(interface: &str, handle: &'static T) -> bool {
-    register_with(interface, handle, Priority::Normal)
-}
-
-/// 用指定优先级注册一个服务实现。
-pub fn register_with<T>(interface: &str, handle: &'static T, priority: Priority) -> bool {
-    let Some(api) = host() else {
-        return false;
-    };
-
-    let code = unsafe {
-        (api.register_service)(
-            RawStr::borrowed(interface.as_bytes()),
-            RawService::new(handle),
-            priority as u32,
-        )
-    };
-
-    code == 0
-}
-
-/// 按接口名取服务，并**强转**成具体类型。
-///
-/// 这就是 Java 的 `(UserService) servicesManager.get(...).getProvider()`
-///
-/// # Safety
-/// 调用方必须用注册时的同一类型。
-pub unsafe fn get<T: Copy>(interface: &str) -> Option<T> {
-    let api = host()?;
-    let ptr = unsafe { (api.get_service)(RawStr::borrowed(interface.as_bytes())) }.ptr();
-
-    if ptr.is_null() {
-        return None;
-    }
-
-    Some(unsafe { *(ptr as *const T) })
 }

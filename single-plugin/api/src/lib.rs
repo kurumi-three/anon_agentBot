@@ -2,10 +2,13 @@ pub mod abi;
 pub mod host;
 pub mod plugin;
 pub mod priority;
+pub mod provider;
+pub mod service;
 
 pub use abi::{HostApi, RawService, RawStr, from_raw, into_raw};
 pub use plugin::{Plugin, PluginVTable};
 pub use priority::Priority;
+pub use provider::ServiceProvider;
 
 /// 插件作者只需要这一行宏，导出全部跨 dylib 的样板。
 #[macro_export]

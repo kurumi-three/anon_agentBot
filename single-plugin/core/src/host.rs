@@ -1,10 +1,11 @@
-//! 宿主的服务注册/取用入口 + 提供给插件的能力表。
+//! 提供给插件的能力表实现（裸的 C ABI 层）。
+//!
+//! 宿主自己的 Rust 入口在 [`crate::service`]；两边访问的是同一个
+//! [`crate::registry::REGISTRY`]，只是插件那边必须过 C ABI。
 
-use api::{HostApi, Priority, RawService, RawStr, into_raw};
+use api::{HostApi, RawService, RawStr, into_raw};
 
 use crate::registry::REGISTRY;
-
-// ===================== 提供给插件的能力（HostApi） =====================
 
 unsafe extern "C" fn host_log(args: RawStr) -> RawStr {
     let args = unsafe { args.to_string_lossy() };
@@ -46,40 +47,3 @@ pub static HOST_API: HostApi = HostApi {
     register_service: host_register_service,
     get_service: host_get_service,
 };
-
-// ===================== 宿主自己的入口 =====================
-
-/// 宿主注册自己的服务（和插件走同一个注册表）。
-///
-/// 用低优先级注册就等于给插件留出接替的位置。
-pub fn register<T>(interface: &str, handle: &'static T, priority: Priority) -> bool {
-    let accepted = REGISTRY
-        .lock()
-        .unwrap()
-        .register(interface, RawService::new(handle), priority as u32);
-
-    if accepted {
-        println!("  [宿主] 注册服务：{interface}（优先级 {}）", priority as u32);
-    }
-
-    accepted
-}
-
-/// 宿主按接口名取服务，并**强转**成具体类型。
-///
-/// # Safety
-/// 必须用注册时的同一类型。
-pub unsafe fn get<T: Copy>(interface: &str) -> Option<T> {
-    let raw = unsafe { host_get_service(RawStr::borrowed(interface.as_bytes())) };
-
-    if raw.is_null() {
-        return None;
-    }
-
-    Some(unsafe { *(raw.ptr() as *const T) })
-}
-
-/// 已注册的服务接口名。
-pub fn interfaces() -> Vec<String> {
-    REGISTRY.lock().unwrap().interfaces()
-}
