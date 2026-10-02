@@ -1,12 +1,25 @@
-//! 服务的注册与查找 —— 插件作者主要用这个模块。
+//! 服务模块：注册、查找，以及跟宿主打交道的底层。
 //!
-//! 内部通过 [`crate::host`] 跟宿主的能力表打交道，但这些细节不对外暴露。
-//! 接口名从 [`ServiceProvider::NAME`] 自动取，所以调用点不出现字符串。
+//! 插件作者只需要这个模块：
+//!
+//! - `service::register(handle)` / `service::register_with(handle, priority)`
+//! - `service::get::<T>()`
+//! - `service::log("...")`
+//!
+//! `host` 是内部实现（跟宿主能力表打交道），不对外暴露。
+
+mod host;
+
+#[doc(hidden)]
+pub use host::set_host;
+
+pub use host::log;
 
 use crate::abi::{RawService, RawStr};
-use crate::host::api;
 use crate::priority::Priority;
 use crate::provider::ServiceProvider;
+
+use self::host::api;
 
 /// 注册一个服务实现（默认优先级）。
 pub fn register<T: ServiceProvider>(handle: &'static T) -> bool {
@@ -32,7 +45,7 @@ pub fn register_with<T: ServiceProvider>(handle: &'static T, priority: Priority)
     code == 0
 }
 
-/// 取服务句柄 —— **类型本身就是 key**。
+/// 取服务句柄 —— **类型本身就是 key**，不用写接口名。
 ///
 /// ```ignore
 /// let users: UserService = unsafe { service::get() }.unwrap();

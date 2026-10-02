@@ -1,6 +1,4 @@
-mod host;
 mod plugin;
-mod registry;
 mod service;
 
 use std::ffi::c_void;

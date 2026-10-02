@@ -8,7 +8,7 @@ use std::path::Path;
 use api::{HostApi, PluginVTable};
 use libloading::{Library, Symbol};
 
-use crate::host::HOST_API;
+use crate::service::HOST_API;
 
 /// 已加载的插件：持有跨 dylib 的函数表，并保证动态库存活。
 pub struct LoadedPlugin {
