@@ -37,10 +37,12 @@ pub struct UserService {
     pub vtable: *const UserServiceVTable,
 }
 
-impl UserService {
-    /// 接口名：注册和查找都用它。
-    pub const INTERFACE: &'static str = "user-service";
+/// 接口名绑在类型上 —— 这样注册和查找都不用再写字符串。
+impl api::ServiceProvider for UserService {
+    const NAME: &'static str = "user-service";
+}
 
+impl UserService {
     /// 查在线用户。
     pub fn get_online_user(&self, args_json: &str) -> String {
         let vtable = unsafe { &*self.vtable };

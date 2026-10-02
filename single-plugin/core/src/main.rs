@@ -1,6 +1,7 @@
 mod host;
 mod plugin;
 mod registry;
+mod service;
 
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -20,7 +21,7 @@ fn main() {
     plugin.on_enable();
 
     // 4. 取服务 + 强转 + 调方法 —— 就是 Java 的 (UserService) obj
-    let Some(users) = (unsafe { host::get::<UserService>(UserService::INTERFACE) }) else {
+    let Some(users) = (unsafe { service::get::<UserService>() }) else {
         println!("user-service 未注册");
         return;
     };
@@ -29,7 +30,7 @@ fn main() {
     println!("  在线用户 → {}", users.get_online_user("{}"));
     println!("  离线用户 → {}", users.get_offline_user("{}"));
 
-    println!("\n[宿主] 已注册服务：{:?}", host::interfaces());
+    println!("\n[宿主] 已注册服务：{:?}", service::interfaces());
 }
 
 // ===================== 宿主提供的兜底实现 =====================
@@ -59,7 +60,7 @@ fn register_default_user_service() {
         vtable: &raw const DEFAULT_VTABLE,
     }));
 
-    host::register(UserService::INTERFACE, handle, Priority::Lowest);
+    service::register(handle, Priority::Lowest);
 }
 
 /// 插件产物：target/debug/libtestplugin.so（Windows 上是 testplugin.dll）
