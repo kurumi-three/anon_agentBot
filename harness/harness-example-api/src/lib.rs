@@ -14,7 +14,7 @@
 
 use std::ffi::c_void;
 
-use api::RawStr;
+use harness_api::RawStr;
 
 /// user-service 的方法表：一个方法一个槽位。
 ///
@@ -38,7 +38,7 @@ pub struct UserService {
 }
 
 /// 接口名绑在类型上 —— 这样注册和查找都不用再写字符串。
-impl api::ServiceProvider for UserService {
+impl harness_api::ServiceProvider for UserService {
     const NAME: &'static str = "user-service";
 }
 
@@ -75,7 +75,7 @@ impl UserService {
 /// 给实现方用的释放函数：vtable 里直接写 `release: release_raw`。
 ///
 /// # Safety
-/// 必须传入同一个 [`api::into_raw`] 的结果。
+/// 必须传入同一个 [`harness_api::into_raw`] 的结果。
 pub unsafe extern "C" fn release_raw(text: RawStr) {
-    unsafe { api::from_raw(text) };
+    unsafe { harness_api::from_raw(text) };
 }

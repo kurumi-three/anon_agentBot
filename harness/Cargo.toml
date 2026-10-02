@@ -1,4 +1,15 @@
 # harness 模块：Rust 侧独立构建单元
+#
+# 分层：
+#   harness-api             契约层（宿主与插件之间的跨 dylib 契约，零依赖）
+#   harness-core            实现层（宿主：注册表 + 插件加载器 + HostApi）
+#   harness-example-api     示例服务的接口包（由提供服务的插件发布）
+#   harness-example-plugin  示例插件（cdylib）
 [workspace]
-members = ["harness-api", "harness-core"]
+members = [
+    "harness-api",
+    "harness-core",
+    "harness-example-api",
+    "harness-example-plugin",
+]
 resolver = "3"

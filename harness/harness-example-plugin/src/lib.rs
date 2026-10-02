@@ -2,8 +2,8 @@
 
 use std::ffi::c_void;
 
-use api::{Plugin, RawStr, export_plugin, into_raw, service};
-use user_api::{UserService, UserServiceVTable, release_raw};
+use harness_api::{Plugin, RawStr, export_plugin, into_raw, service};
+use harness_example_api::{UserService, UserServiceVTable, release_raw};
 
 /// 服务实例（它自己的状态放这里）
 struct MyUserService;

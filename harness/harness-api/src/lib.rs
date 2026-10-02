@@ -1,25 +1,42 @@
-//! Harness 契约层。
-//!
-//! 这一层只有**类型与接口**，没有实现，也不依赖 HTTP / 异步运行时：
-//!
-//! - [`message`] / [`tool`] / [`usage`]：请求与响应用到的领域类型；
-//! - [`context`]：上下文服务契约（[`ContextService`]）与扩展点
-//!   （[`ContextSource`]、[`ToolSource`]），插件实现它们即可参与上下文装配；
-//! - [`service`]：服务容器（[`Services`]）与槽位映射（[`ServiceSlot`]），
-//!   默认实现由 `harness-core` 注册、插件可替换。
-//!
-//! 实现放在 `harness-core`；契约层不反向依赖实现。
-
-pub mod context;
-pub mod message;
-pub mod service;
-pub mod tool;
-pub mod usage;
+pub mod abi;
 pub mod plugin;
-pub mod asd;
+pub mod priority;
+pub mod provider;
+pub mod service;
 
-pub use context::{ContextBuilder, ContextFragment, ContextService, ContextSource, ToolSource};
-pub use message::{Message, Role};
-pub use service::{Service, ServiceError, ServiceSlot, Services};
-pub use tool::{FunctionCall, Tool, ToolCall, ToolFunction, ToolKind};
-pub use usage::Usage;
+pub use abi::{HostApi, RawService, RawStr, from_raw, into_raw};
+pub use plugin::{Plugin, PluginVTable};
+pub use priority::Priority;
+pub use provider::ServiceProvider;
+
+/// 插件作者只需要这一行宏，导出全部跨 dylib 的样板。
+#[macro_export]
+macro_rules! export_plugin {
+    ($name:ident) => {
+        const _: () = {
+            use $crate::abi::RawStr;
+            use $crate::plugin::{Plugin, PluginVTable};
+
+            static PLUGIN: $name = $name;
+
+            unsafe extern "C" fn id() -> RawStr {
+                RawStr::borrowed(<$name as Plugin>::ID.as_bytes())
+            }
+
+            // panic 隔离：extern "C" 里 panic 会 abort 整个宿主进程
+            unsafe extern "C" fn on_enable() {
+                let _ = std::panic::catch_unwind(|| PLUGIN.on_enable());
+            }
+
+            static VTABLE: PluginVTable = PluginVTable { id, on_enable };
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn plugin_entry(
+                host: *const $crate::abi::HostApi,
+            ) -> *const PluginVTable {
+                $crate::service::set_host(host);
+                &VTABLE
+            }
+        };
+    };
+}

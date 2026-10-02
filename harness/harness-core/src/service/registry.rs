@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-use api::RawService;
+use harness_api::RawService;
 
 struct Entry {
     handle: RawService,

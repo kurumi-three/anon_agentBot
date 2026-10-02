@@ -1,9 +1,0 @@
-[package]
-name = "core"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
-api = { path = "../api" }
-user-api = { path = "../user-api" }
-libloading = "0.9.0"

@@ -1,3 +1,0 @@
-[workspace]
-members = ["api", "user-api", "core", "testplugin"]
-resolver = "3"

@@ -1,0 +1,12 @@
+[package]
+name = "harness-example-plugin"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "harness_example_plugin"
+crate-type = ["cdylib"]
+
+[dependencies]
+harness-api = { path = "../harness-api" }
+harness-example-api = { path = "../harness-example-api" }

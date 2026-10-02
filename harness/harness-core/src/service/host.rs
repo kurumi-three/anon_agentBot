@@ -3,7 +3,7 @@
 //! 宿主自己的 Rust 入口在 [`super`]；两边访问的是同一个
 //! [`registry::REGISTRY`]，只是插件那边必须过 C ABI。
 
-use api::{HostApi, RawService, RawStr, into_raw};
+use harness_api::{HostApi, RawService, RawStr, into_raw};
 
 use super::registry::REGISTRY;
 
@@ -15,7 +15,7 @@ unsafe extern "C" fn host_log(args: RawStr) -> RawStr {
 }
 
 unsafe extern "C" fn host_release(text: RawStr) {
-    unsafe { api::from_raw(text) };
+    unsafe { harness_api::from_raw(text) };
 }
 
 unsafe extern "C" fn host_register_service(
