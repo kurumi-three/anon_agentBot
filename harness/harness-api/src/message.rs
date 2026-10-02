@@ -1,14 +1,14 @@
-//! 提供方无关的对话消息。
-//!
-//! 首版内容只支持纯文本；多模态（图片、文件引用）在需要时以内容块枚举扩展，
-//! 扩展点集中在 `Message::content` 的表示上，适配器负责投影成各自协议的形状。
+//! 对话消息。
 
-use crate::error::ProviderError;
-use crate::tool::{ToolCall, ToolResult};
+use serde::Serialize;
+
+use crate::tool::ToolCall;
 
 /// 消息角色。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Role {
+    #[default]
     System,
     User,
     Assistant,
@@ -16,7 +16,6 @@ pub enum Role {
 }
 
 impl Role {
-    /// 各协议通用的角色字符串。
     pub fn as_str(self) -> &'static str {
         match self {
             Self::System => "system",
@@ -28,111 +27,76 @@ impl Role {
 }
 
 /// 一条对话消息。
-#[derive(Debug, Clone, PartialEq)]
+///
+/// 四个角色的字段并不相同：`reasoning_content` 与 `tool_calls` 只属于 assistant，
+/// `tool_call_id` 只属于 tool，因此全部可选、为空时不序列化。
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Message {
     pub role: Role,
-    pub content: String,
-    /// 推理内容（thinking）。
-    ///
-    /// 只要助手回合携带了工具调用，**下一轮请求必须把推理内容原样回传**：
-    /// DeepSeek 在 thinking 模式下缺字段会直接拒绝请求，报
-    /// `Missing reasoning_content field in the assistant message at message index N`。
-    pub reasoning: Option<String>,
-    /// 助手消息携带的工具调用；其他角色始终为空。
-    pub tool_calls: Vec<ToolCall>,
-    /// 工具消息回应的调用 id；其他角色为 `None`。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// assistant 专属：思考内容。带工具调用时**必须回传**，否则服务端 400。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
+    /// assistant 专属。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<ToolCall>>,
+    /// tool 专属：回应的 tool_call id。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
 }
 
 impl Message {
-    /// 系统提示词。
     pub fn system(content: impl Into<String>) -> Self {
-        Self::text(Role::System, content)
+        Self {
+            role: Role::System,
+            content: Some(content.into()),
+            ..Self::default()
+        }
     }
 
-    /// 用户输入。
     pub fn user(content: impl Into<String>) -> Self {
-        Self::text(Role::User, content)
+        Self {
+            role: Role::User,
+            content: Some(content.into()),
+            ..Self::default()
+        }
     }
 
-    /// 纯文本的助手回复。
-    pub fn assistant(content: impl Into<String>) -> Self {
-        Self::text(Role::Assistant, content)
-    }
+    /// 助手消息：文本、思考内容与工具调用都可为空，但至少要有一项。
+    pub fn assistant(
+        content: impl Into<String>,
+        reasoning: Option<String>,
+        tool_calls: Vec<ToolCall>,
+    ) -> Self {
+        let content = content.into();
 
-    /// 只请求工具调用的助手消息（content 允许为空）。
-    pub fn assistant_tool_calls(tool_calls: Vec<ToolCall>) -> Self {
         Self {
             role: Role::Assistant,
-            content: String::new(),
-            reasoning: None,
-            tool_calls,
-            tool_call_id: None,
+            content: (!content.is_empty()).then_some(content),
+            reasoning_content: reasoning.filter(|reasoning| !reasoning.is_empty()),
+            tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
+            ..Self::default()
         }
     }
 
-    /// 工具执行结果的回传消息。
-    pub fn tool_result(result: ToolResult) -> Self {
-        let content = if result.is_error {
-            format!("工具执行失败：{}", result.content)
-        } else {
-            result.content
-        };
-
+    /// 工具结果消息。
+    pub fn tool(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
         Self {
             role: Role::Tool,
-            content,
-            reasoning: None,
-            tool_calls: Vec::new(),
-            tool_call_id: Some(result.tool_call_id),
+            content: Some(content.into()),
+            tool_call_id: Some(tool_call_id.into()),
+            ..Self::default()
         }
     }
 
-    /// 带上推理内容（仅在需要回传 thinking 的助手消息上使用）。
-    pub fn with_reasoning(mut self, reasoning: impl Into<String>) -> Self {
-        self.reasoning = Some(reasoning.into());
-        self
-    }
-
-    fn text(role: Role, content: impl Into<String>) -> Self {
-        Self {
-            role,
-            content: content.into(),
-            reasoning: None,
-            tool_calls: Vec::new(),
-            tool_call_id: None,
-        }
-    }
-
-    /// 校验消息是否满足所属角色的协议要求。
-    ///
-    /// 在发请求前统一校验，避免把明显不合法的历史发给提供方后拿回一个笼统的 400。
-    pub fn validate(&self) -> Result<(), ProviderError> {
-        match self.role {
-            Role::Assistant => {
-                if self.content.trim().is_empty() && self.tool_calls.is_empty() {
-                    return Err(ProviderError::InvalidRequest(
-                        "助手消息必须包含内容或工具调用".to_string(),
-                    ));
-                }
-            }
-            Role::Tool => {
-                if self.tool_call_id.as_deref().unwrap_or("").trim().is_empty() {
-                    return Err(ProviderError::InvalidRequest(
-                        "工具消息必须带 tool_call_id".to_string(),
-                    ));
-                }
-            }
-            Role::System | Role::User => {}
-        }
-
-        if !self.tool_calls.is_empty() && self.role != Role::Assistant {
-            return Err(ProviderError::InvalidRequest(format!(
-                "只有助手消息可以携带工具调用，当前角色为 {}",
-                self.role.as_str()
-            )));
-        }
-
-        Ok(())
+    /// 该消息携带的全部工具调用 id。
+    pub fn called_ids(&self) -> impl Iterator<Item = &str> {
+        self.tool_calls
+            .iter()
+            .flatten()
+            .map(|call| call.id.as_str())
     }
 }
