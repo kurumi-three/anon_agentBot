@@ -1,68 +1,69 @@
-//! 插件示例：实现 user-service 并注册它。
+//! 示例插件。
+//!
+//! 演示三件事：
+//! 1. **身份只在 `PluginContext` 里声明一次** —— 不再另写 `ID` 常量；
+//! 2. 生命周期只负责注册服务，能力全部通过服务接口提供；
+//! 3. 插件作者不碰跨 dylib 的样板 —— `export_plugin!` 一行导出。
 
-use std::ffi::c_void;
+use harness_api::plugin::{Plugin, PluginContext};
+use harness_api::service::{self, ServiceInterface, log};
 
-use harness_api::{Plugin, RawStr, export_plugin, into_raw, service};
-use harness_example_api::{UserService, UserServiceVTable, release_raw};
+/// 示例服务接口：接口长什么样由它决定，接口名挂在这里。
+///
+/// 真实项目里这个 trait 属于「服务提供方发布的接口包」，宿主与其他插件共同依赖它，
+/// 才写得出 `service::get::<dyn GreeterService>()`；示例放在插件内只为了少一个 crate。
+pub trait GreeterService {
+    fn greet(&self, who: &str) -> String;
+}
 
-/// 服务实例（它自己的状态放这里）
-struct MyUserService;
+impl ServiceInterface for dyn GreeterService + 'static {
+    const NAME: &'static str = "example:greeter";
+}
 
-impl MyUserService {
-    fn online(&self, args: &str) -> String {
-        format!(r#"{{"online":["alice","bob"],"args":{args}}}"#)
+/// 示例实现：只写业务逻辑，不需要实现任何服务框架的 trait。
+struct SimpleGreeter;
+
+impl GreeterService for SimpleGreeter {
+    fn greet(&self, who: &str) -> String {
+        format!("你好，{who}")
     }
+}
 
-    fn offline(&self, args: &str) -> String {
-        format!(r#"{{"offline":["carol"],"args":{args}}}"#)
+static GREETER: SimpleGreeter = SimpleGreeter;
+
+/// 插件本体：unit struct，`export_plugin!` 会把它放进 `static`。
+struct HelloPlugin;
+
+impl Plugin for HelloPlugin {
+    const PLUGIN_CONTEXT: &'static PluginContext = &PluginContext {
+        name: "hello",
+        depends: &[],
+        soft_depends: &[],
+    };
+
+    fn on_load(&self) {
+        log("on_load：此时还没有注册任何服务");
     }
-}
-
-// ===== vtable 里的方法：每个方法一个 extern "C" 包装 =====
-
-unsafe extern "C" fn get_online_user(instance: *mut c_void, args: RawStr) -> RawStr {
-    let service = unsafe { &*(instance as *const MyUserService) };
-    let args = unsafe { args.to_string_lossy() };
-
-    into_raw(service.online(&args))
-}
-
-unsafe extern "C" fn get_offline_user(instance: *mut c_void, args: RawStr) -> RawStr {
-    let service = unsafe { &*(instance as *const MyUserService) };
-    let args = unsafe { args.to_string_lossy() };
-
-    into_raw(service.offline(&args))
-}
-
-static VTABLE: UserServiceVTable = UserServiceVTable {
-    get_online_user,
-    get_offline_user,
-    release: release_raw,
-};
-
-// ===== 插件 =====
-
-struct TestPlugin;
-
-impl Plugin for TestPlugin {
-    const ID: &'static str = "test-plugin";
 
     fn on_enable(&self) {
-        // 服务实例放堆上，拿到 'static 引用（相当于 Java 里 new 一个对象）
-        let instance: &'static MyUserService = Box::leak(Box::new(MyUserService));
+        // 注册就一行：泛型参数是「接口」，实现类型不进服务表
+        if !service::register::<dyn GreeterService>(&GREETER) {
+            log("on_enable：greeter 服务注册被拒");
+            return;
+        }
 
-        // 服务句柄 = 实例 + 方法表
-        let handle: &'static UserService = Box::leak(Box::new(UserService {
-            instance: (instance as *const MyUserService).cast_mut().cast(),
-            vtable: &raw const VTABLE,
-        }));
+        // 按接口取回刚注册的服务，验证 register → get 往返真的通。
+        // 真实场景里是另一个插件依赖同一份接口包来取。
+        let text =
+            unsafe { service::get::<dyn GreeterService>() }.map(|greeter| greeter.greet("世界"));
 
-        // 只传句柄：接口名从 UserService::NAME 自动取
-        service::register(handle);
+        log(&format!("on_enable：greeter 已就绪，试调用 → {text:?}"));
+    }
 
-        // 日志走宿主的能力表（由 service 模块重导出）
-        service::log("test-plugin 已注册 user-service");
+    fn on_disable(&self) {
+        log("on_disable：插件已停用");
     }
 }
 
-export_plugin!(TestPlugin);
+// 唯一必须写的一行：导出 plugin_abi_version 与 plugin_entry，并在插件侧兜住 panic。
+harness_api::export_plugin!(HelloPlugin);

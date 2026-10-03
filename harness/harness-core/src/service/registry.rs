@@ -37,10 +37,8 @@ impl ServiceRegistry {
             return false;
         }
 
-        self.services.insert(
-            interface.to_string(),
-            Entry { handle, priority },
-        );
+        self.services
+            .insert(interface.to_string(), Entry { handle, priority });
 
         true
     }

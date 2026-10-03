@@ -17,15 +17,7 @@ name = "harness-core"
 version = "0.1.0"
 dependencies = [
  "harness-api",
- "harness-example-api",
  "libloading",
-]
-
-[[package]]
-name = "harness-example-api"
-version = "0.1.0"
-dependencies = [
- "harness-api",
 ]
 
 [[package]]
@@ -33,7 +25,6 @@ name = "harness-example-plugin"
 version = "0.1.0"
 dependencies = [
  "harness-api",
- "harness-example-api",
 ]
 
 [[package]]
