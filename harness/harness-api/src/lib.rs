@@ -2,6 +2,7 @@ pub mod abi;
 pub mod plugin;
 pub mod priority;
 pub mod service;
+pub mod context;
 
 pub use abi::{HostApi, RawService, RawStr, RawStrSlice};
 pub use plugin::{
