@@ -2,14 +2,14 @@
 #
 # 分层：
 #   harness-api             契约层（宿主与插件之间的跨 dylib 契约，零依赖）
-#   harness-core            实现层（宿主：注册表 + 插件加载器 + HostApi）
-#   harness-example-api     示例服务的接口包（由提供服务的插件发布）
-#   harness-example-plugin  示例插件（cdylib）
+#   harness-core            宿主（服务注册表 + HostApi 能力表 + 插件加载器）
+#   harness-example-plugin  示例插件（cdylib，演示注册服务）
+#
+# 服务接口包（api crate）由服务的提供方发布，供宿主与插件共同依赖；
+# 当前示例只演示"插件注册服务、宿主看到接口名"，所以还没有这类包。
 [workspace]
 members = [
     "harness-api",
-    "harness-core",
-    "harness-example-api",
-    "harness-example-plugin",
+    "harness-core", "harness-example-plugin",
 ]
 resolver = "3"

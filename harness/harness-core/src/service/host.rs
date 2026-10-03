@@ -3,19 +3,14 @@
 //! 宿主自己的 Rust 入口在 [`super`]；两边访问的是同一个
 //! [`registry::REGISTRY`]，只是插件那边必须过 C ABI。
 
-use harness_api::{HostApi, RawService, RawStr, into_raw};
+use harness_api::{HostApi, RawService, RawStr};
 
 use super::registry::REGISTRY;
 
-unsafe extern "C" fn host_log(args: RawStr) -> RawStr {
-    let args = unsafe { args.to_string_lossy() };
-    println!("      [插件日志] {args}");
+unsafe extern "C" fn host_log(message: RawStr) {
+    let message = unsafe { message.to_string_lossy() };
 
-    into_raw(r#"{"ok":true}"#.to_string())
-}
-
-unsafe extern "C" fn host_release(text: RawStr) {
-    unsafe { harness_api::from_raw(text) };
+    println!("        [插件日志] {message}");
 }
 
 unsafe extern "C" fn host_register_service(
@@ -25,12 +20,16 @@ unsafe extern "C" fn host_register_service(
 ) -> i32 {
     let interface = unsafe { interface.to_string_lossy() };
 
-    if REGISTRY.lock().unwrap().register(&interface, handle, priority) {
-        println!("      [宿主] 服务已注册：{interface}（优先级 {priority}）");
+    if REGISTRY
+        .lock()
+        .unwrap()
+        .register(&interface, handle, priority)
+    {
+        println!("        [宿主] 服务已注册：{interface}（优先级 {priority}）");
         return 0;
     }
 
-    println!("      [宿主] 注册被拒（优先级不够）：{interface}");
+    println!("        [宿主] 注册被拒（优先级不够）：{interface}");
     1
 }
 
@@ -43,7 +42,6 @@ unsafe extern "C" fn host_get_service(interface: RawStr) -> RawService {
 /// 交给插件的能力表。
 pub static HOST_API: HostApi = HostApi {
     log: host_log,
-    release: host_release,
     register_service: host_register_service,
     get_service: host_get_service,
 };

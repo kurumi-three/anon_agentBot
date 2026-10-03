@@ -1,8 +1,15 @@
 //! 跨 dylib 的边界类型。
+//!
+//! 这里只放 `#[repr(C)]` 的纯数据：宿主与插件各静态链接一份 `harness-api`，
+//! 凡是有 Rust 布局语义的类型（`String` / `Vec<T>` / trait object / `&str` 胖指针）
+//! 跨边界传递都是 UB，必须先在边界上投影成下面这几种形状。
 
 use std::ffi::c_void;
 
 /// 跨边界的字节串视图：指针 + 长度。
+///
+/// 借用语义：**不复制、不拥有**，只在提供方存活期间有效；
+/// 也不保证 NUL 结尾，接收方必须按 `len` 截取。
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RawStr {
@@ -10,8 +17,18 @@ pub struct RawStr {
     pub len: usize,
 }
 
+// 视图不拥有数据，只在提供方存活期内有效；标成 Send/Sync 是为了能放进 `static`，
+// 跨线程使用时由调用方保证提供方仍然存活（与 `RawService` 同一约定）。
+unsafe impl Send for RawStr {}
+unsafe impl Sync for RawStr {}
+
 impl RawStr {
-    /// 借用一段字节：**不复制**，只在本次调用期间有效。
+    /// 空视图：表示"没有这个值"。
+    pub const EMPTY: Self = Self {
+        ptr: std::ptr::null(),
+        len: 0,
+    };
+    /// 借用一段字节，不复制。
     pub fn borrowed(bytes: &[u8]) -> Self {
         Self {
             ptr: bytes.as_ptr(),
@@ -33,39 +50,68 @@ impl RawStr {
     }
 }
 
-/// 把 `String` 的所有权交出去。
-pub fn into_raw(text: String) -> RawStr {
-    if text.is_empty() {
-        return RawStr {
-            ptr: std::ptr::null(),
-            len: 0,
-        };
-    }
-
-    let mut boxed = text.into_bytes().into_boxed_slice();
-    let ptr = boxed.as_mut_ptr();
-    let len = boxed.len();
-    std::mem::forget(boxed);
-
-    RawStr { ptr, len }
+/// 跨边界的字符串数组视图：指向 `RawStr` 数组的指针 + 长度。
+///
+/// 对应 Rust 的 `&'static [&'static str]` —— 后者是两层胖指针，不能直接过边界。
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RawStrSlice {
+    pub ptr: *const RawStr,
+    pub len: usize,
 }
 
-/// 归还 [`into_raw`] 交出的内存（谁分配谁释放）。
-///
-/// # Safety
-/// `text` 必须来自同一次 `into_raw`，且只能归还一次。
-pub unsafe fn from_raw(text: RawStr) {
-    if text.ptr.is_null() || text.len == 0 {
-        return;
+// 同 `RawStr`：数组本身由提供方（插件）持有，宿主只借用。
+unsafe impl Send for RawStrSlice {}
+unsafe impl Sync for RawStrSlice {}
+
+impl RawStrSlice {
+    /// 空视图。
+    pub const EMPTY: Self = Self {
+        ptr: std::ptr::null(),
+        len: 0,
+    };
+
+    /// 把静态字符串切片投影成扁平数组。
+    ///
+    /// 只在插件构造描述符时调用一次：投影出去的数组与插件的静态数据同寿命，
+    /// 由提供方（插件）持有并借给宿主读，因此不需要任何释放约定。
+    pub fn from_strs(values: &'static [&'static str]) -> Self {
+        if values.is_empty() {
+            return Self::EMPTY;
+        }
+
+        let raws: Vec<RawStr> = values
+            .iter()
+            .map(|value| RawStr::borrowed(value.as_bytes()))
+            .collect();
+        let leaked: &'static [RawStr] = Box::leak(raws.into_boxed_slice());
+
+        Self {
+            ptr: leaked.as_ptr(),
+            len: leaked.len(),
+        }
     }
 
-    let slice = std::ptr::slice_from_raw_parts_mut(text.ptr as *mut u8, text.len);
-    drop(unsafe { Box::from_raw(slice) });
+    /// 读出全部字符串。
+    ///
+    /// # Safety
+    /// 必须来自同进程内 [`RawStrSlice::from_strs`] 的投影，且提供方仍然存活。
+    pub unsafe fn to_strings(self) -> Vec<String> {
+        if self.ptr.is_null() || self.len == 0 {
+            return Vec::new();
+        }
+
+        let raws = unsafe { std::slice::from_raw_parts(self.ptr, self.len) };
+        raws.iter()
+            .map(|raw| unsafe { raw.to_string_lossy() })
+            .collect()
+    }
 }
 
 /// 类型擦除的服务引用（对应 Java 的 `Object` 引用）。
 ///
-/// 服务注册表用它存"任何服务的句柄"，取出来时再强转成具体类型。
+/// 服务注册表用它存"任何服务的引用"，取出来时按接口类型还原 ——
+/// 接口既可以是具体类型，也可以是 trait object（`&'static dyn UserService`）。
 #[repr(transparent)]
 #[derive(Clone, Copy)]
 pub struct RawService(*const c_void);
@@ -78,9 +124,26 @@ impl RawService {
     /// 空句柄：表示没有这个服务。
     pub const NULL: Self = Self(std::ptr::null());
 
-    /// 从一个 `'static` 的服务句柄构造。
-    pub fn new<T>(handle: &'static T) -> Self {
-        Self((handle as *const T).cast())
+    /// 存下一个 `'static` 的服务引用。
+    ///
+    /// 实现上把引用本身放进一个 `'static` 槽位（注册时一次性泄漏 8 字节），取用时原样取回：
+    /// 这样 trait object 的胖指针不需要手工拆装，也不必等 `ptr::from_raw_parts` 稳定。
+    pub fn store<T: ?Sized>(service: &'static T) -> Self {
+        let slot: &'static &'static T = Box::leak(Box::new(service));
+        Self(slot as *const &'static T as *const c_void)
+    }
+
+    /// 取回引用；空句柄返回 `None`。
+    ///
+    /// # Safety
+    /// 必须用**存进去时的同一类型** `T`：用别的类型取就是类型混淆。
+    pub unsafe fn load<T: ?Sized>(self) -> Option<&'static T> {
+        if self.0.is_null() {
+            return None;
+        }
+
+        let slot = unsafe { &*(self.0 as *const &'static T) };
+        Some(*slot)
     }
 
     /// 取出裸指针。
@@ -95,19 +158,17 @@ impl RawService {
 }
 
 /// 宿主交给插件的能力表。
+///
+/// 为什么必须走这张表：`static` 在宿主和插件里各有一份（rlib 被静态链接了两次），
+/// 插件直接摸宿主的注册表或日志系统，摸到的只会是自己那份空副本。
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct HostApi {
-    /// 写日志：`args` 是 `{"message":"..."}`。
-    pub log: unsafe extern "C" fn(args: RawStr) -> RawStr,
-    /// 释放上面各方法返回的内存。
-    pub release: unsafe extern "C" fn(text: RawStr),
+    /// 写日志：借用语义，宿主立即消费。
+    pub log: unsafe extern "C" fn(message: RawStr),
     /// 注册一个服务；返回 0 表示被接受。
-    pub register_service: unsafe extern "C" fn(
-        interface: RawStr,
-        handle: RawService,
-        priority: u32,
-    ) -> i32,
+    pub register_service:
+        unsafe extern "C" fn(interface: RawStr, handle: RawService, priority: u32) -> i32,
     /// 取一个服务的句柄（类型擦除）。
     pub get_service: unsafe extern "C" fn(interface: RawStr) -> RawService,
 }

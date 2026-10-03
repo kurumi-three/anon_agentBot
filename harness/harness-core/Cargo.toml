@@ -5,5 +5,4 @@ edition = "2024"
 
 [dependencies]
 harness-api = { path = "../harness-api" }
-harness-example-api = { path = "../harness-example-api" }
 libloading = "0.9.0"

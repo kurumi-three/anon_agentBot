@@ -3,10 +3,9 @@ name = "harness-example-plugin"
 version = "0.1.0"
 edition = "2024"
 
+# 插件必须是 cdylib：默认的 rlib 不会产出 .so / .dll，宿主就没有东西可以 dlopen
 [lib]
-name = "harness_example_plugin"
 crate-type = ["cdylib"]
 
 [dependencies]
 harness-api = { path = "../harness-api" }
-harness-example-api = { path = "../harness-example-api" }
