@@ -25,7 +25,10 @@ fn main() {
         return;
     }
 
-    // 1. 内置启动代理由 proxy/tui 提供，在下面的提交里接入
+    // 1. 注册宿主内置的启动代理：目前只有一个 tui，直接点名注册
+    //    （插件之后注册同名身份即可接替：同名覆盖）
+    proxy::register(&proxy::tui::TUI);
+    println!("[宿主] 内置启动代理：{:?}", proxy::names());
 
     // 2. 加载：宿主把能力表交进去，取回函数表与元数据
     let path = plugin_path();

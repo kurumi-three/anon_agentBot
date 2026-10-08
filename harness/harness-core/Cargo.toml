@@ -8,3 +8,9 @@ harness-api = { path = "../harness-api" }
 libloading = "0.9.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# 内置 tui 代理：全屏终端界面（crossterm 0.28 与 ratatui 0.29 是配套版本，不要单独升）
+crossterm = "0.28"
+ratatui = "0.29"
+# 折行与光标定位要按显示列算宽度，CJK 一个字符占两列
+unicode-width = "0.2"
