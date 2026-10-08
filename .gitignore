@@ -13,6 +13,8 @@ venv-mineru/
 # IDE
 .idea/
 .vscode/
+# IntelliJ 的编译输出目录
+/out/
 
 # 运行时状态与敏感配置(.personai 整体排除,仅保留示例 packs)
 .personai/*
@@ -37,6 +39,11 @@ ui/*-concept.html
 ui/*-concept.png
 ui/*-concepts.html
 ui/*-concepts.png
+
+# 文档站（VitePress）：源码就是 docs/*.md，依赖与构建产物不入库
+docs/node_modules/
+docs/.vitepress/dist/
+docs/.vitepress/cache/
 
 # 本地设计与代理工作状态
 .superpowers/

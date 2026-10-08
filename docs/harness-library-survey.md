@@ -35,7 +35,7 @@
 
 **与 Python 契约对接**：`docs/agent-harness-architecture.md` 已固定 `HarnessRuntime` 语义（`start/overview/list_runs/snapshot/detail/messages(run_id, after_version)/inbox/send/cancel/respond_interaction/delete/subscribe/evaluation`，含子会话、消息版本号、指令箱、验收记录、人工批准）。没有任何现成 Rust 框架提供这套语义——框架的 `Agent`/`Environment`/`Session` 抽象与之不重合，套用会形成双层抽象，且必须在框架之上再写一遍同样的语义层。**契约层与会话/审批/编排层必须自写**；成熟库只应出现在其下方的"模型调用 + 流式 + tool calling + MCP 客户端"管道层。
 
-**IPC 通道**：`rmcp` 的 stdio transport 与 ACP 的 JSON-RPC stdio 都证明"子进程 + JSON-RPC"是 Rust agent 生态的主流边界；`harness-api::PROTOCOL_VERSION` 已经预留版本协商位，与 ACP 的版本化连接设计一致。原生扩展（pyo3 0.29.2 + maturin 1.15.0）与 `docs/harness.md` 的"各自构建、各自发布产物"约定冲突，优先级最低。
+**IPC 通道**：`rmcp` 的 stdio transport 与 ACP 的 JSON-RPC stdio 都证明"子进程 + JSON-RPC"是 Rust agent 生态的主流边界；harness 侧已预留版本协商位（2026-09-28 时为 `harness-api::PROTOCOL_VERSION`，现为 `harness-api::ABI_VERSION`——但该版本号目前只约束宿主⇄插件，与主模块的 IPC 版本无关），与 ACP 的版本化连接设计一致。原生扩展（pyo3 0.29.2 + maturin 1.15.0）与 `docs/harness.md` 的"各自构建、各自发布产物"约定冲突，优先级最低。
 
 ## 3. 结论
 

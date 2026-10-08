@@ -11,11 +11,15 @@
 | 模块 | 位置 | 语言 / 构建 | 职责 | 构建入口 |
 | --- | --- | --- | --- | --- |
 | 主模块 | 仓库根（`main.py`、`personai/`、`pyproject.toml`） | Python / uv | 桌宠助手本体：界面、会话、记忆、工具、管理后台 | `uv run main.py` |
-| harness 模块 | `harness/` | Rust 2024 edition / cargo workspace | 独立演进的能力模块，由 `harness-api`（契约）与 `harness-core`（可执行）两个 crate 组成 | `cargo build --manifest-path harness/Cargo.toml` |
+| harness 模块 | `harness/` | Rust 2024 edition / cargo workspace | 独立演进的能力模块，原生动态库插件宿主：`harness-api`（跨 dylib 契约）与 `harness-core`（宿主 + 加载器）两个 crate，外加示例插件 `harness-example-plugin`（cdylib） | `cargo build --manifest-path harness/Cargo.toml` |
 
 主模块不导入 harness 的源码，harness 也不依赖 Python 包。两者的交互方式
 （子进程 stdio、本地 HTTP 或原生扩展）尚未定型，定型后写入
 [harness 模块](harness.md)，并在本节更新通信契约。
+
+harness 模块内部以「宿主 + 插件」组织：宿主（`harness-core`）只负责加载插件、维护服务注册表
+与转发查找请求，不注册也不调用服务；能力全部由插件以服务形式提供，插件之间互相取用。
+跨 dylib 的边界约束与插件写法见 [harness 模块](harness.md)。
 
 `ui/`、`sidecar/`、`roles/`、`knowledge/`、`study/`、`tools/` 属于主模块的资源与辅助代码，
 不单独成模块。

@@ -1,73 +1,525 @@
 # harness 模块（Rust）
 
 `harness/` 是与主模块并列的独立模块，用 Rust 编写，按 cargo workspace 组织。
-目标是做成一套自己的 agent harness（对标 DeepSeek Harness 的精简实现），
-它不导入 `personai/` 的源码，主模块也不导入它的源码；两个模块各自构建、各自发布产物。
+目标是一套自己的 agent harness（对标 DeepSeek Harness 的精简实现），它不导入 `personai/`
+的源码，主模块也不导入它的源码；两个模块各自构建、各自发布产物。
+
+当前形态是**原生动态库插件宿主**：宿主只负责加载插件、维护服务注册表、转发查找请求，
+能力全部由插件（`.so` / `.dll`）以服务形式提供，插件之间互相取用。
+宿主**不注册**自己的服务，也**不调用**这些服务。
+
+> 模型层（流式补全、工具调用、推理内容、上下文注入）的实现已于 2026-10-02 从本模块移出，
+> 代码保留在仓库的 `harness-backup/`（提交 `fd9a3c7`），待以服务/插件形式回归。
 
 ## 目录结构
 
 ```text
 harness/
-  Cargo.toml            workspace 清单（虚拟清单，不产出根包）
+  Cargo.toml            workspace 虚拟清单（不产出根包）
   Cargo.lock            workspace 统一锁文件
-  harness-api/          契约层：只有抽象，不依赖 HTTP/TLS/运行时
-    src/lib.rs            公共导出与模块标识
-    src/provider/mod.rs   ChatProvider trait、ChatRequest、ModelSpec、ProviderRegistry
-    src/message.rs        消息与角色
-    src/tool.rs           工具声明、工具调用与结果
-    src/stream.rs         流式分片词汇与用量
-    src/error.rs          提供方无关的失败分类
-    src/assembler.rs      分片 → 完整回合的增量组装（协议无关）
-    src/context/mod.rs    上下文注入契约：ContextSource / ContextSection / ContextBundle
-  harness-core/         实现层：依赖契约，反向不成立（lib + 薄 bin）
-    src/lib.rs            实现层出口：pub mod provider
-    src/main.rs           命令行入口，只做参数解析与调用
-    src/provider/mod.rs   实现层入口与模块划分说明
-    src/provider/sse.rs   SSE 分帧（传输协议，与提供方平级）
-    src/provider/openai/
-      mod.rs              OpenAI 兼容适配器本体
-      wire.rs             线格式（请求 / 流式帧 / 错误信封）
-      translate.rs        契约类型 ↔ 线格式
-    src/provider/deepseek.rs  DeepSeek 预设（复用 openai/）
-    src/context/mod.rs        上下文采集器（ContextCollector）
-    src/context/sources/      内置来源：time / workspace / instructions
+  docs/local-model.md   依赖模型与上下文压缩的规划笔记（未写完）
+  harness-api/          契约层：跨 dylib 的类型与接口，零第三方依赖
+    src/lib.rs            NamespacedKey（注册身份）+ 公共导出 + export_plugin! 宏
+    src/abi.rs            边界类型：RawStr / RawStrSlice / RawService / HostApi
+    src/host.rs           宿主能力表访问：service 与 proxy 各自用它；log() 是公开入口
+    src/plugin.rs         Plugin trait、PluginMeta、PluginInfo、PluginContext、PluginVTable
+    src/priority.rs       Priority：Lowest..Highest（当前只有 service 侧用到）
+    src/service/mod.rs    服务契约：ServiceInterface（const NAME）
+    src/service/plugin.rs 服务插件侧入口：register / get
+    src/proxy/mod.rs      启动代理契约：Proxy（能力，可擦除）+ ProxyIdentity（身份）
+    src/proxy/plugin.rs   启动代理插件侧入口：register（只有注册，没有查找）
+    src/context/mod.rs    LLM 上下文模块入口（消息装配、窗口预算的落点）
+    src/context/message.rs  DeepSeek Chat Completions 消息类型（已定义，未接线）
+    src/memory/mod.rs     占位：待后继功能实现
+    src/agent/mod.rs      占位：待后继功能实现
+    examples/             可运行示例：service_interface、plugin_skeleton
+  harness-core/         宿主：数据目录 + 两张独立注册表 + 能力表实现 + 插件加载器 + 内置启动代理
+    src/main.rs           入口：准备数据目录 → 注册内置代理 → 加载 → 启用 → 看两张表 → 启动代理 → 停用
+    src/paths.rs          数据目录（~/.harness）：解析、创建、给出文件路径
+    src/manifest.rs       数据清单（~/.harness/harness.json）：首次生成、之后读回
+    src/host.rs           HostApi 的 C 函数实现（service / proxy 各转发到自己的表；proxy 落表前归一化）
+    src/plugin.rs         加载器（dlopen、版本校验、元数据读取）
+    src/service/mod.rs       服务门面（register / get / names）
+    src/service/registry.rs  SERVICE_REGISTRY：服务自己的表
+    src/proxy/mod.rs         代理门面（register / get / names）
+    src/proxy/registry.rs    PROXY_REGISTRY：代理自己的表（key 是名字，同名覆盖）
+    src/proxy/key.rs         名字归一化（harness:tui 与 tui 等价）
+    src/proxy/tui/           内置 TUI 代理（全屏两栏界面；由 main.rs 直接注册）
+      mod.rs                 装配编排 + 事件循环（按需重绘 + 同批事件合并）
+      terminal.rs            终端生命周期：备用屏 + raw mode + Drop / panic 双兜底
+      app.rs                 AppState 与 reducer（Action → 状态迁移）
+      editor.rs              多行输入编辑器（文本、光标、视觉行）
+      input.rs               按键 → Action 映射
+      render.rs              两栏布局渲染（左：对话 + 输入，右：信息）
+      wrap.rs                按显示宽度折行的公共算法（编辑器与渲染共用）
+    src/context/mod.rs    占位：上下文装配，尚未实现
+  harness-example-plugin/  示例插件（cdylib，测试用）
   target/               统一构建产物（已忽略，不提交）
 ```
 
-**分层边界**（`harness-api` 与 `harness-core` 都有 `provider` 模块，对称但职责不同）：
-
-```text
-harness-api/           harness-core/
-  provider/   ──契约──▶  provider/
-    ChatProvider trait      openai/   实现（含 wire / translate）
-    ChatRequest             deepseek.rs 实现（复用 openai）
-    ProviderRegistry        sse.rs    传输层解码
-```
-
-依赖表（`cargo tree` 可直接核对）：
+依赖表：
 
 | crate | 依赖 | 说明 |
 | --- | --- | --- |
-| `harness-api` | `async-trait`、`futures`、`serde_json`、`thiserror`、`tokio-util` | **没有 reqwest / serde / tokio 运行时**，纯契约 |
-| `harness-core` | 上述之外加 `reqwest`、`serde`、`tokio` | HTTP、TLS、SSE 解析、并发收发都在这一侧 |
-
-新增提供方的落地位置：契约不用动（除非要扩展分片词汇），只在 `harness-core/src/provider/` 下加一个模块；
-若新提供方也说 OpenAI 兼容协议，则连实现都不用写，照 `deepseek.rs` 那样配一份 preset 即可。
+| `harness-api` | 无（仅标准库） | 纯契约。不引 HTTP、运行时、序列化库 |
+| `harness-core` | `harness-api`、`libloading` 0.9.0、`serde` 1（derive）、`serde_json` 1、`crossterm` 0.28、`ratatui` 0.29、`unicode-width` 0.2 | 宿主。`dlopen` 与 C ABI 交互、数据目录与 JSON 落盘、内置 TUI 都在这一侧。crossterm 0.28 与 ratatui 0.29 是配套版本，不要单独升 |
+| `harness-example-plugin` | `harness-api`（`crate-type = ["cdylib"]`） | 示例插件 |
 
 约定：**子目录名与包名保持一致**（`harness-api/` ↔ `harness-api`），包名用小写 kebab-case。
 新增 crate 时在根 `Cargo.toml` 的 `members` 中登记**目录名**，引用它的依赖写成
-`包名 = { path = "../目录名" }` —— 左侧是包名、右侧是目录路径，改名时两者要分别对应。
-子 crate 不单独声明 `Cargo.lock` 与 `target/`，两者一律由 workspace 统一管理。
+`包名 = { path = "../目录名" }`。子 crate 不单独声明 `Cargo.lock` 与 `target/`。
 
-## 当前进度
+## 为什么必须走 C ABI（实测硬约束）
 
-| 能力 | 状态 |
+宿主与插件各静态链接一份 `harness-api`（rlib 被链了两次），因此**同一个类型在两侧是两个类型**。
+下面的清单来自独立 PoC `dylib-plugin-demo/`（未纳入版本库）的实跑结论：
+
+| 事项 | 结论 |
 | --- | --- |
-| 模型层：流式补全、工具调用解析、推理内容、用量、错误分类、取消 | **已完成**，已跑通真实请求（含工具调用往返链路） |
-| 上下文注入：时间 / 工作区 / 项目指令，按优先级裁剪 | **已完成** |
-| agent loop（多轮工具执行、审批钩子） | 未开始 |
-| 会话与消息持久化 | 未开始 |
-| 与主模块的交互契约 | 未定型 |
+| `String` / `Vec<T>` / `Arc<dyn T>` / `Option<Vec<T>>` | 不能跨边界。布局与 drop glue 未稳定，宿主释放插件分配的内存 = 堆损坏 |
+| `&str` / `&[&str]` | 不能跨边界（胖指针，甚至两层胖指针）。改用 `RawStr`（指针 + 长度）与 `RawStrSlice` |
+| `&str` 与 `RawStr` 的布局 | 二者都是 `(ptr, len)`，可把 `&'static [&'static str]` 直接重解释成 `RawStrSlice`：**零分配、零泄漏**。前提用编译期断言（大小 / 对齐）+ 契约测试兜住 |
+| 泛型方法 | 不能跨边界。调用方必须能命名具体类型，而类型定义在插件里 |
+| trait object / `TypeId` / `downcast` | 不能跨边界。同一 crate 编两份，`-C metadata` 不同，类型永远认不出 |
+| 字符串 | 不保证 NUL 结尾，必须按长度截取 |
+| 内存所有权 | 谁分配谁释放，且要用 `Box<[u8]>` 而不是 `Vec::with_capacity`（后者实际容量可能大于请求值） |
+| panic | 穿透 `extern "C"` 边界会 abort 整个进程（退出码 134）。**宿主的 `catch_unwind` 救不住**，必须由插件侧兜住 |
+| `Library` 生命周期 | 必须比函数表指针活得久，否则调用已卸载的代码 |
+| `static` | 宿主与插件各有一份。插件不能直接访问宿主的注册表或日志系统，必须走能力表 |
+| 契约版本 | 第一个查、且必须早于其他任何符号调用；破坏兼容的改动 +1 |
+
+## 跨边界契约
+
+两个导出符号（由 `export_plugin!` 生成，签名固定）：
+
+```text
+plugin_abi_version() -> u32            契约版本，宿主第一个查它
+plugin_entry(*const HostApi) -> *const PluginVTable
+```
+
+宿主编排的能力表 `HostApi` —— **service 与 proxy 各走各的通道**：
+
+```rust
+pub struct HostApi {
+    pub log: unsafe extern "C" fn(message: RawStr),
+    // service 侧：注册 + 查找（服务由插件提供、插件之间互相取用）
+    pub register_service: unsafe extern "C" fn(key: RawStr, handle: RawService, priority: u32) -> i32,
+    pub get_service: unsafe extern "C" fn(key: RawStr) -> RawService,
+    // proxy 侧：只有注册（挑哪种启动方式是宿主的事，插件不需要查找）
+    pub register_proxy: unsafe extern "C" fn(key: RawStr, handle: RawService) -> i32,
+}
+```
+
+`key` 是 `NamespacedKey::to_string()` 的结果（`<命名空间>:<名字>`，由 `Display` 提供，如 `hello:greeter`、
+`harness:tui`）。两边的用法不同：
+
+- **service**：完整 key 就是表 key，命名空间参与隔离（同名可并存）；`priority` 目前固定传
+  `Priority::Normal`，接替靠"后注册者覆盖"；
+- **proxy**：宿主落表前把 key **归一化成名字**（`harness:tui` → `tui`），命名空间只作来源标注；
+  没有 `priority`（启动方式唯一，不存在优先级接替），也没有 `get_proxy`（插件不需要查找）。
+
+插件交回的函数表 `PluginVTable`：
+
+```rust
+pub struct PluginVTable {
+    // 元数据：投影在插件侧完成，宿主只拿纯数据（借用语义）
+    pub meta_name: unsafe extern "C" fn() -> RawStr,
+    pub meta_depends: unsafe extern "C" fn() -> RawStrSlice,
+    pub meta_soft_depends: unsafe extern "C" fn() -> RawStrSlice,
+    // 生命周期：返回 LIFECYCLE_OK(0) 或 LIFECYCLE_PANICKED(1)
+    pub load: unsafe extern "C" fn() -> i32,
+    pub enable: unsafe extern "C" fn() -> i32,
+    pub disable: unsafe extern "C" fn() -> i32,
+}
+```
+
+元数据走**三个 getter**，而不是「返回结构指针」：投影代码留在插件侧，宿主只收 `RawStr` /
+`RawStrSlice` 这类纯数据。好处是跨边界没有一个元数据结构需要维护 —— 加一个元数据字段是
+在函数表尾部加一个 getter（插件重新编译即可），而不是改一个所有插件共用的 `#[repr(C)]` 布局。
+
+生命周期返回**结果码**（`LIFECYCLE_OK` = 0 / `LIFECYCLE_PANICKED` = 1），宿主据此把某个插件
+标记为失败，而不是让整个进程倒下。
+
+## 插件元数据：PluginMeta
+
+插件身份**只有一个来源** `PluginMeta`（对应 Bukkit `plugin.yml` 的 name / depend / softdepend），
+不再单独定义 `ID` 常量 —— 否则同一个名字要在两处维护。
+它由插件作者**写在 `impl Plugin` 的关联常量里**，用 Rust 原生类型，不需要手工包装：
+
+```rust
+pub struct PluginMeta {
+    pub name: &'static str,
+    pub depends: &'static [&'static str],
+    pub soft_depends: &'static [&'static str],
+}
+```
+
+这些字段是胖指针，不能直接过边界，所以跨 dylib 由 `export_plugin!` 生成的三个 getter
+逐个投影（见上一节）。投影**零分配**：`&str` 与 `RawStr` 布局一致，只借指针。
+
+宿主侧读成自己的 `PluginInfo { name, depends, soft_depends }` —— 与 `PluginMeta` 的区别只在
+所有权：元数据是插件里的静态借用（插件卸载即失效），`PluginInfo` 把字段拷成 `String` /
+`Vec<String>`，插件停用之后照样能拿来做诊断。`name` 为空视为非法插件，拒绝加载。
+
+`depends` / `soft_depends` 目前只是**被宿主读到并打印**，依赖拓扑排序尚未实现。
+
+## 插件运行时上下文：PluginContext（占位）
+
+`PluginContext` 的定位是**插件运行时上下文**：宿主加载插件时构造，交给插件用来访问宿主提供的能力
+（服务注册与查找、日志，以及后续的配置与资源访问）。它定义在 `harness-api/src/plugin.rs`，
+与 `Plugin` / `PluginMeta` / `PluginVTable` 同属插件契约。
+
+**当前只是架构占位**：只有一个空结构（私有字段表示「只能由宿主构造」），没有成员也没有方法，
+生命周期签名也还没有带上它。等后继功能定稿后再讨论它该放什么 —— 提前实现只会产生用不上的功能。
+
+> 别与 `harness-api/src/context/` 混淆：`context` 模块放的是 **LLM 对话上下文**
+> （消息类型，以及后续的装配、窗口预算、压缩与遗忘），与插件契约无关。
+
+## 服务注册表
+
+`harness-core/src/service/registry.rs`，对应 Bukkit 的 `ServicesManager`：
+
+- 句柄是**类型擦除**的 `RawService`（等价于 Java 的 `Object` 引用），取出时由调用方按接口还原；
+- 同名接口按 **优先级** 接替：`priority >= 现有优先级` 才被接受，返回 `false` 表示被拒；
+- `Priority` 档位：`Lowest` 0 / `Low` 1 / `Normal` 2（默认）/ `High` 3 / `Highest` 4。
+
+插件侧 API（`harness-api/src/service/`）：
+
+| API | 用途 |
+| --- | --- |
+| `register::<dyn I>(&IMPL)` | 注册服务实现 |
+| `unsafe get::<dyn I>()` | 按**接口**取服务，接口类型就是 key |
+| `log(message)` | 通过宿主能力表写日志 |
+
+`ServiceInterface::NAME` 是服务身份（[`NamespacedKey`]：命名空间 + 接口名），
+**挂在接口类型上**（`impl ServiceInterface for dyn GreeterService + 'static`）：
+注册的是实现、查找的是接口，换实现时使用方代码不用改。
+命名空间通常是插件名 —— 两个插件都叫 `greeter` 也不会互相顶替。
+
+**当前没有服务版本 / 没有优先级**：同名身份重复注册时后注册者覆盖，宿主察觉不到冲突。
+`register_with` 这种指定优先级的方法已删除（用不到）。
+
+## 启动代理：宿主内置基础启动方式，插件可接替
+
+**与 service 完全分开**：自己的身份 trait、自己的注册表、自己的能力表通道
+（`HostApi::register_proxy`），不借用 service 的任何东西。
+
+```text
+宿主编排：注册内置代理（main.rs 直接 proxy::register(&TUI)）
+          → 加载插件（dlopen → 读元数据 → load → enable）
+              └─ 插件可选：proxy::register(&WEB) 新增，或注册同名身份接替内置 tui
+          → 查看可用启动方式（proxy::names()）
+          → 按名字取回并启动（proxy::get(kind)?.start()）
+          → 代理结束后再停用插件
+```
+
+`Proxy` 是被宿主**类型擦除存储**的那个 trait（`&'static dyn Proxy`），所以它只能有方法 ——
+`dyn` 兼容要求 trait 里没有关联常量（E0038）。身份因此拆到另一个 trait：
+
+| trait | 角色 | 内容 |
+| --- | --- | --- |
+| `Proxy` | 能力（被擦除存储） | `fn start(&self)` |
+| `ProxyIdentity` | 身份（每个实现必须写） | `const NAME: NamespacedKey` |
+
+```rust
+use harness_api::NamespacedKey;
+use harness_api::proxy::{self, Proxy, ProxyIdentity};
+
+struct Web;
+
+impl Proxy for Web {
+    fn start(&self) {
+        // 起 HTTP 服务…
+    }
+}
+
+impl ProxyIdentity for Web {
+    const NAME: NamespacedKey = NamespacedKey::new("my-plugin", "web");
+}
+
+static WEB: Web = Web;
+
+impl Plugin for MyPlugin {
+    fn on_enable(&self) {
+        proxy::register(&WEB); // 身份取自类型，注册时不用传 key
+    }
+    // …
+}
+```
+
+### 名字是唯一的，命名空间只作来源标注
+
+启动方式是**全局唯一**的（一个宿主同一时刻只有一种），所以：
+
+- 落表时把完整身份**归一化**成名字：`harness:tui` 与 `hello:tui` 都是 `tui`；
+- 注册与查找都按名字：`proxy::get("tui")` 与 `proxy::get("harness:tui")` 等价；
+- 同名一律**后注册者覆盖**，宿主记一条警告：
+  `proxy 覆盖注册：tui（hello:tui 覆盖了 harness:tui）`；
+- 因此没有优先级，`register_proxy` 也没有 priority 参数 —— 启动方式本来就只有一个。
+
+这与 service **刻意相反**：服务同名可以并存（两个插件都叫 `greeter` 也不互相顶替），
+因为服务是多实例、启动代理是单实例。
+
+### 文件分工
+
+```text
+harness-api/src/proxy/
+  mod.rs       Proxy + ProxyIdentity（纯契约）
+  plugin.rs    插件侧入口：register(&P) —— 只有注册，没有查找
+harness-core/src/proxy/
+  mod.rs       宿主门面：register / get / names（含落表与覆盖警告）
+  registry.rs  表（key 是名字，同名覆盖并报出上一个来源）
+  key.rs       名字归一化（harness:tui 与 tui 等价）
+  tui/         内置实现（界面骨架见「内置 TUI 代理」一节）
+```
+
+**加一种内置方式 = 加一个实现文件 + 在 `main.rs` 里注册一行。**
+
+宿主侧入口（`harness-core::proxy`）：`register(&IMPL)`、
+`get(kind)`（完整身份 `harness:tui` 与短名 `tui` 都行）、`names()`。
+命令行第一个参数选启动方式，缺省 `tui`；未注册时打印可用列表。
+
+**插件侧只有 `register`**：把启动方式登记给宿主就完成了，挑哪种启动是宿主的事 ——
+所以 ABI 里没有 `get_proxy`。这也是两侧入口数量不同的原因：service 两侧都有
+`register` 与 `get`（服务是插件之间互相取用的），proxy 只有宿主侧有 `get`。
+
+> **为什么 service 能直接挂 `const NAME`，proxy 却要拆两层**：`ServiceInterface` **不是**被擦除的
+> trait（被存的是插件定义的 `dyn UserService`），关联常量可以留在它身上；而 proxy 的身份必须
+> 挂在**具体类型**（`Tui` / `Web`）上，承载它的 `Proxy` 又要能被 `dyn` 擦除 —— 两者不可兼得，
+> 只能把身份分离出去。这是 Rust 的 `dyn` 兼容规则（E0038），不是设计偏好。
+
+## 内置 TUI 代理
+
+`tui` 是宿主**唯一的内置启动方式**（身份 `harness:tui`），由 `main.rs` 在加载插件**之前**
+注册、在插件就绪**之后**启动 —— 插件生命周期日志打在切屏之前，用户看得见（顺序见
+[对话循环与 TUI 代理](harness-agent-loop.md) 5.3）。
+
+### 当前形态：全屏两栏骨架
+
+```text
+  提示 （占位）对话记录区：agent 接线后由事件日志投影渲染   ╭ 信息 ────────────────╮
+                                                           │ 信息栏               │
+  你   用户消息占位：用于检查左栏排版与滚动〔整行铺底色〕   │                      │
+                                                           │ （占位）内容待设计。 │
+  助手 助手消息占位：这里是助手正文的展示位置               │                      │
+                                                           │                      │
+╭ 输入 ──────────────────────────────────────────────────╮ │                      │
+│ 你好 world                                             │ │                      │
+│                                                        │ │                      │
+│                                                        │ │                      │
+╰── Enter 发送 · Alt+Enter 换行 · Esc 清空 · Ctrl+C 退出 ╯ ╰──────────────────────╯
+```
+
+- **左栏**：上为**内容区**（对话记录，无边框、可滚动），下为输入框（有边框、**默认 3 行内容**，随内容长高，上限 8 行）；
+  两者内容**左对齐**（无框面板补一格顶替边框）；
+- **右栏**：信息栏（有边框），当前是纯文本占位，等实际设计落地后替换内容、不动布局骨架；
+- 面板之间留 1 列 / 1 行间隙；内容与面板边缘之间留 1 格左右边距（不贴边）。
+
+### 观感调节点（都在 `render.rs` 顶部常量）
+
+| 常量 | 作用 |
+| --- | --- |
+| `CHAT_BORDERS` | **内容区边框：当前为 `Borders::NONE`**（无框，靠底色与留白分区） |
+| `INPUT_BORDERS` / `INFO_BORDERS` | 输入框与信息栏边框：当前 `Borders::ALL`。想要单边线就写 `Borders::TOP` 等 |
+| `PANEL_PADDING_X` | 内容与面板边缘的左右边距（交给 `Block::padding`，`block.inner()` 会算进去） |
+| `BACKGROUND_INSET_X` | 色块左右各内缩的列数：让它对齐"输入框边框以内"的区域，而不是贴面板边缘 |
+| `USER_BLOCK_BG` | 用户消息块的底色：整行铺满，把"我说的话"与助手正文分开 |
+| `INPUT_BG` | 输入框底色：**当前为 `None`**（跟随终端背景，光靠边框已足够区分输入区） |
+| `INPUT_MIN_ROWS` / `INPUT_MAX_ROWS` | 输入框默认内容行数（3）与其上限（8） |
+| `PANEL_GAP` / `LEFT_COLUMN_PERCENT` | 面板间隙、左右栏宽度比例 |
+
+五条实现约定（每条都对应一次实测踩坑）：
+
+1. **边距用 `Padding::horizontal`，别手写 `Padding::new`**：后者的参数顺序是
+   `(left, right, top, bottom)`。曾经把 `right` 当成 `top` 传，多出的 1 行顶部边距
+   **把输入框内容区压成 0 高** —— 表现是"输入完全正常，但一个字都看不见"。
+2. **无边框面板要连标题一起省掉**：ratatui 即便没有边框也会把标题渲染在内容区第一行，
+   白占一行；`panel()` 里对 `Borders::NONE` 直接不设标题。
+   **同时多补一格边距**（`BORDERLESS_PADDING_X = PANEL_PADDING_X + 1`），顶替边框让出的那一列 ——
+   这样"无框的内容区"与"有框的输入框"里的文字仍然左右对齐（`panel()` 内聚这条规则，
+   任何面板去框后都会自动对齐）。
+   **对齐分两级**：① **色块**左右各内缩 [`BACKGROUND_INSET_X`] 列（`background_band`），
+   正好落在"输入框边框以内"那块区域上 —— 有色块时视觉对齐的参照是色块，不是文字；
+   ② **文字**再由 padding 缩进对齐。只对齐文字会让色块边缘悬在中间，看起来是错位的；
+   色块贴到面板最边缘同样不好看。
+3. **底色由 `Option<Color>` 控制**，改 `None` 即跟随终端背景（旧终端对真彩支持有限时的降级路径）。
+4. **底色在文本写完后再整行刷**（`buf.set_style`）：ratatui 写宽字符时会 `reset()` 后一格，
+   先铺的底色会被中文一个个打断 —— 这是实测踩出来的，不是风格问题。
+5. **颜色受 `NO_COLOR` 影响**：crossterm 见到 `NO_COLOR` 环境变量会丢弃全部颜色序列
+   （只剩加粗 / 斜体），此时界面退化为无色，属预期行为。
+
+### 键鼠与粘贴
+
+| 输入 | 行为 |
+| --- | --- |
+| `Enter` | 提交（当前是占位响应，见下） |
+| `Alt+Enter` / `Shift+Enter` | 输入区换行 |
+| `Esc` | 清空输入 |
+| `Ctrl+C` | 退出（raw mode 下它不是 SIGINT，必须自己映射） |
+| `←` `→` `↑` `↓` / `Home` / `End` | 输入框内移动光标（行首 / 行尾） |
+| `Ctrl+↑` `Ctrl+↓` / `PgUp` `PgDn` | 对话区逐行 / 逐页回看，回到底部自动恢复跟随 |
+| `Ctrl+End` | 回到对话底部并恢复跟随 |
+| **鼠标左键** | 点击输入框 → 光标移到点击处（点击别处不动） |
+| **滚轮** | 滚动对话区（自动解除跟随） |
+| **粘贴** | `Ctrl+Shift+V` 粘贴整段文本（含中文、多行） |
+
+与 [对话循环与 TUI 代理](harness-agent-loop.md) 6.4 的原始键位表有两点差异，都是为了编辑手感：
+`Home` / `End` 归输入框，滚动回底改用 `Ctrl+End`；逐行回看改用 `Ctrl+↑` / `Ctrl+↓`。
+
+> **为什么必须显式开 bracketed paste**：终端基本**不支持输入法直接往 TUI 送中文**
+> （GNOME Terminal / Konsole 都是如此，kitty / WezTerm 才支持 IME）。粘贴因此是中文进 TUI 的
+> 主要途径：开了之后粘贴内容作为**一个 `Event::Paste`** 到达，不开则退化成逐字符的按键流
+> （原子性没了，长文本还可能被终端截断）。
+>
+> **开了 mouse capture 的代价**：终端原生拖拽选择失效，多数终端仍可用 `Shift` + 拖拽绕过。
+
+### 按键没反应怎么排查
+
+界面正常但打字没反应，几乎都是**环境**问题而不是程序问题。先按顺序排掉三种：
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| 启动时打印 `TUI 退出：No such device or address (os error 6)` | 没有控制终端（重定向、CI、非终端环境） | 在真实终端里运行 |
+| 启动时打印「标准输入不是终端」提示 | IDE 的 Run 窗口默认不是终端 | 换系统终端，或在 IDE 里开启 `Emulate terminal in output console` |
+| 界面正常、按键无效、日志里**一条事件都没有** | 按键根本没到进程（终端/IDE 吞掉了） | 换终端；若用的是输入法打中文，改用**粘贴**（终端通常不支持 IME 直送中文）|
+| 日志里有按键、状态也对，但**输入框里看不见文字** | 渲染问题：输入框内容区高度被压成 0（回归项：`Padding::new` 参数顺序 / 输入区高度计算） | 已有测试 `input_panel_always_has_a_content_line` 与 `typed_text_is_visible_in_the_input_panel` 卡住；看 `render.rs` 的 `input_height` 与 `padding` |
+
+**事件诊断日志**能一次性回答"事件到底到没到进程"：
+
+```bash
+HARNESS_TUI_DEBUG=1 cargo run --manifest-path harness/Cargo.toml -p harness-core
+# 在 TUI 里敲几个键、粘贴一段中文、滚一下滚轮，然后 Ctrl+C 退出
+tail -30 ~/.harness/tui-events.log
+```
+
+日志每行是「原始按键 → 翻译出的动作」，例如
+`按键：KeyEvent { code: Char('a'), ... } → Insert('a')`、`鼠标：MouseEvent { kind: Down(Left), ... }`、
+`粘贴：12 个字符`。**日志为空 = 事件没到达**（环境问题）；**有日志但界面无变化 = 映射或状态问题**（程序问题）。
+日志只写在数据目录（`~/.harness/tui-events.log`），绝不打 stdout —— 全屏界面下打印会把画面冲花。
+
+### 当前阶段的占位行为
+
+对话层**尚未接线**：`Enter` 提交后输入**不写入对话记录**，只在记录里追加一条
+「（占位响应）…本次 N 个字符未投递」的旁注。接线后这里改为投递 `followup` / `steer`
+（装配清单见 [对话循环与 TUI 代理](harness-agent-loop.md) 5.1）。
+
+### 三条兜底与三个终端能力（已实现）
+
+`terminal.rs` 进入时显式打开三样东西，退出时全部还原（`Drop` + panic hook 双保险）：
+
+1. **raw mode**：按键逐字节送达，不被行缓冲扣住；
+2. **bracketed paste**：粘贴整段到达（中文进 TUI 的主要途径）；
+3. **mouse capture**：点击定位光标、滚轮滚动（代价见上）。
+
+**终端恢复**：`Terminal` 在 `Drop` 里退出备用屏、关鼠标与粘贴、关 raw mode、恢复光标；
+panic hook 走同一条幂等 `restore_screen()`，因此正常退出、`?` 提前返回、panic 三条路径
+都不会把终端留在花屏状态。
+
+**渲染合帧**：事件循环按需重绘，同一批输入先把事件队列吃完再画一帧，不会每个按键全量重画。
+
+中文按**显示宽度**折行（`unicode-width`，宽字符两列），所以 CJK 不会挤破边框、光标列也准确。
+折行算法落在 `wrap.rs`，编辑器与渲染共用同一份，避免两处各写一遍。
+
+## 数据目录：`~/.harness`
+
+harness 的运行时数据放在用户家目录下的 `.harness/`，与主模块的 `.personai/` 并列：
+两个模块连数据目录都不共用，可以同时跑、互不干扰。
+
+解析顺序（`harness-core/src/paths.rs`）：
+
+| 次序 | 来源 | 用途 |
+| --- | --- | --- |
+| 1 | `HARNESS_HOME` | 显式覆盖：测试不碰真实家目录，同机也能并存多份数据目录 |
+| 2 | `HOME` | Unix 默认 |
+| 3 | `USERPROFILE` | Windows 默认 |
+
+三者都没有时返回结构化错误（`PathError::NoHome`），宿主打印可操作的提示后退出，**不 panic**。
+
+当前只创建根目录本身，并按需生成一个清单文件。分类子目录（会话、日志、缓存……）
+等到真正有文件要放时再定，避免建出一堆用不上的空目录。
+
+### 清单文件 `harness.json`
+
+`~/.harness/harness.json` 是数据目录的「标记 + 格式版本声明」：首次运行生成，之后读回校验。
+
+```json
+{
+  "version": 1,
+  "name": "harness",
+  "createdAt": 1791309461
+}
+```
+
+- `version` 是**数据格式版本**，与 `ABI_VERSION`（跨 dylib 契约版本）是两回事：
+  前者管磁盘上的数据怎么演进，后者管插件二进制能不能加载；
+- 读回来时校验用途标识与格式版本，**对不上就报错而不是覆盖** ——
+  避免把别的程序或更高版本写的文件静默洗掉；
+- 读写都用 `serde_json`（缩进格式 + 末尾换行），人可以打开直接看；
+- 所有错误都带文件路径与原因，出问题能直接定位。
+
+## 写一个插件
+
+```rust
+use harness_api::NamespacedKey;
+use harness_api::host::log;
+use harness_api::plugin::{Plugin, PluginMeta};
+use harness_api::service::{self, ServiceInterface};
+
+/// 服务接口：身份挂在 `dyn` 类型上（命名空间 + 接口名），实现类型不参与服务表。
+pub trait GreeterService {
+    fn greet(&self, who: &str) -> String;
+}
+
+impl ServiceInterface for dyn GreeterService + 'static {
+    const NAME: NamespacedKey = NamespacedKey::new("hello", "greeter");
+}
+
+struct SimpleGreeter;                      // 实现：只写业务逻辑
+
+impl GreeterService for SimpleGreeter {
+    fn greet(&self, who: &str) -> String {
+        format!("你好，{who}")
+    }
+}
+
+static GREETER: SimpleGreeter = SimpleGreeter;
+
+struct HelloPlugin;                        // 必须是 unit struct：宏要把它放进 static
+
+impl Plugin for HelloPlugin {
+    const PLUGIN_META: &'static PluginMeta = &PluginMeta {
+        name: "hello",
+        depends: &[],
+        soft_depends: &[],
+    };
+
+    fn on_load(&self) { log("on_load：此时还没有注册任何服务"); }
+
+    fn on_enable(&self) {
+        if !service::register::<dyn GreeterService>(&GREETER) {
+            log("on_enable：greeter 服务注册被拒");
+            return;
+        }
+        // 真实场景里是另一个插件依赖同一份接口包来取用它
+        let text = unsafe { service::get::<dyn GreeterService>() }
+            .map(|greeter| greeter.greet("世界"));
+        log(&format!("on_enable：greeter 已就绪，试调用 → {text:?}"));
+    }
+
+    fn on_disable(&self) { log("on_disable：插件已停用"); }
+}
+
+harness_api::export_plugin!(HelloPlugin);  // 唯一必须写的一行
+```
+
+三条硬要求（漏任何一条都跑不起来）：
+
+1. `Cargo.toml` 必须声明 `[lib] crate-type = ["cdylib"]` —— 默认 rlib 不产出 `.so`，宿主无从 `dlopen`；
+2. 插件类型写成 **unit struct**，并在末尾调用 `export_plugin!` —— 否则库里没有 `plugin_entry`；
+3. 生命周期里**不要留下会 panic 的代码**（如 `todo!()`）：虽然 panic 被隔离、进程不崩，
+   但该插件等于永远启用失败。
+
+完整可运行示例见 `harness-example-plugin/`。
 
 ## 构建与运行
 
@@ -75,85 +527,48 @@ harness-api/           harness-core/
 # 构建（在仓库根执行）
 cargo build --manifest-path harness/Cargo.toml
 
-# 跑一次真实请求（推理内容走 stderr，正文走 stdout）
-DEEPSEEK_API_KEY=sk-xxx cargo run --manifest-path harness/Cargo.toml -p harness-core -- "你好"
-DEEPSEEK_API_KEY=sk-xxx cargo run --manifest-path harness/Cargo.toml -p harness-core -- \
-    --thinking off --no-tools "你好"
-DEEPSEEK_API_KEY=sk-xxx cargo run --manifest-path harness/Cargo.toml -p harness-core -- \
-    --model deepseek-v4-pro --thinking max "查一下现在几点了"
+# 跑一遍加载链路（无需网络与密钥）
+cargo run --manifest-path harness/Cargo.toml -p harness-core
 ```
 
-参数：`--model <名字>`、`--thinking off|low|high|max`、`--no-tools`、`--workspace <目录>`。
-需要在 IDE 中单独打开时直接打开 `harness/Cargo.toml` 即可；仓库根的项目已注册该 workspace。
+宿主当前加载固定路径的示例插件产物（`target/debug/libharness_example_plugin.so`，
+Windows 上是对应的 `.dll`，由 `DLL_PREFIX` / `DLL_SUFFIX` 拼出），依次输出：
+插件名与依赖 → `on_load` → 启用（插件注册服务）→ 服务表内容 → `on_disable` →
+服务机制验证（按接口取、换实现接替）。
 
-## 模型层设计
-
-**逻辑约定与提供方无关，适配器拥有协议**（这条来自 DeepSeek Harness 的设计基线）：
-
-| 层 | 位置 | 职责 |
-| --- | --- | --- |
-| 领域类型 | `harness-api`：`message.rs`、`tool.rs`、`stream.rs` | 消息、工具、分片词汇，不含任何协议字段 |
-| 契约 | `harness-api/provider/mod.rs` | `ChatProvider` trait（`stream`/`complete`）、`ChatRequest`、`ProviderRegistry` |
-| 组装 | `harness-api/assembler.rs` | 拼接文本、按 `index` 合并工具参数、收集用量（协议无关） |
-| 适配器 | `harness-core/provider/openai/` | 只做翻译：请求体投影、SSE 帧投影、错误映射 |
-| 传输 | `harness-core/provider/sse.rs` | SSE 分帧，不认识任何提供方 |
-| 预设 | `harness-core/provider/deepseek.rs` | 固定端点、现役模型与 thinking 参数风格 |
-
-两条硬约束（上层可以依赖它们）：
-
-1. **分片顺序**：`Usage` 必定先于 `Finish`，`Finish` 之后不再有任何分片；
-2. **工具参数保持原始 JSON 字符串**，流出期间不解析（解析失败也只是字符串，由上层决定怎么办）。
-
-失败分类固定为 `AUTH` / `QUOTA` / `RATE_LIMIT` / `CONTEXT_WINDOW_EXCEEDED` / `INVALID_REQUEST` /
-`SERVER` / `TRANSPORT` / `ABORTED` / `TIMEOUT` / `MALFORMED_RESPONSE` / `STREAM_CLOSED` /
-`EMPTY_RESPONSE`，`ProviderError::is_retryable()` 标出其中可重试的几类。
-
-**接入新提供方**：实现 `ChatProvider`（把自家协议翻译成 `StreamChunk`），用 `ProviderRegistry::register` 注册即可；
-若只是另一个 OpenAI 兼容端点，直接用 `OpenAiConfig::new(base_url)` 配置，无需新代码。
-
-## 上下文管理
-
-`context` 是唯一负责上下文装配的模块：来源实现 `ContextSource`，一次采集得到若干
-`ContextSection`，`ContextBundle` 负责渲染与**按优先级裁剪**（预算不足时先丢 `Priority::Low`，
-片段顺序不变）。采集失败一律跳过——拿不到某段上下文不该让整次请求失败。
-
-内置来源（`harness-core/src/context/sources/`）：
-
-| 来源 | 产出 |
-| --- | --- |
-| `time` | 本地时间（可选附 UTC） |
-| `workspace` | 工作区根目录 + Git 分支（直接读 `.git/HEAD`） |
-| `instructions` | `AGENTS.md` → `CLAUDE.md` → `HARNESS.md`，超长按字符截断 |
-
-token 数取自服务端返回的 `usage`（`Usage` 完整对应 DeepSeek 字段），不做本地估算、不引入 tokenizer。
-
-> 上下文的具体组织方式（分层、隔离、特殊处理）尚在讨论中，当前实现只是可用的起点。
-
-## DeepSeek 适配要点（实测确认）
-
-| 项 | 事实 | 对实现的影响 |
-| --- | --- | --- |
-| 现役模型 | `deepseek-flash`、`deepseek-v4-pro`（上下文 1,048,576 / 最大输出 393,216） | 适配器只声明这两个；`deepseek-chat`、`deepseek-reasoner` 已于 2026-07-24 停止提供，请求旧名虽仍返回 200 但会被改写 |
-| thinking | 默认**开启**（档位 high）；开关 `{"thinking":{"type":"enabled"｜"disabled"}}`，档位 `reasoning_effort: low｜high｜max` | `ReasoningEffort::Off` 映射为 `disabled`，其余映射为 `enabled` + 档位 |
-| 推理内容 | `delta.reasoning_content` 与 `content` 同级 | 独立分片 `StreamChunk::ReasoningDelta` |
-| **回传要求** | 带 `tools` 的助手消息**必须**把 `reasoning_content` 原样回传，否则 400 `Missing reasoning_content field ...` | `Message::reasoning` 字段 + 配置项 `send_reasoning_content`（DeepSeek 预设开启，其他端点默认关闭） |
-| 用量 | 附在**最后一个内容帧**上，没有独立的 usage 帧 | 同一帧内按「内容 → usage → finish」拆分片 |
-| 保活 | 流为空闲时会收到 SSE 注释行 `: keep-alive` | SSE 解码器忽略 `:` 开头的行 |
-| 流式工具调用 | 首帧带 `id`/`name`，后续帧只有 `index` 与 `arguments` 片段 | 按 `index` 累积字符串，末尾整体解析 |
-| 超时 | 长回答可能持续数分钟 | 用 `read_timeout`（帧间空闲超时），**不要**用整体请求超时 |
-| 并发 | 账号级 flash 2500 / v4-pro 500，超限 429 | `RATE_LIMIT` 归入可重试 |
+需要在 IDE 中单独打开时直接打开 `harness/Cargo.toml`；仓库根的项目已注册该 workspace。
 
 ## 与主模块的边界
 
 | 事项 | 现状 |
 | --- | --- |
 | 通信方式 | **待定**（候选：子进程 stdio JSON-RPC、本地 HTTP、原生扩展） |
-| 契约位置 | `harness-api/src/lib.rs` 的 `MODULE_NAME` / `PROTOCOL_VERSION`（当前为 `0`） |
+| 契约位置 | `harness/harness-api/src/lib.rs` 的 `ABI_VERSION`（当前为 `2`）—— 它是**整个跨 dylib 契约**的版本，不只属于某个模块 |
 | 启动方式 | 待定，主模块暂不在启动流程中拉起 harness |
 | 当前耦合 | 无。两侧互不导入源码，可独立构建运行 |
 
-契约定型时需要同步更新：本文件的边界表、`docs/project-structure.md` 的顶层模块表、
-工作空间的 `info.md` 架构图与 `index.md` 同步规则。
+契约变更时需要同步更新：本文件的边界表、`docs/project-structure.md` 的顶层模块表、
+`README.md` 的目录结构、工作空间 `info.md` 的架构图与 `index.md` 的同步规则。
+
+## 当前进度
+
+| 能力 | 状态 |
+| --- | --- |
+| 跨 dylib 契约（边界类型、生命周期、元数据 getter、契约版本） | **已完成**，链路已跑通 |
+| 插件加载器（`dlopen`、版本校验、逐插件容错） | **已完成**（当前按固定路径加载单个插件） |
+| 服务（类型擦除句柄、接口即 key、`NamespacedKey` 身份） | **已完成**（宿主不提供、不调用业务服务） |
+| 启动代理（宿主内置 `tui`，插件可接替或新增） | **已完成**：`Proxy`（能力）+ `ProxyIdentity`（身份）各自独立；落表按**名字**归一化，同名覆盖并记警告；代理表与 service 表独立 |
+| 内置 TUI（两栏布局：对话记录 / 输入框 / 信息栏） | **界面骨架已完成**：真实输入与光标、**鼠标点击定位与滚轮滚动**、**粘贴（含中文）**、中文按显示宽度折行、滚动与跟随、终端恢复双兜底、内容边距 / 元素底色 / 各面板边框可调、按键诊断日志；对话层**未接线**（Enter 提交只回占位响应），右栏信息栏为纯文本占位 |
+| 命名空间身份（`NamespacedKey`） | **已完成**：service 用它做隔离（同名可并存）；proxy 只用它的名字部分（命名空间作来源标注） |
+| 数据目录与清单文件（`~/.harness`、`HARNESS_HOME` 覆盖、版本校验） | **已完成**：目录解析/创建 + 清单写入/读回往返 |
+| 单元测试（元数据投影、命名空间身份、两张表的注册与查找、数据目录与清单、名字归一化、TUI 折行/光标/按键/鼠标/粘贴/布局/底色） | **已完成**：96 个测试（api 10 + core 81 + doctest 5） |
+| 插件运行时上下文 `PluginContext`（服务注册、配置、资源访问） | 仅占位（在 `plugin.rs`），成员与方法待后继功能定稿 |
+| 上下文装配（窗口预算、压缩与遗忘） | 未开始；消息类型已定义在 `context/message.rs`（未接线） |
+| 依赖图（`depends` / `soft_depends` 拓扑排序） | 未开始（数据已在 `PluginMeta` 里） |
+| 插件清单文件（id / version / api_version / entry + 指纹） | 未开始 |
+| 插件目录扫描与多插件编排 | 未开始 |
+| 服务版本（同名接口的版本协商） | 未开始 |
+| 模型层回归（以服务形式提供补全能力） | 未开始，代码在 `harness-backup/` |
 
 ## 命名区分
 
@@ -163,19 +578,67 @@ token 数取自服务端返回的 `usage`（`Usage` 完整对应 DeepSeek 字段
 
 ## 验证
 
-当前**没有自动化测试**，以真实请求为准（测试待后续统一安排）：
-
 ```bash
-# 真实请求（两条最小用例，实测结果如下）
-cargo run -p harness-core -- --thinking off --no-tools "只回答四个字：链路已通"
-#   → 正文 "链路已通"；[用量] 输入 23 / 输出 3 / 合计 26；[结束] stop
+cargo test --manifest-path harness/Cargo.toml        # 单元测试 + doctest
+cargo clippy --manifest-path harness/Cargo.toml --all-targets
+cargo run --manifest-path harness/Cargo.toml -p harness-core   # 直接进全屏 TUI，Ctrl+C 退出
 
-cargo run -p harness-core -- --thinking low "查一下现在几点了"
-#   → [思考] …（reasoning_content 流式到达）
-#     [工具调用 #0] id=Some("call_00_…") name=Some("get_current_time") 参数片段=""
-#     [工具调用 #0] id=None name=None 参数片段="{}"
-#     [结束] tool_calls
+# 公开接口的可运行示例
+cargo run --manifest-path harness/Cargo.toml -p harness-api --example service_interface
+cargo run --manifest-path harness/Cargo.toml -p harness-api --example plugin_skeleton
+
+# 接口参考（rustdoc，零依赖生成）
+cargo doc --manifest-path harness/Cargo.toml --no-deps --open
 ```
 
-调研依据：[Rust harness 库生态调研](harness-library-survey.md)（选型结论：自研编排层）、
-DeepSeek API 实测记录（工作空间 `.workspace/deepseek-rust-research.md`）。
+实测输出（2026-10-08，含数据目录准备；ABI 版本 2 之后）：
+
+```text
+[宿主] 数据目录：/home/hanhan/.harness
+[宿主] 数据清单：/home/hanhan/.harness/harness.json（v1，创建于 1791309461 秒）
+[宿主] 内置启动代理：["tui"]
+[宿主] 已加载插件：hello（…/harness/target/debug/libharness_example_plugin.so）
+        硬依赖：[]　软依赖：[]
+        [插件日志] on_load：此时还没有注册任何服务
+[宿主] 加载成功
+        [宿主] service 已注册：hello:greeter
+        [插件日志] on_enable：greeter 已就绪，试调用 → Some("你好，世界")
+[宿主] 启用成功
+[宿主] 已注册服务：["hello:greeter"]
+[宿主] 可用启动代理：["tui"]
+[宿主] 启动代理：tui
+<此处切备用屏，进入全屏 TUI；用户输入 "hi" 并回车后，对话区出现
+ 「提示 （占位响应）对话层尚未接线：本次 2 个字符未投递…」，Ctrl+C 退出>
+        [插件日志] on_disable：插件已停用
+[宿主] 停用成功
+```
+
+进屏之后宿主不再有 `println!`（插件加载与两张表的回显都在切屏**之前**），
+所以界面不会被日志冲花；等接线 agent 时再把 `host.rs` / `main.rs` 的日志改为
+「写文件 + 转 UI 事件」（[对话循环与 TUI 代理](harness-agent-loop.md) 6.3 坑 3）。
+
+鼠标与粘贴在 pty 下实跑过：点击输入框 `(4,18)` 把光标放到 `ab|cd`，随后 `X` 插进去、
+粘贴 `你好` 一并提交（占位响应报「本次 7 个字符」），滚轮上滚解除跟随；
+`HARNESS_TUI_DEBUG=1` 时事件日志逐条记录了这些事件。
+
+指定未注册的启动方式时（`cargo run -p harness-core -- web`）：
+
+```text
+[宿主] 没有名为 web 的启动代理；可用：["tui"]
+```
+
+插件接替内置代理时（实测：插件注册 `hello:tui`）：
+
+```text
+[宿主] proxy 覆盖注册：tui（hello:tui 覆盖了 harness:tui）
+```
+
+随后 `proxy::get("tui")` 取到的是**插件的实现**，而不是内置的 `Tui` ——
+这条路径已用临时改动实跑验证过（验证后已还原示例插件）。
+
+容错也已验证：把文本文件冒充 `.so` 后，宿主输出
+`[宿主] 加载失败（<路径>）：打开动态库失败：dlopen failed` 并正常退出（退出码 0），不 panic。
+
+调研依据：[Rust harness 库生态调研](harness-library-survey.md)（选型结论：编排层自研）、
+工作空间 `.workspace/deepseek-rust-research.md`（DeepSeek API 实测记录）、
+`dylib-plugin-demo/README.md`（原生动态库插件的硬约束清单）。
