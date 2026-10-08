@@ -36,6 +36,14 @@ impl RawStr {
         }
     }
 
+    /// 借用一段静态字符串，不复制。`const` 可用 —— 插件侧投影静态元数据走它。
+    pub const fn from_static(value: &'static str) -> Self {
+        Self {
+            ptr: value.as_ptr(),
+            len: value.len(),
+        }
+    }
+
     /// 转成 Rust 字符串；空指针或非法 UTF-8 都不会 panic。
     ///
     /// # Safety
@@ -71,31 +79,26 @@ impl RawStrSlice {
         len: 0,
     };
 
-    /// 把静态字符串切片投影成扁平数组。
+    /// 把静态字符串切片投影成扁平数组视图：**不复制、不分配、不泄漏**。
     ///
-    /// 只在插件构造描述符时调用一次：投影出去的数组与插件的静态数据同寿命，
-    /// 由提供方（插件）持有并借给宿主读，因此不需要任何释放约定。
-    pub fn from_strs(values: &'static [&'static str]) -> Self {
+    /// `&'static str` 与 [`RawStr`] 都是 `(ptr, len)`，元素布局一致（见文件末尾的编译期断言），
+    /// 所以整个切片可以原样借给宿主读。数组与插件的静态数据同寿命，
+    /// 由提供方（插件）持有并借给宿主，因此不需要任何释放约定。
+    pub fn from_str_slice(values: &'static [&'static str]) -> Self {
         if values.is_empty() {
             return Self::EMPTY;
         }
 
-        let raws: Vec<RawStr> = values
-            .iter()
-            .map(|value| RawStr::borrowed(value.as_bytes()))
-            .collect();
-        let leaked: &'static [RawStr] = Box::leak(raws.into_boxed_slice());
-
         Self {
-            ptr: leaked.as_ptr(),
-            len: leaked.len(),
+            ptr: values.as_ptr().cast(),
+            len: values.len(),
         }
     }
 
     /// 读出全部字符串。
     ///
     /// # Safety
-    /// 必须来自同进程内 [`RawStrSlice::from_strs`] 的投影，且提供方仍然存活。
+    /// 必须来自同进程内 [`RawStrSlice::from_str_slice`] 的投影，且提供方仍然存活。
     pub unsafe fn to_strings(self) -> Vec<String> {
         if self.ptr.is_null() || self.len == 0 {
             return Vec::new();
@@ -112,6 +115,33 @@ impl RawStrSlice {
 ///
 /// 服务注册表用它存"任何服务的引用"，取出来时按接口类型还原 ——
 /// 接口既可以是具体类型，也可以是 trait object（`&'static dyn UserService`）。
+///
+/// # Examples
+///
+/// 存取往返（纯内存操作，不涉及宿主，可以直接运行）：
+///
+/// ```
+/// use harness_api::RawService;
+///
+/// trait UserService {
+///     fn display_name(&self, id: &str) -> String;
+/// }
+///
+/// struct SimpleUsers;
+///
+/// impl UserService for SimpleUsers {
+///     fn display_name(&self, id: &str) -> String {
+///         format!("用户 {id}")
+///     }
+/// }
+///
+/// static USERS: SimpleUsers = SimpleUsers;
+///
+/// let handle = RawService::store::<dyn UserService>(&USERS);
+/// let users = unsafe { handle.load::<dyn UserService>() }.unwrap();
+///
+/// assert_eq!(users.display_name("42"), "用户 42");
+/// ```
 #[repr(transparent)]
 #[derive(Clone, Copy)]
 pub struct RawService(*const c_void);
@@ -171,4 +201,56 @@ pub struct HostApi {
         unsafe extern "C" fn(interface: RawStr, handle: RawService, priority: u32) -> i32,
     /// 取一个服务的句柄（类型擦除）。
     pub get_service: unsafe extern "C" fn(interface: RawStr) -> RawService,
+    /// 注册一个启动代理；返回 0 表示被接受。
+    ///
+    /// 启动方式按**名字**唯一（`harness:tui` 与 `hello:tui` 是同一个 `tui`），
+    /// 所以这里没有优先级参数：同名时后注册者覆盖，由宿主记一条冲突警告。
+    /// 也没有对应的 `get_proxy` —— 挑哪种启动方式是宿主的事，插件不需要取。
+    pub register_proxy: unsafe extern "C" fn(key: RawStr, handle: RawService) -> i32,
+}
+
+// [`RawStrSlice::from_str_slice`] 的前提是 `&str` 与 [`RawStr`] 布局等价。
+// 编译期兜住大小与对齐；字段顺序（ptr 在前、len 在后）由 `abi` 的契约测试保证。
+const _: () = assert!(size_of::<&str>() == size_of::<RawStr>());
+const _: () = assert!(align_of::<&str>() == align_of::<RawStr>());
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static DEPENDS: &[&str] = &["harness-api", "config", "很长的中文依赖名"];
+
+    #[test]
+    fn projects_static_slice_without_copying() {
+        let projected = RawStrSlice::from_str_slice(DEPENDS);
+
+        assert_eq!(
+            unsafe { projected.to_strings() },
+            vec!["harness-api", "config", "很长的中文依赖名"]
+        );
+    }
+
+    #[test]
+    fn projects_empty_slice_as_empty_view() {
+        let projected = RawStrSlice::from_str_slice(&[]);
+
+        assert!(projected.ptr.is_null());
+        assert_eq!(projected.len, 0);
+        assert!(unsafe { projected.to_strings() }.is_empty());
+    }
+
+    #[test]
+    fn projects_static_str() {
+        static NAME: &str = "hello";
+
+        assert_eq!(
+            unsafe { RawStr::from_static(NAME).to_string_lossy() },
+            "hello"
+        );
+    }
+
+    #[test]
+    fn empty_view_reads_as_empty_string() {
+        assert_eq!(unsafe { RawStr::EMPTY.to_string_lossy() }, "");
+    }
 }

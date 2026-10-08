@@ -1,12 +1,17 @@
 //! 示例插件。
 //!
 //! 演示三件事：
-//! 1. **身份只在 `PluginContext` 里声明一次** —— 不再另写 `ID` 常量；
+//! 1. **身份只在 `PluginMeta` 里声明一次** —— 不再另写 `ID` 常量；
 //! 2. 生命周期只负责注册服务，能力全部通过服务接口提供；
 //! 3. 插件作者不碰跨 dylib 的样板 —— `export_plugin!` 一行导出。
+//!
+//! 启动代理不在这里：宿主的**内置代理**在 `harness-core/src/proxy/`；
+//! 插件若要接替或新增启动方式，用 `harness_api::proxy::register` 注册即可。
 
-use harness_api::plugin::{Plugin, PluginContext};
-use harness_api::service::{self, ServiceInterface, log};
+use harness_api::NamespacedKey;
+use harness_api::host::log;
+use harness_api::plugin::{Plugin, PluginMeta};
+use harness_api::service::{self, ServiceInterface};
 
 /// 示例服务接口：接口长什么样由它决定，接口名挂在这里。
 ///
@@ -17,7 +22,8 @@ pub trait GreeterService {
 }
 
 impl ServiceInterface for dyn GreeterService + 'static {
-    const NAME: &'static str = "example:greeter";
+    /// 身份 = 命名空间（插件名）+ 接口名。
+    const NAME: NamespacedKey = NamespacedKey::new("hello", "greeter");
 }
 
 /// 示例实现：只写业务逻辑，不需要实现任何服务框架的 trait。
@@ -35,7 +41,7 @@ static GREETER: SimpleGreeter = SimpleGreeter;
 struct HelloPlugin;
 
 impl Plugin for HelloPlugin {
-    const PLUGIN_CONTEXT: &'static PluginContext = &PluginContext {
+    const PLUGIN_META: &'static PluginMeta = &PluginMeta {
         name: "hello",
         depends: &[],
         soft_depends: &[],

@@ -1,23 +1,34 @@
 //! 宿主入口：演示插件从加载到停用的完整链路。
 //!
-//! 链路：加载（交能力表、取函数表）→ 读元数据 → 启用（插件注册服务）
-//! → 宿主查看服务表 → 停用。
+//! 链路：**准备数据目录**（`~/.harness` + 清单文件）→ 注册内置启动代理 →
+//! 加载（交能力表、取函数表）→ 读元数据 → 启用（插件注册服务，也可以接替/新增启动代理）→
+//! 查看可用启动方式 → **启动代理**（当前内置只有 `tui`）→ 停用。
 
 pub mod context;
+mod host;
+mod manifest;
+mod paths;
 mod plugin;
+mod proxy;
 mod service;
 
 use std::path::PathBuf;
 
-use harness_api::service::ServiceInterface;
-use harness_api::{LIFECYCLE_OK, Priority};
+use harness_api::LIFECYCLE_OK;
 
 use self::plugin::LoadedPlugin;
 
 fn main() {
-    let path = plugin_path();
+    // 0. 数据目录：确保 ~/.harness 存在；清单文件首次生成，之后读回校验
+    if let Err(message) = prepare_home() {
+        eprintln!("[宿主] {message}");
+        return;
+    }
 
-    // 1. 加载：宿主把能力表交进去，取回函数表与元数据
+    // 1. 内置启动代理由 proxy/tui 提供，在下面的提交里接入
+
+    // 2. 加载：宿主把能力表交进去，取回函数表与元数据
+    let path = plugin_path();
     let loaded = match LoadedPlugin::load(&path) {
         Ok(loaded) => loaded,
         Err(error) => {
@@ -26,84 +37,73 @@ fn main() {
         }
     };
 
-    let meta = loaded.meta();
+    let info = loaded.info();
     println!(
         "[宿主] 已加载插件：{}（{}）",
-        meta.name,
+        info.name,
         loaded.path().display()
     );
     println!(
         "        硬依赖：{:?}　软依赖：{:?}",
-        meta.depends, meta.soft_depends
+        info.depends, info.soft_depends
     );
 
-    // 2. 生命周期按 load → enable → disable 走
+    // 3. 生命周期按 load → enable → disable 走
     report("加载", loaded.on_load());
-    report("启用", loaded.enable());
+    report("启用", loaded.enable()); // 插件在这里注册服务，也可以接替/新增启动代理
 
-    // 3. 服务表归宿主维护，服务本身由插件提供、插件之间互相取用
-    println!("[宿主] 已注册服务：{:?}", service::interfaces());
-    println!("[宿主] 宿主不调用这些服务，只负责注册表与转发；");
-    println!("        示例只加载了一个插件，所以这里只看得见接口名。");
+    // 4. 两张表各自独立：service 表（插件之间取用）与 proxy 表（宿主启动用）
+    println!("[宿主] 已注册服务：{:?}", service::names());
+    println!("[宿主] 可用启动代理：{:?}", proxy::names());
 
-    // 4. 停用
+    // 5. 插件全部就绪之后，再启动具体的启动代理（命令行参数，默认 tui）
+    start_proxy();
+
+    // 6. 停用
     report("停用", loaded.disable());
-
-    // 5. 服务机制验证（与上面无关，只证明「接口即 key」这件事成立）
-    demo_service_interface();
 }
 
-/// 验证：注册的是实现，取用的是**接口**；换实现时使用方代码一个字都不用改。
+/// 准备数据目录：创建 `~/.harness`，并保证清单文件可用（首次生成，之后读回）。
 ///
-/// 这是机制验证代码，不代表宿主应该注册业务服务（服务正常由插件提供）。
-fn demo_service_interface() {
-    println!("\n[宿主] —— 服务机制验证：按接口取，而不是按实现取 ——");
+/// 失败不 panic：数据目录不可用时明确报错并退出，不带病往下跑。
+fn prepare_home() -> Result<(), String> {
+    let root = paths::ensure().map_err(|error| format!("数据目录不可用：{error}"))?;
+    let manifest = manifest::ensure(&root).map_err(|error| format!("清单文件不可用：{error}"))?;
 
-    if !service::register::<dyn Greeter>(&SIMPLE_GREETER) {
-        println!("[宿主] 注册失败");
-        return;
-    }
-
-    let greeter = unsafe { service::get::<dyn Greeter>() }.expect("刚注册的服务应当取得到");
-    println!("[宿主] get::<dyn Greeter>() → {}", greeter.greet("世界"));
-
-    // 同一个接口换个实现（优先级更高），使用方那两行一字不改
-    service::register_with::<dyn Greeter>(&FANCY_GREETER, Priority::High);
-
-    let greeter = unsafe { service::get::<dyn Greeter>() }.expect("接替后应当取得到");
+    println!("[宿主] 数据目录：{}", root.display());
     println!(
-        "[宿主] 接替实现后 get::<dyn Greeter>() → {}",
-        greeter.greet("世界")
+        "[宿主] 数据清单：{}（v{}，创建于 {} 秒）",
+        manifest::path_at(&root).display(),
+        manifest.version,
+        manifest.created_at
     );
+
+    Ok(())
 }
 
-/// 示例接口：接口名挂在 `dyn Greeter` 上，实现类型不参与服务表。
-trait Greeter {
-    fn greet(&self, who: &str) -> String;
+/// 未指定启动方式时用哪个代理。
+const DEFAULT_PROXY: &str = "tui";
+
+/// 取出命令行指定的启动方式（默认 [`DEFAULT_PROXY`]）并启动它。
+///
+/// 代理可能来自宿主内置（`proxy/` 目录）或插件注册，这里只按名字取回 ——
+/// 想加一种启动方式，写一个 `harness_api::proxy::Proxy` 实现并注册即可，本函数不用改。
+fn start_proxy() {
+    let kind = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| DEFAULT_PROXY.to_string());
+
+    let Some(proxy) = proxy::get(&kind) else {
+        eprintln!(
+            "[宿主] 没有名为 {kind} 的启动代理；可用：{:?}",
+            proxy::names()
+        );
+        return;
+    };
+
+    println!("[宿主] 启动代理：{kind}");
+    proxy.start();
 }
-
-impl ServiceInterface for dyn Greeter + 'static {
-    const NAME: &'static str = "harness:greeter";
-}
-
-struct SimpleGreeter;
-
-impl Greeter for SimpleGreeter {
-    fn greet(&self, who: &str) -> String {
-        format!("你好，{who}")
-    }
-}
-
-struct FancyGreeter;
-
-impl Greeter for FancyGreeter {
-    fn greet(&self, who: &str) -> String {
-        format!("贵安，{who} 阁下")
-    }
-}
-
-static SIMPLE_GREETER: SimpleGreeter = SimpleGreeter;
-static FANCY_GREETER: FancyGreeter = FancyGreeter;
 
 /// 把生命周期结果码翻成人话。
 ///

@@ -7,10 +7,10 @@ use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use harness_api::{ABI_VERSION, HostApi, PluginDescriptor, PluginMeta, PluginVTable};
+use harness_api::{ABI_VERSION, HostApi, PluginInfo, PluginVTable};
 use libloading::{Library, Symbol};
 
-use crate::service::HOST_API;
+use crate::host::HOST_API;
 
 /// 加载失败的原因。逐插件容错：坏插件只让自己变成 `Failed`，不中断别的插件。
 #[derive(Debug)]
@@ -50,7 +50,7 @@ impl Error for LoadError {}
 pub struct LoadedPlugin {
     path: PathBuf,
     /// 元数据已读成宿主自己的数据，不再依赖插件的内存。
-    meta: PluginMeta,
+    info: PluginInfo,
     vtable: PluginVTable,
     #[allow(dead_code, reason = "保证插件存活期有效：库一旦卸载，函数表就是野指针")]
     library: Library,
@@ -87,12 +87,12 @@ impl LoadedPlugin {
             })?;
         let vtable = unsafe { *entry(&HOST_API) };
 
-        // 4. 读元数据：描述符是插件里的静态投影，这里拷一份成宿主自己的数据
-        let meta = LoadedPlugin::read_meta(&vtable)?;
+        // 4. 读元数据：函数表 getter 逐个投影，宿主这边拷成自有数据
+        let info = LoadedPlugin::read_info(&vtable)?;
 
         Ok(Self {
             path: path.to_path_buf(),
-            meta,
+            info,
             vtable,
             library,
         })
@@ -103,9 +103,9 @@ impl LoadedPlugin {
         &self.path
     }
 
-    /// 插件元数据（name / depends / soft_depends）。
-    pub fn meta(&self) -> &PluginMeta {
-        &self.meta
+    /// 插件信息（name / depends / soft_depends）：宿主拥有的数据。
+    pub fn info(&self) -> &PluginInfo {
+        &self.info
     }
 
     /// 生命周期：加载。
@@ -123,17 +123,23 @@ impl LoadedPlugin {
         unsafe { (self.vtable.disable)() }
     }
 
-    fn read_meta(vtable: &PluginVTable) -> Result<PluginMeta, LoadError> {
-        let descriptor: *const PluginDescriptor = unsafe { (vtable.describe)() };
-        if descriptor.is_null() {
+    /// 读元数据：三次 getter 调用，投影在插件侧完成，宿主这边拷成自有数据。
+    ///
+    /// # Safety
+    /// 调用方保证动态库仍然存活（`LoadedPlugin` 持有 `Library`）。
+    fn read_info(vtable: &PluginVTable) -> Result<PluginInfo, LoadError> {
+        let info = unsafe {
+            PluginInfo {
+                name: (vtable.meta_name)().to_string_lossy(),
+                depends: (vtable.meta_depends)().to_strings(),
+                soft_depends: (vtable.meta_soft_depends)().to_strings(),
+            }
+        };
+
+        if !info.is_valid() {
             return Err(LoadError::InvalidMeta);
         }
 
-        let meta = unsafe { (*descriptor).read() };
-        if !meta.is_valid() {
-            return Err(LoadError::InvalidMeta);
-        }
-
-        Ok(meta)
+        Ok(info)
     }
 }
