@@ -9,9 +9,11 @@
 //! - 本文件：门面三件事；
 //! - [`registry`]：表（key 是**名字**，同名覆盖）；
 //! - [`key`]：名字归一化（`harness:tui` 与 `tui` 等价）；
+//! - [`tui`]：内置实现，由 `main.rs` 直接注册（加一种内置方式 = 加一个文件 + 注册一行）。
 
 pub(crate) mod key;
 pub(crate) mod registry;
+pub(crate) mod tui;
 
 use harness_api::RawService;
 use harness_api::proxy::{Proxy, ProxyIdentity};
@@ -85,6 +87,14 @@ mod tests {
         assert!(get("hello:web").is_some(), "完整身份应当能取回");
         assert!(get("web").is_some(), "短名应当能取回同一个代理");
         assert!(names().contains(&"web".to_string()), "表里的 key 是名字");
+    }
+
+    #[test]
+    fn builtin_tui_is_registered_by_main_and_resolvable() {
+        register(&tui::TUI);
+
+        assert!(get("tui").is_some(), "短名应当能取回内置代理");
+        assert!(get("harness:tui").is_some(), "完整身份等价");
     }
 
     #[test]
