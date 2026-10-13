@@ -5,6 +5,7 @@
 //! 查看可用启动方式 → **启动代理**（当前内置只有 `tui`）→ 停用。
 
 pub mod context;
+pub mod event;
 mod host;
 mod manifest;
 mod paths;
@@ -12,11 +13,14 @@ mod plugin;
 mod proxy;
 mod service;
 
+use self::plugin::LoadedPlugin;
+use harness_api::LIFECYCLE_OK;
+use harness_api::event::EventService;
+use harness_api::event::example::ExampleEvent;
 use std::path::PathBuf;
 
-use harness_api::LIFECYCLE_OK;
-
-use self::plugin::LoadedPlugin;
+/// 未指定启动方式时用哪个代理。
+const DEFAULT_PROXY: &str = "tui";
 
 fn main() {
     // 0. 数据目录：确保 ~/.harness 存在；清单文件首次生成，之后读回校验
@@ -25,10 +29,17 @@ fn main() {
         return;
     }
 
-    // 1. 注册宿主内置的启动代理：目前只有一个 tui，直接点名注册
-    //    （插件之后注册同名身份即可接替：同名覆盖）
+    // 1. 注册宿主内置件：启动代理与事件服务
+    //    事件服务与其它服务没有区别：这里注册的只是**默认实现**，插件注册同名身份即接替。
+    //    宿主自己要用事件，也一律经 `service::get::<dyn EventService>()` 取，
+    //    不直接依赖 DefaultEventService —— 否则插件接替后两边会看到两条不同的总线。
     proxy::register(&proxy::tui::TUI);
     println!("[宿主] 内置启动代理：{:?}", proxy::names());
+
+    if !service::register::<dyn EventService>(&*event::DEFAULT_SERVICE) {
+        eprintln!("[宿主] 事件服务注册失败（服务表不可用）");
+        return;
+    }
 
     // 2. 加载：宿主把能力表交进去，取回函数表与元数据
     let path = plugin_path();
@@ -59,10 +70,35 @@ fn main() {
     println!("[宿主] 已注册服务：{:?}", service::names());
     println!("[宿主] 可用启动代理：{:?}", proxy::names());
 
-    // 5. 插件全部就绪之后，再启动具体的启动代理（命令行参数，默认 tui）
-    start_proxy();
+    // 5. 事件贯通：宿主经服务表取事件服务，发一个示例事件 —— 插件的监听器应当收到
+    //    （宿主自己也不持有实现：插件接替事件服务后，这里发的就归插件派发）
+    let events = unsafe { service::get::<dyn EventService>() }.expect("事件服务已注册");
+    let mut event = ExampleEvent::new("宿主启动完成");
 
-    // 6. 停用
+    let emit_report = events.emit(&mut event);
+
+    println!(
+        "[宿主] 示例事件已派发：监听器 {} 个，被取消 {}（事件原文：{:?}）",
+        emit_report.listeners, emit_report.cancelled, event.message
+    );
+
+    // 6. 插件全部就绪之后，再启动具体的启动代理（命令行参数，默认 tui）
+    let kind = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| DEFAULT_PROXY.to_string());
+
+    let Some(proxy) = proxy::get(&kind) else {
+        eprintln!(
+            "[宿主] 没有名为 {kind} 的启动代理；可用：{:?}",
+            proxy::names()
+        );
+        return;
+    };
+
+    println!("[宿主] 启动代理：{kind}");
+    proxy.start();
+
+    // 7. 停用
     report("停用", loaded.disable());
 }
 
@@ -82,30 +118,6 @@ fn prepare_home() -> Result<(), String> {
     );
 
     Ok(())
-}
-
-/// 未指定启动方式时用哪个代理。
-const DEFAULT_PROXY: &str = "tui";
-
-/// 取出命令行指定的启动方式（默认 [`DEFAULT_PROXY`]）并启动它。
-///
-/// 代理可能来自宿主内置（`proxy/` 目录）或插件注册，这里只按名字取回 ——
-/// 想加一种启动方式，写一个 `harness_api::proxy::Proxy` 实现并注册即可，本函数不用改。
-fn start_proxy() {
-    let kind = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| DEFAULT_PROXY.to_string());
-
-    let Some(proxy) = proxy::get(&kind) else {
-        eprintln!(
-            "[宿主] 没有名为 {kind} 的启动代理；可用：{:?}",
-            proxy::names()
-        );
-        return;
-    };
-
-    println!("[宿主] 启动代理：{kind}");
-    proxy.start();
 }
 
 /// 把生命周期结果码翻成人话。

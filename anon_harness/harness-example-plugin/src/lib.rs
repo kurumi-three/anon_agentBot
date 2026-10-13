@@ -1,14 +1,18 @@
 //! 示例插件。
 //!
-//! 演示三件事：
+//! 演示四件事：
 //! 1. **身份只在 `PluginMeta` 里声明一次** —— 不再另写 `ID` 常量；
 //! 2. 生命周期只负责注册服务，能力全部通过服务接口提供；
-//! 3. 插件作者不碰跨 dylib 的样板 —— `export_plugin!` 一行导出。
+//! 3. 挂一个事件监听器，接收宿主发出的事件；
+//! 4. 插件作者不碰跨 dylib 的样板 —— `export_plugin!` 一行导出。
 //!
 //! 启动代理不在这里：宿主的**内置代理**在 `harness-core/src/proxy/`；
 //! 插件若要接替或新增启动方式，用 `harness_api::proxy::register` 注册即可。
 
 use harness_api::NamespacedKey;
+use harness_api::Priority;
+use harness_api::event::example::ExampleEvent;
+use harness_api::event::{Event, EventId, EventListener, EventService};
 use harness_api::host::log;
 use harness_api::plugin::{Plugin, PluginMeta};
 use harness_api::service::{self, ServiceInterface};
@@ -37,6 +41,26 @@ impl GreeterService for SimpleGreeter {
 
 static GREETER: SimpleGreeter = SimpleGreeter;
 
+/// 示例事件监听器：宿主发 [`ExampleEvent`] 时被调用。
+///
+/// 事件监听器和 `on_event` 的入参都是 trait object，没有泛型 ——
+/// 这正是跨 dylib 的形态。插件能用的只有**事件标识**与**取消位**：
+/// 事件的具体字段读不到（downcast 依赖 `TypeId`，跨编译产物不可靠）。
+struct ExampleListener;
+
+impl EventListener for ExampleListener {
+    fn on_event(&self, event: &mut dyn Event) {
+        log(&format!("事件监听器：收到 {}", event.id()));
+
+        // 取消位是跨边界唯一能动的状态：置上之后由派发方决定怎么办
+        if let Some(cancelled) = event.cancel_slot() {
+            cancelled.cancel("插件已处理");
+        }
+    }
+}
+
+static EXAMPLE_LISTENER: ExampleListener = ExampleListener;
+
 /// 插件本体：unit struct，`export_plugin!` 会把它放进 `static`。
 struct HelloPlugin;
 
@@ -64,6 +88,23 @@ impl Plugin for HelloPlugin {
             unsafe { service::get::<dyn GreeterService>() }.map(|greeter| greeter.greet("世界"));
 
         log(&format!("on_enable：greeter 已就绪，试调用 → {text:?}"));
+
+        // 挂一个事件监听器：宿主启动完成后会发一个示例事件过来
+        let Some(events) = (unsafe { service::get::<dyn EventService>() }) else {
+            log("on_enable：事件服务不可用，示例监听器未挂载");
+            return;
+        };
+
+        if !events.register(
+            EventId::of::<ExampleEvent>(),
+            Priority::Normal,
+            &EXAMPLE_LISTENER,
+        ) {
+            log("on_enable：示例监听器注册被拒");
+            return;
+        }
+
+        log("on_enable：示例监听器已挂载");
     }
 
     fn on_disable(&self) {
