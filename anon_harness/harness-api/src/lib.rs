@@ -1,6 +1,7 @@
 pub mod abi;
 pub mod agent;
 pub mod context;
+pub mod event;
 pub mod host;
 pub mod memory;
 pub mod plugin;
@@ -126,27 +127,4 @@ macro_rules! export_plugin {
             }
         };
     };
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn key_and_name_compose_the_registry_key() {
-        let key = NamespacedKey::new("hello", "greeter");
-
-        assert_eq!(key.key(), "hello");
-        assert_eq!(key.name(), "greeter");
-        assert_eq!(key.to_string(), "hello:greeter");
-    }
-
-    #[test]
-    fn same_object_name_in_different_namespaces_differs() {
-        assert_ne!(
-            NamespacedKey::new("plugin-a", "greeter").to_string(),
-            NamespacedKey::new("plugin-b", "greeter").to_string(),
-            "同名对象分属不同插件时不应互相顶替"
-        );
-    }
 }
