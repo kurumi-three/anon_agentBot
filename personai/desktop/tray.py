@@ -4,7 +4,7 @@
 """
 from __future__ import annotations
 
-from personai.storage import serialized_app_config
+from personai.common.storage import serialized_app_config
 
 import os
 import threading
@@ -15,8 +15,8 @@ from PySide6.QtCore import Qt, QObject, Signal, QTimer, QCoreApplication, QEvent
 from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QMessageBox
 
-from personai import workspaces
-from personai.log import get_logger
+from personai.workspace import workspaces
+from personai.common.log import get_logger
 
 _log = get_logger("tray")
 
@@ -200,7 +200,7 @@ class TrayController(QObject):
         self._act_voice.setChecked(bool(load_app_config().get("voiceEnabled", True)))
         self._act_voice.blockSignals(False)
 
-        from personai.settings_store import load_vision_settings
+        from personai.common.settings_store import load_vision_settings
 
         enabled = bool(load_vision_settings().get("enabled", False))
         self._act_vision.blockSignals(True)
@@ -212,7 +212,7 @@ class TrayController(QObject):
         self._act_vision.blockSignals(False)
 
     def _toggle_vision(self, checked: bool) -> None:
-        from personai.settings_store import save_vision_settings
+        from personai.common.settings_store import save_vision_settings
 
         if not callable(self._on_vision_changed):
             self._refresh_menu_status()
@@ -237,7 +237,7 @@ class TrayController(QObject):
     @serialized_app_config
     def _toggle_voice(self, checked: bool) -> None:
         from personai.config import load_app_config
-        from personai.settings_store import save_app_config
+        from personai.common.settings_store import save_app_config
 
         cfg = load_app_config()
         cfg["voiceEnabled"] = checked

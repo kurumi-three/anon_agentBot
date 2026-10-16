@@ -7,8 +7,8 @@ import logging
 import threading
 import uuid
 
-from ..log import get_logger
-from ..qq_channel import QQRouter, QQSettings, QQStore, load_qq_settings, parse_private_message, qq_id
+from personai.common.log import get_logger
+from personai.channels.qq_channel import QQRouter, QQSettings, QQStore, load_qq_settings, parse_private_message, qq_id
 
 _log = get_logger('services.qq_channel')
 
@@ -169,7 +169,12 @@ class QQChannelService:
                 loop.call_soon_threadsafe(outgoing.set)
             except RuntimeError:
                 pass  # Final reply stays in durable outbox until next enable.
-        router = QQRouter(settings, store, host=self._host, wake=wake)
+        from personai.agent.harness import HarnessController, HarnessRuntime
+        from personai.channels.conversation_bridge import ConversationBridge
+        bridge = ConversationBridge(channel='qq',
+            workspace_id=f'qq:{settings.bot_id}:{settings.owner_id}',
+            harness=HarnessRuntime(controller=HarnessController(host=self._host)))
+        router = QQRouter(settings, store, bridge=bridge, wake=wake)
         runner = asyncio.create_task(self._reconnect(settings, store, router, outgoing, connect))
         stopper = asyncio.create_task(stop.wait())
         try:

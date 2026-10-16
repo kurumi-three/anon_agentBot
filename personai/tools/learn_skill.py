@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-from ..log import get_logger
+from personai.common.log import get_logger
 from .policy import LearnSkillConfig, load_learnskill_config
 from .types import ToolResult, ToolSpec
 
@@ -83,8 +83,8 @@ def _review_content(name: str, content: str, cfg: LearnSkillConfig) -> tuple[boo
     """安全审查。协调器模型优先，回退默认模型；审查打不通 = 不安全（fail-closed）。"""
     try:
         from ..config import load_app_config
-        from ..provider_client import complete_chat, resolve_model_config_by_id
-        from ..usage import usage_source
+        from personai.providers.provider_client import complete_chat, resolve_model_config_by_id
+        from personai.metrics.usage import usage_source
 
         moderator_id = load_app_config().get("moderatorProviderId")
         review_cfg = resolve_model_config_by_id(

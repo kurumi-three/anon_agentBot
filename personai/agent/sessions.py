@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from personai import event_bus
+from personai.common import event_bus
 from personai.config import get_personai_dir
 
 _write_lock = threading.Lock()

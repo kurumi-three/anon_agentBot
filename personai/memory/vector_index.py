@@ -12,7 +12,7 @@ import math
 import struct
 import threading
 
-from personai.log import get_logger
+from personai.common.log import get_logger
 
 _log = get_logger('memory_vector_index')
 _lock = threading.RLock()

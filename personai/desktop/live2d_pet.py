@@ -1,12 +1,12 @@
-"""Live2D 主桌宠立绘控件（PetSprite 的 drop-in 替身）。
+"""Live2D 主桌宠立绘控件（PetPlaceholder 的 drop-in 替身）。
 
-对外接口与 pet_sprite.PetSprite 完全一致——构造签名、set_animation、setFixedDisplaySize、
-animation_name、以及自带的拖动/点击/右键处理——所以 window_pet 只需在构造处二选一，
+对外接口与 pet_placeholder.PetPlaceholder 完全一致——构造签名、set_animation、setFixedDisplaySize、
+animation_name、以及自带的拖动/点击/右键处理——所以 pet_window 只需在构造处二选一，
 其余调用点（约 10 处 set_animation / setFixedDisplaySize、eventFilter）一律不用改。
 
 渲染走 Live2DRenderer（离屏 FBO→QImage），本控件是普通 QWidget，在半透明无边框窗里
 靠 QPainter 合成，不会黑底。模型加载失败 / 渲染器不可用时句柄为 None，paintEvent 画透明，
-不崩——真正的回退（换回 PetSprite）由 window_pet 在构造时决定。
+不崩——真正的回退（换回 PetPlaceholder）由 pet_window 在构造时决定。
 """
 from __future__ import annotations
 
@@ -20,9 +20,10 @@ from PySide6.QtGui import QCursor, QImage, QPainter
 from PySide6.QtWidgets import QApplication, QWidget
 
 from personai.desktop.live2d_render import Live2DRenderer
-from personai import emotion as emotion_map
-from personai.gesture import GestureEngine
-from personai.log import get_logger
+from .drag_gesture import abort_drag_event, end_drag, left_button_down, poll_drag_release
+from personai.desktop import emotion as emotion_map
+from personai.desktop.gesture import GestureEngine
+from personai.common.log import get_logger
 
 _log = get_logger("live2d_pet")
 
@@ -126,7 +127,7 @@ _TOUCH_RULES: list[tuple[tuple[str, ...], str]] = [
 
 
 class Live2DPet(QWidget):
-    """渲染 Live2D 模型的主桌宠立绘；接口对齐 PetSprite。"""
+    """渲染 Live2D 模型的主桌宠立绘；接口对齐 PetPlaceholder。"""
 
     def __init__(
         self,
@@ -185,7 +186,7 @@ class Live2DPet(QWidget):
 
         # 底部裁剪比例(0~MAX_BOTTOM_CROP):裁掉画布底部——小到去固定水印(0.08),
         # 大到只留头肩的紧半身像。配 app-config.json 的 companionBottomCrop,默认 0 不裁。
-        # 聊天时可由 window_pet 调 set_bottom_crop 临时切成半身像。
+        # 聊天时可由 pet_window 调 set_bottom_crop 临时切成半身像。
         try:
             from personai.config import load_app_config
 
@@ -223,12 +224,12 @@ class Live2DPet(QWidget):
 
     @property
     def loaded(self) -> bool:
-        """模型是否真的加载成功（window_pet 可据此决定是否回退）。"""
+        """模型是否真的加载成功（pet_window 可据此决定是否回退）。"""
         return self._handle is not None
 
-    # —— 与 PetSprite 同名接口 ——
+    # —— 与 PetPlaceholder 同名接口 ——
 
-    def setFixedDisplaySize(self, size: int) -> None:  # noqa: N802 兼容 PetSprite
+    def setFixedDisplaySize(self, size: int) -> None:  # noqa: N802 兼容 PetPlaceholder
         size = max(1, int(size))
         height = max(1, round(size * self._aspect))
         if (
@@ -245,7 +246,7 @@ class Live2DPet(QWidget):
         """切换底部裁剪:聊天时切半身像、收起时回全身。
 
         只改画多少,不改模型渲染尺寸——头部大小和位置不动,变的是下面留多少。
-        PetSprite(Doro 立绘)没有这个接口,调用方用 getattr 探测后再调。
+        PetPlaceholder(静态占位外观)没有这个接口,调用方用 getattr 探测后再调。
         """
         value = min(max(float(crop), 0.0), MAX_BOTTOM_CROP)
         if abs(value - self._bottom_crop) < 1e-6:
@@ -368,40 +369,12 @@ class Live2DPet(QWidget):
 
     # —— 绘制 ——
 
+    def event(self, event):
+        abort_drag_event(self, event)
+        return super().event(event)
+
     def _heal_stuck_drag(self) -> None:
-        """按下之后没收到松开时自愈。
-
-        右键菜单的嵌套事件循环、点击瞬间整窗 setFixedSize、鼠标抓取被别人抢走,
-        都可能让 mouseReleaseEvent 丢掉。只要丢一次,_dragging 就永远是 True,
-        而 _tick 里 `not self._dragging` 才做视线跟随 —— 表现就是「点一下之后
-        桌宠不动了」,而且怎么等都不会自己好。这也解释了为什么是「有时」。
-
-        判据是系统真实的按键状态,不是我们自己记的标志。连续几帧都没按键才动手,
-        避开「刚按下、按键状态还没同步」的竞态。
-        """
-        if not self._dragging:
-            self._no_button_ticks = 0
-            return
-        if QApplication.mouseButtons() & Qt.MouseButton.LeftButton:
-            self._no_button_ticks = 0
-            return
-        self._no_button_ticks += 1
-        if self._no_button_ticks < 3:  # ~100ms,躲开按下瞬间的竞态
-            return
-        self._no_button_ticks = 0
-        self._dragging = False
-        self._moved = False
-        self._press_pos = None
-        try:
-            self.releaseMouse()
-        except Exception:  # noqa: BLE001
-            pass
-        _log.info("补收丢失的鼠标松开事件,恢复视线跟随")
-        if self._on_drag_window is not None:
-            try:
-                self._on_drag_window(QCursor.pos(), None)
-            except Exception:  # noqa: BLE001 — 自愈失败也不能让渲染停掉
-                pass
+        poll_drag_release(self)
 
     def _tick(self) -> None:
         """每帧:全局眼神跟随(鼠标在屏幕任何位置都看向它)+ 重绘。"""
@@ -463,7 +436,7 @@ class Live2DPet(QWidget):
 
     def _render_frame(self) -> Optional[QImage]:
         if self._handle is None:
-            return  # 透明：实际不会走到（window_pet 会回退 PetSprite），仅防御
+            return  # 透明：实际不会走到（pet_window 会回退 PetPlaceholder），仅防御
         offsets = self._gestures.sample()
         if not offsets and self._handle is not None:
             # This model's Idle motion mostly drives tear/physics parameters;
@@ -541,11 +514,12 @@ class Live2DPet(QWidget):
         # a parent layout. Restart on the resize edge as well as showEvent.
         self._ensure_animation_timer()
 
-    # —— 鼠标处理（照搬 PetSprite，保证 window_pet 拖动/eventFilter 行为不变）——
+    # —— 鼠标处理（照搬 PetPlaceholder，保证 pet_window 拖动/eventFilter 行为不变）——
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
             self._dragging = True
+            self._no_button_ticks = 0
             self._moved = False
             self._press_pos = event.globalPosition().toPoint()
             self._on_drag_window(event.globalPosition().toPoint(), True)
@@ -553,6 +527,10 @@ class Live2DPet(QWidget):
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         if self._dragging:
+            if not event.buttons() & Qt.MouseButton.LeftButton or not left_button_down():
+                end_drag(self)
+                event.accept()
+                return
             pos = event.globalPosition().toPoint()
             if not self._moved and self._press_pos is not None:
                 delta = pos - self._press_pos
@@ -571,14 +549,7 @@ class Live2DPet(QWidget):
             super().mouseReleaseEvent(event)
             return
         was_click = self._dragging and not self._moved
-        self._dragging = False
-        self._no_button_ticks = 0
-        self._press_pos = None
-        try:
-            self.releaseMouse()
-        except Exception:  # noqa: BLE001
-            pass
-        self._on_drag_window(event.globalPosition().toPoint(), None)
+        end_drag(self, event.globalPosition().toPoint())
         if self._suppress_next_click:
             # 双击序列的第二次松开:双击已经处理过了,别再当成一次单击
             self._suppress_next_click = False
@@ -599,14 +570,7 @@ class Live2DPet(QWidget):
             super().mouseDoubleClickEvent(event)
             return
         self._suppress_next_click = True
-        self._dragging = False
-        self._no_button_ticks = 0
-        self._press_pos = None
-        try:
-            self.releaseMouse()
-        except Exception:  # noqa: BLE001
-            pass
-        self._on_drag_window(event.globalPosition().toPoint(), None)
+        end_drag(self, event.globalPosition().toPoint())
         if self._on_click is not None:
             self._on_click()
         event.accept()

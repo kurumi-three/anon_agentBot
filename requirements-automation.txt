@@ -1,6 +1,0 @@
-# Optional UI automation OCR. OCR also consumes screenshot dependencies.
-# rapidocr bundles PP-OCR ONNX models and only needs onnxruntime (no Paddle framework).
-mss>=9.0
-pillow>=10.0
-rapidocr>=3.9
-onnxruntime>=1.17

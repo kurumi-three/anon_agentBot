@@ -111,4 +111,4 @@ data/daily  →  data/daily/2026-08-27.json    ← 命中
 
 - `personai/tools/site_rules.py` — 规则库、空壳判定、候选推导
 - `personai/tools/web.py` — `_fetch_via_rule` / `_rescue_shell` 接线
-- `personai/test_tools_site_rules.py` — 含跨域注入、黑名单、重定向键值、开关关闭等回归
+- `tests/test_tools_site_rules.py` — 含跨域注入、黑名单、重定向键值、开关关闭等回归

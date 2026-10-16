@@ -2,11 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AdminClient } from './api';
 import { UsagePage, LogsPage } from './Reports';
 import { MemoryPage } from './MemoryPage';
+import { LearningPage } from './LearningPage';
 import { SettingsPage } from './SettingsPage';
+import { DeliveryPage } from './DeliveryPage';
 import { PluginsPage } from './PluginsPage';
 import { ConfigPage } from './ManagementPages';
 import { ProjectsPage, PacksPage, BackupPage, DiagnosticsPage } from './ResourcePages';
 import { resolvePage, sectionFor, sections } from './navigation';
+import { BrandMark, Icon, type IconName } from './icons';
+import { useAdminTheme, type AdminTheme } from './appearance';
 import './admin.css';
 
 const configPages: Record<string, { title: string; description: string }> = {
@@ -23,11 +27,54 @@ const configPages: Record<string, { title: string; description: string }> = {
 export function AdminApp({ token, logout }: { token: string; logout: () => void }) {
   const client = useMemo(() => new AdminClient(token, logout), [token, logout]);
   const [page, setPage] = useState(() => resolvePage(new URLSearchParams(window.location.search).get('page')));
-  const lastPages = useRef<Record<string, string>>({});
+  const [navOpen, setNavOpen] = useState(() => window.innerWidth > 760);
+  const [narrow, setNarrow] = useState(() => window.innerWidth <= 760);
+  const [expandedGroup, setExpandedGroup] = useState(() => sectionFor(page).id);
+  const [query, setQuery] = useState('');
+  const searchRef = useRef<HTMLInputElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const navRef = useRef<HTMLElement>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const { theme, changeTheme } = useAdminTheme();
   const section = sectionFor(page);
-  lastPages.current[section.id] = page;
-  const navigate = useCallback((next: string) => setPage(resolvePage(next)), []);
+  const navigate = useCallback((next: string) => {
+    const resolved = resolvePage(next);
+    setPage(resolved); setExpandedGroup(sectionFor(resolved).id); setQuery('');
+    if (window.innerWidth <= 760) setNavOpen(false);
+  }, []);
+  const searchResults = sections.flatMap(group => group.pages
+    .filter(item => (group.label + item.label).includes(query.trim()))
+    .map(item => ({ ...item, group })));
 
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 760px)');
+    const resize = () => { setNarrow(media.matches); setNavOpen(!media.matches); };
+    media.addEventListener('change', resize);
+    return () => media.removeEventListener('change', resize);
+  }, []);
+  useEffect(() => {
+    const nav = navRef.current;
+    const workspace = workspaceRef.current;
+    if (!narrow || !navOpen || !nav || !workspace) return;
+    const previousFocus = document.activeElement;
+    workspace.inert = true;
+    nav.querySelector<HTMLButtonElement>('.mobile-close')?.focus();
+    const trapFocus = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab') return;
+      const controls = Array.from(nav.querySelectorAll<HTMLElement>('button:not(:disabled), input, [tabindex="0"]'));
+      const first = controls[0]; const last = controls[controls.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+      if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+    };
+    nav.addEventListener('keydown', trapFocus);
+    return () => {
+      workspace.inert = false;
+      nav.removeEventListener('keydown', trapFocus);
+      if (previousFocus instanceof HTMLElement && previousFocus !== document.body && previousFocus.isConnected && !nav.contains(previousFocus)) previousFocus.focus();
+      else toggleRef.current?.focus();
+    };
+  }, [narrow, navOpen]);
   useEffect(() => {
     const fromDesktop = (event: Event) => {
       const next = (event as CustomEvent<unknown>).detail;
@@ -37,38 +84,82 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
     return () => window.removeEventListener('personai:admin-navigate', fromDesktop);
   }, [navigate]);
   useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !document.querySelector('dialog[open]')) {
+        event.preventDefault(); setNavOpen(true);
+        window.requestAnimationFrame(() => { searchRef.current?.focus(); searchRef.current?.select(); });
+      }
+      if (event.key === 'Escape' && window.innerWidth <= 760) setNavOpen(false);
+    };
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, []);
+  useEffect(() => {
     const url = new URL(window.location.href);
     url.searchParams.set('page', page);
     window.history.replaceState({}, '', url.pathname + url.search);
+    document.title = (sectionFor(page).pages.find(item => item.id === page)?.label || '管理后台') + ' · PersonAI';
+    mainRef.current?.scrollTo({ top: 0 });
   }, [page]);
 
   const config = configPages[page];
   const body = page === 'settings' ? <SettingsPage client={client} />
     : page === 'usage' ? <UsagePage client={client} />
     : page === 'memories' ? <MemoryPage client={client} />
+    : page === 'learning' ? <LearningPage client={client} />
     : page === 'recall' ? <><ConfigPage client={client} section="memory" title="自动记忆" description="控制桌宠是否记住事实和学习对话习惯。" /><ConfigPage client={client} section="recall" title="召回与摘要" description="管理过往对话检索、长对话摘要和可选的向量服务。" /></>
     : page === 'packs' ? <PacksPage client={client} />
     : page === 'plugins' ? <PluginsPage client={client} />
     : page === 'projects' ? <ProjectsPage client={client} />
+    : page === 'deliveries' ? <DeliveryPage client={client} />
     : page === 'diagnostics' ? <DiagnosticsPage client={client} />
     : page === 'logs' ? <LogsPage client={client} />
     : page === 'data' ? <BackupPage client={client} />
     : config ? <ConfigPage client={client} section={page} {...config} /> : null;
 
-  return <div className="admin-shell">
-    <aside className="admin-nav">
-      <div className="brand">PersonAI <small>管理后台</small></div>
-      <nav aria-label="主要功能">{sections.map(item => <button key={item.id} data-section={item.id} className={section.id === item.id ? 'active' : ''} aria-current={section.id === item.id ? 'page' : undefined} onClick={() => navigate(lastPages.current[item.id] || item.pages[0].id)}>{item.label}</button>)}</nav>
-      <div className="nav-footer"><span>本机管理</span><button onClick={logout}>退出</button></div>
+  return <div className={'admin-shell' + (navOpen ? ' nav-open' : '')}>
+    <a className="skip-link" href="#admin-content">跳到页面内容</a>
+    <aside ref={navRef} className="admin-nav" id="admin-navigation" aria-label="后台导航" role={narrow && navOpen ? 'dialog' : undefined} aria-modal={narrow && navOpen ? true : undefined}>
+      <div className="brand"><BrandMark /><div>PersonAI<small>个人助手 · 管理后台</small></div><button className="icon-button mobile-close" aria-label="关闭导航" onClick={() => setNavOpen(false)}><Icon name="close" /></button></div>
+      <div className="nav-search" role="search" aria-label="设置页面搜索">
+        <Icon name="search" size={16} />
+        <input ref={searchRef} aria-label="查找设置" aria-keyshortcuts="Control+k Meta+k" placeholder="查找设置…" autoComplete="off" spellCheck={false} value={query}
+          onChange={event => setQuery(event.target.value)}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === 'Enter' && query.trim() && searchResults[0]) {
+              event.preventDefault(); navigate(searchResults[0].id);
+              window.requestAnimationFrame(() => mainRef.current?.focus({ preventScroll: true }));
+            }
+            if (event.key === 'Escape' && query) { event.stopPropagation(); setQuery(''); }
+          }} />
+        <span className="nav-search-action">{query
+          ? <button type="button" className="icon-button" aria-label="清空查找" onClick={() => { setQuery(''); searchRef.current?.focus(); }}><Icon name="close" size={14} /></button>
+          : <kbd aria-hidden="true">Ctrl K</kbd>}
+        </span>
+      </div>
+      <nav aria-label="主要功能">
+        <div className="nav-caption">{query.trim() ? '查找结果' : '管理空间'}</div>
+        {query.trim() ? <div className="nav-results">{searchResults.map(item => <button key={item.id} className={'nav-result' + (page === item.id ? ' active' : '')} aria-current={page === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><Icon name={item.group.id as IconName} /><span>{item.label}<small>{item.group.label}</small></span><Icon name="chevron" size={14} /></button>)}{!searchResults.length && <p className="nav-empty">没有找到相关设置</p>}</div> : sections.map(item => <div className="nav-group" key={item.id}>
+          <button data-section={item.id} className={'nav-section' + (section.id === item.id ? ' active' : '')} aria-expanded={item.pages.length > 1 ? expandedGroup === item.id : undefined} aria-controls={item.pages.length > 1 ? 'nav-group-' + item.id : undefined} aria-current={item.pages.length === 1 && section.id === item.id ? 'page' : undefined} onClick={() => { if (item.pages.length > 1) setExpandedGroup(value => value === item.id ? '' : item.id); else navigate(item.pages[0].id); }}><Icon name={item.id as IconName} /><span>{item.label}</span>{item.pages.length > 1 && <span className={'nav-chevron' + (expandedGroup === item.id ? ' expanded' : '')}><Icon name="chevron" size={14} /></span>}</button>
+          {item.pages.length > 1 && <div className="nav-children" id={'nav-group-' + item.id} hidden={expandedGroup !== item.id}>{item.pages.map(child => <button key={child.id} data-page={child.id} className={page === child.id ? 'active' : ''} aria-current={page === child.id ? 'page' : undefined} onClick={() => navigate(child.id)}>{child.label}{page === child.id && <span className="nav-current-dot" />}</button>)}</div>}
+        </div>)}
+      </nav>
+      <div className="nav-footer"><div className="nav-environment"><Icon name="monitor" size={16} /><span>本机管理空间<small>配置你的日常工作伙伴</small></span></div><div className="nav-footer-actions"><ThemePicker theme={theme} onChange={changeTheme} /><button className="icon-button" title="退出登录" aria-label="退出登录" onClick={logout}><Icon name="logout" size={17} /></button></div></div>
     </aside>
-    <main className="admin-main">
-      {section.pages.length > 1 && <div className="section-navigation"><span className="section-label">{section.label}</span><div className="tabs section-tabs" role="tablist" aria-label={section.label + '分类'}>{section.pages.map((item, index) => <button key={item.id} id={'tab-' + item.id} data-page={item.id} role="tab" aria-selected={page === item.id} aria-controls={'panel-' + item.id} tabIndex={page === item.id ? 0 : -1} className={page === item.id ? 'active' : ''} onClick={() => navigate(item.id)} onKeyDown={event => {
-        const next = event.key === 'ArrowRight' ? (index + 1) % section.pages.length : event.key === 'ArrowLeft' ? (index + section.pages.length - 1) % section.pages.length : event.key === 'Home' ? 0 : event.key === 'End' ? section.pages.length - 1 : -1;
-        if (next >= 0) { event.preventDefault(); navigate(section.pages[next].id); document.getElementById('tab-' + section.pages[next].id)?.focus(); }
-      }}>{item.label}</button>)}</div></div>}
-      <div key={page} id={'panel-' + page} data-admin-page={page} role={section.pages.length > 1 ? 'tabpanel' : undefined} aria-labelledby={section.pages.length > 1 ? 'tab-' + page : undefined}>{body}</div>
-    </main>
+    {navOpen && <button className="nav-scrim" aria-label="关闭导航菜单" onClick={() => setNavOpen(false)} tabIndex={-1} />}
+    <div ref={workspaceRef} className="admin-workspace"><header className="admin-topbar"><button ref={toggleRef} className="icon-button" aria-label={navOpen ? '收起侧栏' : '展开侧栏'} aria-expanded={navOpen} aria-controls="admin-navigation" onClick={() => setNavOpen(value => !value)}><Icon name="sidebar" /></button><div className="breadcrumb"><span>管理后台</span><Icon name="chevron" size={13} />{section.pages.length > 1 && <><span>{section.label}</span><Icon name="chevron" size={13} /></>}<strong>{section.pages.find(item => item.id === page)?.label}</strong></div><span className="topbar-caption">PERSONAL WORKSPACE</span></header>
+      <main ref={mainRef} className="admin-main" id="admin-content" tabIndex={-1}><div className="admin-content"><div key={page} id={'panel-' + page} data-admin-page={page}>{body}</div><footer className="content-footer"><BrandMark /><span>PersonAI · 让工作与生活，井然有序。</span></footer></div></main>
+    </div>
   </div>;
 }
 
-export function Login({ onLogin }: { onLogin: (token: string) => void }) { const [value, setValue] = useState(''); return <main className="login"><div className="login-card"><div className="brand">PersonAI <small>管理后台</small></div><h1>登录管理后台</h1><p>请输入本机 .personai/agent-api-token 文件中的令牌，或从托盘重新打开管理后台。</p><form onSubmit={e => { e.preventDefault(); if (value.trim()) onLogin(value.trim()); }}><input type="password" value={value} onChange={e => setValue(e.target.value)} placeholder="Bearer token" autoFocus /><button className="primary">进入后台</button></form><p className="muted">后台默认只监听 127.0.0.1，令牌不会上传到第三方服务。</p></div></main>; }
+function ThemePicker({ theme, onChange }: { theme: AdminTheme; onChange: (theme: AdminTheme) => void }) {
+  return <div className="theme-picker" role="group" aria-label="后台主题">{([{ id: 'light', icon: 'sun', label: '浅色主题' }, { id: 'dark', icon: 'moon', label: '深色主题' }, { id: 'system', icon: 'monitor', label: '跟随系统' }] as const).map(item => <button key={item.id} className="icon-button" aria-label={item.label} title={item.label} aria-pressed={theme === item.id} onClick={() => onChange(item.id)}><Icon name={item.icon} size={16} /></button>)}</div>;
+}
+
+export function Login({ onLogin }: { onLogin: (token: string) => void }) {
+  const [value, setValue] = useState('');
+  const { theme, changeTheme } = useAdminTheme();
+  return <main className="login"><div className="login-theme"><ThemePicker theme={theme} onChange={changeTheme} /></div><div className="login-card"><div className="brand"><BrandMark /><div>PersonAI<small>你的个人助手</small></div></div><span className="eyebrow">欢迎回来</span><h1>进入你的管理空间</h1><p className="muted">管理模型、记忆与工具，让桌宠更懂你的工作方式。</p><form onSubmit={e => { e.preventDefault(); if (value.trim()) onLogin(value.trim()); }}><label htmlFor="admin-token">访问令牌</label><input id="admin-token" type="password" value={value} onChange={e => setValue(e.target.value)} placeholder="输入本机访问令牌" autoFocus required /><button className="primary">进入后台<Icon name="arrow" size={16} /></button></form><p className="login-help">从桌宠托盘打开后台可自动登录。手动登录时，请使用本机 <code>.personai/agent-api-token</code> 文件中的令牌。</p></div></main>;
+}

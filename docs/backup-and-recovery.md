@@ -50,7 +50,9 @@ Windows 的短暂访问/共享冲突最多尝试 5 次；最终失败保留旧�
 
 ## 开发验证
 
-`personai.test_storage_reliability`、`personai.test_backup_restore` 覆盖并发配置保存、
+以下独立测试与验证脚本仅留本地，全新克隆不含这些文件；执行前提见 [开发规范](development-standards.md#6-按影响范围验证)。
+
+`tests.test_storage_reliability`、`tests.test_backup_restore` 覆盖并发配置保存、
 磁盘故障、SQLite WAL、损坏/越界归档、恢复失败、启动回退和管理接口鉴权。
 `tools/smoke_backup_restore.py` 使用临时数据和实际 WebEngine 管理页面验证上传、预检、
 确认、取消以及服务退出后的启动恢复，不访问真实聊天、模型服务或语音设备。

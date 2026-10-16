@@ -9,7 +9,7 @@ import sqlite3
 import struct
 
 from personai.config import get_personai_dir
-from personai.study_index import tokenize
+from personai.learning.study_index import tokenize
 
 _SCHEMA = '''
 CREATE TABLE IF NOT EXISTS episodes (

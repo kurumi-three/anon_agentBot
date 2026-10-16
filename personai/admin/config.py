@@ -5,7 +5,7 @@ import math
 from dataclasses import asdict
 
 from personai.admin import store as admin_store
-from personai import event_bus, settings_store
+from personai.common import event_bus, settings_store
 from personai.config import atomic_write_json, get_personai_dir, load_app_config
 
 
@@ -147,7 +147,7 @@ def snapshot(section):
         extra['status'] = memory_embeddings.status_text()
         extra['memory'] = memory_embeddings.diagnostics()
     elif section == 'qq':
-        from personai.qq_channel import load_qq_settings
+        from personai.channels.qq_channel import load_qq_settings
         from personai.services.qq_channel_service import get_qq_channel_service
         raw = asdict(load_qq_settings(with_token=False))
         raw['token'] = ''
@@ -219,11 +219,11 @@ def save(section, expected, values):
                 provider_id=values['providerId'], model=values['model'],
                 **{k: v for k, v in values.items() if k not in {'enabled', 'embeddingEnabled', 'providerId', 'model'}})
         elif section == 'qq':
-            from personai.qq_channel import QQSettings, save_qq_settings
+            from personai.channels.qq_channel import QQSettings, save_qq_settings
             save_qq_settings(QQSettings(values['enabled'], values['url'], values['bot_id'], values['owner_id']), new_token=values['token'])
         else:
             if section == 'speech':
-                from personai.tts_engines import validate_tts_config
+                from personai.speech.tts_engines import validate_tts_config
                 errors = validate_tts_config(values) if values['voiceEnabled'] else []
                 if errors:
                     raise ValueError('；'.join(errors))

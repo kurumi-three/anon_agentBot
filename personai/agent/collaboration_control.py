@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Optional
 
 from personai.agent import sessions as agent_sessions
-from personai import event_bus
+from personai.common import event_bus
 from personai.agent.host import get_agent_host
 
 _ACTIVE_STATUSES = {"running", "pausing", "paused"}

@@ -13,9 +13,9 @@ from typing import Any, Optional
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from .. import scheduled_tasks
+from personai.workspace import scheduled_tasks
 from ..config import load_app_config
-from ..log import get_logger
+from personai.common.log import get_logger
 
 _log = get_logger("services.scheduler")
 
@@ -123,7 +123,7 @@ class SchedulerService(QObject):
             from .notification_service import notify
 
             try:
-                from .. import diary
+                from personai.memory import diary
 
                 path = diary.write_diary()
             except Exception:  # noqa: BLE001
@@ -147,7 +147,7 @@ class SchedulerService(QObject):
             from .notification_service import notify
 
             try:
-                from .. import github_trending
+                from personai.learning import github_trending
 
                 repos, digest = github_trending.collect_digest(
                     days=int(action.get("days") or 7),
@@ -178,7 +178,7 @@ class SchedulerService(QObject):
             from .notification_service import notify
 
             try:
-                from .. import github_study
+                from personai.learning import github_study
 
                 result = github_study.run_daily_study(
                     days=int(action.get("days") or 7),
@@ -226,7 +226,7 @@ class SchedulerService(QObject):
             _log.warning("没有 workspace_manager，定时任务 %s 无法建卡", name)
             return
         try:
-            from .. import task_service
+            from personai.workspace import task_service
 
             task = task_service.create_task(
                 str(action.get("title") or name),

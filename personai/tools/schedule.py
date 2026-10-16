@@ -16,8 +16,8 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from .. import scheduled_tasks
-from ..log import get_logger
+from personai.workspace import scheduled_tasks
+from personai.common.log import get_logger
 from .policy import load_schedule_config
 from .types import ToolResult, ToolSpec
 
@@ -277,7 +277,7 @@ def tool_study_trending_project(args: dict[str, Any]) -> ToolResult:
     if not cfg.enabled:
         return _err("定时任务管理未开启（tools.schedule.enabled）")
 
-    from .. import github_study
+    from personai.learning import github_study
 
     repo_name = str(args.get("repo") or "").strip()
     if repo_name:

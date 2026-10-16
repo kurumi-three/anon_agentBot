@@ -26,14 +26,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from personai.memory import facts as memory
-from personai import emotion as emotion_mod
-from personai.desktop.conversation import DesktopConversation
-from personai.provider_client import load_providers
-from personai.settings_store import load_provider_settings
+from personai.desktop import emotion as emotion_mod
+from personai.channels.conversation_bridge import ConversationBridge
 from personai.config import load_app_config
 
-from personai.log import get_logger
+from personai.common.log import get_logger
 
 _log = get_logger("chat_panel")
 
@@ -291,7 +288,7 @@ class ChatPanel(QWidget):
         super().__init__()
         self._mode = "default"
         self._messages: list[dict] = []
-        self._conversation = DesktopConversation()
+        self._conversation = ConversationBridge()
         self._busy = False
         self._cur_bubble: _Bubble | None = None
         self._cur_text = ""
@@ -547,11 +544,7 @@ class ChatPanel(QWidget):
             box["expired"] = True
             evt.set()
             return
-        from personai.tools.voice_confirm import build_confirm_question
-
-        question = build_confirm_question(
-            interaction if isinstance(interaction, dict) else {}
-        )
+        question = self._conversation.confirmation_question(interaction)
         self._pending_confirm = {"box": box, "evt": evt, "reprompted": False}
         self._add_bubble(question, "assistant")
         # 回复占位气泡「▍」在发消息时就建好了,排在问题上面;工具跑完最终回复
@@ -630,13 +623,11 @@ class ChatPanel(QWidget):
         pending = self._pending_confirm
         if pending is None:
             return False
-        from personai.tools.voice_confirm import approval_from_reply
-
         if pending["box"].get("expired"):
             self._clear_pending_confirm()
             self._set_status("刚才的确认已超时，这句话没有生效")
             return True
-        approval = approval_from_reply(text)
+        approval = self._conversation.confirmation_reply(text)
         if approval is None:
             # 听不清/反问：安全默认不放行；只补问一次，之后继续听直到超时
             if not pending["reprompted"]:
@@ -668,7 +659,7 @@ class ChatPanel(QWidget):
         if self._speech_input is not None:
             return self._speech_input
         try:
-            from personai.speech_input import SpeechInput
+            from personai.speech.speech_input import SpeechInput
 
             speech = SpeechInput(self)
             speech.recording_changed.connect(self._on_speech_recording_changed)
@@ -795,7 +786,7 @@ class ChatPanel(QWidget):
         if not bool(cfg.get("speechWakeWordRequired", True)):
             return False
         try:
-            from personai.speech_input import resolve_kws_model_dir
+            from personai.speech.speech_input import resolve_kws_model_dir
 
             return resolve_kws_model_dir() is not None
         except Exception:  # noqa: BLE001
@@ -961,7 +952,7 @@ class ChatPanel(QWidget):
         self._speech_fail_streak = 0
         _log.info("语音识别完成（%d 字，常驻=%s）", len(text), was_always)
         if was_always:
-            from personai.speech_input import extract_wake_command
+            from personai.speech.speech_input import extract_wake_command
 
             cfg = load_app_config()
             words = cfg.get("speechWakeWords") or ["小喵", "悠小喵"]
@@ -1472,39 +1463,6 @@ class ChatPanel(QWidget):
         self.animation_requested.emit("serious" if canceled else "cheerful")
         if text and not canceled:
             self.reply_finished.emit(text)
-            self._extract_memory_async(text)
-
-    def _extract_memory_async(self, assistant_response: str) -> None:
-        """对话完成后，后台抽取长期记忆与对话习惯。失败静默，绝不影响对话。"""
-        last_user = next(
-            (m["content"] for m in reversed(self._messages) if m["role"] == "user"),
-            "",
-        )
-        if not last_user:
-            return
-        via_voice = bool(self._last_input_via_voice)
-
-        def work() -> None:
-            # 规则层先行:消息里的网址机械入库,不依赖 LLM,provider 挂了也照记
-            try:
-                memory.capture_urls_from_message(last_user)
-            except Exception as e:  # noqa: BLE001
-                _log.warning(f"网址捕获失败: {e}")
-            try:
-                memory.extract_from_conversation(last_user, assistant_response, self._mode)
-            except Exception as e:  # noqa: BLE001
-                _log.warning(f"记忆抽取线程异常: {e}")
-            # 对话习惯(procedural):怎么跟用户说话,与上面的事实记忆分开存
-            try:
-                from personai.memory import habits as conversation_habits
-
-                conversation_habits.observe_turn(
-                    last_user, assistant_response, via_voice=via_voice
-                )
-            except Exception as e:  # noqa: BLE001
-                _log.warning(f"对话习惯学习异常: {e}")
-
-        threading.Thread(target=work, daemon=True).start()
 
     def _on_failed(self, err: str) -> None:
         if getattr(self, "_shutting_down", False):
@@ -1587,33 +1545,12 @@ class ChatPanel(QWidget):
 
     def _model_status_label(self) -> str:
         try:
-            settings = load_provider_settings()
-            selected_id = settings.selected_provider_id
-            providers = load_providers()
-            active = None
-            if selected_id:
-                active = next(
-                    (p for p in providers if p.id == selected_id and p.enabled),
-                    None,
-                )
-            if active is None:
-                active = next((p for p in providers if p.enabled), None)
-            if active is not None:
-                name = active.name or active.id or "模型"
-                model = active.model or "未填写模型"
-                return self._compact_label(f"{name} / {model}", 34)
-
-            env_model = self._env_model_name()
-            if env_model:
-                return self._compact_label(f"环境变量 / {env_model}", 34)
+            info = self._conversation.model_info()
+            if info is not None:
+                return self._compact_label(f"{info['name']} / {info['model']}", 34)
             return "未配置模型"
-        except Exception as e:  # noqa: BLE001
-            return self._compact_label(f"模型状态未知：{e}", 34)
-
-    def _env_model_name(self) -> str:
-        from os import environ
-
-        return environ.get("AI_MODEL", "")
+        except Exception:
+            return "模型状态未知"
 
     def _compact_label(self, text: str, limit: int) -> str:
         value = " ".join((text or "").split())

@@ -24,7 +24,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
-from ..log import get_logger
+from personai.common.log import get_logger
 from . import galgame_detector, window_control
 from .safety_guard import SafetyError, get_safety_guard
 from .types import ClickTarget, GameState, OCRResult
@@ -334,7 +334,7 @@ class GalgamePlayer:
         ocr_results: list[OCRResult] = get_ocr_service().extract_text(image)
         vision_summary = ""
         try:
-            from .. import context_provider
+            from personai.perception import context_provider
 
             vis = context_provider.read_vision_context()
             if vis:

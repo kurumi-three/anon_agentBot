@@ -1,20 +1,71 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import type { AdminClient } from './api';
 import { Notice, ResourceStatus, useResource, useToast } from './common';
 import { ActionStatus, useAdminAction } from './actions';
 import { VoicePreview } from './VoicePreview';
 import { MemoryHealth, type MemoryHealthData } from './MemoryHealth';
+import { Icon } from './icons';
 
 type Field = { key:string; label:string; default:any; kind:string; choices?: any[]; minimum?:number; maximum?:number; hint?:string };
 type Config = { section:string; revision:string; fields:Field[]; values:Record<string,any>; applyHint?:string; memory?:MemoryHealthData; status?:string | { state?: string; error?: string } };
 
 export function ConfigPage({ client, section, title, description = '调整配置后点击保存。' }: { client:AdminClient; section:string; title:string; description?:string }) {
-  const resource = useResource<Config>(client, '/config/' + section); const [draft,setDraft] = useState<Record<string,any>>({}); const {toast,show}=useToast();
-  useEffect(()=>{ if(resource.data) setDraft(resource.data.values); },[resource.data]);
+  const resource = useResource<Config>(client, '/config/' + section);
+  const [draft, setDraft] = useState<Record<string, any>>({});
+  const { toast, show } = useToast();
+  const formId = useId();
+  useEffect(() => { if (resource.data) setDraft(resource.data.values); }, [resource.data]);
   const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
   const dirty = !resource.data || JSON.stringify(draft) !== JSON.stringify(resource.data.values);
-  const save=async()=>{ if(!resource.data || saving)return; setSaving(true); try { const saved = await client.request<Config>('/config/'+section,'PUT',{revision:resource.data.revision,values:draft}); show('已保存。' + (saved.applyHint || '')); resource.reload(); } catch(e){show(e instanceof Error?e.message:'保存失败');} finally { setSaving(false); } };
   const operation = useAdminAction(client, 'config-' + section, resource.reload);
+  const busy = saving || resource.loading || operation.busy;
+  const save = async () => {
+    if (!resource.data || busy || !dirty) return;
+    setSaving(true); setFailed(false);
+    try {
+      const values = { ...draft };
+      resource.data.fields.filter(field => field.kind === 'lines').forEach(field => {
+        values[field.key] = (values[field.key] || []).map((line: string) => line.trim()).filter(Boolean);
+      });
+      const saved = await client.request<Config>('/config/' + section, 'PUT', { revision: resource.data.revision, values });
+      show('已保存。' + (saved.applyHint || '')); resource.reload();
+    } catch (error) { setFailed(true); show(error instanceof Error ? error.message : '保存失败'); }
+    finally { setSaving(false); }
+  };
   const run = (action: string, label: string, confirmed = false) => { void operation.run({ action, confirmed }, label); };
-  return <><div className="panel-heading"><div><h1>{title}</h1><p className="muted">{description}</p></div><div><button onClick={resource.reload}>刷新</button><button className="primary" disabled={!resource.data || resource.loading || operation.busy || saving} onClick={save}>保存</button></div></div><ResourceStatus {...resource}/>{resource.data?.applyHint && <p className="muted">{resource.data.applyHint}</p>}<ActionStatus action={operation} />{toast&&<Notice>{toast}</Notice>}{resource.data&&<section className="panel form-grid">{resource.data.fields.map(f=><label key={f.key}>{f.label}{f.kind==='boolean'?<input type="checkbox" checked={!!draft[f.key]} onChange={e=>setDraft({...draft,[f.key]:e.target.checked})}/>:f.kind==='multiline'||f.kind==='lines'?<textarea rows={f.kind==='lines'?4:7} value={f.kind==='lines'?(draft[f.key]||[]).join('\n'):(draft[f.key]||'')} onChange={e=>setDraft({...draft,[f.key]:f.kind==='lines'?e.target.value.split('\n').map(x=>x.trim()).filter(Boolean):e.target.value})}/>:f.kind==='provider'?<select value={draft[f.key]||''} onChange={e=>setDraft({...draft,[f.key]:e.target.value})}>{(f.choices||[]).map((x:any)=><option key={x.id??x} value={x.id??x}>{x.label??x}</option>)}</select>:f.choices?<select value={draft[f.key]??''} onChange={e=>setDraft({...draft,[f.key]:e.target.value})}>{f.choices.map(x=><option key={x.id??x} value={x.id??x}>{x.label??x}</option>)}</select>:<input type={f.kind==='password'?'password':f.kind==='number'?'number':'text'} min={f.minimum} max={f.maximum} value={draft[f.key]??''} onChange={e=>setDraft({...draft,[f.key]:f.kind==='number'?Number(e.target.value):e.target.value})}/>}<small>{f.hint}</small></label>)}{section==='recall'&&<div className="form-actions"><button disabled={operation.busy || dirty || saving || resource.loading} onClick={()=>run('recall.import','导入对话',true)}>导入已有对话</button><button disabled={operation.busy || dirty || saving || resource.loading} onClick={()=>run('recall.index','建立向量索引',true)}>建立向量索引</button><button disabled={operation.busy || dirty || saving || resource.loading} onClick={()=>run('recall.probe','探测向量接口')}>探测向量接口</button></div>}{section==='speech'&&<div className="form-actions"><button disabled={operation.busy} onClick={()=>run('speech.probe','检查语音服务')}>检查语音服务</button></div>}</section>}{section==='speech'&&<VoicePreview client={client} disabled={dirty || saving || resource.loading} />}{section==='recall' && resource.data?.memory && <MemoryHealth data={resource.data.memory} />}{resource.data?.status&&<Notice>{typeof resource.data.status === 'string' ? resource.data.status : [resource.data.status.state, resource.data.status.error].filter(Boolean).join('：')}</Notice>}</>;
+  return <>
+    <div className="panel-heading"><div><h1>{title}</h1><p className="muted">{description}</p></div><div className="row-actions">
+      {resource.data && <span className="save-state" role="status">{dirty ? '有未保存的修改' : '已同步'}</span>}
+      <button disabled={busy} onClick={resource.reload}><Icon name="refresh" size={15} />刷新</button>
+      <button type="submit" form={formId} className="primary" disabled={!resource.data || busy || !dirty}><Icon name="check" size={15} />{saving ? '保存中…' : '保存设置'}</button>
+    </div></div>
+    <ResourceStatus {...resource} />
+    {resource.data?.applyHint && <p className="settings-note">{resource.data.applyHint}</p>}
+    <ActionStatus action={operation} />{toast && <Notice error={failed}>{toast}</Notice>}
+    {resource.data && <form id={formId} className="panel config-fields" onSubmit={event => { event.preventDefault(); void save(); }}>
+      {resource.data.fields.map(field => {
+        const id = formId + '-' + field.key;
+        const multiline = field.kind === 'multiline' || field.kind === 'lines';
+        const controlProps = { id, disabled: busy, 'aria-describedby': field.hint ? id + '-hint' : undefined };
+        const update = (value: unknown) => setDraft(previous => ({ ...previous, [field.key]: value }));
+        return <div key={field.key} className={'config-row' + (field.kind === 'boolean' ? ' boolean' : multiline ? ' multiline' : '')}>
+          <div className="config-label"><label htmlFor={id}>{field.label}</label>{field.hint && <small id={id + '-hint'}>{field.hint}</small>}</div>
+          <div className="config-control">{field.kind === 'boolean'
+            ? <input {...controlProps} className="toggle" type="checkbox" role="switch" checked={!!draft[field.key]} onChange={event => update(event.target.checked)} />
+            : multiline
+              ? <textarea {...controlProps} rows={field.kind === 'lines' ? 4 : 7} value={field.kind === 'lines' ? (draft[field.key] || []).join('\n') : (draft[field.key] || '')} onChange={event => update(field.kind === 'lines' ? event.target.value.split('\n') : event.target.value)} />
+              : field.kind === 'provider' || field.choices
+                ? <select {...controlProps} value={draft[field.key] ?? ''} onChange={event => update(event.target.value)}>{(field.choices || []).map(choice => <option key={choice.id ?? choice} value={choice.id ?? choice}>{choice.label ?? choice}</option>)}</select>
+                : <input {...controlProps} type={field.kind === 'password' ? 'password' : field.kind === 'number' ? 'number' : 'text'} autoComplete={field.kind === 'password' ? 'new-password' : undefined} min={field.minimum} max={field.maximum} step={field.kind === 'number' ? 'any' : undefined} value={draft[field.key] ?? ''} onChange={event => update(field.kind === 'number' ? Number(event.target.value) : event.target.value)} />
+          }</div>
+        </div>;
+      })}
+      {section === 'recall' && <div className="form-actions"><button type="button" disabled={busy || dirty} onClick={() => run('recall.import', '导入对话', true)}>导入已有对话</button><button type="button" disabled={busy || dirty} onClick={() => run('recall.index', '建立向量索引', true)}>建立向量索引</button><button type="button" disabled={busy || dirty} onClick={() => run('recall.probe', '探测向量接口')}>探测向量接口</button></div>}
+      {section === 'speech' && <div className="form-actions"><button type="button" disabled={busy || dirty} onClick={() => run('speech.probe', '检查语音服务')}>检查语音服务</button></div>}
+    </form>}
+    {section === 'speech' && <VoicePreview client={client} disabled={dirty || busy} />}
+    {section === 'recall' && resource.data?.memory && <MemoryHealth data={resource.data.memory} />}
+    {resource.data?.status && <Notice>{typeof resource.data.status === 'string' ? resource.data.status : [resource.data.status.state, resource.data.status.error].filter(Boolean).join('：')}</Notice>}
+  </>;
 }

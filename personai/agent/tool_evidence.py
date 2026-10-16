@@ -9,7 +9,7 @@ from itertools import islice
 from typing import Any
 
 from personai.agent import sessions as agent_sessions
-from personai import event_bus
+from personai.common import event_bus
 
 _ACTIVE = {"pending", "waiting", "running"}
 _TERMINAL = {"completed", "failed", "rejected", "skipped", "cancelled", "interrupted"}

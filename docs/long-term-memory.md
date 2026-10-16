@@ -28,7 +28,7 @@ PersonAI 的长期记忆由事实、习惯、对话片段和增量摘要组成�
 ## 捕获与召回链路
 
 ```text
-桌面 / QQ → ConversationService → AgentHost → ChatApiRuntime
+桌面 / QQ → ConversationBridge → Harness → ConversationService → AgentHost → ChatApiRuntime
                                     │               └ 回复前：按当前问题召回旧片段
                                     └ 完成并落库后：保存本轮用户输入和最终回复
 ```
@@ -115,7 +115,7 @@ HNSW 是近似搜索。原始文本始终从当前 SQLite 快照读取；索引�
 缓存最多 4 组、估算 128 MiB；超过缓存预算、组件缺失、索引异常或近似结果无命中时
 执行同一范围的完整向量扫描。“精确扫描”选项也可用于对照排查，仍会合并关键词结果。
 
-安装加速组件：`python -m pip install -r requirements-memory.txt`。完整开发依赖已引入它；
+安装加速组件：`uv sync --locked --extra memory`。完整开发依赖已引入它；
 精简打包需安装该依赖并在 `tools/build_portable.ps1 -Features` 中加入 `memory`。
 索引在内存中按需构建，重启后从 SQLite 已存向量重建，不需要重新调用向量接口。
 备份只需保留 SQLite，无需复制本地 FAISS 二进制索引文件。
@@ -128,6 +128,8 @@ embedding 模型及“召回试搜”验收；安装 FAISS 本身不会改善 em
 本机合成基准（10,000 条 × 128 维，16 次查询）：首次构建和查询约 1,114 ms，
 热查询中位数 13.7 ms，精确扫描 116.98 ms，top-24 相对精确结果的平均重合率 99.48%。
 该数字不含 embedding 网络时间，不等同于真实聊天加速或真实语义召回准确率。
+以下独立测试与验证脚本仅留本地，全新克隆不含这些文件；执行前提见 [开发规范](development-standards.md#6-按影响范围验证)。
+
 可用 `python tools/benchmark_memory_index.py` 重现。
 
 向量调用记入现有 token 统计的 `memory` 来源，优先使用接口 usage，缺失时标为估算。
@@ -136,16 +138,16 @@ embedding 模型及“召回试搜”验收；安装 FAISS 本身不会改善 em
 
 ## 验证
 
-`personai/test_conversation_memory.py` 使用临时数据库、真实 Host/Runtime 调度与模拟模型，覆盖跨会话召回、
+`tests/test_conversation_memory.py` 使用临时数据库、真实 Host/Runtime 调度与模拟模型，覆盖跨会话召回、
 短期去重、渠道/对象/工作区隔离、失败/取消过滤、分页导入、删除与清空、默认无向量请求、
 可选向量协议/回退/用量、原有工具入口和 Qt 管理控件。不会调用真实收费接口、发送 QQ 或读取设备。
 真实 embedding 模型的中文效果与用户机器上的完整交互体验需另行验收。
 
-`personai/test_conversation_summary.py` 另外覆盖摘要阈值与覆盖游标、当前窗口排除、失败退避、
+`tests/test_conversation_summary.py` 另外覆盖摘要阈值与覆盖游标、当前窗口排除、失败退避、
 请求中删除/停用、片段更正的版本冲突、旧库迁移、固定样例检测和明确偏好覆盖规则。
 
 
-`personai/test_memory_vector_index.py` 使用真实 FAISS 和临时 SQLite 验证超过 2,000 条的历史
+`tests/test_memory_vector_index.py` 使用真实 FAISS 和临时 SQLite 验证超过 2,000 条的历史
 召回、作用域隔离、删除/更正、旧向量补建、模型分组、并发查询、数据目录替换和精确回退。
 摘要回归同时覆盖长单轮触发、末尾更正、原文预算、独立模型、设置变更和实际聊天提示词注入。
 `tools/smoke_memory_index.py` 使用真实 WebEngine 页面和本地模拟接口验证设置保存、向量建立、

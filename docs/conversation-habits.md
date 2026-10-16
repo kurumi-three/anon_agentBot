@@ -137,7 +137,7 @@ Web 管理后台的“记忆”页面提供“对话习惯”标签，
 ## 新增文件
 
 - `personai/memory/habits.py` — 存储、三层学习、证据机制、注入
-- `personai/test_conversation_habits.py` — 单测
+- `tests/test_conversation_habits.py` — 单测
 - 改动：`desktop/chat_panel.py`（学习入口 + 输入来源）、`prompt_builder.py`（注入）、
   Web 管理后台的记忆页面（管理 UI + 开关）
 
@@ -145,9 +145,11 @@ Web 管理后台的“记忆”页面提供“对话习惯”标签，
 
 ## 验证
 
+以下独立测试与验证脚本仅留本地，全新克隆不含这些文件；执行前提见 [开发规范](development-standards.md#6-按影响范围验证)。
+
 ```bash
-venv\Scripts\python.exe -m unittest personai.test_conversation_habits -v
-venv\Scripts\python.exe -m unittest discover -s personai -t . -p "test_*.py"
+uv run --locked python -m unittest tests.test_conversation_habits -v
+uv run --locked python -m unittest discover -s personai -t . -p "test_*.py"
 ```
 
 端到端：启动桌宠 → 说"以后回复短一点" → `conversation-habits.json` 出现

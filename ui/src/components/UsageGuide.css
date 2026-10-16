@@ -1,0 +1,13 @@
+.usage-guide { border: 1px solid #8883; border-radius: 16px; padding: 22px; margin: 18px 0; line-height: 1.65; font-size: 14px; }
+.usage-guide h3, .usage-guide h4 { margin: 0 0 10px; }
+.usage-guide h4 { margin-top: 18px; }
+.usage-guide-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+.usage-equation { display: flex; flex-direction: column; gap: 5px; border-radius: 10px; padding: 14px; background: #7585d412; }
+.usage-cache-bar { height: 16px; display: flex; border-radius: 8px; overflow: hidden; background: #8882; }
+.usage-guide .cache-hit { background: #4a9d7c; }
+.usage-guide .cache-miss { background: #7a87cf; }
+.usage-guide .cache-unknown { background: #a0a5af; }
+.usage-cache-legend { display: flex; flex-wrap: wrap; gap: 8px 20px; padding: 0; list-style: none; }
+.usage-cache-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
+.usage-guide summary { cursor: pointer; font-weight: 600; }
+@media (max-width: 760px) { .usage-guide-grid { grid-template-columns: 1fr; gap: 4px; } }

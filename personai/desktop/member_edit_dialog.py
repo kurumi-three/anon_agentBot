@@ -28,11 +28,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from personai import members as members_store
-from personai import member_profiles
+from personai.workspace import members as members_store
+from personai.workspace import member_profiles
 from personai.config import get_app_root
 from personai.desktop.member_avatar import MemberAvatar
-from personai.provider_client import load_providers
+from personai.providers.provider_client import load_providers
 
 # 用户能选作形象的文件类型 → avatar.kind 的映射。
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}

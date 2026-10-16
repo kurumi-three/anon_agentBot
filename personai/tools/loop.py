@@ -1,7 +1,7 @@
 """Multi-round tool calling loop (provider-agnostic)."""
 from __future__ import annotations
 
-from ..provider_transport import RequestCancelled, RequestDeadlineExceeded
+from personai.providers.provider_transport import RequestCancelled, RequestDeadlineExceeded
 
 import json
 import re
@@ -9,7 +9,7 @@ import time
 import uuid
 from typing import Any, Callable, Optional
 
-from ..log import get_logger
+from personai.common.log import get_logger
 from .registry import ToolRegistry
 from .types import ChatCompletionResult, ToolCall, ToolResult
 
@@ -278,6 +278,9 @@ def _assistant_tool_call_message(result: ChatCompletionResult) -> dict[str, Any]
             "content": result.content or None,
             "tool_calls": result.raw_message.get("tool_calls"),
         }
+        for key in ("_responses_output", "_anthropic_content", "reasoning_content"):
+            if key in result.raw_message:
+                msg[key] = result.raw_message[key]
         return msg
 
     tool_calls = []

@@ -1,12 +1,12 @@
 # harness 模块（Rust）
 
-`harness/` 是与主模块并列的独立模块，用 Rust 编写，按 cargo workspace 组织。
+`anon_harness/` 是与主模块并列的独立模块，用 Rust 编写，按 cargo workspace 组织。
 目标是一套自己的 agent harness（对标 DeepSeek Harness 的精简实现），它不导入 `personai/`
 的源码，主模块也不导入它的源码；两个模块各自构建、各自发布产物。
 
-当前形态是**原生动态库插件宿主**：宿主只负责加载插件、维护服务注册表、转发查找请求，
-能力全部由插件（`.so` / `.dll`）以服务形式提供，插件之间互相取用。
-宿主**不注册**自己的服务，也**不调用**这些服务。
+当前形态是**原生动态库插件宿主**：宿主负责加载插件、维护服务注册表并转发查找请求，
+业务能力由插件（`.so` / `.dll`）以服务形式提供。宿主内置 `harness:event` 事件服务的默认实现，
+插件可以注册同名服务接替它；宿主与插件都通过服务表取得事件服务。
 
 > 模型层（流式补全、工具调用、推理内容、上下文注入）的实现已于 2026-10-02 从本模块移出，
 > 代码保留在仓库的 `harness-backup/`（提交 `fd9a3c7`），待以服务/插件形式回归。
@@ -14,10 +14,9 @@
 ## 目录结构
 
 ```text
-harness/
+anon_harness/
   Cargo.toml            workspace 虚拟清单（不产出根包）
   Cargo.lock            workspace 统一锁文件
-  docs/local-model.md   依赖模型与上下文压缩的规划笔记（未写完）
   harness-api/          契约层：跨 dylib 的类型与接口，零第三方依赖
     src/lib.rs            NamespacedKey（注册身份）+ 公共导出 + export_plugin! 宏
     src/abi.rs            边界类型：RawStr / RawStrSlice / RawService / HostApi
@@ -26,13 +25,14 @@ harness/
     src/priority.rs       Priority：Lowest..Highest（当前只有 service 侧用到）
     src/service/mod.rs    服务契约：ServiceInterface（const NAME）
     src/service/plugin.rs 服务插件侧入口：register / get
+    src/event/mod.rs      事件接口、监听器与 impl_event! 宏
+    src/event/example.rs  可取消的示例事件
     src/proxy/mod.rs      启动代理契约：Proxy（能力，可擦除）+ ProxyIdentity（身份）
     src/proxy/plugin.rs   启动代理插件侧入口：register（只有注册，没有查找）
     src/context/mod.rs    LLM 上下文模块入口（消息装配、窗口预算的落点）
     src/context/message.rs  DeepSeek Chat Completions 消息类型（已定义，未接线）
     src/memory/mod.rs     占位：待后继功能实现
     src/agent/mod.rs      占位：待后继功能实现
-    examples/             可运行示例：service_interface、plugin_skeleton
   harness-core/         宿主：数据目录 + 两张独立注册表 + 能力表实现 + 插件加载器 + 内置启动代理
     src/main.rs           入口：准备数据目录 → 注册内置代理 → 加载 → 启用 → 看两张表 → 启动代理 → 停用
     src/paths.rs          数据目录（~/.harness）：解析、创建、给出文件路径
@@ -41,6 +41,7 @@ harness/
     src/plugin.rs         加载器（dlopen、版本校验、元数据读取）
     src/service/mod.rs       服务门面（register / get / names）
     src/service/registry.rs  SERVICE_REGISTRY：服务自己的表
+    src/event/mod.rs         默认事件服务：按优先级和注册顺序派发
     src/proxy/mod.rs         代理门面（register / get / names）
     src/proxy/registry.rs    PROXY_REGISTRY：代理自己的表（key 是名字，同名覆盖）
     src/proxy/key.rs         名字归一化（harness:tui 与 tui 等价）
@@ -387,7 +388,7 @@ harness-core/src/proxy/
 **事件诊断日志**能一次性回答"事件到底到没到进程"：
 
 ```bash
-HARNESS_TUI_DEBUG=1 cargo run --manifest-path harness/Cargo.toml -p harness-core
+HARNESS_TUI_DEBUG=1 cargo run --manifest-path anon_harness/Cargo.toml -p harness-core
 # 在 TUI 里敲几个键、粘贴一段中文、滚一下滚轮，然后 Ctrl+C 退出
 tail -30 ~/.harness/tui-events.log
 ```
@@ -525,10 +526,10 @@ harness_api::export_plugin!(HelloPlugin);  // 唯一必须写的一行
 
 ```bash
 # 构建（在仓库根执行）
-cargo build --manifest-path harness/Cargo.toml
+cargo build --manifest-path anon_harness/Cargo.toml
 
 # 跑一遍加载链路（无需网络与密钥）
-cargo run --manifest-path harness/Cargo.toml -p harness-core
+cargo run --manifest-path anon_harness/Cargo.toml -p harness-core
 ```
 
 宿主当前加载固定路径的示例插件产物（`target/debug/libharness_example_plugin.so`，
@@ -536,14 +537,14 @@ Windows 上是对应的 `.dll`，由 `DLL_PREFIX` / `DLL_SUFFIX` 拼出），依
 插件名与依赖 → `on_load` → 启用（插件注册服务）→ 服务表内容 → `on_disable` →
 服务机制验证（按接口取、换实现接替）。
 
-需要在 IDE 中单独打开时直接打开 `harness/Cargo.toml`；仓库根的项目已注册该 workspace。
+需要在 IDE 中单独打开时直接打开 `anon_harness/Cargo.toml`；仓库根的项目已注册该 workspace。
 
 ## 与主模块的边界
 
 | 事项 | 现状 |
 | --- | --- |
 | 通信方式 | **待定**（候选：子进程 stdio JSON-RPC、本地 HTTP、原生扩展） |
-| 契约位置 | `harness/harness-api/src/lib.rs` 的 `ABI_VERSION`（当前为 `2`）—— 它是**整个跨 dylib 契约**的版本，不只属于某个模块 |
+| 契约位置 | `anon_harness/harness-api/src/lib.rs` 的 `ABI_VERSION`（当前为 `2`）—— 它是**整个跨 dylib 契约**的版本，不只属于某个模块 |
 | 启动方式 | 待定，主模块暂不在启动流程中拉起 harness |
 | 当前耦合 | 无。两侧互不导入源码，可独立构建运行 |
 
@@ -557,11 +558,12 @@ Windows 上是对应的 `.dll`，由 `DLL_PREFIX` / `DLL_SUFFIX` 拼出），依
 | 跨 dylib 契约（边界类型、生命周期、元数据 getter、契约版本） | **已完成**，链路已跑通 |
 | 插件加载器（`dlopen`、版本校验、逐插件容错） | **已完成**（当前按固定路径加载单个插件） |
 | 服务（类型擦除句柄、接口即 key、`NamespacedKey` 身份） | **已完成**（宿主不提供、不调用业务服务） |
+| 事件服务（`harness:event`） | 已接入默认实现、可取消事件与示例监听器；当前宿主会派发启动示例事件 |
 | 启动代理（宿主内置 `tui`，插件可接替或新增） | **已完成**：`Proxy`（能力）+ `ProxyIdentity`（身份）各自独立；落表按**名字**归一化，同名覆盖并记警告；代理表与 service 表独立 |
 | 内置 TUI（两栏布局：对话记录 / 输入框 / 信息栏） | **界面骨架已完成**：真实输入与光标、**鼠标点击定位与滚轮滚动**、**粘贴（含中文）**、中文按显示宽度折行、滚动与跟随、终端恢复双兜底、内容边距 / 元素底色 / 各面板边框可调、按键诊断日志；对话层**未接线**（Enter 提交只回占位响应），右栏信息栏为纯文本占位 |
 | 命名空间身份（`NamespacedKey`） | **已完成**：service 用它做隔离（同名可并存）；proxy 只用它的名字部分（命名空间作来源标注） |
 | 数据目录与清单文件（`~/.harness`、`HARNESS_HOME` 覆盖、版本校验） | **已完成**：目录解析/创建 + 清单写入/读回往返 |
-| 单元测试（元数据投影、命名空间身份、两张表的注册与查找、数据目录与清单、名字归一化、TUI 折行/光标/按键/鼠标/粘贴/布局/底色） | **已完成**：96 个测试（api 10 + core 81 + doctest 5） |
+| 单元测试（元数据投影、命名空间身份、两张表的注册与查找、数据目录与清单、名字归一化、TUI 折行/光标/按键/鼠标/粘贴/布局/底色） | 已有源码内嵌测试与 doctest，当前结果以 `cargo test` 实际执行为准 |
 | 插件运行时上下文 `PluginContext`（服务注册、配置、资源访问） | 仅占位（在 `plugin.rs`），成员与方法待后继功能定稿 |
 | 上下文装配（窗口预算、压缩与遗忘） | 未开始；消息类型已定义在 `context/message.rs`（未接线） |
 | 依赖图（`depends` / `soft_depends` 拓扑排序） | 未开始（数据已在 `PluginMeta` 里） |
@@ -572,26 +574,26 @@ Windows 上是对应的 `.dll`，由 `DLL_PREFIX` / `DLL_SUFFIX` 拼出），依
 
 ## 命名区分
 
-- `harness/`（本模块）：独立 Rust 模块。
+- `anon_harness/`（本模块）：独立 Rust 模块。
 - `personai/agent/harness.py`：主模块内的任务规格与控制子系统，与 Rust 模块无关。
 - `docs/agent-harness-architecture.md`：主模块 Agent 任务体系的架构说明，同样与 Rust 模块无关。
 
 ## 验证
 
 ```bash
-cargo test --manifest-path harness/Cargo.toml        # 单元测试 + doctest
-cargo clippy --manifest-path harness/Cargo.toml --all-targets
-cargo run --manifest-path harness/Cargo.toml -p harness-core   # 直接进全屏 TUI，Ctrl+C 退出
+cargo build --manifest-path anon_harness/Cargo.toml --workspace --locked  # 含示例动态库
+cargo test --manifest-path anon_harness/Cargo.toml --workspace --locked   # 单元测试 + doctest
+cargo clippy --manifest-path anon_harness/Cargo.toml --all-targets
+cargo run --manifest-path anon_harness/Cargo.toml -p harness-core   # 直接进全屏 TUI，Ctrl+C 退出
 
-# 公开接口的可运行示例
-cargo run --manifest-path harness/Cargo.toml -p harness-api --example service_interface
-cargo run --manifest-path harness/Cargo.toml -p harness-api --example plugin_skeleton
+# 公开接口的 rustdoc 示例
+cargo test --manifest-path anon_harness/Cargo.toml -p harness-api --doc --locked
 
 # 接口参考（rustdoc，零依赖生成）
-cargo doc --manifest-path harness/Cargo.toml --no-deps --open
+cargo doc --manifest-path anon_harness/Cargo.toml --no-deps --open
 ```
 
-实测输出（2026-10-08，含数据目录准备；ABI 版本 2 之后）：
+历史实测输出（2026-10-08，事件服务接入前；保留当时的目录名与输出）：
 
 ```text
 [宿主] 数据目录：/home/hanhan/.harness

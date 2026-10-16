@@ -3,11 +3,11 @@
 为什么离屏：主桌宠窗是 Frameless + Tool + WA_TranslucentBackground，在这种半透明
 无边框窗里直接嵌 QOpenGLWidget 子控件，Windows 上常出现黑底 / 丢 alpha 的合成问题。
 故改为：用一个离屏 GL 上下文把 Live2D 模型渲到带 alpha 的 FBO，再读成 QImage，交给
-普通 QWidget 的 paintEvent 走 QPainter 合成——与现有 PetSprite 的绘制路径一致，半透明
+普通 QWidget 的 paintEvent 走 QPainter 合成——与占位控件共用绘制路径，半透明
 窗里不黑。
 
 设计：单例 + 单离屏上下文，所有模型共用，glInit 只一次。任何一步失败（无 GPU、库缺失、
-模型坏）都吞掉异常并把 self._ok 置否，相关接口返回 None，上层据此回退到 Doro 立绘，绝不崩。
+模型坏）都吞掉异常并把 self._ok 置否，相关接口返回 None，上层据此回退到 占位外观，绝不崩。
 
 底座不带任何 Live2D 素材；模型 100% 由用户在配置里指定本地路径。
 """
@@ -21,7 +21,7 @@ from typing import Optional
 from PySide6.QtCore import QSize
 from PySide6.QtGui import QImage, QOffscreenSurface, QOpenGLContext, QSurfaceFormat
 
-from personai.log import get_logger
+from personai.common.log import get_logger
 
 _log = get_logger("live2d_render")
 

@@ -4,15 +4,15 @@
 > 宿主侧另有一份进程内入口，属于 `harness-core` 的 crate 内实现、**不是公开契约**，
 > 只在第 8 节一句话带过。
 >
-> 实现位置：`harness/harness-api/src/service/`；跨 dylib 的底层类型在 `harness/harness-api/src/abi.rs`。
+> 实现位置：`anon_harness/harness-api/src/service/`；跨 dylib 的底层类型在 `anon_harness/harness-api/src/abi.rs`。
 > 契约版本 `ABI_VERSION = 2`（定义在 `harness-api/src/lib.rs`，约束整个宿主 ⇄ 插件契约）。
 > 逐项签名与 rustdoc 示例见
-> `cargo doc --manifest-path harness/Cargo.toml --open`。
+> `cargo doc --manifest-path anon_harness/Cargo.toml --open`。
 
 ## 1. 这套机制解决什么
 
-宿主只做三件事：加载插件、维护服务注册表、转发查找请求。**能力全部由插件以服务形式提供**，
-插件之间通过接口互相取用 —— 宿主既不提供业务服务，也不参与插件间的调用。
+宿主负责加载插件、维护服务注册表和转发查找请求，插件通过接口互相取用业务能力。
+宿主还提供 `harness:event` 的默认实现，并通过同一服务表获取它；插件可以注册同名事件服务接替默认实现。
 
 ```
 插件 A ──register::<dyn UserService>(&IMPL)──▶ 宿主注册表 ──get::<dyn UserService>()──▶ 插件 B
@@ -120,27 +120,23 @@ println!("{}", users.display_name("42"));   // 不管注册的是哪个实现，
 **`get` 的 `# Safety`**：`I` 必须与**注册时使用的接口类型**一致。
 同一个身份下用不同类型取 = 类型混淆（未定义行为），编译器无法帮你检查。
 
-## 4. 可运行的示例代码
+## 4. 验证接口与示例插件
 
-两个示例都在 `harness/harness-api/examples/`，只用上面的公开接口：
-
-```bash
-# 定义接口 → 挂接口名 → 类型擦除句柄往返（纯内存语义，可直接断言）
-cargo run --manifest-path harness/Cargo.toml -p harness-api --example service_interface
-
-# 插件骨架：元数据 + 生命周期 + 注册 / 取用
-# 注意：非宿主进程里注册会返回 false，这正是「没有宿主就没有服务表」的预期行为
-cargo run --manifest-path harness/Cargo.toml -p harness-api --example plugin_skeleton
-```
-
-被宿主**真实加载**的完整插件见 `harness/harness-example-plugin/`：
+公开接口的示例维护在 rustdoc 中。从仓库根目录运行：
 
 ```bash
-cargo run --manifest-path harness/Cargo.toml -p harness-core   # 宿主加载它，看到注册与启用的全过程
+cargo test --manifest-path anon_harness/Cargo.toml -p harness-api --doc --locked
 ```
 
-> rustdoc 里的示例同样是可编译的：宿主交互类用 `no_run`（保证编译），
-> 纯语义类直接运行并断言。`cargo test -p harness-api` 会一并执行它们。
+宿主交互类示例使用 `no_run` 检查编译，纯语义类示例会运行并断言。
+完整动态库插件位于 `anon_harness/harness-example-plugin/`，演示服务注册与事件监听：
+
+```bash
+# 同时构建宿主与其加载的示例动态库
+cargo build --manifest-path anon_harness/Cargo.toml --workspace --locked
+# 加载示例插件，随后进入全屏 TUI；Ctrl+C 退出
+cargo run --manifest-path anon_harness/Cargo.toml -p harness-core --locked
+```
 
 ## 5. 身份与接替规则
 

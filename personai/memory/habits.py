@@ -20,7 +20,7 @@
 """
 from __future__ import annotations
 
-from personai.storage import serialized_app_config
+from personai.common.storage import serialized_app_config
 
 import json
 import re
@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from personai.config import atomic_write_json, get_personai_dir, load_json_guarded
-from personai.log import get_logger
+from personai.common.log import get_logger
 
 _log = get_logger("conversation_habits")
 
@@ -401,18 +401,18 @@ def _parse_habits(raw: str) -> list[tuple[str, str]]:
     return out
 
 
-def learn_from_conversation(user_message: str, assistant_response: str) -> int:
+def learn_from_conversation(user_message: str, assistant_response: str, *, should_stop=lambda: False) -> int:
     """用 LLM 从一轮对话归纳互动偏好。返回写入条数，任何异常都吞掉返回 0。
 
     弱信号：每次只 +1，要两次独立命中才生效。设计为后台线程调用。
     """
     try:
-        if not is_enabled():
+        if should_stop() or not is_enabled():
             return 0
         if len(str(user_message or "").strip()) < 8:
             return 0
-        from personai.provider_client import complete_chat
-        from personai.usage import usage_source
+        from personai.providers.provider_client import complete_chat
+        from personai.metrics.usage import usage_source
 
         with usage_source("memory"):
             raw = complete_chat(
@@ -438,6 +438,8 @@ def learn_from_conversation(user_message: str, assistant_response: str) -> int:
         return 0
 
     with _save_lock:
+        if should_stop():
+            return 0
         store = load_store()
         written = 0
         for dimension, value in candidates:
@@ -453,13 +455,14 @@ def observe_turn(
     assistant_response: str,
     *,
     via_voice: bool = False,
+    should_stop=lambda: False,
 ) -> None:
     """一轮对话结束后的统一入口：三层依次跑，各自静默失败。
 
     规则层先行（不依赖 provider），LLM 层最后——与 memory 的
     capture_urls_from_message → extract_from_conversation 同序。
     """
-    if not is_enabled():
+    if should_stop() or not is_enabled():
         return
     try:
         learn_from_feedback(user_message)
@@ -470,7 +473,8 @@ def observe_turn(
     except Exception as e:  # noqa: BLE001
         _log.warning(f"习惯统计失败: {e}")
     try:
-        learn_from_conversation(user_message, assistant_response)
+        if not should_stop():
+            learn_from_conversation(user_message, assistant_response, should_stop=should_stop)
     except Exception as e:  # noqa: BLE001
         _log.warning(f"习惯归纳失败: {e}")
 

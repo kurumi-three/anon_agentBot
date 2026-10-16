@@ -11,13 +11,13 @@ detect_game_state / click_game_window。这里把 GalgamePlayer 直接接到终�
 
 用法：
     # 先列窗口，拿到标题
-    venv\\Scripts\\python tools/auto_play_galgame.py --list
+    uv run --locked python tools/auto_play_galgame.py --list
 
     # 只观察不点击（推荐先跑这个看判定准不准）
-    venv\\Scripts\\python tools/auto_play_galgame.py --title "游戏名" --dry-run --rounds 10
+    uv run --locked python tools/auto_play_galgame.py --title "游戏名" --dry-run --rounds 10
 
     # 真的自动玩（需先在 app-config 打开 tools.uiAutomation.enabled）
-    venv\\Scripts\\python tools/auto_play_galgame.py --title "游戏名" --rounds 50
+    uv run --locked python tools/auto_play_galgame.py --title "游戏名" --rounds 50
 """
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ def _safe(text: str) -> str:
 
 
 def _list_windows() -> int:
-    from personai.anti_cheat import detect_anti_cheat
+    from personai.perception.anti_cheat import detect_anti_cheat
     from personai.automation import window_control
 
     if not window_control.available():

@@ -27,10 +27,11 @@ features:
 | 你想知道 | 看哪里 |
 | --- | --- |
 | 代码放哪、模块怎么分、怎么跑起来 | [代码结构与开发入口](/project-structure) |
+| 如何协作、编码、验证和提交改动 | [开发与协作规范](/development-standards) |
 | harness 插件的契约、生命周期、ABI 版本 | [harness 模块](/harness) |
 | 怎么写一个服务接口、怎么注册与取用 | [服务接口参考](/service-api) |
 | 对话循环（turn / step）怎么设计、TUI 界面怎么落地 | [对话循环与 TUI 代理](/harness-agent-loop) |
-| 逐项签名、参数与可运行示例 | 仓库里执行 `cargo doc --manifest-path harness/Cargo.toml --open`（rustdoc） |
+| 逐项签名、参数与可运行示例 | 仓库里执行 `cargo doc --manifest-path anon_harness/Cargo.toml --open`（rustdoc） |
 | 主模块各项能力怎么配 | 左侧「主模块：能力与配置」 |
 | 下一步做什么 | [路线图](/roadmap) |
 

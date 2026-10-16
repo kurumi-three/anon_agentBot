@@ -15,13 +15,11 @@ from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QDialog, QStackedWidget, QVBoxLayout
 
-from personai import (
-    decision_cards,
-    event_bus,
-    stats,
-)
+from personai.memory import decision_cards
+from personai.common import event_bus
+from personai.metrics import stats
 from personai.desktop import theme_presets
-from personai import members as members_store
+from personai.workspace import members as members_store
 from personai.agent.harness import HarnessRuntime
 from personai.agent.host import get_agent_host
 from personai.desktop.member_edit_dialog import MemberEditDialog
@@ -128,7 +126,7 @@ class _TaskCanvasBridge(QObject):
         # 隐藏期间也要继续收更新,否则重开后是陈旧画面。退订在 _teardown_web。
 
     def _snapshot(self) -> dict:
-        from personai.assistant_identity import ASSISTANT_TARGET_ID, assistant_identity
+        from personai.prompts.assistant_identity import ASSISTANT_TARGET_ID, assistant_identity
 
         helpers = []
         for helper in members_store.list_members(seed_defaults=False):
@@ -210,7 +208,7 @@ class _TaskCanvasBridge(QObject):
         快照是 150ms 防抖高频推送的,而这里要做 14 天的全表分桶扫描,
         放进快照等于每次刷新都全表扫一遍。仪表盘只在打开/手动刷新时调。
         """
-        from personai import stats as stats_service
+        from personai.metrics import stats as stats_service
 
         try:
             return self._json({"ok": True, "stats": stats_service.stats_overview(int(days))})
@@ -220,7 +218,7 @@ class _TaskCanvasBridge(QObject):
     @Slot(int, result=str)
     def usageStats(self, days: int) -> str:
         """token 用量统计。与 dashboardStats 同样是按需拉取,不进快照。"""
-        from personai import usage_stats as usage_service
+        from personai.metrics import usage_stats as usage_service
 
         try:
             return self._json({"ok": True, "stats": usage_service.usage_overview(int(days))})
@@ -694,7 +692,7 @@ class _TaskCanvasBridge(QObject):
     @Slot(str, result=str)
     def removeTask(self, task_id: str) -> str:
         """删除一个委托:运行中的先停再删。task.removed 事件会再刷一次快照。"""
-        from personai import task_service
+        from personai.workspace import task_service
 
         tid = str(task_id or "")
         try:

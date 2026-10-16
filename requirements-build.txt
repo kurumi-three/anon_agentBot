@@ -1,2 +1,0 @@
-# Windows portable release toolchain.
-pyinstaller>=6.12
