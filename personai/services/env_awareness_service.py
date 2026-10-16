@@ -11,10 +11,10 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import QTimer
 
-from ..active_window import available as aw_available, get_active_window
-from ..anti_cheat import AntiCheatMatch, detect_anti_cheat
+from personai.perception.active_window import available as aw_available, get_active_window
+from personai.perception.anti_cheat import AntiCheatMatch, detect_anti_cheat
 
-from ..log import get_logger
+from personai.common.log import get_logger
 
 _log = get_logger("env_awareness_service")
 

@@ -173,7 +173,7 @@ def build_confirm_question(interaction: dict[str, Any]) -> str:
         every = args.get("every_minutes")
         weekday = args.get("weekday")
         if at and weekday is not None:
-            from .. import scheduled_tasks
+            from personai.workspace import scheduled_tasks
 
             try:
                 day = scheduled_tasks.WEEKDAY_NAMES[int(weekday)]

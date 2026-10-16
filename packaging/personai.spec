@@ -11,17 +11,15 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules
 # PyInstaller exposes SPECPATH as the directory containing this spec.
 ROOT = Path(SPECPATH).resolve().parent
 
+# Local knowledge notes are user data and must not enter release bundles.
 required_data = (
     (ROOT / "ui" / "dist", "ui/dist"),
     (ROOT / "roles", "roles"),
-    (ROOT / "knowledge", "knowledge"),
+    (ROOT / "personai" / "skills", "personai/skills"),
+    (ROOT / "personai" / "prompts" / "protocols", "personai/prompts/protocols"),
     (ROOT / "examples" / "plugins", "examples/plugins"),
     (ROOT / ".personai" / "packs", ".personai/packs"),
     (ROOT / "personai" / "assets" / "companions", "personai/assets/companions"),
-    (
-        ROOT / "personai" / "assets" / "doro-spritesheet.webp",
-        "personai/assets",
-    ),
 )
 missing = [str(source) for source, _target in required_data if not source.exists()]
 if missing:

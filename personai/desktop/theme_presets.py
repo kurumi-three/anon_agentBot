@@ -8,12 +8,12 @@ brand（主色，导航栏/主按钮/选中态）与 accent（强调色，次要
 """
 from __future__ import annotations
 
-from personai.storage import serialized_app_config
+from personai.common.storage import serialized_app_config
 
 from typing import Any
 
 from personai.config import load_app_config
-from personai.settings_store import save_app_config
+from personai.common.settings_store import save_app_config
 
 # ── 预设表 ──────────────────────────────────────────────────────────────
 # 前 5 套沿用 nekro-agent 的预设取值（便于对照参考项目）；

@@ -25,7 +25,7 @@
 """
 from __future__ import annotations
 
-from personai.storage import serialized_app_config
+from personai.common.storage import serialized_app_config
 
 import json
 import re
@@ -34,9 +34,9 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from personai.config import atomic_write_json, get_personai_dir, load_json_guarded
-from personai.provider_client import complete_chat
+from personai.providers.provider_client import complete_chat
 
-from personai.log import get_logger
+from personai.common.log import get_logger
 
 _log = get_logger("memory")
 
@@ -126,7 +126,7 @@ def _migrate_project_context(bucket: Any) -> dict:
 def _active_project_scope() -> str:
     """当前写入/注入用的 workspace id；无活跃项目 → _global。"""
     try:
-        from personai import workspaces
+        from personai.workspace import workspaces
 
         active = workspaces.get_active()
         if isinstance(active, dict) and active.get("id"):
@@ -140,7 +140,7 @@ def _workspace_label(scope_id: str) -> str:
     if scope_id == GLOBAL_PROJECT_SCOPE:
         return "全局"
     try:
-        from personai import workspaces
+        from personai.workspace import workspaces
 
         for w in workspaces.list_workspaces():
             if w.get("id") == scope_id:
@@ -327,6 +327,7 @@ def remember(
     *,
     confidence: float = 0.8,
     source: str = "extracted",
+    workspace_id: str | None = None,
 ) -> bool:
     """把一条记忆并入 mem（就地修改）。返回是否真的写入/更新了。
 
@@ -342,7 +343,7 @@ def remember(
     if mem_type == "project_context":
         scopes = _migrate_project_context(mem.get("projectContext", {}))
         mem["projectContext"] = scopes
-        scope = _active_project_scope()
+        scope = _active_project_scope() if workspace_id is None else (workspace_id or "_global")
         bucket = scopes.setdefault(scope, {})
         existing = bucket.get(key)
         if existing and not _should_overwrite(existing, entry):
@@ -549,6 +550,9 @@ def extract_from_conversation(
     user_message: str,
     assistant_response: str,
     mode: str = "default",
+    *,
+    workspace_id: str | None = None,
+    should_stop=lambda: False,
 ) -> int:
     """从一轮对话抽取记忆并持久化。返回写入条数。任何异常都吞掉返回 0。
 
@@ -557,7 +561,7 @@ def extract_from_conversation(
     """
     _ = mode
     try:
-        if not is_auto_memory_enabled():
+        if should_stop() or not is_auto_memory_enabled():
             return 0
         if len((user_message or "").strip()) < MIN_EXTRACT_LEN:
             return 0
@@ -569,7 +573,7 @@ def extract_from_conversation(
         )
         # 抽取走统一默认解析，避免和对话本身抢同一份温度/模型语义；
         # 实际仍复用同一份 provider 配置。
-        from personai.usage import usage_source
+        from personai.metrics.usage import usage_source
 
         with usage_source("memory"):
             raw = complete_chat(
@@ -586,12 +590,14 @@ def extract_from_conversation(
 
     # Merge after inference under the same lock as explicit corrections.
     with _save_lock:
+        if should_stop():
+            return 0
         mem = load_memory()
         written = 0
         for c in candidates:
             if remember(
                 mem, c["type"], c["key"], c["value"],
-                confidence=c["confidence"], source="extracted",
+                confidence=c["confidence"], source="extracted", workspace_id=workspace_id,
             ):
                 written += 1
         if written:

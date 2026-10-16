@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..log import get_logger
+from personai.common.log import get_logger
 from ..tools.policy import load_uiautomation_config
 from ..tools.types import ToolResult, ToolSpec
 

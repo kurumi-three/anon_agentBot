@@ -16,10 +16,11 @@ from typing import Any, Callable, Optional
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from .. import desk_notes, event_bus, task_service
-from .. import members as members_store
+from personai.workspace import desk_notes, task_service
+from personai.common import event_bus
+from personai.workspace import members as members_store
 from ..config import load_app_config
-from ..log import get_logger
+from personai.common.log import get_logger
 
 _log = get_logger("services.desk_watcher")
 

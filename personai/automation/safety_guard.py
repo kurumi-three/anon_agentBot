@@ -14,8 +14,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Optional
 
-from ..anti_cheat import detect_anti_cheat
-from ..log import get_logger
+from personai.perception.anti_cheat import detect_anti_cheat
+from personai.common.log import get_logger
 from ..tools.policy import UIAutomationConfig, load_uiautomation_config
 from .types import WindowHandle
 from . import window_control

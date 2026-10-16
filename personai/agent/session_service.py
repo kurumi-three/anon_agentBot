@@ -7,7 +7,7 @@ import re
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 from personai.agent import evaluation as agent_evaluation, sessions as agent_sessions
-from personai import event_bus
+from personai.common import event_bus
 from personai.agent.host import get_agent_host
 from personai.agent.runtime import (
     AgentTargetDisabled,

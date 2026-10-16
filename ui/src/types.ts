@@ -629,6 +629,9 @@ export type UsageBucket = {
   promptTokens: number;
   completionTokens: number;
   cachedTokens: number;
+  cacheReportedCalls?: number;
+  cacheInputTokens?: number;
+  cacheMissTokens?: number;
   reasoningTokens: number;
   cost: number | null;
 };

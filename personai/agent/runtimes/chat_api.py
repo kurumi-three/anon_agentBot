@@ -11,12 +11,7 @@ from personai.agent.runtime import (
     RuntimeHandle,
     RuntimeRequest,
 )
-from personai.provider_client import (
-    complete_chat_result,
-    resolve_model_config,
-    resolve_model_config_by_id,
-    stream_chat,
-)
+from personai.providers.provider_client import complete_chat_result, resolve_model_config, resolve_model_config_by_id, stream_chat
 
 
 def _safe_emit(callback: Optional[Callable[..., Any]], *args: Any) -> None:
@@ -161,12 +156,17 @@ class ChatApiRuntimeHandle:
         return channel if channel in {"desktop", "qq"} else "task"
 
     def _run(self) -> None:
-        from personai.usage import usage_source
+        from personai.metrics.usage import usage_source
+        from personai.agent.tool_context import runtime_context as tool_context
         from personai.memory.recall import runtime_context
+        from personai.learning.context import runtime_context as learning_context
 
         # 工作线程是新线程、contextvar 为空；整轮（含工具环里的每一跳）都记到这个来源
         with usage_source(self._usage_source(), self.request.session_id), runtime_context(
             self.request.session_id, self.request.conversation, should_stop=self._stop.is_set
+        ), learning_context(self.request.session_id, self.request.turn_id, self.request.conversation,
+                            should_stop=self._stop.is_set), tool_context(
+            self.request.session_id, self.request.turn_id, should_stop=self._stop.is_set
         ):
             self._run_turn()
 
@@ -190,7 +190,7 @@ class ChatApiRuntimeHandle:
                 history = [m for m in self._messages if m.get("role") != "system"]
                 if self.request.conversation:
                     from personai.agent.conversation import build_conversation_prompt, tail_history
-                    from personai.emotion import parse_leading_emotion
+                    from personai.desktop.emotion import parse_leading_emotion
                     prompt = build_conversation_prompt(user_message, self.request.conversation)
                     history = tail_history(history)
                     # Live2D expression markers are presentation, not user history.
@@ -205,8 +205,12 @@ class ChatApiRuntimeHandle:
                     if summary:
                         prompt += '\n\n' + summary
                 else:
-                    from personai.assistant_identity import build_task_prompt
+                    from personai.prompts.assistant_identity import build_task_prompt
                     prompt = build_task_prompt(user_message)
+                from personai.learning.context import context_for_turn as learning_context_for_turn
+                learning = learning_context_for_turn(user_message)
+                if learning:
+                    prompt += '\n\n' + learning
                 self._messages = [
                     {"role": "system", "content": prompt},
                     *history,

@@ -116,7 +116,7 @@
 
 #### 新增代码
 
-**`personai/speech_input.py`**：
+**`personai/speech/speech_input.py`**：
 - `resolve_kws_model_dir()` — 定位模型目录，缺失时返回 None
 - `_kws_model_files()` — 按前缀找 encoder/decoder/joiner（优先 int8）
 - `_wake_word_to_kws_line()` — 「小喵」→ `"x iǎo m iāo @小喵"`
@@ -139,16 +139,18 @@
 
 ## 验证步骤
 
+以下独立测试与验证脚本仅留本地，全新克隆不含这些文件；执行前提见 [开发规范](development-standards.md#6-按影响范围验证)。
+
 1. **拼音模糊匹配**（零新依赖，立刻可用）：
    ```bash
-   venv\Scripts\python -m unittest personai.test_speech_input.WakeWordTests -v
+   uv run --locked python -m unittest tests.test_speech_input.WakeWordTests -v
    ```
 
 2. **KWS 声学唤醒**（需下载模型）：
    - 模型已下载到 `.personai/speech-models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/`
    - 运行冒烟测试：
      ```bash
-     venv\Scripts\python -m unittest personai.test_speech_input.KwsSmokeTests -v
+     uv run --locked python -m unittest tests.test_speech_input.KwsSmokeTests -v
      ```
    - 主程序验证：重启应用 → 常驻监听 → 只说「小喵」或同音字 → 观察日志 `KWS 命中唤醒词`
 
@@ -162,8 +164,8 @@
 
 ## 文件清单
 
-- 修改：`personai/speech_input.py`（+206 行）、`personai/desktop/chat_panel.py`（+10 行）
-- 修改：`personai/test_speech_input.py`（+10 个测试）
+- 修改：`personai/speech/speech_input.py`（+206 行）、`personai/desktop/chat_panel.py`（+10 行）
+- 修改：`tests/test_speech_input.py`（+10 个测试）
 - 新增：`docs/speech-wake-optimization.md`（本文档）
 - 资源：`.personai/speech-models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/`（15MB，用户首次启用时自动下载或手动下载）
 
@@ -177,7 +179,7 @@
 ## 诊断工具
 
 ```
-venv\Scripts\python.exe tools\diagnose_wake.py [--seconds 25]
+uv run --locked python tools\diagnose_wake.py [--seconds 25]
 ```
 
 用**与桌宠完全相同**的格式协商录音，输出三段：默认输入设备、音量 RMS 分布、
@@ -267,4 +269,4 @@ return max(base_onset, floor * VAD_UNGATED_ONSET_OVER_NOISE, min_onset)
 ## 相关
 
 - `tools/diagnose_wake.py` — 诊断工具
-- `personai/test_speech_input.py` — `UngatedVadTests` / `AudioLinkWatchdogTests`
+- `tests/test_speech_input.py` — `UngatedVadTests` / `AudioLinkWatchdogTests`

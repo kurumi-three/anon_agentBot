@@ -26,9 +26,10 @@ from PySide6.QtWidgets import (
 
 from personai.desktop.chat_panel import ChatPanel
 from personai.config import get_companion_live2d_path, load_app_config
-from personai.desktop.pet_sprite import PetSprite
+from personai.desktop.pet_placeholder import PetPlaceholder
+from .drag_gesture import ABORT_EVENTS, end_drag, left_button_down
 
-from personai.log import get_logger
+from personai.common.log import get_logger
 
 _log = get_logger("window_pet")
 
@@ -95,6 +96,10 @@ class _ResizeHandle(QWidget):
     def mouseMoveEvent(self, event) -> None:
         if self._last_y is None:
             return
+        if not event.buttons() & Qt.MouseButton.LeftButton or not left_button_down():
+            self._last_y = None
+            event.accept()
+            return
         y = event.globalPosition().toPoint().y()
         delta = y - self._last_y
         self._last_y = y
@@ -102,8 +107,16 @@ class _ResizeHandle(QWidget):
         event.accept()
 
     def mouseReleaseEvent(self, event) -> None:
-        self._last_y = None
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._last_y = None
         event.accept()
+
+    def event(self, event):
+        if event.type() in ABORT_EVENTS:
+            self._last_y = None
+            if QWidget.mouseGrabber() is self:
+                self.releaseMouse()
+        return super().event(event)
 
 
 class _MeetingNotice(QWidget):
@@ -306,7 +319,7 @@ class PetWindow(QWidget):
         # —— 聊天面板（常驻，构造后把它的两块分开摆）——
         self.chat = ChatPanel(self._mode)
         self.chat.animation_requested.connect(self._play_chat_animation)
-        # 立绘支持情绪表情时才让 LLM 输出情绪标记(Live2DPet 有 set_emotion,Doro 没有)
+        # 立绘支持情绪表情时才让 LLM 输出情绪标记(Live2DPet 有 set_emotion,占位外观 没有)
         self.chat.set_emotion_enabled(hasattr(self.sprite, "set_emotion"))
         self.chat.emotion_detected.connect(self._on_chat_emotion)
         self.chat.reply_finished.connect(self._on_reply_finished)
@@ -350,10 +363,10 @@ class PetWindow(QWidget):
         outer.addWidget(self._panel, 0, Qt.AlignmentFlag.AlignRight)
 
     def _make_sprite(self, size: int):
-        """按配置选立绘：配了有效 Live2D 模型→Live2DPet，否则/失败→Doro 立绘。
+        """优先加载用户配置的 Live2D，缺失或加载失败时显示占位外观。
 
-        Live2DPet 与 PetSprite 接口一致（set_animation / setFixedDisplaySize / 拖动回调），
-        故 window_pet 其余代码无需区分两者。任何异常或模型没真正加载上 → 回退 PetSprite。
+        Live2DPet 与 PetPlaceholder 接口一致（set_animation / setFixedDisplaySize / 拖动回调），
+        窗口其余代码共用这套接口。任何异常或模型没真正加载上 → 回退 PetPlaceholder。
         """
         args = (size, self._drag_window, self.toggle_chat, self._show_pet_menu)
         model_path = get_companion_live2d_path()
@@ -364,9 +377,10 @@ class PetWindow(QWidget):
                 pet = Live2DPet(model_path, *args)
                 if pet.loaded:
                     return pet
+                pet.deleteLater()
             except Exception as e:  # noqa: BLE001
-                _log.warning(f"立绘构建失败，回退 Doro：{e}")
-        return PetSprite(*args)
+                _log.warning(f"立绘构建失败，使用占位外观：{e}")
+        return PetPlaceholder(*args)
 
     def _on_chat_emotion(self, emotion: str) -> None:
         set_emotion = getattr(self.sprite, "set_emotion", None)
@@ -377,7 +391,7 @@ class PetWindow(QWidget):
         """懒加载唯一播放器；聊天朗读和设置试听必须共用这条口型链路。"""
         if self._voice is None:
             try:
-                from personai.voice import VoicePlayer
+                from personai.speech.voice import VoicePlayer
 
                 self._voice = VoicePlayer(self)
                 mouth = getattr(self.sprite, "set_mouth_level", None)
@@ -651,7 +665,7 @@ class PetWindow(QWidget):
         return rest, _num("companionChatBottomCrop", rest)
 
     def _update_sprite_size(self) -> None:
-        # 聊天时切半身像、收起时回全身。Doro 立绘没有这个能力,探测后再调。
+        # 聊天时切半身像、收起时回全身。占位控件没有这个能力,探测后再调。
         target_size = (
             SPRITE_SIZE_COMPACT if not self._chat_visible else SPRITE_SIZE_EXPANDED
         )
@@ -825,6 +839,16 @@ class PetWindow(QWidget):
         self._refresh_visible_layout()
         QTimer.singleShot(0, self._refresh_visible_layout)
 
+    def event(self, event):
+        if event.type() in ABORT_EVENTS and getattr(self, '_drag_offset', None) is not None:
+            sprite = getattr(self, 'sprite', None)
+            if sprite is not None:
+                end_drag(sprite)
+            self._drag_offset = None
+            self._drag_last_x = None
+            self._drag_was_moved = False
+        return super().event(event)
+
     def hideEvent(self, event) -> None:
         if hasattr(self, "_meeting_notice"):
             self._meeting_notice.hide()
@@ -853,8 +877,12 @@ class PetWindow(QWidget):
             return
 
         if pressed is None:
+            was_dragging = self._drag_offset is not None
             self._drag_offset = None
             self._drag_last_x = None
+            self._drag_was_moved = False
+            if not was_dragging or not self.isVisible():
+                return
             # 松手时若几乎出屏（连点/甩动），复位右下角；否则只夹紧边界
             if self.is_mostly_offscreen():
                 self._place_bottom_right()
@@ -869,6 +897,12 @@ class PetWindow(QWidget):
             return
 
         if self._drag_offset is not None:
+            if not self.isVisible() or not left_button_down():
+                end_drag(self.sprite)
+                self._drag_offset = None
+                self._drag_last_x = None
+                self._drag_was_moved = False
+                return
             if self._drag_last_x is not None:
                 dx = global_pos.x() - self._drag_last_x
                 if abs(dx) > 1 or global_pos.y() != self.y():

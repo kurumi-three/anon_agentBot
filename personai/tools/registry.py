@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from typing import Any, Callable, Optional
 
-from ..log import get_logger
+from personai.common.log import get_logger
 from .types import ToolCall, ToolResult, ToolSpec
 
 _log = get_logger("tools.registry")
@@ -116,6 +116,10 @@ def get_default_registry() -> ToolRegistry:
         register_builtin_tools(reg)
         from .documents import register_document_tool
         register_document_tool(reg)
+        from personai.learning.tools import register_learning_tools
+        register_learning_tools(reg)
+        from personai.tools.delivery import register_delivery_tools
+        register_delivery_tools(reg)
         try:
             from ..automation.tools import maybe_register_uiautomation_tools
 

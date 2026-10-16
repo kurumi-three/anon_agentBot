@@ -8,11 +8,11 @@
 
 | 模块 | 职责 |
 | --- | --- |
-| `personai/usage.py` | `usage_source` 标记来源和会话；`record_call` 统一解析、估算并记录一次调用 |
-| `personai/usage_values.py` | token 字段归一化、纯文本估算和单价校验；不依赖数据库或界面 |
-| `personai/usage_store.py` | `usage.db` 的建表、写入、保留期清理和只读游标 |
-| `personai/usage_stats.py` | 按日、模型和来源聚合，匹配单价；供空间桥接读取 |
-| `personai/reporting_time.py` | 仪表盘、用量页和日记共用的凌晨 4 点日界线 |
+| `personai/metrics/usage.py` | `usage_source` 标记来源和会话；`record_call` 统一解析、估算并记录一次调用 |
+| `personai/metrics/usage_values.py` | token 字段归一化、纯文本估算和单价校验；不依赖数据库或界面 |
+| `personai/metrics/usage_store.py` | `usage.db` 的建表、写入、保留期清理和只读游标 |
+| `personai/metrics/usage_stats.py` | 按日、模型和来源聚合，匹配单价；供空间桥接读取 |
+| `personai/metrics/reporting_time.py` | 仪表盘、用量页和日记共用的凌晨 4 点日界线 |
 
 日常模块只标注来源，不重复记账；新增模型 HTTP 出口调用 `record_call` 一次。
 主程序 `provider_client` 与视觉 sidecar 使用同一套归一化和估算规则。
@@ -92,7 +92,7 @@ Anthropic 中转的 `input_tokens/output_tokens + cache_read_input_tokens`
 
 ## 验证
 
-`personai.test_usage` 与 `personai.test_usage_boundaries` 使用临时 SQLite 和模拟 HTTP，
+`tests.test_usage` 与 `tests.test_usage_boundaries` 使用临时 SQLite 和模拟 HTTP，
 覆盖字段解析、价格匹配、视觉估算、工具描述、SSE 末帧、取消/断流只记一次、
 写入失败不影响回复、读失败不上报假零值、数据库重建、持续保留期清理，以及
 真实 AgentHost 工作线程中 desktop/qq/task 的来源与会话归属。

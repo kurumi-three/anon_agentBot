@@ -10,15 +10,15 @@ from typing import Callable, Iterable, Optional
 
 from PySide6.QtCore import QObject, Signal
 
-from personai import member_profiles
-from personai import members as members_store
-from personai import prompt_protocols
-from personai import task_service
+from personai.workspace import member_profiles
+from personai.workspace import members as members_store
+from personai.prompts import protocols as prompt_protocols
+from personai.workspace import task_service
 from personai.agent.harness import HarnessController, HarnessRuntime, HarnessSpec
 from personai.agent.host import get_agent_host
 from personai.agent.runtime import RuntimeEvents, RuntimeLaunchError
 from personai.agent.collaboration_events import DiscussionEvents
-from personai.assistant_identity import ASSISTANT_ID, assistant_identity
+from personai.prompts.assistant_identity import ASSISTANT_ID, assistant_identity
 
 
 def _member_ids(values: Optional[Iterable[object]]) -> list[str]:

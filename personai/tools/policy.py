@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from ..config import get_app_root, load_app_config
-from ..log import get_logger
+from personai.common.log import get_logger
 
 _log = get_logger("tools.policy")
 
@@ -28,7 +28,6 @@ _DEFAULT_ALLOWED = [
     "knowledge/",
     "tools/",
     "roles/",
-    "sidecar/",
     "study/",
 ]
 
@@ -37,6 +36,7 @@ _DEFAULT_DENIED = [
     ".personai/provider-secrets.json",
     ".personai/agent-api-token",
     "venv/",
+    ".venv/",
     "**/node_modules/**",
     "**/.git/**",
     "**/__pycache__/**",

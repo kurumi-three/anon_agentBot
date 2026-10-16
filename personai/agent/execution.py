@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from personai.agent import sessions as agent_sessions
-from personai import event_bus
+from personai.common import event_bus
 from personai.agent.collaboration import ChildRunRegistry, run_member_agent
 from personai.agent.host import get_agent_host
 from personai.agent.collaboration_sessions import PersistedDiscussionEvents, create_persisted_events
@@ -17,9 +17,9 @@ from personai.agent.collaboration_events import (
     _finish_command_ids,
     _finish_control_command,
 )
-from personai.prompt_protocols import build_worker_prompt
-from personai.prompt_builder import build_delivery_system_prompt
-from personai.provider_client import ModelConfig, complete_chat
+from personai.prompts.protocols import build_worker_prompt
+from personai.prompts.prompt_builder import build_delivery_system_prompt
+from personai.providers.provider_client import ModelConfig, complete_chat
 
 _log = logging.getLogger(__name__)
 
@@ -139,7 +139,7 @@ def cancel(exec_ctx: TaskExecution) -> None:
 def _run_sequential(exec_ctx: TaskExecution) -> None:
     """后台线程：顺序执行所有任务。"""
     try:
-        from personai.provider_client import resolve_model_config
+        from personai.providers.provider_client import resolve_model_config
         default_cfg = resolve_model_config()
 
         members_by_id = {
@@ -418,7 +418,7 @@ def _summarize_tasks(
         user_prompt += "\n\n" + instruction_context
 
     try:
-        from personai.usage import usage_source
+        from personai.metrics.usage import usage_source
 
         started = time.perf_counter()
         with usage_source("task", str(getattr(exec_ctx, "session_id", "") or "")):

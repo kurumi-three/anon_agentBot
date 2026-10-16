@@ -12,7 +12,7 @@ from typing import Any, Callable, Optional
 from personai.agent.host import AgentHost, get_agent_host
 from personai.agent.runtime import RuntimeEvents
 from personai.agent.collaboration_events import DiscussionEvents
-from personai.assistant_identity import ASSISTANT_ID, ASSISTANT_TARGET_ID
+from personai.prompts.assistant_identity import ASSISTANT_ID, ASSISTANT_TARGET_ID
 
 
 @dataclass(frozen=True)
@@ -127,7 +127,7 @@ class HarnessController:
             return {**result, "runId": result["sessionId"]}
         if runtime_events is not None:
             raise ValueError("multi-agent runs use collaboration_events")
-        from personai import members
+        from personai.workspace import members
         from personai.agent import execution as task_execution
 
         participants = []
@@ -159,8 +159,10 @@ class HarnessRuntime:
     or runtime registry. Execution completion never implies acceptance.
     """
 
-    def __init__(self, *, controller: Optional[HarnessController] = None) -> None:
+    def __init__(self, *, controller: Optional[HarnessController] = None, route_manager=None) -> None:
+        from personai.agent.conversation import ConversationService
         self._controller = controller if controller is not None else HarnessController()
+        self._conversation = ConversationService(host=self._controller._host, route_manager=route_manager)
 
     def start(
         self,
@@ -172,6 +174,11 @@ class HarnessRuntime:
         return self._controller.start(
             spec, runtime_events=runtime_events, collaboration_events=collaboration_events,
         )
+
+    def open_conversation(self, *, channel: str, workspace_id: str = ''):
+        """Bind a channel to the same Host used by task execution."""
+        from personai.agent.conversation_channel import ConversationChannel
+        return ConversationChannel(self._conversation, channel=channel, workspace_id=workspace_id)
 
     def overview(self, *, recent_limit: int = 60) -> dict:
         from personai.agent import session_service as service
@@ -298,6 +305,22 @@ class HarnessRuntime:
     def tool_executions(self, run_id: str, *, before: int = 0, limit: int = 100) -> dict:
         from personai.agent.tool_evidence import page
         return page(run_id, before=before, limit=limit)
+
+    def delivery_outputs(self, run_id: str):
+        from personai.agent.delivery import outputs
+        return outputs(run_id)
+
+    def deliveries(self, run_id: str):
+        from personai.agent.delivery import list_for_session
+        return list_for_session(run_id)
+
+    def submit_delivery(self, run_id: str, title: str, outputs: list):
+        from personai.agent.delivery import create
+        return create(run_id, title, outputs)
+
+    def review_delivery(self, run_id: str, delivery_id: str, *, revision: int, decision='check', note=''):
+        from personai.agent.delivery import review
+        return review(run_id, delivery_id, revision=revision, decision=decision, note=note)
 
     def artifacts(self, run_id: str, *, before: int = 0, limit: int = 50) -> dict:
         from personai.agent.artifacts import page

@@ -40,7 +40,7 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
-from ..log import get_logger
+from personai.common.log import get_logger
 from .types import ClickTarget, OCRResult
 
 _log = get_logger("automation.gal_commentary_agent")
@@ -188,7 +188,7 @@ class GalCommentaryAgent:
             if callable(self._model):
                 return str(self._model(prompt))
             return str(self._model)
-        from ..provider_client import complete_chat_result, resolve_vision_model_config
+        from personai.providers.provider_client import complete_chat_result, resolve_vision_model_config
 
         # 带图必须走视觉模型:主对话模型多半不支持 image_url,混发直接 400。
         # 没配视觉模型就把图丢掉,退化成纯 OCR 文本判断——能干活,只是看不见画面。
@@ -219,7 +219,7 @@ class GalCommentaryAgent:
         else:
             messages = [{"role": "user", "content": prompt}]
 
-        from ..usage import usage_source
+        from personai.metrics.usage import usage_source
 
         with usage_source("automation"):
             result = complete_chat_result(

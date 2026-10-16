@@ -14,8 +14,8 @@ import threading
 from personai.agent import sessions as agent_sessions
 from personai.memory import embeddings as memory_embeddings, store as memory_store
 from personai.config import get_personai_dir
-from personai.emotion import parse_leading_emotion
-from personai.log import get_logger
+from personai.desktop.emotion import parse_leading_emotion
+from personai.common.log import get_logger
 from personai.agent.tool_evidence import redact_text
 
 _log = get_logger('conversation_memory')
@@ -62,7 +62,7 @@ def capture_completed_turn(session_id: str, turn_id: str, profile: dict | None =
             session = agent_sessions.get_session(session_id)
             if not turn or turn['session_id'] != session_id or turn['status'] != 'completed' or not session:
                 return False
-            from personai.assistant_identity import ASSISTANT_TARGET_ID
+            from personai.prompts.assistant_identity import ASSISTANT_TARGET_ID
             if session.get('agent_target_id') != ASSISTANT_TARGET_ID or session.get('parent_session_id'):
                 return False
             saved = (agent_sessions.get_harness_spec(session_id) or {}).get('conversation')

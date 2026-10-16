@@ -5,7 +5,7 @@
 //! 用法：
 //!
 //! ```bash
-//! HARNESS_TUI_DEBUG=1 cargo run --manifest-path harness/Cargo.toml -p harness-core
+//! HARNESS_TUI_DEBUG=1 cargo run --manifest-path anon_harness/Cargo.toml -p harness-core
 //! # 在 TUI 里敲几个键、粘贴一段中文、滚一下滚轮，然后 Ctrl+C 退出
 //! tail -30 ~/.harness/tui-events.log
 //! ```

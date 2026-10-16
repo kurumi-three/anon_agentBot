@@ -7,8 +7,8 @@ from __future__ import annotations
 import re
 from typing import Optional
 
-from ..anti_cheat import detect_anti_cheat
-from ..log import get_logger
+from personai.perception.anti_cheat import detect_anti_cheat
+from personai.common.log import get_logger
 
 try:
     import win32gui

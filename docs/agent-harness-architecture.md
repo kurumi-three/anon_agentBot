@@ -27,29 +27,45 @@
 用量库不随会话档案删除。记录不包含提示词、回复或截图，无法据此回算历史错误估计。
 单价按 provider 和模型匹配，报表逐行聚合，详情见 [模型用量统计](usage-stats.md)。
 
-## 对话入口统一（2026-09-24）
+## 对话入口与 Harness 解耦（2026-09-29）
+
+渠道路由已独立为 `personai/channels/route_manager.py`：`RouteRequest`、`RouteKey`、`RouteDecision` 与展示选项
+采用不可变数据类型。`ConversationService.dispatch` 统一解析渠道策略并校验已保存的会话归属，
+直接调用核心服务也不能绕过渠道/QQ 范围检查。Harness 中各渠道共用一个服务和路由器；桌面 runner 各自独立。
+未知渠道和缺少 bot/peer 范围的 QQ 投递均拒绝，桌面续聊保持原工作区。模型选择继续使用已有运行时配置，
+语音作为桌面输入输出。具体契约及参考代码见 [会话渠道路由](conversation-routing.md)。
 
 日常桌面聊天不再在 `ChatPanel` 中直接调用模型或组织工具循环。
-桌面与 QQ 使用无界面的 `ConversationService`，任务继续使用
-`HarnessRuntime`；三者都交给同一个 `AgentHost → ChatApiRuntime` 执行。
+桌面与 QQ 只使用无界面的 `ConversationBridge`。桥接通过 `HarnessRuntime.open_conversation`
+获得渠道会话入口，内部复用 `ConversationService`。任务与聊天都交给同一个 `AgentHost → ChatApiRuntime` 执行。
 
 ```text
-桌面文字 / 语音 → ChatPanel → DesktopConversation ┐
-                                                 ├→ ConversationService ┐
-QQ → OneBot 连接 / QQRouter ─────────────────────┘                       │
-桌宠空间 → QWebChannel → WorkspaceManager / HarnessRuntime ──────────────┤
-可选 Agent API ──────────────────────────────────────────────────────────┤
-                                                                        ▼
-                                  AgentHost → ChatApiRuntime → 共享工具循环
-                                       │                           ├ 内置工具
-                                       │                           └ MCP 工具插件
-                                       └ SQLite 会话 / 工具证据 + EventBus
+桌面文字 / 语音 → ChatPanel → ConversationBridge ┐
+QQ → OneBot / QQRouter → ConversationBridge ────┤
+                                               ▼
+                         HarnessRuntime.open_conversation
+                            └ ConversationChannel（渠道范围、命令与授权边界）
+                                ├ ConversationRunner（桌面流式输出、确认与取消）
+                                └ ConversationService（启动、续聊、提示词与历史）
+                                               │
+桌宠空间 → QWebChannel → HarnessRuntime ────────┤
+Agent HTTP API ─────────────────────────────────┤
+                                               ▼
+                         AgentHost → ChatApiRuntime → 工具 / 插件
+                            └ SQLite 会话、证据、记忆 + EventBus
 ```
 
 - `agent/conversation.py`：日常对话的启动、续聊、提示词和历史窗口策略；不依赖 Qt。
-- `desktop/conversation.py`：桌面渠道的输出与确认适配，不调用 provider、不拥有模型运行实例。
-  沿用 `RuntimeEvents` 输出事件；把桌面文字/语音确认交回 Host，保留超时和现有能力确认规则。
-- `desktop/chat_panel.py`：负责输入、气泡、表情、语音联动与记忆抽取触发；不再有第二条工具执行流程。
+- `conversation_bridge.py`：渠道公共命令接口；`ConversationEvents` 不暴露模型或工具执行句柄。
+  回调仍在发布线程执行，Qt 界面通过 Signal 回到 GUI 线程。
+- `agent/conversation_channel.py`：会话读写、结果读取、取消和授权均校验渠道；QQ 还校验 bot/peer 工作区。
+  QQ 桥接即使被直接调用也拒绝工具授权；身份验证、去重与发件箱仍由 QQ 适配器负责。
+- `agent/conversation_runner.py`：原桌面对话控制迁入核心，保留独立轮次回调、取消、超时和能力确认策略。
+- `agent/conversation_learning.py`：成功完成后安排事实与习惯学习，失败和取消不触发。
+  最多两个后台学习任务，繁忙时跳过额外的自动学习；学习失败不改变主对话结果。
+  项目事实使用本轮会话的工作区，数据目录切换后放弃迟到的模型结果。
+- `desktop/chat_panel.py`：只负责输入、气泡、表情、语音设备和 Qt 线程投递；不导入 Host、会话服务、
+  模型客户端、工具策略或记忆模块。模型状态与确认文本通过桥接取得。
 - `qq_channel.py`：继续负责发送者校验、消息去重、会话绑定和持久发件箱；不在 QQ 接受工具授权。
   桌面和 QQ 的会话独立，统一桌宠身份不等于共享完整聊天历史或跨渠道授权。
 - 新日常对话使用 `kind=chat`。空间可查看、继续、停止及删除这些记录，标为“日常对话”，
@@ -64,8 +80,10 @@ QQ → OneBot 连接 / QQRouter ────────────────
 - 停止按当前回合取消。迟到的旧输出由 Host 代次和桌面回合回调过滤，
   工具确认也能在空间处理，已结束的桌面确认随即作废。
 
-扩展约定：新增工具进入工具注册表/插件管理器；新增渠道复用会话服务和 RuntimeEvents，
-并自己实现身份校验、会话绑定、输入转换与回传；新增任务流程扩展 Harness。
+扩展约定：新增工具进入工具注册表/插件管理器；新增渠道接入 ConversationBridge 和 ConversationEvents，
+并实现身份校验、会话绑定、输入转换与回传，同时在核心声明渠道策略和记忆范围；新增任务流程扩展 Harness。
+语音和 Live2D 是桌面渠道的输入输出能力，共享桌面对话上下文；当前没有新增 Web 聊天渠道。
+`submit` 投递用户消息，模型回复由事件回传；不得把收到的助手回复再次作为用户消息提交。
 本轮没有建立任意渠道的动态注册/热加载接口，也没有改造为微服务或扩大插件权限。
 QQ 仍仅支持当前纯文字私聊，语音识别、TTS 和 Live2D 保留原有实现。
 
@@ -162,7 +180,9 @@ HarnessRuntime
 
 边界：暂停不能强行中断已发出的模型请求或正在执行的工具，也不会撤销已发生的文件修改；实际等待时间受请求超时和工具执行时长影响。本轮没有增加跨进程断点续跑。
 
-验证：`personai.test_runtime_controls` 使用临时 SQLite 与模拟模型覆盖追加幂等、暂停/继续、取消、失败、完成竞争、工具计划失效、权限等待和退回纯聊天等场景；前端覆盖运行/准备暂停/已暂停的输入区、控制不可用和流式替换。
+以下独立测试与验证脚本仅留本地，全新克隆不含这些文件；执行前提见 [开发规范](development-standards.md#6-按影响范围验证)。
+
+验证：`tests.test_runtime_controls` 使用临时 SQLite 与模拟模型覆盖追加幂等、暂停/继续、取消、失败、完成竞争、工具计划失效、权限等待和退回纯聊天等场景；前端覆盖运行/准备暂停/已暂停的输入区、控制不可用和流式替换。
 
 真实 QWebEngine 冒烟（`tools/smoke_task_canvas.py --live-controls`）通过实际按钮和 QWebChannel 完成“追加 → 暂停 → 继续 → 新回复”，断言暂停期间追加指令仍 pending、恢复后的请求包含补充要求、三条指令最后均 completed。模型调用使用模拟器，数据库为临时目录，不访问用户 API。
 
@@ -186,7 +206,7 @@ HarnessRuntime
 
 `executed=true` 表示调用过工具处理器，不保证操作已成功，也不等于整个任务通过验收；`duration_ms` 仅统计处理器耗时，不包含模型请求或人工等待。产物关联、跨进程断点续跑、自动规划与沙箱并未在此步骤新增。
 
-验证：`personai.test_tool_evidence` 覆盖真实 Host/运行时链路、权限拒绝、工具失败、输入使旧计划失效、记录失败阻止操作与重试、脱敏、分页、取消的未知结果、重启恢复及级联删除；桥接测试确认执行事件不触发全量快照，授权确认仍刷新。前端测试覆盖终态防回退、分页与事件合并、会话隔离及工具返回内容的安全显示。
+验证：`tests.test_tool_evidence` 覆盖真实 Host/运行时链路、权限拒绝、工具失败、输入使旧计划失效、记录失败阻止操作与重试、脱敏、分页、取消的未知结果、重启恢复及级联删除；桥接测试确认执行事件不触发全量快照，授权确认仍刷新。前端测试覆盖终态防回退、分页与事件合并、会话隔离及工具返回内容的安全显示。
 
 `tools/smoke_task_canvas.py --tool-evidence` 在临时数据目录通过模拟模型执行 105 次无副作用工具调用，清空事件历史、更换 Host 后打开真实 QWebEngine 窗口，再通过真实按钮展开记录并从 100 条加载到 105 条。该验证不访问用户模型接口，不写用户任务，也不把模拟调用当成生产能力验收。
 
@@ -207,7 +227,7 @@ HarnessRuntime
 - **测试覆盖**：单元测试覆盖两代返回结构解析、模型加载、缓存、置信度过滤、
   线程参数及加载失败降级；性能守卫测试确认不在构造时联网或加载重量模型。
 
-迁移路径：`requirements.txt` 和 `requirements-automation.txt` 移除 paddleocr /
+迁移路径：`pyproject.toml` 的 `automation` extra 使用 RapidOCR，已移除 paddleocr /
 paddlepaddle / paddlex，改为 rapidocr>=3.9 + onnxruntime>=1.17；
 `personai.spec` 更新隐式导入列表；文档和设置界面文案同步更新。
 
@@ -223,7 +243,7 @@ paddlepaddle / paddlex，改为 rapidocr>=3.9 + onnxruntime>=1.17；
 
 边界：这是用户确认的任务约定，通过提示词约束执行；操作范围文本不是文件系统沙箱，不能保证工具无法访问范围外路径。现有工具权限和逐次授权照常生效。此步骤没有新增模型生成计划、计划审批、外部执行器或跨进程断点续跑；人工验收仍允许用户作出最终整体判断，不声称自动验证了所有文件与产物。
 
-验证：`personai.test_task_contract` 使用临时数据和模拟模型覆盖创建前校验、持久保存、真实 Host/运行时与追问、重启读取、原条件合并、自动验收、返工继承及工具授权。前端测试覆盖可选表单、限长校验、原约定展示与原验收条件保留。`tools/smoke_task_canvas.py --task-contract` 通过真实 QWebEngine 按钮和 QWebChannel 完成「填写确认 → 执行 → 开始验收 → 重新加载 → 展开原约定」，断言存储、执行提示和验收条件一致，且执行阶段仅有一次模拟模型请求，不访问用户 API 或任务数据。
+验证：`tests.test_task_contract` 使用临时数据和模拟模型覆盖创建前校验、持久保存、真实 Host/运行时与追问、重启读取、原条件合并、自动验收、返工继承及工具授权。前端测试覆盖可选表单、限长校验、原约定展示与原验收条件保留。`tools/smoke_task_canvas.py --task-contract` 通过真实 QWebEngine 按钮和 QWebChannel 完成「填写确认 → 执行 → 开始验收 → 重新加载 → 展开原约定」，断言存储、执行提示和验收条件一致，且执行阶段仅有一次模拟模型请求，不访问用户 API 或任务数据。
 
 同时迁移 `test_multi_agent_runtime` 到当前 `task_execution` 引擎，保留历史多 Agent 的协作与控制回归。测试暴露并修复了顺序引擎在最后一个子任务结束后未先领取待处理控制命令的问题，以及重新汇总指令缺少完成/失败收尾的问题。
 
@@ -246,7 +266,7 @@ paddlepaddle / paddlex，改为 rapidocr>=3.9 + onnxruntime>=1.17；
 
 接口：`HarnessRuntime.artifacts(run_id, before=0, limit=50)` 查询分页；`artifact_evidence(run_id, artifact_id)` 查询来源工具；`verify_artifact(run_id, artifact_id)` 执行显式核实；`artifact_content(run_id, artifact_id)` 限长文本读取。Qt 的 `verifyArtifact` / `artifactContent` 共用同一个单并发闸门，立即返回接收状态，后台结果通过带 request/session ID 的 `artifactChecked` 发回，成果更新另通过原事件通道传递。浏览器预览不伪造真实文件。
 
-验证：`personai.test_artifacts` 覆盖真实工具写入与授权、Host/运行时收据传递、只读查询、短路径、禁止覆盖/越界、重解析点、权限变化、文件改动/缺失/过大/并发变化、旧库升级、事务失败与取消结果、分页/会话隔离、验收证据快照、返工保留、删除记录不删文件、限长读取拒绝已变化/非文本文件、评审节选默认关闭与预算上限、桥接后台读取。`personai.test_artifact_receipts` 覆盖导入/学习/精读三个工具的回读收据、工作区外不登记、上限与失败无收据、以及经 tools.loop 落库后核实。前端测试覆盖安全文本展示、核实时态、只对文本文件提供查看、失败原因文案和跨会话/迟到事件合并。
+验证：`tests.test_artifacts` 覆盖真实工具写入与授权、Host/运行时收据传递、只读查询、短路径、禁止覆盖/越界、重解析点、权限变化、文件改动/缺失/过大/并发变化、旧库升级、事务失败与取消结果、分页/会话隔离、验收证据快照、返工保留、删除记录不删文件、限长读取拒绝已变化/非文本文件、评审节选默认关闭与预算上限、桥接后台读取。`tests.test_artifact_receipts` 覆盖导入/学习/精读三个工具的回读收据、工作区外不登记、上限与失败无收据、以及经 tools.loop 落库后核实。前端测试覆盖安全文本展示、核实时态、只对文本文件提供查看、失败原因文案和跨会话/迟到事件合并。
 
 `tools/smoke_task_canvas.py --artifacts` 使用临时工作区和模拟模型，在真实 QWebEngine 中通过「发起委托 → 人工允许 → 实际新建文件 → 显式核实 → 查看内容 → 查看来源工具 → 条件关联 → 未通过 → 生成返工 → 重新加载」验证完整链路。模型只有工具调用所需的两次请求，成果登记/核实/查看内容没有额外模型请求；该验证不使用用户 API、不修改用户任务或已有文件，不代表已验证任意模型和所有文件格式。
 
@@ -263,7 +283,7 @@ paddlepaddle / paddlex，改为 rapidocr>=3.9 + onnxruntime>=1.17；
 
 边界：第一版是**纯文本规划 + 明确批准门禁**，不是带只读工具的调查模式，也不是操作范围沙箱。批准后按计划执行的范围约束由提示词与既有工具权限共同承担，不声称可以机器证明所有实际操作符合计划。普通续问不会自动进入第二次计划审核，扩大范围时仍需新的用户同意；需要新一轮完整规划可重新委托。
 
-验证：`personai.test_task_planning` 覆盖直启拦截、实际模型调用不带工具、版本/指纹变化、取消/删除后的迟到结果、重启、并发批准、上下文传递、来源删除、保留工具授权以及返工重新审核。`tools/smoke_task_canvas.py --plan-review` 使用临时数据和模拟模型，通过真实 QWebEngine 按钮完成「勾选 → 生成 → 退回修改 → 重开查看 → 批准 → 执行 → 重载历史计划」；只发生两次规划与一次执行模型调用，不访问用户 API 或真实任务。
+验证：`tests.test_task_planning` 覆盖直启拦截、实际模型调用不带工具、版本/指纹变化、取消/删除后的迟到结果、重启、并发批准、上下文传递、来源删除、保留工具授权以及返工重新审核。`tools/smoke_task_canvas.py --plan-review` 使用临时数据和模拟模型，通过真实 QWebEngine 按钮完成「勾选 → 生成 → 退回修改 → 重开查看 → 批准 → 执行 → 重载历史计划」；只发生两次规划与一次执行模型调用，不访问用户 API 或真实任务。
 
 ### 联网工具循环与受控收尾（2026-09-20）
 
@@ -275,7 +295,7 @@ paddlepaddle / paddlex，改为 rapidocr>=3.9 + onnxruntime>=1.17；
 - 正常回复、旧式字符串返回、预算收尾及异常兜底统一检查工具协议文本。预算收尾的流式片段先缓冲，全部通过校验后才发布，防止跨片段标记泄漏；普通聊天和 Harness 的兜底调用也不直接向 UI 发片段。因此工具收尾不再逐字显示，而是在校验后一次显示；工具进度与确认事件保持实时。没有新增线程、定时轮询或本地模型。
 - DSML/XML 正文一律不解析成可执行操作；带少量说明文字的模拟调用也不当作成功答复。单次收尾仍返回工具指令、空内容或失败时，当前运行报错并标为 `failed`，已经成功执行的工具证据继续保留。有效但明确说明未完成的总结可以正常结束；`completed` 仍不等于验收通过，来源相关性与文件内容仍需验收。
 
-验证使用模拟模型、工具及临时 SQLite，覆盖 1/4 轮边界、跨片段及未闭合 DSML、普通/流式/异常回复、搜索成功后超时且追加「2027年考」、收尾期间追加要求、取消和最后一轮人工拒绝。真实 Host/运行时链路断言异常会话失败、无原始指令进入回复且搜索成功证据保留。不重跑用户历史任务，不调用真实 API，也不修改既有档案。
+验证使用模拟模型、工具及临时 SQLite，覆盖 1/4 轮边界、跨片段及未闭合 DSML、普通/流式/异常回复、搜索成功后超时且追加通用学习要求、收尾期间追加要求、取消和最后一轮人工拒绝。真实 Host/运行时链路断言异常会话失败、无原始指令进入回复且搜索成功证据保留。不重跑用户历史任务，不调用真实 API，也不修改既有档案。
 
 ### 本地 MCP 工具插件（2026-09-20）
 
@@ -317,7 +337,7 @@ Harness Run 的 `completed` 只表示模型执行结束。`failed` 表示执行�
 
 ### 验收与产出版本绑定
 
-每条验收记录保存开始验收时会话的消息版本（`execution_version`）和执行完成时间（`execution_completed_at`）。同一会话追加要求、重新执行或重新汇总后，这两个值会变化，旧记录在读取时被标为 `stale`（桌宠空间显示「待重新验收」），且不能再提交结论；只能对新产出重新 `begin_evaluation`，生成新记录。旧记录保留为历史，永不覆盖。读路径不建表、不迁移（见 `personai/test_agent_evaluation.py` 中的锁回归测试）；第一版单记录表结构在首次写入时自动迁移，旧记录版本记为 -1，恒为过期。
+每条验收记录保存开始验收时会话的消息版本（`execution_version`）和执行完成时间（`execution_completed_at`）。同一会话追加要求、重新执行或重新汇总后，这两个值会变化，旧记录在读取时被标为 `stale`（桌宠空间显示「待重新验收」），且不能再提交结论；只能对新产出重新 `begin_evaluation`，生成新记录。旧记录保留为历史，永不覆盖。读路径不建表、不迁移（见 `tests/test_agent_evaluation.py` 中的锁回归测试）；第一版单记录表结构在首次写入时自动迁移，旧记录版本记为 -1，恒为过期。
 
 ### 桌宠空间验收流程
 
@@ -333,7 +353,7 @@ Harness Run 的 `completed` 只表示模型执行结束。`failed` 表示执行�
 
 ## 验证与后续
 
-`personai.test_agent_harness` 覆盖状态投影、增量读取、Inbox 过滤与顺序、指令幂等、控制分发、能力不足的失败路径、父子事件过滤和退订。
+`tests.test_agent_harness` 覆盖状态投影、增量读取、Inbox 过滤与顺序、指令幂等、控制分发、能力不足的失败路径、父子事件过滤和退订。
 
 顺序多 Agent 集成测试运行真实协调器，使用可控模型适配器验证两个子 Agent 的父会话/轮次关联、汇总持久化，以及取消父运行后子 Agent 停止且不再汇总。
 

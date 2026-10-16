@@ -14,14 +14,14 @@ from typing import Callable, Optional
 from PySide6.QtCore import QTimer
 from watchdog.observers import Observer
 
-from sidecar.code_watcher.config import get_code_watcher_config
-from sidecar.code_watcher.summary import write_snapshot
-from sidecar.code_watcher.watcher import ChangeRecord, CodeChangeHandler
+from personai.perception.code_watcher.config import get_code_watcher_config
+from personai.perception.code_watcher.summary import write_snapshot
+from personai.perception.code_watcher.watcher import ChangeRecord, CodeChangeHandler
 
-from .. import workspaces
-from ..runtime_status import update_runtime_status
+from personai.workspace import workspaces
+from personai.common.runtime_status import update_runtime_status
 
-from ..log import get_logger
+from personai.common.log import get_logger
 
 _log = get_logger("code_watcher_service")
 

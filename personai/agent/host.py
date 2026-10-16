@@ -14,7 +14,8 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Optional
 
 from personai.agent import sessions as agent_sessions
-from personai import event_bus, prompt_protocols
+from personai.common import event_bus
+from personai.prompts import protocols as prompt_protocols
 from personai.agent.runtime import (
     AgentTargetDisabled,
     AgentTargetNotFound,
@@ -134,6 +135,13 @@ class AgentHost:
 
     def get_session(self, session_id: str) -> Optional[dict]:
         return self._store.get_session(str(session_id or "").strip())
+
+    def get_harness_spec(self, session_id: str) -> Optional[dict]:
+        reader = getattr(self._store, "get_harness_spec", None)
+        return reader(session_id) if callable(reader) else None
+
+    def get_turn(self, turn_id: str) -> Optional[dict]:
+        return self._store.get_turn(str(turn_id or "").strip())
 
     def start_turn(
         self,

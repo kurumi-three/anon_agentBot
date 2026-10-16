@@ -18,7 +18,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Optional
 
-from ..log import get_logger
+from personai.common.log import get_logger
 from .types import OCRResult
 
 _log = get_logger("automation.ocr_service")

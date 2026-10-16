@@ -80,6 +80,8 @@
 
 ## 测试
 
+以下独立测试与验证脚本仅留本地，全新克隆不含这些文件；执行前提见 [开发规范](development-standards.md#6-按影响范围验证)。
+
 ```bash
-venv\Scripts\python.exe -m unittest personai.test_task_execution personai.test_multi_agent_runtime -v
+uv run --locked python -m unittest tests.test_task_execution tests.test_multi_agent_runtime -v
 ```

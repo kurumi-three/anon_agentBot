@@ -14,6 +14,7 @@ import {
 } from '../lib/usage';
 import { LineChart } from './LineChart';
 import { SpaceIcon } from './SpaceNav';
+import { UsageGuide } from './UsageGuide';
 
 type Props = { bridge: TaskBridgeClient | null; onOpenSettings: () => void };
 const RANGES = [7, 14, 30] as const;
@@ -53,9 +54,9 @@ export function UsagePage({ bridge, onOpenSettings }: Props) {
   const empty = Boolean(stats && !stats.firstRecordAt);
   const kpis = [
     { label: `花费 · ${days} 天`, value: formatCost(totals?.cost, currency), hint: '按模型单价估算，未定价的不计入', icon: 'tasks' as const },
-    { label: `输入 · ${days} 天`, value: formatTokens(totals?.promptTokens), hint: stats ? `缓存命中 ${formatTokens(totals?.cachedTokens)}` : '等待读取用量', icon: 'workspace' as const },
+    { label: `输入 · ${days} 天`, value: formatTokens(totals?.promptTokens), hint: stats ? `其中缓存命中 ${formatTokens(totals?.cachedTokens)}` : '等待读取用量', icon: 'workspace' as const },
     { label: `输出 · ${days} 天`, value: formatTokens(totals?.completionTokens), hint: stats ? `其中推理 ${formatTokens(totals?.reasoningTokens)}` : '等待读取用量', icon: 'archive' as const },
-    { label: '模型调用', value: stats ? String(totals?.calls || 0) : '—', hint: cacheRate === null ? '这段时间没有调用' : `缓存命中率 ${Math.round(cacheRate * 100)}%`, icon: 'dashboard' as const },
+    { label: '模型调用', value: stats ? String(totals?.calls || 0) : '—', hint: cacheRate === null ? '尚无已报告缓存的输入' : `已报告请求命中率 ${Math.round(cacheRate * 100)}%`, icon: 'dashboard' as const },
   ];
 
   return <section className="dashboard usage-page" aria-label="用量统计">
@@ -77,12 +78,13 @@ export function UsagePage({ bridge, onOpenSettings }: Props) {
       <div className="stat-card-heading"><span className="stat-card-label">{item.label}</span><span className="stat-card-icon"><SpaceIcon name={item.icon} size={19} /></span></div>
       <div className="stat-card-value">{item.value}</div><div className="stat-card-hint">{item.hint}</div>
     </article>)}</div>
+    {totals && <UsageGuide totals={totals} />}
     <div className="dashboard-charts">
       <article className="dashboard-panel"><div className="panel-heading"><div><h3>Token 用量</h3><p>最近 {days} 天 · 按逻辑日统计</p></div></div>
         <LineChart series={[
           { label: '输入', values: usageSeriesValues(stats, 'promptTokens'), color: 'var(--brand)', area: true },
           { label: '输出', values: usageSeriesValues(stats, 'completionTokens'), color: 'var(--green)' },
-          { label: '缓存命中', values: usageSeriesValues(stats, 'cachedTokens'), color: 'var(--brand-accent)' },
+          { label: '其中缓存命中', values: usageSeriesValues(stats, 'cachedTokens'), color: 'var(--brand-accent)' },
         ]} labels={labels} height={190} formatTick={compactTokens}
           emptyHint={loading ? '读取中…' : error ? '用量暂不可用' : '这段时间还没有调用'} />
       </article>
@@ -99,7 +101,7 @@ export function UsagePage({ bridge, onOpenSettings }: Props) {
           <span className="usage-row-metrics">
             <small>输入 {formatTokens(row.promptTokens)}</small>
             <small>输出 {formatTokens(row.completionTokens)}</small>
-            <small>缓存 {formatTokens(row.cachedTokens)}</small>
+            <small>输入中缓存 {formatTokens(row.cachedTokens)}</small>
           </span>
           <span className={`usage-row-cost${row.priced ? '' : ' unpriced'}`}>{formatCost(row.cost, currency)}</span>
         </div>)}{!stats?.byModel.length && <div className="chart-empty">{loading ? '读取中…' : '暂无模型用量'}</div>}</div>

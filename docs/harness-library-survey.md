@@ -1,6 +1,6 @@
 # Rust AI agent harness 现成库调研（截至 2026-09-28）
 
-> 调研对象：`harness/`（cargo workspace，`harness-api` 契约层 + `harness-core` 可执行）能否基于现成开源库构建。
+> 调研对象：`anon_harness/`（cargo workspace，`harness-api` 契约层 + `harness-core` 可执行）能否基于现成开源库构建。
 > 取证方式：crates.io API、GitHub REST API、`ungh.cc`（GitHub API 限流时的交叉校验）、仓库内 README/Cargo.toml 原文。
 > 所有版本号/star/日期均为 2026-09-28 抓取值。本文是调研产物，不是产品文档，可移动或删除。
 

@@ -19,7 +19,7 @@ from __future__ import annotations
 import time
 from typing import Optional
 
-from ..log import get_logger
+from personai.common.log import get_logger
 from .safety_guard import SafetyError, get_safety_guard
 from .types import WindowHandle
 from . import window_control

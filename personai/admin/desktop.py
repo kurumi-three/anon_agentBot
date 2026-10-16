@@ -13,13 +13,13 @@ from urllib.parse import quote
 from PySide6.QtCore import QObject, Qt, QUrl, QUrlQuery, Signal, Slot
 from PySide6.QtWidgets import QMessageBox
 
-from personai import event_bus
+from personai.common import event_bus
 
 PAGES = {'overview': 'settings', 'coding': 'projects', 'models': 'settings', 'settings': 'settings', 'memory': 'memories', 'memories': 'memories',
          'pet': 'appearance', 'workspace': 'projects', 'system': 'diagnostics',
          'workspaces': 'projects', 'projects': 'projects', 'capabilities': 'permissions',
          **{key: key for key in ('logs', 'usage', 'vision', 'speech', 'appearance',
-             'recall', 'qq', 'packs', 'plugins', 'data', 'diagnostics',
+             'recall', 'qq', 'packs', 'plugins', 'data', 'diagnostics', 'deliveries',
              'permissions', 'decision', 'behavior', 'execution')}}
 _preview_lock = threading.RLock()
 _previews = {}
@@ -80,7 +80,7 @@ class AdminLauncher(QObject):
                 if not service.settings.enabled:
                     service.settings = replace(service.settings, enabled=True)
                 if not service.start() or not service.wait_until_ready(12):
-                    raise ValueError('Web 后台启动失败。请检查端口是否被占用，以及 requirements-api.txt 是否已安装。')
+                    raise ValueError('Web 后台启动失败。请检查端口是否被占用，以及 是否已执行 uv sync --locked。')
                 url = admin_url(service)
             except Exception as exc:
                 error = str(exc) if isinstance(exc, ValueError) else '无法启动管理后台，请查看运行日志。'
@@ -112,7 +112,7 @@ class AdminLauncher(QObject):
                     target.setQuery(query)
                 self._window.open_url(target.toString(), page=page)
             except Exception:
-                from personai.log import get_logger
+                from personai.common.log import get_logger
                 get_logger('admin').exception('无法创建 Web 管理窗口')
                 error = '无法创建 Web 管理窗口，请查看运行日志。'
         if error:
@@ -188,7 +188,7 @@ class DesktopAdminBridge(QObject):
             else:
                 tray._pet.cancel_voice_preview(payload['id'])
         except Exception:
-            from personai.log import get_logger
+            from personai.common.log import get_logger
             get_logger('admin').exception('应用 Web 管理操作失败')
             if event['type'] == 'admin.voice_preview':
                 self._voice_state(payload['id'], 'failed', '桌宠试听失败，请检查日志。')

@@ -1,0 +1,28 @@
+.learning-layout { display: grid; grid-template-columns: minmax(210px, 280px) minmax(0, 1fr); gap: 20px; align-items: start; }
+.learning-subject { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; width: 100%; text-align: left; margin-bottom: 10px; padding: 14px; overflow-wrap: anywhere; }
+.learning-subject.selected { outline: 2px solid #8470c7; outline-offset: 1px; }
+.learning-subject small, .learning-subject span { font-size: 12px; opacity: .75; }
+.learning-nodes { padding-left: 24px; }
+.learning-nodes li { display: flex; justify-content: space-between; gap: 16px; padding: 14px 0; border-bottom: 1px solid #8883; }
+.learning-nodes li > div { min-width: 0; overflow-wrap: anywhere; }
+.learning-nodes li button { flex-shrink: 0; align-self: flex-start; }
+.learning-status { display: inline-block; margin-left: 10px; padding: 3px 8px; border-radius: 6px; font-size: 12px; background: #8882; }
+.learning-status.needs_review { color: #b66a18; background: #e5a93c22; }
+.learning-status.learning { color: #7660c0; background: #8470c722; }
+.learning-status.learned { color: #29885e; background: #29885e22; }
+.learning-mistake, .learning-event { border-top: 1px solid #8883; padding: 14px 0; overflow-wrap: anywhere; }
+.learning-mistake summary, .learning-event summary { cursor: pointer; }
+.learning-mistake dt { font-weight: 600; margin-top: 12px; }
+.learning-mistake dd { margin: 6px 0 0; white-space: pre-wrap; }
+.learning-event blockquote { margin: 12px 0; padding-left: 12px; border-left: 3px solid #8884; white-space: pre-wrap; }
+@media (max-width: 960px) { .learning-layout { grid-template-columns: 1fr; } }
+.assessment-list { display: grid; gap: 8px; margin: 16px 0; }
+.assessment-item { display: flex; flex-direction: column; gap: 6px; text-align: left; padding: 12px; }
+.assessment-item.selected { outline: 2px solid #8470c7; }
+.assessment-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.assessment-item small { opacity: .7; }
+.assessment-detail { border-top: 1px solid #8883; padding-top: 16px; }
+.assessment-question, .assessment-detail blockquote { white-space: pre-wrap; overflow-wrap: anywhere; }
+.assessment-detail blockquote { margin: 12px 0; padding: 12px; border-left: 3px solid #8470c7; background: #8881; }
+.assessment-criterion { padding: 14px 0; border-bottom: 1px solid #8883; }
+.assessment-grade-item { display: grid; gap: 10px; padding: 12px; border: 1px solid #8884; border-radius: 8px; }

@@ -9,11 +9,11 @@
 """
 from __future__ import annotations
 
-from personai.storage import serialized_app_config
+from personai.common.storage import serialized_app_config
 
 from typing import Any, Optional
 
-from ..log import get_logger
+from personai.common.log import get_logger
 from .policy import (
     SELF_CONFIG_ALLOWED_CAPABILITIES,
     capability_label,
@@ -41,7 +41,7 @@ def _read_app_config() -> dict[str, Any]:
 
 
 def _write_app_config(cfg: dict[str, Any]) -> None:
-    from ..settings_store import save_app_config
+    from personai.common.settings_store import save_app_config
 
     save_app_config(cfg)
 

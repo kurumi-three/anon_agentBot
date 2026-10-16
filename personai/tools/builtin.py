@@ -6,8 +6,10 @@ import re
 from pathlib import Path
 from typing import Any, Optional
 
-from .. import context_provider, decision_cards, knowledge_loader
-from ..log import get_logger
+from personai.perception import context_provider
+from personai.memory import decision_cards
+from personai.prompts import knowledge_loader
+from personai.common.log import get_logger
 from .policy import (
     PathSandboxError,
     ToolsConfig,
@@ -294,7 +296,7 @@ def tool_search_study(
     config: Optional[ToolsConfig] = None,
 ) -> ToolResult:
     """在 study/ 学习资料里做排序检索(BM25),返回带来源与行号的片段。"""
-    from .. import study_index
+    from personai.learning import study_index
 
     cfg = _cfg(config)
     query = str(args.get("query") or "").strip()
@@ -342,7 +344,7 @@ def tool_import_study_material(args: dict[str, Any]) -> ToolResult:
     读它等价于用户自己复制文件），但只允许 .pdf/.md，且只会往 study/ 里写。
     requires_confirmation 保证每次导入用户都点过头。
     """
-    from .. import study_ingest
+    from personai.learning import study_ingest
 
     raw_path = str(args.get("path") or "").strip().strip('"').strip("'")
     subject = str(args.get("subject") or "").strip()
@@ -916,7 +918,7 @@ def register_builtin_tools(
                     },
                     "collection": {
                         "type": "string",
-                        "description": "资料集合名，默认「专升本」；不同考试可分开",
+                        "description": "资料集合名，默认「学习」；可按课程或主题分开",
                     },
                     "engine": {
                         "type": "string",

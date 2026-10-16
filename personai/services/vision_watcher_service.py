@@ -1,6 +1,6 @@
 """同进程版 vision_watcher。
 
-不再要用户手动 `python -m sidecar.vision_watcher` 跑一个独立进程，主进程直接
+感知代码位于 `personai.perception.vision_watcher`，主进程直接
 用一个后台 daemon 线程跑「截图 → 变化检测 → 调 vision API → 写 vision-context.json」
 循环。消费端（context_provider）按新鲜度门读这个文件注入提示词。
 
@@ -19,10 +19,10 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional
 
 from ..config import atomic_write_json, get_personai_dir
-from ..runtime_status import now_iso, update_runtime_status
-from ..vision_retry import VisionConfigurationError, classify_vision_error, vision_retry_delay
+from personai.common.runtime_status import now_iso, update_runtime_status
+from personai.perception.vision_retry import VisionConfigurationError, classify_vision_error, vision_retry_delay
 
-from ..log import get_logger
+from personai.common.log import get_logger
 
 _log = get_logger("vision_watcher_service")
 
@@ -78,7 +78,7 @@ class VisionWatcherService:
         """按 sidecar-config.json 的 vision_watcher.enabled 决定是否真的启动。"""
         # 延迟导入：未装 mss/pillow 时不影响主程序启动，只是这个功能不可用。
         try:
-            from sidecar.vision_watcher.config import load_config
+            from personai.perception.vision_watcher.config import load_config
         except Exception as e:  # noqa: BLE001
             _log.warning(f"配置模块加载失败，跳过屏幕感知: {e}")
             self._write_status(enabled=False, running=False, lastError=f"配置模块加载失败: {e}")
@@ -157,13 +157,8 @@ class VisionWatcherService:
     # ---- 工作线程 ----
 
     def _run(self, cfg: dict, stop_event: threading.Event) -> None:
-        from sidecar.vision_watcher.capture import ScreenCapture
-        from sidecar.vision_watcher.summarize import (
-            find_vision_provider,
-            generate_summary,
-            load_model_providers,
-            provider_missing_fields,
-        )
+        from personai.perception.vision_watcher.capture import ScreenCapture
+        from personai.perception.vision_watcher.summarize import find_vision_provider, generate_summary, load_model_providers, provider_missing_fields
 
         interval = float(cfg.get("interval_seconds", 30))
         threshold = float(cfg.get("min_change_threshold", 0.05))

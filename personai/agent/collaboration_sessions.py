@@ -6,8 +6,8 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from personai.agent.host import AgentHost, get_agent_host
-from personai import decision_cards
-from personai.log import get_logger
+from personai.memory import decision_cards
+from personai.common.log import get_logger
 
 _log = get_logger("discussion_sessions")
 

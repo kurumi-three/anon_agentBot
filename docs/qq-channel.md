@@ -1,7 +1,7 @@
 # QQ 私聊渠道
 
 PersonAI 自己实现收发适配，不依赖 AstrBot，不另建模型循环、人设或会话历史。
-桌面与 QQ 的日常消息现在通过同一 `ConversationService` 交给 AgentHost；
+桌面与 QQ 的日常消息通过 `ConversationBridge → Harness`，由核心内部的 `ConversationService` 交给 AgentHost；
 新建记录标为“日常对话”，复用聊天提示词，不套用委托执行约定，也不自动验收。
 QQ 仍使用独立的发送者绑定与历史，桌面确认不自动授权 QQ 的操作。
 当前是可选的 **OneBot v11 正向 WebSocket 客户端**，连接本机 NapCat 的 WebSocket
@@ -19,7 +19,7 @@ QQ 仍使用独立的发送者绑定与历史，桌面确认不自动授权 QQ �
 
    ```powershell
    cd E:\personAi_Assistant_py
-   .\venv\Scripts\python.exe -m pip install -r requirements-qq.txt
+   uv sync --locked --extra qq
    ```
 
 4. 完整退出并重启 PersonAI，打开「设置 → QQ 私聊」，填写：

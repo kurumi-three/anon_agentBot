@@ -11,7 +11,7 @@ from fastapi import Request
 from pydantic import Field, StrictBool
 
 from personai.admin import config as admin_config, store as admin_store
-from personai import event_bus, settings_store
+from personai.common import event_bus, settings_store
 from personai.admin.api import Input, Revision
 from personai.config import load_app_config
 
@@ -60,7 +60,7 @@ class Jobs:
                 value = sanitize(work(stop.is_set))
                 self._finish(job_id, result=value, state='cancelled' if stop.is_set() else 'completed')
             except Exception as exc:
-                from personai.log import get_logger
+                from personai.common.log import get_logger
                 get_logger('admin').warning('管理操作失败 (%s)', type(exc).__name__)
                 message = str(exc) if isinstance(exc, (ValueError, RuntimeError, OSError)) else '管理操作失败，请查看日志。'
                 self._finish(job_id, state='failed', error=sanitize(message))
@@ -91,16 +91,16 @@ def resources(kind):
         from personai.plugins.marketplace import snapshot
         return snapshot()
     if kind == 'projects':
-        from personai import workspaces
+        from personai.workspace import workspaces
         rows = workspaces.list_workspaces()
     elif kind == 'packs':
-        from personai.pack_loader import list_pack_summaries
+        from personai.plugins.pack_loader import list_pack_summaries
         rows = [asdict(p) for p in list_pack_summaries()]
     elif kind == 'plugins':
         from personai.plugins.manager import get_plugin_manager, default_python
         return {'items': get_plugin_manager().list_plugins(), 'defaultPython': default_python()}
     elif kind == 'diagnostics':
-        from personai.diagnostics import load_runtime_diagnostics
+        from personai.common.diagnostics import load_runtime_diagnostics
         from personai.services.agent_api_service import get_agent_api_service
         from personai.services.qq_channel_service import get_qq_channel_service
         return {**load_runtime_diagnostics(), 'agentApi': get_agent_api_service().status(), 'qq': get_qq_channel_service().status()}
@@ -121,7 +121,7 @@ def perform(body, should_stop=lambda: False):
             return marketplace.refresh(should_stop)
         return marketplace.install(body.id, body.revision, should_stop)
     if action.startswith('project.'):
-        from personai import workspaces
+        from personai.workspace import workspaces
         with settings_store._settings_lock:
             admin_store.check_revision(workspaces.list_workspaces(), body.revision)
             if action == 'project.add':
@@ -136,7 +136,7 @@ def perform(body, should_stop=lambda: False):
         event_bus.publish('admin.settings_changed', {'section': 'projects'}, source='admin')
         return result
     if action == 'pack.toggle':
-        from personai import pack_loader
+        from personai.plugins import pack_loader
         with settings_store._settings_lock:
             admin_store.check_revision(resources('packs')['items'], body.revision)
             return asdict(pack_loader.set_pack_enabled(body.id, body.enabled))
@@ -164,14 +164,14 @@ def perform(body, should_stop=lambda: False):
             raise ValueError('请先配置并启用向量接口')
         return {'indexed': conversation_memory.index_pending(batches=125, should_stop=should_stop)}
     if action == 'provider.probe':
-        from personai.provider_client import ModelConfig, test_connection
+        from personai.providers.provider_client import ModelConfig, test_connection
         provider = next((p for p in settings_store.load_provider_settings().providers if p['id'] == body.id), None)
         if not provider:
             raise ValueError('Provider 不存在')
-        ok, message = test_connection(ModelConfig(provider['baseUrl'], provider.get('apiKey', ''), provider['model'], provider.get('temperature', 0.7)))
+        ok, message = test_connection(ModelConfig(provider['baseUrl'], provider.get('apiKey', ''), provider['model'], provider.get('temperature', 0.7), protocol=provider.get('protocol', 'openai'), thinking_mode=provider.get('thinkingMode', 'default')))
         return {'ok': ok, 'message': message}
     if action == 'speech.probe':
-        from personai.tts_engines import probe_tts_service
+        from personai.speech.tts_engines import probe_tts_service
         return asdict(probe_tts_service(load_app_config()))
     if action in {'speech.preview', 'speech.cancel'}:
         from personai.admin.desktop import preview_voice, cancel_preview
@@ -219,7 +219,7 @@ def register(router, success, operation, sanitizer):
         import tempfile
         from fastapi.responses import FileResponse
         from starlette.background import BackgroundTask
-        from personai.data_manager import export_backup, default_backup_filename
+        from personai.common.data_manager import export_backup, default_backup_filename
         temp = tempfile.TemporaryDirectory(prefix='personai-backup-')
         try:
             path = export_backup(Path(temp.name) / default_backup_filename())

@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from personai.agent import sessions as agent_sessions
-from personai import event_bus
+from personai.common import event_bus
 from personai.tools.policy import PathSandboxError, load_tools_config, resolve_in_workspace
 
 MAX_CHECK_BYTES = 2_000_000
