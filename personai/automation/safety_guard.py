@@ -2,7 +2,7 @@
 
 设计原则（用户要求零容忍误操作）：
 1. 全局开关默认关 — 关着时模型连写工具 schema 都看不到（registry 门控）
-2. 每次操作前再检一次：句柄有效、坐标在窗内、非反作弊、进程白名单
+2. 每次操作前再检一次：句柄有效、窗口可见、坐标在窗内、进程白名单
 3. 连续失败计数 — 达到阈值后锁死，直到用户显式 reset，防止识别错误狂点
 
 本模块**不**真正点鼠标；它只回答「可不可以做」。真正发送由 input_sender 负责。
@@ -14,9 +14,12 @@ import time
 from dataclasses import dataclass, field
 from typing import Optional
 
-from personai.perception.anti_cheat import detect_anti_cheat
 from personai.common.log import get_logger
-from ..tools.policy import UIAutomationConfig, load_uiautomation_config
+from ..tools.policy import (
+    UI_AUTOMATION_ALLOWLIST_REQUIRED,
+    UIAutomationConfig,
+    load_uiautomation_config,
+)
 from .types import WindowHandle
 from . import window_control
 
@@ -67,44 +70,24 @@ class SafetyGuard:
             if self.locked:
                 return False, f"安全锁已触发：{self.lock_reason or '连续失败过多'}；请人工检查后 reset"
 
+            # 未配置白名单时拒绝所有操作，包括已开启或曾经获得授权的能力。
+            if not self.config.allowed_processes:
+                return False, UI_AUTOMATION_ALLOWLIST_REQUIRED
+            if not _process_allowed(window.process, self.config.allowed_processes):
+                return (
+                    False,
+                    f"进程 {window.process!r} 不在白名单 {self.config.allowed_processes}",
+                )
+
             if not window_control.available():
                 return False, "win32gui 不可用（仅 Windows 支持）"
 
-            # 进程白名单（空列表 = 不限制；否则进程名须匹配其一，支持 * 后缀）
-            if self.config.allowed_processes:
-                if not _process_allowed(window.process, self.config.allowed_processes):
-                    return (
-                        False,
-                        f"进程 {window.process!r} 不在白名单 {self.config.allowed_processes}",
-                    )
-
-            # 反作弊警示（默认仅日志警告，不阻断。桌宠是 overlay /
-            # GUI 自动化，不会触发内核级反作弊封号——ACE/Vanguard 检测的是
-            # 进程注入和内存修改，不是桌面覆盖层发 PostMessage/SendInput。
-            # 若用户自己要求提高戒备，可将 denyAntiCheat 设为 true 硬拦截。
-            ac_match = detect_anti_cheat(
-                window=window.title, process=window.process
-            )
-            if ac_match is not None:
-                if self.config.deny_anti_cheat:
-                    return (
-                        False,
-                        f"拒绝操作反作弊游戏: {ac_match.game} ({ac_match.engine}) — "
-                        "denyAntiCheat=true，当前配置已拦截",
-                    )
-                _log.warning(
-                    "检测到反作弊游戏 %s (%s) 但仍放行——denyAntiCheat=false，"
-                    "桌宠 GUI 自动化不会触发封号",
-                    ac_match.game, ac_match.engine,
-                )
-
-            # 句柄 + 坐标（反作弊已在上面按配置处理，这里不再重复检）
+            # 句柄、可见性与坐标检查。
             if client_x is not None and client_y is not None:
                 ok, err = window_control.verify_click_safe(
                     window,
                     client_x,
                     client_y,
-                    check_anti_cheat=False,
                 )
                 if not ok:
                     return False, err
