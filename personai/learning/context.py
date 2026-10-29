@@ -25,7 +25,7 @@ def runtime_context(session_id, turn_id, profile=None, *, should_stop=lambda: Fa
             workspace = str(session.get('workspace_id') or '')
             if channel == 'qq':
                 scope = ('qq', workspace if workspace.startswith('qq:') else 'session:' + session_id)
-            elif channel == 'desktop':
+            elif channel in {'desktop', 'pet'}:
                 scope = ('desktop', workspace)
             else:
                 scope = ('task', workspace or 'session:' + session_id)

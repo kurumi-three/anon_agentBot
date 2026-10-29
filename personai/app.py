@@ -170,14 +170,10 @@ def run() -> int:
 
     notification_service.register_tray(tray)
 
-    # 反作弊：命中内核级反作弊游戏时暂停截图、按配置隐藏桌宠。
-    # 决策逻辑在 AntiCheatCoordinator(可单测),这里只做接线。
-    from personai.perception.anti_cheat_coordinator import AntiCheatCoordinator
+    from personai.perception.privacy_coordinator import PrivacyCoordinator
 
-    anti_cheat = AntiCheatCoordinator(
-        pet=pet, vision_watcher=vision_watcher, workspace_manager=workspace_manager
-    )
-    env = EnvAwarenessService(on_anti_cheat=anti_cheat.on_anti_cheat)
+    privacy = PrivacyCoordinator(pet=pet, vision_watcher=vision_watcher)
+    env = EnvAwarenessService(on_privacy=privacy.on_privacy)
     # 主桌宠若用了 Live2D，退出时释放离屏 GL 上下文与 Cubism 框架。
     # 没用到时渲染器从未初始化，dispose 是空操作。
     from personai.desktop.live2d_render import Live2DRenderer

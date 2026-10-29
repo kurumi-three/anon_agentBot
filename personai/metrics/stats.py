@@ -28,6 +28,16 @@ _log = get_logger("stats")
 _MAX_DURATION_MS = 10 * 60 * 1000
 
 
+def _workspace_session_exclusion(alias: str) -> str:
+    """Hide private pet small-talk sessions from the work dashboard aggregates."""
+    return (
+        "NOT EXISTS (SELECT 1 FROM agent_harness_specs h "
+        f"WHERE h.session_id = {alias}.id AND "
+        "CASE WHEN json_valid(h.spec_json) THEN "
+        "json_extract(h.spec_json, '$.conversation.channel') ELSE '' END = 'pet')"
+    )
+
+
 def _to_day_map(rows: list[sqlite3.Row], column: str = "created_at") -> dict[str, int]:
     """把 UTC 时间戳行换算成本地逻辑日并计数。
 
@@ -65,10 +75,10 @@ def _tool_rows(conn: sqlite3.Connection, since_iso: str) -> list[sqlite3.Row]:
     return _fetch(
         conn,
         """
-        SELECT tool_name, status, duration_ms, created_at
-        FROM agent_tool_executions
-        WHERE created_at >= ?
-        """,
+        SELECT e.tool_name, e.status, e.duration_ms, e.created_at
+        FROM agent_tool_executions e
+        JOIN agent_sessions s ON s.id = e.session_id
+        WHERE e.created_at >= ? AND """ + _workspace_session_exclusion("s"),
         (since_iso,),
     )
 
@@ -77,10 +87,10 @@ def _evaluation_rows(conn: sqlite3.Connection, since_iso: str) -> list[sqlite3.R
     return _fetch(
         conn,
         """
-        SELECT status, created_at
-        FROM agent_session_evaluations
-        WHERE created_at >= ?
-        """,
+        SELECT e.status, e.created_at
+        FROM agent_session_evaluations e
+        JOIN agent_sessions s ON s.id = e.session_id
+        WHERE e.created_at >= ? AND """ + _workspace_session_exclusion("s"),
         (since_iso,),
     )
 
@@ -89,10 +99,10 @@ def _message_rows(conn: sqlite3.Connection, since_iso: str) -> list[sqlite3.Row]
     return _fetch(
         conn,
         """
-        SELECT created_at
-        FROM agent_messages
-        WHERE created_at >= ?
-        """,
+        SELECT m.created_at
+        FROM agent_messages m
+        JOIN agent_sessions s ON s.id = m.session_id
+        WHERE m.created_at >= ? AND """ + _workspace_session_exclusion("s"),
         (since_iso,),
     )
 
@@ -101,10 +111,9 @@ def _session_rows(conn: sqlite3.Connection, since_iso: str) -> list[sqlite3.Row]
     return _fetch(
         conn,
         """
-        SELECT created_at, status
-        FROM agent_sessions
-        WHERE created_at >= ?
-        """,
+        SELECT s.created_at, s.status
+        FROM agent_sessions s
+        WHERE s.created_at >= ? AND """ + _workspace_session_exclusion("s"),
         (since_iso,),
     )
 

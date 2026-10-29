@@ -27,6 +27,8 @@ MAX_CONTEXT_CHARS = 3200
 def _scope(session: dict, profile: dict) -> tuple[str, str]:
     channel = str(profile.get('channel') or '')
     workspace = str(session.get('workspace_id') or '')
+    if channel == 'pet':
+        channel = 'desktop'
     if channel == 'qq' and not workspace.startswith('qq:'):
         # Old/imported QQ sessions without a verified peer namespace stay local
         # to that session. Channel metadata alone never grants cross-peer recall.
@@ -39,7 +41,7 @@ def runtime_context(session_id: str, profile: dict | None, *, should_stop=lambda
     context = None
     try:
         session = agent_sessions.get_session(session_id)
-        if session and profile and profile.get('channel') in {'desktop', 'qq'}:
+        if session and profile and profile.get('channel') in {'desktop', 'pet', 'qq'}:
             channel, scope = _scope(session, profile)
             context = {'session_id': session_id, 'channel': channel, 'scope': scope, 'should_stop': should_stop}
     except Exception:
@@ -67,7 +69,7 @@ def capture_completed_turn(session_id: str, turn_id: str, profile: dict | None =
                 return False
             saved = (agent_sessions.get_harness_spec(session_id) or {}).get('conversation')
             profile = saved or profile
-            if not isinstance(profile, dict) or profile.get('channel') not in {'desktop', 'qq'}:
+            if not isinstance(profile, dict) or profile.get('channel') not in {'desktop', 'pet', 'qq'}:
                 return False
             rows = agent_sessions.list_turn_messages(turn_id)
         user = '\n'.join(str(row['content']) for row in rows if row['role'] == 'user' and row['kind'] != 'interaction_response')

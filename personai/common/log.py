@@ -21,21 +21,25 @@ _initialized = False
 
 def _init_root() -> None:
     global _initialized
-    if _initialized:
-        return
-    _initialized = True
-
     root = logging.getLogger(_ROOT_NAME)
-    root.setLevel(logging.DEBUG)
-    root.propagate = False
-    fmt = logging.Formatter(
-        "%(asctime)s %(levelname)s [%(name)s] %(message)s", datefmt="%m-%d %H:%M:%S"
-    )
+    if not _initialized:
+        _initialized = True
 
-    console = logging.StreamHandler()
-    console.setLevel(logging.INFO)
-    console.setFormatter(fmt)
-    root.addHandler(console)
+        root.setLevel(logging.DEBUG)
+        root.propagate = False
+        fmt = logging.Formatter(
+            "%(asctime)s %(levelname)s [%(name)s] %(message)s", datefmt="%m-%d %H:%M:%S"
+        )
+
+        console = logging.StreamHandler()
+        console.setLevel(logging.INFO)
+        console.setFormatter(fmt)
+        root.addHandler(console)
+
+    # 文件 handler 允许被 close_file_handlers() 关掉后重建（Windows 上数据目录
+    # 被删前必须先松开句柄，测试切 PERSONAI_DATA_DIR 就是这种情况）。
+    if any(isinstance(h, RotatingFileHandler) for h in root.handlers):
+        return
 
     # 文件日志失败(只读盘、权限等)不应阻止应用启动,降级为仅控制台
     try:
@@ -48,10 +52,30 @@ def _init_root() -> None:
             encoding="utf-8",
         )
         file_handler.setLevel(logging.DEBUG)
-        file_handler.setFormatter(fmt)
+        file_handler.setFormatter(
+            logging.Formatter(
+                "%(asctime)s %(levelname)s [%(name)s] %(message)s", datefmt="%m-%d %H:%M:%S"
+            )
+        )
         root.addHandler(file_handler)
     except OSError as e:
         root.warning("文件日志初始化失败,仅输出到控制台: %s", e)
+
+
+def close_file_handlers() -> None:
+    """松开文件日志句柄（之后靠下一次 get_logger 按当前数据目录重建）。
+
+    Windows 上打开的句柄会阻止删除/重命名目录，所以删数据目录（或测试
+    切 PERSONAI_DATA_DIR）之前要先调它，否则会撞 WinError 32。
+
+    注意：它只关不重开。重建发生在下一次 `get_logger()`，所以模块都已
+    导入的进程里关掉后不会再写文件日志——留给测试收尾用，业务代码别调。
+    """
+    root = logging.getLogger(_ROOT_NAME)
+    for handler in list(root.handlers):
+        if isinstance(handler, RotatingFileHandler):
+            root.removeHandler(handler)
+            handler.close()
 
 
 def get_logger(name: str = "") -> logging.Logger:

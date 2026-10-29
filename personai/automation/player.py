@@ -10,7 +10,7 @@
 选项决策交给外部注入的 `choose_fn`（通常接模型），本模块不直接调 LLM：
 一是避免状态机和 provider 耦合，二是让测试能塞一个确定性的假决策器。
 
-安全上继承 Phase 1 的全部门控（默认关闭、白名单、反作弊拒绝、连续失败锁定），
+安全上继承 Phase 1 的全部门控（默认关闭、白名单、窗口坐标检查、连续失败锁定），
 这里额外加三条自动游玩特有的保险：
   1. 卡死检测 → 暂停而不是乱点
   2. 每轮最小间隔 → 不会高频点击
@@ -221,7 +221,12 @@ class GalgamePlayer:
                 self.stats.stopped_reason = f"安全门控拒绝：{reason}"
                 break
 
-            observation = self._observe(window)
+            from .screen_capture import CaptureExcludedError
+            try:
+                observation = self._observe(window)
+            except CaptureExcludedError as exc:
+                self.stats.stopped_reason = str(exc)
+                break
             if observation is None:
                 # 截图/OCR 失败不立即停：等一轮再试，连续失败会被卡死检测兜住
                 self.stats.state_history.append("unknown")
