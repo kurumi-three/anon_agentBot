@@ -176,7 +176,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .form-stack p, .form-grid small { font-size: 12px; color: var(--secondary); font-weight: 400; }
 .form-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; align-items: center; gap: 9px; margin-top: 10px; }
 .editor { color: var(--ink); background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 28px; width: min(660px, calc(100vw - 32px)); max-height: calc(100dvh - 40px); overflow: auto; box-shadow: var(--shadow); }
-.editor::backdrop { background: #11172566; backdrop-filter: blur(3px); }
+.editor::backdrop { background: #11172599; }
 .editor .panel-heading { align-items: center; margin-bottom: 22px; }
 .editor .panel-heading h2 { margin: 0; font-size: 18px; }
 .editor .form-actions { padding-top: 18px; border-top: 1px solid var(--border); margin-top: 4px; }
