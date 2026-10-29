@@ -91,7 +91,7 @@ def _session_error(session_id: str) -> tuple[Optional[dict], Optional[dict]]:
             reason="session_not_found",
             session_id=normalized_id,
         )
-    single = (session.get("kind") in {"agent", "task"}
+    single = (session.get("kind") in {"agent", "task", "chat"}
               and session.get("runtime_kind") == "chat_api")
     if (
         not single and str(session.get("kind") or "") not in {"discussion", "delegation"}
@@ -113,10 +113,11 @@ def _submit_command(
     target_agent_id: str = "",
     content: str = "",
     session_status: str = "",
+    attachments: Optional[list] = None,
 ) -> dict:
     session_id = str(session.get("id") or "")
     previous_status = str(session.get("status") or "")
-    if session.get("kind") in {"agent", "task"}:
+    if session.get("kind") in {"agent", "task", "chat"}:
         if command_type not in {"append_instruction", "pause", "resume"}:
             return _result(ok=False, reason="unsupported_command", session_id=session_id)
         # Only the live runtime may project pausing. A completion racing this
@@ -130,6 +131,7 @@ def _submit_command(
             content=content,
             client_submit_id=client_submit_id,
             session_status=session_status,
+            **({"attachments": attachments} if attachments else {}),
         )
     except (ValueError, TypeError):
         return _result(
@@ -198,6 +200,7 @@ def append_instruction(
     *,
     target: str = "coordinator",
     client_submit_id: str,
+    attachments: Optional[list] = None,
 ) -> dict:
     normalized_id = str(session_id or "").strip()
     submit_id = str(client_submit_id or "").strip()
@@ -219,8 +222,20 @@ def append_instruction(
             reason="session_not_active",
             session_id=normalized_id,
         )
+    if attachments:
+        if session.get("kind") not in {"agent", "task", "chat"}:
+            return _result(ok=False, reason="attachments_unsupported", session_id=normalized_id)
+        from personai.attachments.store import AttachmentError, AttachmentRef, load_verified
+        try:
+            if len(attachments) > 8:
+                raise ValueError("Too many images")
+            attachments = [r if isinstance(r, AttachmentRef) else AttachmentRef.from_json(r) for r in attachments]
+            for ref in attachments:
+                load_verified(ref)
+        except (AttachmentError, AttributeError, TypeError, ValueError, OSError):
+            return _result(ok=False, reason="invalid_attachments", session_id=normalized_id)
     instruction = str(content or "").strip()
-    if not instruction:
+    if not instruction and not attachments:
         return _result(
             ok=False,
             reason="input_empty",
@@ -251,6 +266,7 @@ def append_instruction(
         client_submit_id=submit_id,
         target_agent_id=normalized_target,
         content=instruction,
+        **({"attachments": attachments} if attachments else {}),
     )
 
 

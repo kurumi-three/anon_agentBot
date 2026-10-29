@@ -15,6 +15,10 @@ def runtime_context(session_id, turn_id, *, should_stop=lambda: False):
         _current.reset(token)
 
 
+def optional_current():
+    return _current.get()
+
+
 def current():
     value = _current.get()
     if value is None or value[2]():

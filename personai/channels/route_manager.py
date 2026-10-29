@@ -51,16 +51,23 @@ class RouteRequest:
     title: str = ''
     client_submit_id: str = ''
     presentation: ConversationPresentation = field(default_factory=ConversationPresentation)
+    workspace_root: str = ''
+    permission_preset: str = ''
+    # Image references already admitted to the attachment store. Immutable so a
+    # frozen request cannot be mutated after routing.
+    attachments: tuple = ()
 
     def __post_init__(self) -> None:
-        if not isinstance(self.content, str) or not self.content.strip():
+        if not isinstance(self.content, str) or (not self.content.strip() and not self.attachments):
             raise ValueError('Conversation content must be non-empty text')
-        for name in ('channel', 'workspace_id', 'session_id', 'client_submit_id'):
+        for name in ('channel', 'workspace_id', 'session_id', 'client_submit_id', 'workspace_root', 'permission_preset'):
             object.__setattr__(self, name, _identifier(getattr(self, name), name))
         if not isinstance(self.title, str):
             raise ValueError('title must be a string')
         if not isinstance(self.presentation, ConversationPresentation):
             raise ValueError('presentation must be ConversationPresentation')
+        if not isinstance(self.attachments, tuple):
+            object.__setattr__(self, 'attachments', tuple(self.attachments or ()))
 
 
 @dataclass(frozen=True)
@@ -95,6 +102,8 @@ class RouteManager:
     _policies = MappingProxyType({
         'desktop': ChannelPolicy('桌面聊天', desktop_delivery=True,
                                  supports_emotion=True, accepts_confirmation=True),
+        'pet': ChannelPolicy('桌宠闲聊', desktop_delivery=True,
+                             supports_emotion=True, accepts_confirmation=True),
         'qq': ChannelPolicy('QQ 私聊'),
     })
 
