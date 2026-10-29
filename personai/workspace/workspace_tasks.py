@@ -35,6 +35,8 @@ _EDITABLE_FIELDS = {
     "pos",
     "lodgePos",
 }
+_RUNNERS = {"chat_api", "codex_cli"}
+_FILE_PRESETS = {"read-only", "workspace-write"}
 _store_lock = threading.RLock()
 
 
@@ -81,6 +83,10 @@ def _normalize(task) -> Optional[dict]:
     status = task.get("status")
     if status not in _PERSISTED_STATUSES:
         status = "pending"  # 含遗留 running / 未知状态
+    raw_runtime = task.get("runtimeKind")
+    runtime_kind = raw_runtime if isinstance(raw_runtime, str) and raw_runtime in _RUNNERS else "chat_api"
+    raw_preset = task.get("filePreset")
+    file_preset = raw_preset if isinstance(raw_preset, str) and raw_preset in _FILE_PRESETS else "read-only"
     return {
         "id": str(task["id"]),
         "title": str(task.get("title") or ""),
@@ -88,6 +94,9 @@ def _normalize(task) -> Optional[dict]:
         **({"planReview": task["planReview"] if isinstance(task["planReview"], dict)
             else {"status": "invalid", "revision": 0}} if "planReview" in task else {}),
         **({"taskContract": normalize_contract(task["taskContract"])} if task.get("taskContract") else {}),
+        "runtimeKind": runtime_kind,
+        "workspaceRoot": str(task.get("workspaceRoot") or ""),
+        "filePreset": file_preset,
         "status": status,
         "result": str(task.get("result") or ""),
         "memberIds": _coerce_member_ids(task.get("memberIds")),
@@ -124,17 +133,26 @@ def list_tasks() -> list[dict]:
         return _load()
 
 
-def add_task(title: str = "", desc: str = "", pos: Optional[list] = None, *, task_contract: Optional[dict] = None, plan_first: bool = False) -> dict:
+def add_task(title: str = "", desc: str = "", pos: Optional[list] = None, *, task_contract: Optional[dict] = None, plan_first: bool = False,
+             runtime_kind: str = "chat_api", workspace_root: str = "", file_preset: str = "read-only") -> dict:
     """新建任务,返回完整条目。标题可以为空(用户先摆卡后填内容)。"""
     now = _now_iso()
     contract = normalize_contract(task_contract)
     if not isinstance(plan_first, bool):
         raise ValueError("plan_first must be a boolean")
+    if runtime_kind not in _RUNNERS or file_preset not in _FILE_PRESETS:
+        raise ValueError("Unsupported task runtime or file permission")
+    normalized_root = str(workspace_root or "").strip()
+    if len(normalized_root) > 2048:
+        raise ValueError("工作区路径过长")
     entry = {
         "id": f"task-{uuid.uuid4().hex[:8]}",
         "title": (title or "").strip(),
         "desc": (desc or "").strip(),
         **({"taskContract": contract} if contract else {}),
+        "runtimeKind": runtime_kind,
+        "workspaceRoot": normalized_root,
+        "filePreset": file_preset,
         **({"planReview": {"status": "pending", "revision": 0}} if plan_first else {}),
         "status": "pending",
         "result": "",
