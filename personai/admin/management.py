@@ -25,7 +25,7 @@ class Action(Input):
         'plugin.install', 'plugin.enable', 'plugin.disable', 'plugin.uninstall',
         'market.install', 'market.refresh', 'market.source',
         'recall.import', 'recall.index', 'recall.probe', 'provider.probe', 'speech.probe',
-        'speech.preview', 'speech.cancel']
+        'speech.model_download', 'speech.preview', 'speech.cancel']
     id: str = Field(default='', max_length=200)
     revision: str = Field(default='', max_length=64)
     path: str = Field(default='', max_length=4000)
@@ -173,6 +173,9 @@ def perform(body, should_stop=lambda: False):
     if action == 'speech.probe':
         from personai.speech.tts_engines import probe_tts_service
         return asdict(probe_tts_service(load_app_config()))
+    if action == 'speech.model_download':
+        from personai.speech.model_download import download_local_model
+        return download_local_model(body.id, should_stop=should_stop)
     if action in {'speech.preview', 'speech.cancel'}:
         from personai.admin.desktop import preview_voice, cancel_preview
         return preview_voice(body.text) if action == 'speech.preview' else cancel_preview(body.id)
