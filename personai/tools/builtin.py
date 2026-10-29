@@ -14,7 +14,9 @@ from .policy import (
     PathSandboxError,
     ToolsConfig,
     load_tools_config,
+    match_workspace_path,
     resolve_in_workspace,
+    sandbox_error_text,
 )
 from .registry import ToolRegistry
 from .types import ToolResult, ToolSpec
@@ -38,7 +40,8 @@ _STUDY_DIR_NAME = "study"
 
 
 def _cfg(config: Optional[ToolsConfig] = None) -> ToolsConfig:
-    return config or load_tools_config()
+    from .file_sandbox import apply
+    return apply(config if config is not None else load_tools_config())
 
 
 def _ok(text: str) -> ToolResult:
@@ -91,7 +94,7 @@ def tool_list_files(args: dict[str, Any], *, config: Optional[ToolsConfig] = Non
     try:
         root = resolve_in_workspace(path, cfg, must_exist=True)
     except PathSandboxError as exc:
-        return _err(str(exc))
+        return _err(sandbox_error_text(exc))
     if not root.is_dir():
         return _err(f"not a directory: {path}")
 
@@ -110,17 +113,15 @@ def tool_list_files(args: dict[str, Any], *, config: Optional[ToolsConfig] = Non
             parts = set(item.parts)
             if parts & _SKIP_DIR_NAMES:
                 continue
-            try:
-                rel = item.resolve().relative_to(cfg.workspace_root.resolve()).as_posix()
-            except Exception:  # noqa: BLE001
+            # 主工作区内外统一走同一套判定；额外目录里的条目用绝对路径回报，
+            # 这样模型下一步 read_file 原样传回也能命中（相对路径只对主工作区成立）。
+            matched = match_workspace_path(item, cfg)
+            if matched is None:
                 continue
-            # re-check allow/deny via resolve (best-effort)
-            try:
-                resolve_in_workspace(rel, cfg)
-            except PathSandboxError:
-                continue
+            matched_root, rel, resolved_item = matched
+            display = rel if matched_root == cfg.workspace_root.resolve() else resolved_item.as_posix()
             kind = "dir" if item.is_dir() else "file"
-            entries.append(f"{kind}\t{rel}")
+            entries.append(f"{kind}\t{display}")
             if len(entries) >= cfg.max_list_entries:
                 entries.append(f"… truncated at {cfg.max_list_entries}")
                 break
@@ -145,7 +146,7 @@ def tool_read_file(args: dict[str, Any], *, config: Optional[ToolsConfig] = None
     try:
         file_path = resolve_in_workspace(path, cfg, must_exist=True)
     except PathSandboxError as exc:
-        return _err(str(exc))
+        return _err(sandbox_error_text(exc))
     if not file_path.is_file():
         return _err(f"not a file: {path}")
 
@@ -165,6 +166,9 @@ def tool_read_file(args: dict[str, Any], *, config: Optional[ToolsConfig] = None
     except OSError as exc:
         return _err(f"read failed: {exc}")
 
+    # Mask before slicing so partial reads cannot expose multiline credentials.
+    from personai.agent.tool_evidence import redact_text
+    text = redact_text(text, limit=None, preserve_lines=True)
     lines = text.splitlines()
     end = min(len(lines), start_line - 1 + max_lines)
     chunk = lines[start_line - 1 : end]
@@ -193,7 +197,7 @@ def tool_search_workspace(
     try:
         root = resolve_in_workspace(path, cfg, must_exist=True)
     except PathSandboxError as exc:
-        return _err(str(exc))
+        return _err(sandbox_error_text(exc))
     if root.is_file():
         roots = [root]
     else:
@@ -242,21 +246,22 @@ def tool_search_workspace(
     # 命中行多」排序,再各取前 per_file 行。这样高频词不会被字母序第一个
     # 文件霸占全部名额,多词查询里同时命中所有词的文件也会排前面。
     ranked: list[tuple[int, int, str, list[tuple[int, int, str]]]] = []
+    primary_root = cfg.workspace_root.resolve()
     for file_path in roots:
-        try:
-            rel = file_path.resolve().relative_to(cfg.workspace_root.resolve()).as_posix()
-        except Exception:  # noqa: BLE001
+        matched = match_workspace_path(file_path, cfg)
+        if matched is None:
             continue
-        try:
-            resolve_in_workspace(rel, cfg)
-        except PathSandboxError:
-            continue
+        matched_root, rel, resolved_file = matched
+        # 额外目录用绝对路径回报，保证返回的路径能原样交给 read_file。
+        display = rel if matched_root == primary_root else resolved_file.as_posix()
         try:
             if file_path.stat().st_size > cfg.max_file_bytes:
                 continue
             text = file_path.read_text("utf-8", errors="replace")
         except OSError:
             continue
+        from personai.agent.tool_evidence import redact_text
+        text = redact_text(text, limit=None, preserve_lines=True)
         matched_terms: set[str] = set()
         lines: list[tuple[int, int, str]] = []  # (-命中词数, 行号, 片段)
         for i, line in enumerate(text.splitlines(), start=1):
@@ -272,7 +277,7 @@ def tool_search_workspace(
         if not lines:
             continue
         lines.sort()
-        ranked.append((-len(matched_terms), -len(lines), rel, lines[:per_file]))
+        ranked.append((-len(matched_terms), -len(lines), display, lines[:per_file]))
     ranked.sort()
 
     hits: list[str] = []
@@ -340,9 +345,8 @@ def tool_search_study(
 def tool_import_study_material(args: dict[str, Any]) -> ToolResult:
     """把用户给的 PDF/MD 文件或目录转进 study/<集合>/<科目>/。
 
-    路径是用户机器上的任意位置（不受工具沙箱限制——这是用户主动提供的资料，
-    读它等价于用户自己复制文件），但只允许 .pdf/.md，且只会往 study/ 里写。
-    requires_confirmation 保证每次导入用户都点过头。
+    Agent 调用遵守会话的读取边界与写入权限，产物落在固定工作区的 study/。
+    非 Agent 的本地导入保留原有显式调用约定。
     """
     from personai.learning import study_ingest
 
@@ -357,16 +361,25 @@ def tool_import_study_material(args: dict[str, Any]) -> ToolResult:
     if engine not in study_ingest.ENGINES:
         engine = study_ingest.ENGINE_AUTO
 
-    target = Path(raw_path).expanduser()
+    from personai.agent.tool_context import optional_current
+    out_root = None
+    if optional_current() is not None:
+        from .file_sandbox import import_paths
+        try:
+            target, files, out_root = import_paths(args, _cfg())
+        except (PathSandboxError, ValueError, OSError) as exc:
+            return _err(f"导入未执行：{exc}")
+    else:
+        target = Path(raw_path).expanduser()
+        files = study_ingest._collect(target)
     if not target.exists():
         return _err(f"找不到：{raw_path}")
-    files = study_ingest._collect(target)
     if not files:
         return _err(f"{raw_path} 下没有 .pdf 或 .md 文件（只支持这两种）")
 
     try:
         report = study_ingest.ingest_paths(
-            [target], subject=subject, collection=collection, engine=engine
+            files, subject=subject, collection=collection, engine=engine, out_root=out_root
         )
     except Exception as exc:  # noqa: BLE001
         return _err(f"导入失败：{type(exc).__name__}: {exc}")
@@ -476,13 +489,16 @@ def tool_detect_game_state(args: dict[str, Any]) -> ToolResult:
     """截取游戏窗口 → OCR → 启发式判定状态（对话/选项/CG/菜单）。"""
     from ..automation import galgame_detector
     from ..automation.ocr_service import get_ocr_service
-    from ..automation.screen_capture import capture_window
+    from ..automation.screen_capture import CaptureExcludedError, capture_window
 
     window, error = _resolve_game_window(args.get("window_title", ""))
     if window is None:
         return _err(error)
 
-    image = capture_window(window)
+    try:
+        image = capture_window(window)
+    except CaptureExcludedError as exc:
+        return _err(str(exc))
     if image is None:
         return _err(f"截取窗口失败：{window.title!r}（{window.width}x{window.height}）")
 
@@ -536,14 +552,17 @@ def tool_detect_game_state(args: dict[str, Any]) -> ToolResult:
 def tool_ocr_extract_text(args: dict[str, Any]) -> ToolResult:
     """OCR 提取窗口（或其中一块区域）的文字，坐标以窗口左上角为原点。"""
     from ..automation.ocr_service import get_ocr_service
-    from ..automation.screen_capture import capture_window, region_offset
+    from ..automation.screen_capture import CaptureExcludedError, capture_window, region_offset
 
     window, error = _resolve_game_window(args.get("window_title", ""))
     if window is None:
         return _err(error)
 
     region = args.get("region") if isinstance(args.get("region"), dict) else None
-    image = capture_window(window, region=region)
+    try:
+        image = capture_window(window, region=region)
+    except CaptureExcludedError as exc:
+        return _err(str(exc))
     if image is None:
         return _err(f"截取窗口失败：{window.title!r}")
 
@@ -680,7 +699,9 @@ def register_builtin_tools(
     config: Optional[ToolsConfig] = None,
 ) -> ToolRegistry:
     """Register the default read-only tool set."""
-    cfg = _cfg(config)
+    # 不在这里快照配置：生产环境 config 为 None，handler 每次调用都重新读，
+    # 这样桌宠刚经用户确认加进工作区的目录，同一轮后续的 read_file 就能用。
+    # 显式传入 config 的测试与嵌入式调用仍固定使用传入的那份。
 
     registry.register(
         ToolSpec(
@@ -793,13 +814,13 @@ def register_builtin_tools(
     registry.register(
         ToolSpec(
             name="list_files",
-            description="列出工作区内目录内容（受 allowedPaths/deniedPaths 沙箱限制）。",
+            description="列出指定本地目录内容；支持绝对路径或相对工作区的路径，受当前读取策略和敏感路径过滤限制。",
             parameters={
                 "type": "object",
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "相对工作区根的目录，默认 '.'",
+                        "description": "本地目录的绝对路径或相对工作区根的路径，默认 '.'",
                     },
                     "glob": {
                         "type": "string",
@@ -808,7 +829,7 @@ def register_builtin_tools(
                 },
                 "additionalProperties": False,
             },
-            handler=lambda args: tool_list_files(args, config=cfg),
+            handler=lambda args: tool_list_files(args, config=config),
         ),
         replace=True,
     )
@@ -816,13 +837,13 @@ def register_builtin_tools(
         ToolSpec(
             name="read_file",
             description=(
-                "读取工作区内文本文件的一段行（带行号）。"
-                "禁止读取密钥与 .personai 敏感文件。单文件有大小上限。"
+                "读取指定本地文本文件的一段行（带行号），支持绝对路径或相对工作区的路径。"
+                "普通文件权限下禁止读取密钥与 .personai 敏感文件。正文中识别出的密码、令牌值显示为 [REDACTED]，不要推测或复述原值。单文件有大小上限。"
             ),
             parameters={
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "相对工作区根的文件路径"},
+                    "path": {"type": "string", "description": "本地文件的绝对路径或相对工作区根的路径"},
                     "start_line": {
                         "type": "integer",
                         "description": "起始行（1-based），默认 1",
@@ -835,7 +856,7 @@ def register_builtin_tools(
                 "required": ["path"],
                 "additionalProperties": False,
             },
-            handler=lambda args: tool_read_file(args, config=cfg),
+            handler=lambda args: tool_read_file(args, config=config),
         ),
         replace=True,
     )
@@ -843,7 +864,7 @@ def register_builtin_tools(
         ToolSpec(
             name="search_workspace",
             description=(
-                "在工作区文本文件中搜索关键词（大小写不敏感；空格分隔多个词，"
+                "在指定本地目录的文本文件中搜索关键词（大小写不敏感；空格分隔多个词，"
                 "命中词越多的文件排越前），返回 path:line: snippet。"
                 "查学习资料优先用 search_study。"
             ),
@@ -853,7 +874,7 @@ def register_builtin_tools(
                     "query": {"type": "string", "description": "关键词，空格分隔多个"},
                     "path": {
                         "type": "string",
-                        "description": "搜索根目录，默认工作区根",
+                        "description": "搜索目录的绝对路径或相对工作区的路径，默认工作区根",
                     },
                     "max_hits": {"type": "integer", "description": "最多命中条数"},
                     "per_file": {
@@ -864,7 +885,7 @@ def register_builtin_tools(
                 "required": ["query"],
                 "additionalProperties": False,
             },
-            handler=lambda args: tool_search_workspace(args, config=cfg),
+            handler=lambda args: tool_search_workspace(args, config=config),
         ),
         replace=True,
     )
@@ -891,7 +912,7 @@ def register_builtin_tools(
                 "required": ["query"],
                 "additionalProperties": False,
             },
-            handler=lambda args: tool_search_study(args, config=cfg),
+            handler=lambda args: tool_search_study(args, config=config),
         ),
         replace=True,
     )
@@ -903,7 +924,7 @@ def register_builtin_tools(
                 "学习笔记，存进 study/ 目录。用户说「把这个 PDF 给你」「导入这份教材」"
                 "「学一下这个文件夹的资料」并给出路径时调用。必须问清科目"
                 "（数学/英语/计算机基础/英语四级等）。导入后 search_study 就能查到。"
-                "每次导入需要用户确认。"
+                "路径与科目明确后直接调用；由运行时检查会话写入权限并发起必要审批，不要先口头询问确认。"
             ),
             parameters={
                 "type": "object",
