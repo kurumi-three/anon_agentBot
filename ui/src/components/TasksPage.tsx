@@ -13,7 +13,7 @@ export function TasksPage({ tasks, ready, onStart, onStop, onRemove, onCreate }:
   const category = (task: Task) => taskIsRunning(task) ? 'running' : task.status === 'done' ? 'done' : 'pending';
   const visible = tasks.filter(task => (filter === 'all' || category(task) === filter) &&
     `${task.title}\n${task.desc}`.toLowerCase().includes(query.trim().toLowerCase()));
-  return <section className="tasks-page page-scroll" aria-label="委托箱">
+  return <section className="tasks-page page-scroll" aria-label="任务计划">
     <div className="page-intro"><div><span className="section-eyebrow">安排工作</span><h2>每个委托，都有自己的进度</h2><p>先整理要求，再开始执行；需要确认的计划也会留在这里。</p></div>
       <button className="toolbar-btn primary" onClick={onCreate} disabled={!ready}><SpaceIcon name="plus" size={16} />发起委托</button></div>
     <div className="page-toolbar"><div className="page-tabs" aria-label="委托筛选">

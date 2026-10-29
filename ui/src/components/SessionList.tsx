@@ -7,16 +7,16 @@ import {
   acceptanceState,
   acceptanceTone,
   compact,
-  sessionKindLabel,
   sessionStatusLabel,
   sessionTime,
   sessionTone,
   taskIsRunning,
 } from '../lib/derive';
 
-// 左栏：运行会话、档案柜、委托箱和能力帮手入口。
+// 左栏：运行会话、全部记录、任务计划和能力帮手入口。
 export function SessionList(props: {
   scope?: 'workspace' | 'archive';
+  embedded?: boolean;
   bridgeReady: boolean;
   query: string;
   onQuery: (value: string) => void;
@@ -55,6 +55,7 @@ export function SessionList(props: {
   onRemoveTask: (id: string) => void;
   assistantName: string;
   onOpenComposer: () => void;
+
 }) {
   const {
     bridgeReady,
@@ -110,6 +111,9 @@ export function SessionList(props: {
     };
   }, [contextMenu]);
 
+  const sessionPreview = (session: AgentSessionCard) => session.errorReason === 'tool_budget'
+    ? '进度已保存，可以继续执行' : workspaceArtifacts.get(session.id)?.latestPreview;
+
   const q = props.scope === 'archive' ? '' : query.trim().toLowerCase();
   const matchSession = (s: AgentSessionCard) =>
     !q ||
@@ -123,12 +127,12 @@ export function SessionList(props: {
   const runningTasks = tasks.filter((t) => taskIsRunning(t));
 
   return (
-    <aside className="session-pane">
+    <aside className={`session-pane${props.embedded ? ' embedded' : ''}`} aria-label="任务列表">
       {props.scope !== 'archive' && <div className="pane-search">
         <input
           value={query}
           onChange={(e) => onQuery(e.target.value)}
-          placeholder="搜索任务 / 记录"
+          placeholder="搜索最近任务"
           aria-label="搜索任务或记录"
         />
       </div>}
@@ -160,8 +164,8 @@ export function SessionList(props: {
         )}
         {/* ── 当前运行与历史记录 ── */}
         <div className="pane-group">
-          {props.scope !== 'archive' && <>
-          <div className="pane-group-head">工作中 · 会话</div>
+          {props.scope !== 'archive' && (shownRunning.length > 0 || !props.embedded) && <>
+          <div className="pane-group-head">进行中</div>
           {shownRunning.map((s) => (
             (() => {
               const singleAgentSession = ['agent', 'task', 'chat'].includes(s.kind);
@@ -178,14 +182,11 @@ export function SessionList(props: {
                       {compact(s.title || s.topic || '未命名讨论', 14)}
                     </span>
                     <span className="convo-sub">
-                      {singleAgentSession
-                        ? sessionKindLabel(s.kind)
-                        : s.participants.map((p) => p.name).join('、') || '主桌宠'}{' '}
-                      · {s.messageCount} 条
+                      {(s.errorReason === 'tool_budget' ? '等待继续' : sessionStatusLabel(s.status, s.kind))}
                     </span>
-                    {workspaceArtifacts.get(s.id)?.latestPreview && (
-                      <span className="convo-sub" title={workspaceArtifacts.get(s.id)?.latestPreview}>
-                        {compact(workspaceArtifacts.get(s.id)?.latestPreview || '', 36)}
+                    {sessionPreview(s) && (
+                      <span className="convo-sub" title={sessionPreview(s)}>
+                        {compact(sessionPreview(s) || '', 36)}
                       </span>
                     )}
                   </span>
@@ -194,15 +195,15 @@ export function SessionList(props: {
                       {unreadBySession[s.id] > 99 ? '99+' : unreadBySession[s.id]}
                     </span>
                   )}
-                  <span className={`state-pill ${sessionTone(s.status)}`}>
-                    {sessionStatusLabel(s.status, s.kind)}
+                  <span className={`state-pill ${(s.errorReason === 'tool_budget' ? 'pending' : sessionTone(s.status))}`}>
+                    {(s.errorReason === 'tool_budget' ? '等待继续' : sessionStatusLabel(s.status, s.kind))}
                   </span>
                 </button>
               );
             })()
           ))}
           {!shownRunning.length && (
-            <div className="empty-copy compact-empty">现在没有进行中的任务或协作。</div>
+            <div className="empty-copy compact-empty">没有进行中的任务。</div>
           )}
           </>}
 
@@ -210,7 +211,7 @@ export function SessionList(props: {
             className={`archive-toggle ${archiveOpen ? 'open' : ''}`.trim()}
             onClick={onToggleArchive}
           >
-            <span>{props.scope === 'workspace' ? '最近记录 · 查看全部' : '▥ 档案柜'}</span>
+            <span>{props.scope === 'workspace' ? '最近任务' : '全部记录'}</span>
             <span className="archive-count">
               {filteredTotal}/{archivedTotal} {archiveOpen ? '▾' : '▸'}
             </span>
@@ -249,10 +250,8 @@ export function SessionList(props: {
                 >
                   <option value="all">全部类型</option>
                   <option value="chat">日常对话</option>
-                  <option value="discussion">模型讨论</option>
-                  <option value="delegation">任务协作</option>
-                  <option value="agent">单 Agent 执行</option>
-                  <option value="task">单 Agent 任务</option>
+                  <option value="task">任务</option>
+                  <option value="collaboration">协作记录</option>
                 </select>
                 <button
                   className="row-action"
@@ -314,11 +313,11 @@ export function SessionList(props: {
                 <span className="convo-main">
                   <span className="convo-title">{compact(s.title || s.topic || '未命名讨论', 14)}</span>
                   <span className="convo-sub">
-                    {sessionKindLabel(s.kind)} · {sessionTime(s.updated_at)}
+                    {sessionTime(s.updated_at)}
                   </span>
-                  {workspaceArtifacts.get(s.id)?.latestPreview && (
-                    <span className="convo-sub" title={workspaceArtifacts.get(s.id)?.latestPreview}>
-                      {compact(workspaceArtifacts.get(s.id)?.latestPreview || '', 36)}
+                  {sessionPreview(s) && (
+                    <span className="convo-sub" title={sessionPreview(s)}>
+                      {compact(sessionPreview(s) || '', 36)}
                     </span>
                   )}
                 </span>
@@ -334,8 +333,8 @@ export function SessionList(props: {
                       {acceptanceLabel(acceptance)}
                     </span>
                   ) : (
-                    <span className={`state-pill ${sessionTone(s.status)}`}>
-                      {sessionStatusLabel(s.status, s.kind)}
+                    <span className={`state-pill ${(s.errorReason === 'tool_budget' ? 'pending' : sessionTone(s.status))}`}>
+                      {(s.errorReason === 'tool_budget' ? '等待继续' : sessionStatusLabel(s.status, s.kind))}
                     </span>
                   )}
                 </span>
@@ -346,17 +345,17 @@ export function SessionList(props: {
           {!shownArchived.length && (
             <div className="empty-copy compact-empty">{archiveLoading ? '正在读取档案…' : archivedTotal > 0 ? '没有符合条件的档案。' : '暂时没有历史记录。'}</div>
           )}
-          {!archiveOpen && filteredTotal > 5 && (
+          {props.scope === 'workspace' && filteredTotal > shownArchived.length && (
             <button className="archive-more" onClick={onToggleArchive}>
-              打开档案柜，再看 {filteredTotal - 5} 场
+              查看全部 {archivedTotal} 条记录
             </button>
           )}
         </div>
 
-        {/* ── 委托箱:待确认/进行中的委托 ── */}
+        {/* ── 任务计划:待确认/进行中的委托 ── */}
         {!props.scope && (pendingTasks.length > 0 || runningTasks.length > 0) && (
           <div className="pane-group">
-            <div className="pane-group-head">委托箱</div>
+            <div className="pane-group-head">任务计划</div>
             {[...runningTasks, ...pendingTasks].map((task) => {
               const running = taskIsRunning(task);
               return (
@@ -426,10 +425,10 @@ export function SessionList(props: {
         </div>
       )}
 
-      <div className="pane-footer">
-        <button className="composer-launch" onClick={onOpenComposer} disabled={!bridgeReady}>
-          ＋ 发起委托
-        </button>
+      {(!props.embedded || archiveBulkMode) && <div className="pane-footer">
+        {!props.embedded && <button className="composer-launch" onClick={onOpenComposer} disabled={!bridgeReady}>
+          ＋ 委托任务
+        </button>}
         {archiveBulkMode && (
           <button
             className="composer-launch danger"
@@ -439,7 +438,7 @@ export function SessionList(props: {
             {bulkDeleteBusy ? '删除中…' : `删除所选（${selectedArchiveIds.size}）`}
           </button>
         )}
-      </div>
+      </div>}
     </aside>
   );
 }
