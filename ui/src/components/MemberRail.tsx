@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type {
   AgentPendingInteraction,
   AgentSessionCard,
@@ -11,13 +11,14 @@ import type {
 } from '../types';
 import {
   compact,
+  sessionIsActive,
   sessionKindLabel,
   sessionStatusLabel,
   sessionTime,
   sessionTone,
 } from '../lib/derive';
-import { phaseProgress, stageActivityLabel, type StageSync } from '../lib/stage';
-import { BubbleAvatar, PetAvatar } from './PetAvatar';
+import { stageActivityLabel, type StageSync } from '../lib/stage';
+import { PetAvatar } from './PetAvatar';
 import { SessionDiagnostics } from './SessionDiagnostics';
 import { EvaluationPanel, type EvaluationVerdict } from './EvaluationPanel';
 
@@ -53,8 +54,9 @@ function memberStatus(
   return { label: '待命', tone: 'idle' };
 }
 
-// 右栏：主桌宠、参与能力、任务状态、共享资源和决策卡。
+// 当前任务的状态、人工操作和按需展开的历史资料。
 export function MemberRail(props: {
+  context?: ReactNode;
   taskContract?: import('../types').TaskContract;
   artifacts?: import('../types').Artifact[];
   card: AgentSessionCard | null;
@@ -118,7 +120,6 @@ export function MemberRail(props: {
     onToggleKnowledge,
     onRemoveKnowledge,
     knowledgeBusyId,
-    latestErrorMessage,
     controllerUnavailable,
     waitingInteraction,
     interactionBusy,
@@ -150,7 +151,9 @@ export function MemberRail(props: {
     setInteractionNote('');
   }, [waitingInteraction?.interactionId]);
   const singleAgentSession = Boolean(card && ['agent', 'task', 'chat'].includes(card.kind));
-  const activityLabel = card ? stageActivityLabel(card.kind, stage) : '待命';
+  const activityLabel = card ? (sessionIsActive(card.status) ? stageActivityLabel(card.kind, stage) : sessionStatusLabel(card.status, card.kind)) : '';
+  const taskKnowledge = card ? knowledge.filter(item => item.sessionId === card.id) : [];
+  const historicalMembers = members.filter(member => member.id !== coordinator.id);
   const interactionArguments =
     waitingInteraction?.action.arguments &&
     typeof waitingInteraction.action.arguments === 'object'
@@ -161,7 +164,7 @@ export function MemberRail(props: {
     .find((value) => typeof value === 'string' && value.trim());
 
   // ── 能力帮手资料卡 ──
-  if (profileHelper) {
+  if (profileHelper && !waitingInteraction) {
     const target = agentTargets.find((t) => t.memberId === profileHelper.id);
     const description = profileHelper.description || profileHelper.persona || '通用能力帮手';
     const instructions = profileHelper.instructions || '';
@@ -239,26 +242,37 @@ export function MemberRail(props: {
     );
   }
 
+  if (!card) return <aside className="member-rail"><p className="inspector-empty">选择一条任务后查看执行详情。</p></aside>;
+
   return (
     <aside className="member-rail">
+      <section className="rail-section inspector-task" aria-label="当前任务">
+        <div className="rail-head"><span>任务状态</span><span className={`state-pill ${sessionTone(card.status)}`}>{activityLabel}</span></div>
+        <h3>{card.title || card.topic || '未命名任务'}</h3>
+        <dl className="inspector-task-facts">
+          <div><dt>类型</dt><dd>{sessionKindLabel(card.kind)}</dd></div>
+          <div><dt>最近更新</dt><dd>{sessionTime(card.updated_at)}</dd></div>
+          {!singleAgentSession && stage.round > 0 && <div><dt>执行轮次</dt><dd>第 {stage.round} 轮</dd></div>}
+        </dl>
+      </section>
       {/* ── 警告卡置顶 ── */}
       <SessionDiagnostics card={card} rawError={props.rawError}
         onDelete={props.onDeleteSession} deleteBusy={props.deleteBusy} bridgeReady={bridgeReady} />
       {card?.status === 'failed' && (
         <section className="rail-section warn-card failed">
           <div className="warn-title">重新发起</div>
-          <div className="warn-copy">检查上方诊断后，可将这份要求重新放回委托箱。</div>
+          <div className="warn-copy">检查上方诊断后，可将这份要求重新放回任务计划。</div>
           <button className="toolbar-btn tiny danger" onClick={onRetryAsTask} disabled={retryBusy}>
-            {retryBusy ? '放回中…' : '重新放回委托箱'}
+            {retryBusy ? '放回中…' : '重新放回任务计划'}
           </button>
         </section>
       )}
       {card?.status === 'cancelled' && (
         <section className="rail-section warn-card">
           <div className="warn-title">任务已取消</div>
-          <div className="warn-copy">可以基于这份记录重新放回委托箱再来一次。</div>
+          <div className="warn-copy">可以基于这份记录重新放回任务计划再来一次。</div>
           <button className="toolbar-btn tiny" onClick={onRetryAsTask} disabled={retryBusy}>
-            {retryBusy ? '放回中…' : '重新放回委托箱'}
+            {retryBusy ? '放回中…' : '重新放回任务计划'}
           </button>
         </section>
       )}
@@ -267,23 +281,6 @@ export function MemberRail(props: {
           <div className="warn-title">实时控制器不可用</div>
           <div className="warn-copy">这场协作仍在运行，但暂时无法暂停或追加要求。</div>
         </section>
-      )}
-      {/* ── 验收：执行完成后才出现，与执行状态分开 ── */}
-      {card && card.kind !== 'chat' && card.status === 'completed' && (
-        <EvaluationPanel
-          taskContract={props.taskContract}
-          artifacts={props.artifacts}
-          card={card}
-          evaluation={evaluation}
-          history={evaluationHistory}
-          deliverable={deliverable}
-          busy={evaluationBusy}
-          bridgeReady={bridgeReady}
-          onBegin={onBeginEvaluation}
-          onSubmit={onSubmitEvaluation}
-          onRework={onRework}
-          onAutoReview={onAutoReview}
-        />
       )}
       {waitingInteraction && (
         <section className="rail-section warn-card waiting">
@@ -344,103 +341,57 @@ export function MemberRail(props: {
         </section>
       )}
 
-      {/* ── 主桌宠与参与能力 ── */}
-      <section className="rail-section">
-        <div className="rail-head">
-          <span>我的桌宠</span>
-        </div>
-        <div className="member-list">
-          <div className="member-row coordinator">
-            <BubbleAvatar id={coordinator.id} tint={coordinator.tint} emoji="🎀" />
-            <span className="member-main">
-              <span className="member-name">{coordinator.name}</span>
-              <span className="member-sub">执行委托 · 按需调用工具</span>
-            </span>
-            <span className={`member-state ${memberStatus(coordinator, stage).tone}`}>
-              {card?.participants.some((p) => p.id === coordinator.id) ? activityLabel : '待命'}
-            </span>
-          </div>
-          {members.filter((m) => m.id !== coordinator.id).length > 0 && (
-            <div className="rail-head sub">本条记录的历史参与者</div>
-          )}
-          {members.filter((m) => m.id !== coordinator.id).map((m) => {
-            const helper = helperById.get(m.id);
-            const st = memberStatus(m, stage);
-            return (
-              <div
-                key={m.id}
-                className="member-row clickable"
-                onClick={() => onPickMember(m.id)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') onPickMember(m.id);
-                }}
-              >
-                <BubbleAvatar id={m.id} tint={m.tint} avatarUrl={helper?.avatarUrl} />
-                <span className="member-main">
-                  <span className="member-name">{m.name}</span>
-                  <span className="member-sub">
-                    {compact(helper?.description || helper?.persona || '能力帮手', 14)}
-                  </span>
-                </span>
-                <span className={`member-state ${st.tone}`}>{st.label}</span>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* ── 任务运行状态 ── */}
-      {card && (
-        <section className="rail-section">
-          <div className="rail-head">
-            <span>任务状态</span>
-            <span className={`phase-chip ${stage.phase}`}>{activityLabel}</span>
-          </div>
-          <div className="progress-track">
-            <div
-              className={`progress-fill ${stage.phase}`}
-              style={{ width: `${phaseProgress(stage.phase, stage.round)}%` }}
-            />
-          </div>
-          <div className="progress-meta">
-            {singleAgentSession
-              ? `${sessionKindLabel(card?.kind || 'agent')} · ${activityLabel}`
-              : `第 ${stage.round} 轮${stage.moderatorReason ? ` · ${compact(stage.moderatorReason, 30)}` : ''}`}
-          </div>
-        </section>
+      {/* ── 验收：执行完成后才出现，与执行状态分开 ── */}
+      {card && card.kind !== 'chat' && card.status === 'completed' && (
+        <EvaluationPanel
+          taskContract={props.taskContract}
+          artifacts={props.artifacts}
+          card={card}
+          evaluation={evaluation}
+          history={evaluationHistory}
+          deliverable={deliverable}
+          busy={evaluationBusy}
+          bridgeReady={bridgeReady}
+          onBegin={onBeginEvaluation}
+          onSubmit={onSubmitEvaluation}
+          onRework={onRework}
+          onAutoReview={onAutoReview}
+        />
       )}
 
-      {/* ── 共享资源 ── */}
+      {props.context}
+
       {resources.length > 0 && (
-        <section className="rail-section">
-          <div className="rail-head">
-            <span>共享资源</span>
-            <span className="rail-count">{resources.length}</span>
+        <details className="inspector-group">
+          <summary><span>任务资源</span><span className="inspector-count">{resources.length} 项</span></summary>
+          <div className="inspector-group-body file-list">
+            {resources.map(resource => <div key={resource.id} className="file-row" title={resource.uri}>
+              <span className="file-main"><span className="file-name">{resource.label || resource.uri}</span><span className="file-sub">{resource.kind || '资源'}</span></span>
+            </div>)}
           </div>
-          <div className="file-list">
-            {resources.map((r) => (
-              <div key={r.id} className="file-row" title={r.uri}>
-                <span className="file-icon">📎</span>
-                <span className="file-main">
-                  <span className="file-name">{compact(r.label || r.uri, 22)}</span>
-                  <span className="file-sub">{r.kind || '资源'}</span>
-                </span>
-              </div>
-            ))}
-          </div>
-        </section>
+        </details>
       )}
 
-      {/* ── 决策卡(知识库) ── */}
-      <section className="rail-section">
-        <div className="rail-head">
-          <span>📚 知识库</span>
-          <span className="rail-count">{knowledge.length} 张</span>
-        </div>
+      {historicalMembers.length > 0 && (
+        <details className="inspector-group inspector-participants">
+          <summary><span>{singleAgentSession ? '执行来源' : '历史参与者'}</span><span className="inspector-count">{historicalMembers.length}</span></summary>
+          <div className="inspector-group-body">
+            {historicalMembers.map(member => {
+              const status = memberStatus(member, stage);
+              const content = <><span className="inspector-participant-name">{member.name}</span><span className={`member-state ${status.tone}`}>{status.label}</span></>;
+              return helperById.has(member.id)
+                ? <button type="button" key={member.id} className="inspector-participant" onClick={() => onPickMember(member.id)}>{content}</button>
+                : <div key={member.id} className="inspector-participant">{content}</div>;
+            })}
+          </div>
+        </details>
+      )}
+
+      {taskKnowledge.length > 0 && <details className="inspector-group inspector-knowledge">
+        <summary><span>本任务沉淀</span><span className="inspector-count">{taskKnowledge.length} 条</span></summary>
+        <div className="inspector-group-body">
         <div className="knowledge-list">
-          {knowledge.map((k) => {
+          {taskKnowledge.map((k) => {
             const open = openKnowledgeId === k.id;
             const sections = [
               { label: '结论', body: k.conclusion },
@@ -482,13 +433,14 @@ export function MemberRail(props: {
               </div>
             );
           })}
-          {!knowledge.length && (
+          {!taskKnowledge.length && (
             <div className="empty-copy compact-empty">
               已保存的结论和决策卡会显示在这里。
             </div>
           )}
         </div>
-      </section>
+        </div>
+      </details>}
     </aside>
   );
 }

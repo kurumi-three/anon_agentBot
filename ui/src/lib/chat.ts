@@ -3,6 +3,7 @@
 
 import type {
   AgentSessionCard,
+  AttachmentRefJson,
   AgentSessionDetail,
   AgentTarget,
   Helper,
@@ -19,6 +20,19 @@ import {
 } from './derive';
 import { parseSummary, type SummarySection } from './parse';
 
+// Keep the legacy vocabulary in sync with personai/desktop/emotion.py.
+const emotionTags = ['开心', '生气', '喜欢', '害羞', '难过', '惊讶', '无奈', '得意', '疲惫', '调皮', '平静']
+  .flatMap((word) => [`[${word}]`, `【${word}】`]);
+
+function assistantMessageText(text: string, streaming = false): string {
+  const head = text.trimStart();
+  if (streaming && emotionTags.some((tag) => tag.startsWith(head.trimEnd()))) return '';
+  const tag = emotionTags.find((value) => head.startsWith(value));
+  // A Markdown link/reference or ordinary bracketed text is still content.
+  if (!tag || /^\s*[(\[:]/.test(head.slice(tag.length))) return text;
+  return head.slice(tag.length).trimStart();
+}
+
 export type ChatMemberItem = {
   type: 'member';
   id: string;
@@ -31,6 +45,7 @@ export type ChatMemberItem = {
   thinking: boolean;
   failed: boolean;
   toolText: string;
+  internal: boolean;
 };
 
 export type ChatActivityItem = {
@@ -49,11 +64,11 @@ export type ChatActivityItem = {
 export type ChatItem =
   | { type: 'time'; id: string; label: string }
   | ChatMemberItem
-  | { type: 'mine'; id: string; text: string; time: string }
+  | { type: 'mine'; id: string; text: string; time: string; sessionId?: string; attachments?: AttachmentRefJson[] }
   | { type: 'system'; id: string; text: string; time: string }
   | ChatActivityItem
   | { type: 'summary'; id: string; sections: SummarySection[]; raw: string; time: string }
-  | { type: 'error'; id: string; text: string; time: string };
+  | { type: 'error'; id: string; text: string; time: string; turnId?: string; raw?: string; budget?: boolean };
 
 const TIME_GAP_MS = 5 * 60 * 1000;
 
@@ -134,6 +149,7 @@ export function buildChatItems(args: {
     return fallbackTint(agentId);
   };
 
+  const singleAgent = ['agent', 'task', 'chat'].includes(card.kind);
   const messages = [...detail.messages].sort((a, b) => a.version - b.version);
   type DurableItem = Exclude<ChatItem, { type: 'time' }>;
   const durableItems: DurableItem[] = [];
@@ -150,7 +166,9 @@ export function buildChatItems(args: {
   };
 
   for (const m of messages) {
-    const content = m.content || '';
+    const raw = m.content || '';
+    const content = m.role === 'assistant' && m.kind !== 'instruction' && m.kind !== 'error'
+      ? assistantMessageText(raw) : raw;
     if (m.kind === 'summary') {
       durableItems.push({
         type: 'summary',
@@ -163,11 +181,15 @@ export function buildChatItems(args: {
       durableItems.push({
         type: 'error',
         id: m.id,
+        turnId: m.turn_id || '',
+        raw: content.slice(0, 1600),
+        budget: content.startsWith('tool_round_limit:'),
         text: friendlySessionError(content),
         time: m.created_at,
       });
     } else if (m.kind === 'instruction' || m.role === 'user') {
-      durableItems.push({ type: 'mine', id: m.id, text: content, time: m.created_at });
+      durableItems.push({ type: 'mine', id: m.id, text: content, time: m.created_at,
+        ...(m.attachments?.length ? { sessionId: m.session_id, attachments: m.attachments } : {}) });
     } else if (m.kind === 'speaker' && m.agent_id) {
       durableItems.push({
         type: 'member',
@@ -181,6 +203,7 @@ export function buildChatItems(args: {
         thinking: false,
         failed: m.status === 'failed',
         toolText: '',
+        internal: !singleAgent || m.session_id !== detail.session.id,
       });
     } else if (m.kind === 'moderator' || m.role === 'moderator' || m.role === 'system') {
       durableItems.push({ type: 'system', id: m.id, text: content, time: m.created_at });
@@ -197,6 +220,7 @@ export function buildChatItems(args: {
         thinking: false,
         failed: m.status === 'failed',
         toolText: '',
+        internal: !singleAgent || m.session_id !== detail.session.id,
       });
     } else if (content) {
       durableItems.push({ type: 'system', id: m.id, text: content, time: m.created_at });
@@ -375,20 +399,61 @@ export function buildChatItems(args: {
     (a, b) => a[1].revision - b[1].revision,
   );
   for (const [memberId, run] of streams) {
+    const text = run.status === 'running' ? assistantMessageText(run.text, true) : '';
     items.push({
       type: 'member',
       id: run.messageId,
       agentId: memberId,
       name: participantName(memberId),
       tint: participantTint(memberId),
-      text: run.status === 'running' ? run.text : '',
+      text,
       time: '',
       streaming: true,
-      thinking: run.status === 'waiting' || run.thinking || !run.text,
+      thinking: run.status === 'waiting' || run.thinking || !text,
       failed: false,
       toolText: run.toolText || '',
+      internal: !singleAgent || run.sessionId !== detail.session.id,
     });
   }
 
   return items;
+}
+
+
+export type ProcessRecord = Extract<ChatItem, { type: 'member' | 'system' | 'activity' }>;
+export type ConversationItem = ChatItem | { type: 'process'; id: string; records: ProcessRecord[] };
+
+// 工具执行记录应该落在「本轮答复」之前：工具是先跑的，答复是后写的。
+// 会话级面板只有一个，所以锚到最后一条答复上；末尾不是答复（还在跑、或只有
+// 报错）就返回长度，由调用方落到末尾，不要把记录插到半截里。
+export function executionSlotIndex(conversation: ConversationItem[]): number {
+  for (let index = conversation.length - 1; index >= 0; index -= 1) {
+    const item = conversation[index];
+    if (item.type === 'time') continue;
+    return item.type === 'summary' || item.type === 'member' || item.type === 'error' ? index : conversation.length;
+  }
+  return conversation.length;
+}
+
+// Keep source authors and ordering intact. Only the presentation is grouped.
+// User instructions, final replies and errors always remain in the main thread.
+export function groupConversationItems(items: ChatItem[]): ConversationItem[] {
+  const result: ConversationItem[] = [];
+  let process: Extract<ConversationItem, { type: 'process' }> | null = null;
+  for (const item of items) {
+    if (item.type === 'system' || item.type === 'activity' || (item.type === 'member' && item.internal)) {
+      if (!process) {
+        process = { type: 'process', id: `process:${item.id}`, records: [] };
+        result.push(process);
+      }
+      process.records.push(item);
+    } else if (item.type === 'time' && process) {
+      // Each record retains its timestamp; a time separator does not split a group.
+      continue;
+    } else {
+      process = null;
+      result.push(item);
+    }
+  }
+  return result;
 }

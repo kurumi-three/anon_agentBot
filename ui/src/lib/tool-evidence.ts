@@ -1,4 +1,9 @@
 import type { ToolExecution, ToolExecutionPage } from '../types';
+import { toolDisplays } from '../space/tool-display';
+import { registerBuiltinToolDisplays } from '../space/builtin-tools';
+
+// 内置工具的展示规则与插件走同一个注册表；模块加载时先注册一遍。
+registerBuiltinToolDisplays();
 
 const active = new Set(['pending', 'waiting', 'running']);
 const order: Record<string, number> = { pending: 0, waiting: 1, running: 2 };
@@ -39,4 +44,37 @@ export function mergeToolEvent(current: ToolExecutionPage, item: ToolExecution):
   const exists = current.items.some((row) => row.id === item.id);
   return { ...current, items: mergeItems(current.items, [item], current.sessionId),
     total: current.total + (exists ? 0 : 1) };
+}
+
+export type ToolActivityGroup = { id: string; turnId: string; label: string; items: ToolExecution[] };
+
+export function toolActivityLabel(name: string): string {
+  return toolDisplays.label(name);
+}
+
+export function toolActivitySubject(item: ToolExecution): string {
+  return toolDisplays.subject(item);
+}
+
+// Merge only adjacent actions in the same attempt; failures and ordering stay intact.
+export function groupToolActivities(items: ToolExecution[]): ToolActivityGroup[] {
+  const groups: ToolActivityGroup[] = [];
+  for (const item of [...items].sort((a,b) => a.sequence - b.sequence)) {
+    const label = toolActivityLabel(item.tool_name);
+    const last = groups[groups.length - 1];
+    if (last && last.turnId === (item.turn_id || '') && last.label === label) last.items.push(item);
+    else groups.push({id: item.id, turnId: item.turn_id || '', label, items: [item]});
+  }
+  return groups;
+}
+
+export function toolActivitySummary(items: ToolExecution[]): string {
+  const completed = items.filter((item) => item.status === 'completed');
+  const read = new Set(completed.filter(item => toolDisplays.kind(item.tool_name) === 'read')
+    .map(toolActivitySubject).filter(Boolean)).size;
+  const searches = completed.filter(item => toolDisplays.kind(item.tool_name) === 'search').length;
+  const commands = completed.filter(item => toolDisplays.kind(item.tool_name) === 'command').length;
+  const changes = completed.filter(item => toolDisplays.kind(item.tool_name) === 'change').length;
+  return [read ? '已读取 ' + read + ' 个文件' : '', searches ? '检索 ' + searches + ' 次' : '',
+    commands ? '运行命令 ' + commands + ' 次' : '', changes ? '修改文件 ' + changes + ' 次' : ''].filter(Boolean).join(' · ');
 }
