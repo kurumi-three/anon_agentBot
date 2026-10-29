@@ -5,6 +5,7 @@ import json
 from typing import Any, Callable, Optional
 
 from personai.common.log import get_logger
+from .policy import PathSandboxError, sandbox_error_text
 from .types import ToolCall, ToolResult, ToolSpec
 
 _log = get_logger("tools.registry")
@@ -34,8 +35,8 @@ class ToolRegistry:
     def validate_arguments(self, call: ToolCall) -> Optional[ToolResult]:
         """Check required top-level keys, not a replacement for schema validation.
 
-        Handlers still own domain validation. Missing data is not permission to
-        guess; the model can obtain it from context or ask the user next turn.
+        Optional domain preflight runs before approval; handlers still validate
+        at execution. Missing data is not permission to guess.
         """
         spec = self.get(call.name)
         if spec is None:
@@ -43,12 +44,25 @@ class ToolRegistry:
         if not isinstance(call.arguments, dict):
             return ToolResult(ok=False, content="", error="Tool arguments must be an object; nothing executed.",
                               name=call.name, call_id=call.id)
+        from .file_sandbox import FILE_TOOLS, RESERVED
+        if call.name not in FILE_TOOLS and RESERVED.intersection(call.arguments):
+            return ToolResult(False, '', '这个工具不支持文件权限参数', name=call.name, call_id=call.id)
         schema = spec.parameters if isinstance(spec.parameters, dict) else {}
         required = schema.get("required", [])
         if not isinstance(required, list):
             return None
         missing = [key for key in required if isinstance(key, str) and key not in call.arguments]
         if not missing:
+            if spec.argument_error is not None:
+                try:
+                    args = {key: value for key, value in call.arguments.items() if key not in RESERVED}
+                    error = spec.argument_error(args)
+                    if not isinstance(error, str):
+                        raise TypeError('Invalid preflight result')
+                except Exception:
+                    error = '工具参数预检失败；未申请授权，也未执行操作。'
+                if error:
+                    return ToolResult(False, '', error, name=call.name, call_id=call.id)
             return None
         return ToolResult(ok=False, content="", name=call.name, call_id=call.id,
                           error=json.dumps({"status": "needs_input", "missing": missing,
@@ -70,19 +84,37 @@ class ToolRegistry:
         invalid = self.validate_arguments(call)
         if invalid is not None:
             return invalid
+        handler_executed = False
         try:
-            args = call.arguments if isinstance(call.arguments, dict) else {}
+            from .file_sandbox import check, RESERVED
+            denied = check(call)
+            if denied is not None:
+                return denied
+            args = {key: value for key, value in call.arguments.items() if key not in RESERVED}
             if should_stop and should_stop():
                 return ToolResult(ok=False, content="", error="Cancelled before execution",
                                   name=name, call_id=call.id)
+            handler_executed = True
             result = (spec.cancellable_handler(args, should_stop or (lambda: False))
                       if spec.cancellable_handler else spec.handler(args))
         except Exception as exc:  # noqa: BLE001
+            if isinstance(exc, PathSandboxError):
+                # 沙箱拒绝是预期结果，不是工具坏了：不打 warning 刷日志，
+                # 但要给模型可执行的下一步，否则它只会向用户复述错误。
+                return ToolResult(
+                    ok=False,
+                    content="",
+                    error=sandbox_error_text(exc),
+                    handler_executed=handler_executed,
+                    name=name,
+                    call_id=call.id,
+                )
             _log.warning("tool %s failed: %s", name, exc)
             return ToolResult(
                 ok=False,
                 content="",
                 error=f"{type(exc).__name__}: {exc}",
+                handler_executed=handler_executed,
                 name=name,
                 call_id=call.id,
             )
@@ -90,9 +122,11 @@ class ToolRegistry:
             return ToolResult(
                 ok=True,
                 content=str(result),
+                handler_executed=handler_executed,
                 name=name,
                 call_id=call.id,
             )
+        result.handler_executed = handler_executed
         # ensure identity fields
         if not result.name:
             result.name = name
