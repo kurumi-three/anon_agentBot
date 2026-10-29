@@ -28,6 +28,32 @@ class ConversationChannel:
     def get_session(self, session_id):
         return self._service.get_session(session_id, channel=self.channel, workspace_id=self.workspace_id)
 
+    def history(self, *, limit=100):
+        """List durable conversations owned by this channel for its private history UI."""
+        from personai.agent import sessions
+
+        safe_limit = max(1, min(int(limit), 500))
+        rows = sessions.list_sessions(kind='chat', root_only=True, limit=safe_limit,
+            include_archived=True, conversation_channel=self.channel)
+        result = []
+        for row in rows:
+            stats = sessions.message_stats(str(row.get('id') or ''))
+            result.append({
+                'id': str(row.get('id') or ''),
+                'title': str(row.get('title') or row.get('topic') or '桌宠闲聊'),
+                'status': str(row.get('status') or ''),
+                'createdAt': str(row.get('created_at') or ''),
+                'updatedAt': str(row.get('updated_at') or ''),
+                'messageCount': int(stats.get('messageCount') or 0),
+            })
+        return result
+
+    def history_messages(self, session_id, *, limit=500):
+        """Read a bounded page of this channel's durable user/assistant transcript."""
+        self._require_session(session_id)
+        from personai.agent import sessions
+        return sessions.list_conversation_messages(session_id, limit=limit)
+
     def _require_session(self, session_id):
         session = self.get_session(session_id)
         if session is None:
@@ -35,14 +61,15 @@ class ConversationChannel:
         return session
 
     def submit(self, content, *, session_id='', emotion_enabled=False,
-               client_submit_id='', events=None, title=''):
+               client_submit_id='', events=None, title='', attachments=None):
         callbacks = RuntimeEvents(**{
             name: getattr(events, name, None) for name in (
                 'on_started', 'on_delta', 'on_message', 'on_interaction', 'on_error', 'on_finished')
         })
         request = RouteRequest(content, channel=self.channel, workspace_id=self.workspace_id,
             session_id=session_id, title=title, client_submit_id=client_submit_id,
-            presentation=ConversationPresentation(emotion_enabled))
+            presentation=ConversationPresentation(emotion_enabled),
+            attachments=tuple(attachments or ()))
         return self._service.dispatch(request, events=callbacks)
 
     def is_busy(self, session_id):
@@ -111,9 +138,20 @@ class ConversationChannel:
         return build_confirm_question(interaction if isinstance(interaction, dict) else {})
 
     @staticmethod
-    def confirmation_reply(text):
+    def confirmation_reply(text, interaction=None, *, voice=True):
         from personai.tools.voice_confirm import approval_from_reply
-        return approval_from_reply(text)
+        return approval_from_reply(text, interaction, voice=voice)
+
+    @staticmethod
+    def confirmation_requires_passphrase(interaction):
+        """这个确认要不要跟念数字。desktop/ 层不能直接 import personai.tools。"""
+        from personai.tools.voice_confirm import requires_passphrase
+        return requires_passphrase(interaction)
+
+    @staticmethod
+    def confirmation_reprompt(interaction=None):
+        from personai.tools.voice_confirm import reprompt_text
+        return reprompt_text(interaction)
 
     @staticmethod
     def model_info():

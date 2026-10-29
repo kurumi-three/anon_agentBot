@@ -43,9 +43,12 @@ class RuntimeRequest:
     max_tokens: Optional[int] = None
     timeout: float = 60.0
     provider_session_id: str = ""
+    workspace_root: str = ""
+    file_policy: Optional[dict[str, Any]] = None
     task_contract: Optional[dict[str, Any]] = None
     approved_plan: Optional[dict[str, Any]] = None
     conversation: Optional[dict[str, Any]] = None
+    pause_on_tool_budget: bool = False
 
 
 @dataclass
@@ -62,6 +65,9 @@ class RuntimeEvents:
     on_interaction: Optional[Callable[[dict[str, Any]], None]] = None
     on_error: Optional[Callable[[str], None]] = None
     on_finished: Optional[Callable[[str], None]] = None
+    # Runtime-owned provider/session identity, e.g. an external CLI thread id.
+    # Host persists it so a later turn can use the runner's native resume path.
+    on_provider_session_id: Optional[Callable[[str], None]] = None
     # Unlike UI observers, evidence failures must stop before tool side effects.
     on_tool_evidence: Optional[Callable[[dict[str, Any]], None]] = None
 

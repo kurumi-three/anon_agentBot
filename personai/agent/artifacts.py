@@ -229,11 +229,20 @@ def _persist(session_id: str, artifact_id: str, item: dict, checked: dict) -> bo
     return True
 
 
+def _check_for_session(session_id, item, config=None, *, keep_data=False):
+    try:
+        from personai.agent.file_permissions import tools_config
+        cfg = config if config is not None else tools_config(session_id, load_tools_config())
+        return _check(item, cfg, keep_data=keep_data)
+    except (ValueError, OSError) as exc:
+        return dict(status='restricted', message=str(exc))
+
+
 def verify(session_id: str, artifact_id: str, *, config=None) -> dict:
     item = get(session_id, artifact_id)
     if item is None:
         return dict(ok=False, reason='artifact_not_found')
-    checked = {**_check(item, config or load_tools_config()), 'checkedAt': _now()}
+    checked = {**_check_for_session(session_id, item, config), 'checkedAt': _now()}
     if not _persist(session_id, artifact_id, item, checked):
         return dict(ok=False, reason='artifact_not_found')
     return dict(ok=True, artifact=item)
@@ -252,7 +261,7 @@ def read_text(session_id: str, artifact_id: str, *, config=None, limit: int = PR
         return dict(ok=False, reason='artifact_not_found')
     if not item['path'].lower().endswith(TEXT_SUFFIXES):
         return dict(ok=False, reason='not_text', artifact=item)
-    checked = _check(item, config or load_tools_config(), keep_data=True)
+    checked = _check_for_session(session_id, item, config, keep_data=True)
     data = checked.pop('data', None)
     checked['checkedAt'] = _now()
     if not _persist(session_id, artifact_id, item, checked):

@@ -83,7 +83,8 @@ class ConversationRunner:
             self._lock.release()
 
     def run(self, content, *, cancel_event, on_delta, notify_confirmation,
-            emotion_enabled=False, via_voice=False, on_reset=lambda: None):
+            emotion_enabled=False, via_voice=False, on_reset=lambda: None,
+            attachments=None):
         if not self._lock.acquire(blocking=False):
             raise RuntimeError('上一轮对话尚未结束')
         finished = threading.Event()
@@ -128,7 +129,8 @@ class ConversationRunner:
             try:
                 submitted = channel.submit(content, session_id=self.session_id,
                     emotion_enabled=emotion_enabled, events=events,
-                    client_submit_id='desktop:' + uuid.uuid4().hex)
+                    attachments=attachments,
+                    client_submit_id=channel.channel + ':' + uuid.uuid4().hex)
                 self.session_id = submitted['sessionId']
                 owned_turn_id = submitted['turnId']
             except RuntimeLaunchError as exc:
@@ -161,7 +163,7 @@ class ConversationRunner:
                     cancel_event.set()
                     continue
                 outcome = channel.respond_interaction(self.session_id, iid, decision,
-                    content=approval.get('content', ''), client_submit_id='desktop:' + uuid.uuid4().hex)
+                    content=approval.get('content', ''), client_submit_id=channel.channel + ':' + uuid.uuid4().hex)
                 if not outcome.get('ok') and not no_longer_waiting():
                     raise RuntimeError('确认未能提交，本轮已停止')
 
