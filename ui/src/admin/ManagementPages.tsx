@@ -6,7 +6,7 @@ import { VoicePreview } from './VoicePreview';
 import { MemoryHealth, type MemoryHealthData } from './MemoryHealth';
 import { Icon } from './icons';
 
-type Field = { key:string; label:string; default:any; kind:string; choices?: any[]; minimum?:number; maximum?:number; hint?:string };
+type Field = { key:string; label:string; default:any; kind:string; choices?: any[]; minimum?:number; maximum?:number; hint?:string; advanced?:boolean };
 type LocalModel = { key:string; label:string; sizeHint:number; purpose:'asr'|'kws'; ready:boolean; downloading:boolean; downloaded:number; total:number; error:string };
 type Config = { section:string; revision:string; fields:Field[]; values:Record<string,any>; applyHint?:string; memory?:MemoryHealthData; status?:string | { state?: string; error?: string }; localModels?: Record<string, LocalModel> };
 
@@ -20,8 +20,28 @@ export function ConfigPage({ client, section, title, description = '调整配置
   const [failed, setFailed] = useState(false);
   const dirty = !resource.data || JSON.stringify(draft) !== JSON.stringify(resource.data.values);
   const operation = useAdminAction(client, 'config-' + section, resource.reload);
-  const busy = saving || resource.loading || operation.busy;
+  // 已有数据时的后台刷新不锁表单：锁了会把展开中的原生下拉立即收起
+  // （QtWebEngine 对 disabled 的 select 会关闭弹出层）。首次加载没有
+  // 表单可锁；保存/操作进行中仍要锁，防止并发编辑。
+  const busy = saving || !resource.data || operation.busy;
   const anyModelDownloading = !!resource.data?.localModels && Object.values(resource.data.localModels).some(model => model.downloading);
+  const renderField = (field: Field) => {
+    const id = formId + '-' + field.key;
+    const multiline = field.kind === 'multiline' || field.kind === 'lines';
+    const controlProps = { id, disabled: busy, 'aria-describedby': field.hint ? id + '-hint' : undefined };
+    const update = (value: unknown) => setDraft(previous => ({ ...previous, [field.key]: value }));
+    return <div key={field.key} className={'config-row' + (field.kind === 'boolean' ? ' boolean' : multiline ? ' multiline' : '')}>
+      <div className="config-label"><label htmlFor={id}>{field.label}</label>{field.hint && <small id={id + '-hint'}>{field.hint}</small>}</div>
+      <div className="config-control">{field.kind === 'boolean'
+        ? <input {...controlProps} className="toggle" type="checkbox" role="switch" checked={!!draft[field.key]} onChange={event => update(event.target.checked)} />
+        : multiline
+          ? <textarea {...controlProps} rows={field.kind === 'lines' ? 4 : 7} value={field.kind === 'lines' ? (draft[field.key] || []).join('\n') : (draft[field.key] || '')} onChange={event => update(field.kind === 'lines' ? event.target.value.split('\n') : event.target.value)} />
+          : field.kind === 'provider' || field.choices
+            ? <select {...controlProps} value={draft[field.key] ?? ''} onChange={event => update(event.target.value)}>{(field.choices || []).map(choice => <option key={choice.id ?? choice} value={choice.id ?? choice}>{choice.label ?? choice}</option>)}</select>
+            : <input {...controlProps} type={field.kind === 'password' ? 'password' : field.kind === 'number' ? 'number' : 'text'} autoComplete={field.kind === 'password' ? 'new-password' : undefined} min={field.minimum} max={field.maximum} step={field.kind === 'number' ? 'any' : undefined} value={draft[field.key] ?? ''} onChange={event => update(field.kind === 'number' ? Number(event.target.value) : event.target.value)} />
+      }</div>
+    </div>;
+  };
   useEffect(() => {
     if (!anyModelDownloading) return;
     const timer = setInterval(() => resource.reload(), 1500);
@@ -51,24 +71,13 @@ export function ConfigPage({ client, section, title, description = '调整配置
     {resource.data?.applyHint && <p className="settings-note">{resource.data.applyHint}</p>}
     <ActionStatus action={operation} />{toast && <Notice error={failed}>{toast}</Notice>}
     {resource.data && <form id={formId} className="panel config-fields" onSubmit={event => { event.preventDefault(); void save(); }}>
-      {resource.data.fields.map(field => {
-        const id = formId + '-' + field.key;
-        const multiline = field.kind === 'multiline' || field.kind === 'lines';
-        const controlProps = { id, disabled: busy, 'aria-describedby': field.hint ? id + '-hint' : undefined };
-        const update = (value: unknown) => setDraft(previous => ({ ...previous, [field.key]: value }));
-        return <div key={field.key} className={'config-row' + (field.kind === 'boolean' ? ' boolean' : multiline ? ' multiline' : '')}>
-          <div className="config-label"><label htmlFor={id}>{field.label}</label>{field.hint && <small id={id + '-hint'}>{field.hint}</small>}</div>
-          <div className="config-control">{field.kind === 'boolean'
-            ? <input {...controlProps} className="toggle" type="checkbox" role="switch" checked={!!draft[field.key]} onChange={event => update(event.target.checked)} />
-            : multiline
-              ? <textarea {...controlProps} rows={field.kind === 'lines' ? 4 : 7} value={field.kind === 'lines' ? (draft[field.key] || []).join('\n') : (draft[field.key] || '')} onChange={event => update(field.kind === 'lines' ? event.target.value.split('\n') : event.target.value)} />
-              : field.kind === 'provider' || field.choices
-                ? <select {...controlProps} value={draft[field.key] ?? ''} onChange={event => update(event.target.value)}>{(field.choices || []).map(choice => <option key={choice.id ?? choice} value={choice.id ?? choice}>{choice.label ?? choice}</option>)}</select>
-                : <input {...controlProps} type={field.kind === 'password' ? 'password' : field.kind === 'number' ? 'number' : 'text'} autoComplete={field.kind === 'password' ? 'new-password' : undefined} min={field.minimum} max={field.maximum} step={field.kind === 'number' ? 'any' : undefined} value={draft[field.key] ?? ''} onChange={event => update(field.kind === 'number' ? Number(event.target.value) : event.target.value)} />
-          }</div>
-        </div>;
-      })}
-      {section === 'recall' && <div className="form-actions"><button type="button" disabled={busy || dirty} onClick={() => run('recall.import', '导入对话', true)}>导入已有对话</button><button type="button" disabled={busy || dirty} onClick={() => run('recall.index', '建立向量索引', true)}>建立向量索引</button><button type="button" disabled={busy || dirty} onClick={() => run('recall.probe', '探测向量接口')}>探测向量接口</button></div>}
+      {resource.data.fields.filter(field => !field.advanced).map(renderField)}
+      {resource.data.fields.some(field => field.advanced && !(section === 'recall' && field.key.startsWith('summary'))) && <details className="memory-advanced">
+        <summary>高级设置与诊断</summary>
+        {resource.data.fields.filter(field => field.advanced && !(section === 'recall' && field.key.startsWith('summary'))).map(renderField)}
+        {section === 'recall' && <div className="form-actions"><button type="button" disabled={busy || dirty} onClick={() => run('recall.import', '导入对话', true)}>导入已有对话</button><button type="button" disabled={busy || dirty} onClick={() => run('recall.index', '建立向量索引', true)}>建立向量索引</button><button type="button" disabled={busy || dirty} onClick={() => run('recall.probe', '探测向量接口')}>探测向量接口</button></div>}
+        {section === 'recall' && resource.data.memory && <MemoryHealth data={resource.data.memory} />}
+      </details>}
       {section === 'speech' && resource.data?.localModels && <section className="local-models" aria-label="本地语音模型">
         <div className="settings-section-heading"><div><h2>本地语音模型</h2><small>首次使用本地语音输入会自动下载；也可提前下载，之后离线可用。</small></div></div>
         {Object.values(resource.data.localModels).map(model => {
@@ -86,7 +95,6 @@ export function ConfigPage({ client, section, title, description = '调整配置
       {section === 'speech' && <div className="form-actions"><button type="button" disabled={busy || dirty} onClick={() => run('speech.probe', '检查语音服务')}>检查语音服务</button></div>}
     </form>}
     {section === 'speech' && <VoicePreview client={client} disabled={dirty || busy} />}
-    {section === 'recall' && resource.data?.memory && <MemoryHealth data={resource.data.memory} />}
     {resource.data?.status && <Notice>{typeof resource.data.status === 'string' ? resource.data.status : [resource.data.status.state, resource.data.status.error].filter(Boolean).join('：')}</Notice>}
   </>;
 }
