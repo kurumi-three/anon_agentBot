@@ -53,7 +53,7 @@ export function Dashboard({ bridge, snapshot, sessions, attentionCount, reviewCo
       <div className="overview-greeting"><span className="section-eyebrow">你的桌宠工作空间</span>
         <h2>和 {snapshot.assistant?.name || '桌宠'} 一起，把事情做好。</h2>
         <p>从一句想法开始，到一份可以检查的结果。工作和记录，都在这里。</p>
-        <button className="toolbar-btn primary" onClick={onCreate} disabled={!bridge}><SpaceIcon name="plus" size={16} />发起新委托</button>
+        <button className="toolbar-btn primary" onClick={onCreate} disabled={!bridge}><SpaceIcon name="plus" size={16} />开始对话</button>
       </div>
       <div className="overview-inbox" aria-label="待办快捷入口"><h3>接下来可以处理</h3>
         <button disabled={!attentionCount} onClick={onAttention}><SpaceIcon name="alert" size={17} /><span>需要你处理</span><strong>{attentionCount}</strong><SpaceIcon name="arrow" size={15} /></button>
