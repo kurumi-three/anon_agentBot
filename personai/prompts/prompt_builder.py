@@ -206,6 +206,17 @@ def build_system_prompt(
         _log.warning(f"对话习惯注入失败，跳过: {e}")
         habits_section = ""
 
+    # 不可信内容声明：告诉模型 <untrusted> 块里只是数据。常驻注入（而不是
+    # 只在带工具时注入）：同一轮里工具可能中途才被启用，少注入一次就等于
+    # 少一层隔离，而这段只有百来字，比漏保护的代价小。
+    try:
+        from personai.security.injection import untrusted_system_clause
+
+        untrusted_section = untrusted_system_clause()
+    except Exception as e:  # noqa: BLE001
+        _log.warning(f"不可信内容声明注入失败，跳过: {e}")
+        untrusted_section = ""
+
     # 顺序：角色 → 当前时间 → 对话习惯 → 记忆 → 当前上下文 → 本地 knowledge 笔记 → 命中 pack
     # 习惯是「怎么说话」,紧跟角色定义;记忆是「知道什么」,放后面
     sections = [
@@ -216,5 +227,6 @@ def build_system_prompt(
         context_section,
         knowledge_section,
         packs_section,
+        untrusted_section,
     ]
     return "\n\n".join(s for s in sections if s)

@@ -26,13 +26,19 @@ class ToolResult:
     call_id: str = ""
     # Structured output supplied by local handlers, never parsed from model prose.
     artifacts: list[dict[str, Any]] = field(default_factory=list)
+    # Local execution fact, never part of the model transcript.
+    handler_executed: bool = False
 
     def as_tool_message(self) -> dict[str, str]:
         """OpenAI-style tool role message."""
         body = self.content if self.ok else (self.error or self.content or "tool failed")
+        # 工具输出进提示词的唯一收口：外部内容（网页/文件/屏幕/记忆）在这里被包进
+        # <untrusted> 块并扫一遍注入话术，见 personai/security/injection.py。
+        from personai.security.injection import wrap_tool_output
+
         msg: dict[str, str] = {
             "role": "tool",
-            "content": body,
+            "content": wrap_tool_output(self.name, body),
         }
         if self.call_id:
             msg["tool_call_id"] = self.call_id
@@ -51,17 +57,33 @@ class ToolSpec:
     handler: Callable[[dict[str, Any]], ToolResult]
     requires_confirmation: bool = False
     risk: str = "low"
+    # 强确认：语音确认时要跟念一串随机数字，而不只是回答「可以」。
+    # 只给「一开口就收不回来」的动作开：开能力、控界面、装插件。
+    strong_confirmation: bool = False
     # Opt-in cooperative cancellation; existing builtin handlers stay unchanged.
     cancellable_handler: Optional[Callable[[dict[str, Any], Callable[[], bool]], ToolResult]] = None
+    # 可选：按本次参数生成确认弹窗正文。确认弹窗只展示 message，
+    # 需要让用户看清「这次到底授权什么」（例如具体目录路径）时用它。
+    confirmation_message: Optional[Callable[[dict[str, Any]], str]] = None
+    # Pure domain preflight, before any approval. Empty text means valid.
+    argument_error: Optional[Callable[[dict[str, Any]], str]] = None
 
     def openai_tool(self) -> dict[str, Any]:
+        from copy import deepcopy
+        from .file_sandbox import FILE_TOOLS
+        parameters = deepcopy(self.parameters) or {"type": "object", "properties": {}, "additionalProperties": False}
+        if self.name in FILE_TOOLS:
+            parameters.setdefault('properties', {}).update({
+                'sandbox_permissions': {'type': 'string', 'enum': ['workspace-write', 'danger-full-access'],
+                    'description': '首次调用不要提供。仅在同轮真实文件拒绝后，按返回指引直接原样重试一次；系统负责审批，不要先在正文索要点头。'},
+                'justification': {'type': 'string', 'description': '本次升格的一句话理由；不能单独提供。'},
+            })
         return {
             "type": "function",
             "function": {
                 "name": self.name,
                 "description": self.description,
-                "parameters": self.parameters
-                or {"type": "object", "properties": {}, "additionalProperties": False},
+                "parameters": parameters,
             },
         }
 
