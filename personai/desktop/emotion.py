@@ -1,11 +1,8 @@
-"""情绪标记:LLM 结构化输出 → Live2D 表情。
+"""旧情绪标记的显示兼容与 Live2D 表情映射。
 
-约定:模型每次回复的开头输出一个 [情绪] 标记(词表受限),
-chat_panel 在流式过程中把标记剥掉并发信号,live2d_pet 把情绪映射成表情。
-词表刻意收窄——LLM 对小词表的遵循率远高于自由发挥。
-
-表情映射默认按 14酱 模型的表情 ID 写;模型没有对应表情时安全 no-op。
-可在 app-config.json 里用 "companionEmotionMap": {"开心": "表情ID", ...} 覆盖。
+新回复直接输出正文；旧回复或模型意外返回的已知标记在显示时剥除。
+方括号正文、代码和 Markdown 链接保持原样。
+表情映射可用 app-config.json 的 companionEmotionMap 覆盖。
 """
 from __future__ import annotations
 
@@ -31,35 +28,24 @@ _DEFAULT_EMOTION_MAP: dict[str, Optional[str]] = {
 
 EMOTIONS: tuple[str, ...] = tuple(_DEFAULT_EMOTION_MAP.keys())
 
-# 开头的 [情绪] / 【情绪】 标记;词最长 4 字,防止把正文方括号误当标记。
-_TAG_RE = re.compile(r"^\s*[\[【]([^\[\]【】\s]{1,4})[\]】]\s*")
+# Only known legacy labels are presentation metadata. Bracketed prose is content.
+_EMOTION_TAGS = tuple(tag for word in EMOTIONS for tag in (f"[{word}]", f"【{word}】"))
+_VOCAB = "|".join(re.escape(word) for word in EMOTIONS)
+_TAG_RE = re.compile(r"^\s*(?:\[(" + _VOCAB + r")\](?!\s*[(:\[])|【(" + _VOCAB + r")】)\s*")
 
 
-def emotion_instruction() -> str:
-    """拼进 system 提示词的表情控制指令。"""
-    vocab = "、".join(EMOTIONS)
-    return (
-        "【表情控制】你的每次回复必须以一个情绪标记开头,格式为[情绪],"
-        f"情绪只能从下列词中选一个:{vocab}。\n"
-        "标记后直接写正文,不要解释标记,正文中不要再出现情绪标记。\n"
-        "示例:[开心]今天也顺利跑通了!"
-    )
+def emotion_prefix_pending(text: str) -> bool:
+    """Wait for a legacy prefix, including a closing bracket's link lookahead."""
+    head = text.strip()
+    return any(tag.startswith(head) for tag in _EMOTION_TAGS)
 
 
 def parse_leading_emotion(text: str) -> tuple[Optional[str], str]:
-    """剥掉开头的情绪标记。
-
-    返回 (情绪词或 None, 去掉标记后的正文)。
-    标记词不在词表内也照样剥掉(模型偶尔造词,别把标记漏进气泡),但情绪返回 None。
-    """
-    if not text:
+    """返回已知旧情绪标记及正文；保留普通方括号文本和 Markdown 链接。"""
+    match = _TAG_RE.match(text)
+    if not match:
         return None, text
-    m = _TAG_RE.match(text)
-    if not m:
-        return None, text
-    word = m.group(1)
-    cleaned = text[m.end():]
-    return (word if word in _DEFAULT_EMOTION_MAP else None), cleaned
+    return match.group(1) or match.group(2), text[match.end():]
 
 
 def expression_for(emotion: str) -> Optional[str]:

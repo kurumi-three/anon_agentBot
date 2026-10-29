@@ -88,6 +88,10 @@ class TrayController(QObject):
         self._task_canvas = None
         if hasattr(pet_window, "meeting_requested"):
             pet_window.meeting_requested.connect(self._open_task_canvas)
+        # 桌宠右键「⚙ 设置」/ 聊天框「⚙」都汇到这里,和托盘菜单同一个入口:
+        # 设置只有一份(Web 管理后台),三个入口避免互相矛盾的第二套配置窗。
+        if hasattr(pet_window, "settings_requested"):
+            pet_window.settings_requested.connect(self._open_web_admin)
         self.tray = QSystemTrayIcon(_make_icon(), parent=pet_window)
         self.tray.setToolTip("PersonAI Assistant")
 
