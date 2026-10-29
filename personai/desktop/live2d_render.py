@@ -122,6 +122,15 @@ class Live2DRenderer:
         self._ok: Optional[bool] = None        # None=未初始化, True/False=初始化结果
         self._disposed = False
         self._make_current_fails = 0           # makeCurrent 连续失败次数(节流日志用)
+        # 每帧回读缓冲:FBO.toImage() 每帧都要新分配一张 w*h*4 的 QImage 再做一次
+        # 完整 glReadPixels;30fps 下每秒几十兆的分配/释放全落在 GUI 线程上
+        # (表现为聊天流式出字时桌宠动作一顿一顿)。改成像素读进常驻 numpy 缓冲,
+        # QImage 只做零拷贝包装,尺寸不变时全程零分配。
+        self._readback_scratch = None          # numpy (render_h, w, 4) uint8,原样读回
+        self._readback_key: Optional[tuple[int, int]] = None
+        self._readback_out = None              # numpy (visible_h, w, 4) uint8,裁剪+翻转后
+        self._readback_image: Optional[QImage] = None
+        self._readback_out_key: Optional[tuple[int, int]] = None
 
     # —— 懒初始化离屏上下文 ——
 
@@ -232,8 +241,20 @@ class Live2DRenderer:
 
     # —— 每帧渲染 ——
 
-    def render(self, handle: Live2DModelHandle, width: int, height: int) -> Optional[QImage]:
-        """把模型渲成 width×height（物理像素）的带 alpha QImage；失败返回 None。"""
+    def render(
+        self,
+        handle: Live2DModelHandle,
+        width: int,
+        height: int,
+        visible_height: Optional[int] = None,
+    ) -> Optional[QImage]:
+        """把模型渲成 width×height（物理像素）的带 alpha QImage；失败返回 None。
+
+        visible_height: 只回读顶部这么多行（屏幕上方=模型头部）。呼叫方按
+        「渲染完整高度、只显示上面一截」做底部裁剪时传它,裁切就并进了回读的
+        那次拷贝里,不再多一次 copy + SmoothTransformation 缩放。
+        返回的 QImage 是常驻缓冲的零拷贝包装:内容每帧更新,但对象/内存不变。
+        """
         if self._disposed or handle is None or self._ok is not True:
             return None
         width = max(1, int(width))
@@ -312,11 +333,15 @@ class Live2DRenderer:
             # 那套依赖 dt,离屏/多次重绘时会卡死不动)。每帧写死,确定、即时、无累积。
             self._apply_overrides(handle)
             handle.model.Draw()
+            # 在 FBO 还绑着时就读回来,省掉一次 bind/release 往返
+            image = self._readback(width, height, visible_height)
             self._fbo.release()
-            image = self._fbo.toImage()  # premultiplied alpha QImage
-            if image.width() != width or image.height() != height:
+            out_h = height if visible_height is None else max(1, min(height, int(visible_height)))
+            if image is None:
+                image = self._fbo.toImage()  # premultiplied alpha QImage
+            if image.width() != width or image.height() != out_h:
                 from PySide6.QtCore import Qt
-                image = image.scaled(width, height, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                image = image.scaled(width, out_h, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
             return image
         except Exception as e:  # noqa: BLE001
             _log.warning(f"渲染失败：{e}")
@@ -330,6 +355,62 @@ class Live2DRenderer:
             except Exception:
                 pass
             self._ctx.doneCurrent()
+
+    def _readback(
+        self, width: int, height: int, visible_height: Optional[int] = None
+    ) -> Optional[QImage]:
+        """把当前绑定的 FBO 读进常驻缓冲，返回零拷贝 QImage；不可用返回 None。
+
+        - 常驻 numpy 缓冲 + QImage 零拷贝包装：尺寸不变时不再分配内存。
+        - 裁切并进拷贝：GL 原点在左下，屏幕上方的可见区域正好是缓冲末尾几行，
+          倒序拷一次就同时完成了裁剪和上下翻转，省掉上层一次 copy + 缩放。
+        任何一步失败都返回 None，呼叫方回退到 FBO.toImage()。
+        """
+        try:
+            import numpy as np
+            from OpenGL import GL
+        except Exception as e:  # noqa: BLE001 — 缺 numpy/PyOpenGL 时退回旧路径
+            _log.debug("回读缓冲不可用，退回 FBO.toImage()：%s", e)
+            return None
+        width = max(1, int(width))
+        height = max(1, int(height))
+        out_h = height if visible_height is None else max(1, min(height, int(visible_height)))
+        key = (width, height)
+        try:
+            if self._readback_key != key or self._readback_scratch is None:
+                self._readback_scratch = np.empty((height, width, 4), dtype=np.uint8)
+                self._readback_key = key
+            GL.glReadPixels(
+                0, 0, width, height, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE,
+                self._readback_scratch,
+            )
+            out_key = (width, out_h)
+            if self._readback_out_key != out_key or self._readback_out is None:
+                self._readback_out = np.empty((out_h, width, 4), dtype=np.uint8)
+                # QImage 只包一层指针，不复制；缓冲由 self 持有，随帧更新
+                self._readback_image = QImage(
+                    memoryview(self._readback_out),
+                    width,
+                    out_h,
+                    int(self._readback_out.strides[0]),
+                    QImage.Format.Format_RGBA8888_Premultiplied,
+                )
+                if self._readback_image.isNull():
+                    self._readback_image = None
+                    self._readback_out = None
+                    self._readback_out_key = None
+                    return None
+                self._readback_out_key = out_key
+            # 末尾 out_h 行整体倒序 = 屏幕上方的可见区域（正序、自上而下）
+            self._readback_out[:] = self._readback_scratch[height - out_h:][::-1]
+            return self._readback_image
+        except Exception as e:  # noqa: BLE001 — 驱动/USM 不支持时退回 toImage
+            if not getattr(self, "_readback_failed_once", False):
+                self._readback_failed_once = True
+                _log.warning(f"glReadPixels 回读失败，退回 FBO.toImage()：{e}")
+            self._readback_scratch = None
+            self._readback_key = None
+            return None
 
     # 视线满偏时头/眼各转多少(Cubism 标准量程):头 ±30°、身 ±10°、眼 ±1
     _GAZE_MAP = (
@@ -535,6 +616,11 @@ class Live2DRenderer:
         finally:
             self._handles.clear()
             self._fbo = None
+            self._readback_scratch = None
+            self._readback_out = None
+            self._readback_image = None
+            self._readback_key = None
+            self._readback_out_key = None
             self._teardown_ctx()
 
     def _teardown_ctx(self) -> None:

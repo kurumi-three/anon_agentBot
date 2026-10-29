@@ -45,11 +45,15 @@ SPRITE_SIZE_COMPACT = 240
 SPRITE_SIZE_EXPANDED = 260
 BADGE_ROW_H = 30
 CHAT_MIN_H = 140
+# 输入条与立绘之间那道缝(消息区与立绘之间不再留缝,靠立绘顶部透明留白)
+_STACK_GAP = 6
 # 默认只露出最近约两段对话；历史仍保留在滚动区，可用滚轮向上查看。
 # 用户可以继续拖动底部手柄临时扩大可视区域。
 CHAT_DEFAULT_H = 170
 CHAT_MAX_H = 600
 HANDLE_H = 10
+# 自适应高度最多占屏高的多少（超过就滚动，不把桌面挤没）
+_AUTO_HEIGHT_SCREEN_RATIO = 0.55
 _MIN_VISIBLE_PX = 120  # 往屏幕底外拖时窗口至少留这么多像素可见(约头部高度)
 
 PANEL_BG = "#14141c"  # 仅余留给旧引用;浮动形态下面板本身不再画底
@@ -238,6 +242,7 @@ class _MeetingNotice(QWidget):
 
 class PetWindow(QWidget):
     meeting_requested = Signal()
+    settings_requested = Signal()  # 右键菜单「⚙ 设置」:托盘控制器接去开 Web 管理后台
     tts_preview_state = Signal(str, str, str)
 
     def __init__(self, mode: str = "default") -> None:
@@ -250,12 +255,18 @@ class PetWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self._mode = "default"
         self._chat_h = CHAT_DEFAULT_H
+        # 用户拖过手柄后为 True：自适应不再覆盖他的选择
+        self._chat_h_locked = False
+        # 上一次为输入条预留的高度（用于发现它的需求变了）
+        self._footer_h = 0
+        self._footer_sync_pending = False
         self._chat_visible = False
         self._drag_offset: QPoint | None = None
         self._drag_last_x: int | None = None
         self._drag_was_moved = False
-        # 用户点「显示桌宠」后为 True：反作弊命中时暂不自动隐藏，避免「显示了又没了」
+        # 用户点「显示桌宠」后为 True：当前全屏免打扰期间暂不自动隐藏，避免「显示了又没了」
         self._force_visible = False
+        self._visibility_revision = 0
         self._voice = None  # VoicePlayer 懒加载;False = 初始化失败不再试
         self._restore_animation_timer = QTimer(self)
         self._restore_animation_timer.setSingleShot(True)
@@ -273,12 +284,16 @@ class PetWindow(QWidget):
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(6)
+        # 整栏竖排的间距由各块自己给:消息区和立绘之间要贴紧(靠立绘顶部那段
+        # 透明留白当视觉间隔就够),输入条上方才需要真的留一道缝。这里一律 0,
+        # 免得每个间隙都白送 6px,把桌宠推得离对话很远。
+        outer.setSpacing(0)
 
         # —— 立绘区（拖动整窗）——
         self._sprite_host = QWidget()
         self._sprite_host.setStyleSheet("background:transparent;")
         sprite_grid = QGridLayout(self._sprite_host)
+        self._sprite_grid = sprite_grid
         sprite_grid.setContentsMargins(8, 0, 8, 0)
         sprite_grid.setVerticalSpacing(0)
         sprite_grid.setRowMinimumHeight(0, BADGE_ROW_H)
@@ -328,6 +343,10 @@ class PetWindow(QWidget):
         self.chat.confirm_speech_requested.connect(self.pet_comment)
         # 聊天框里的「收起」按钮 / Esc:隐藏聊天、回全身立绘
         self.chat.collapse_requested.connect(lambda: self.set_chat_visible(False))
+        # 聊天框里的「⚙」:和右键菜单走同一条路,交给托盘控制器开后台
+        self.chat.settings_requested.connect(self.settings_requested.emit)
+        # 内容变长/变短 → 消息区自适应高度（长回复尽量一屏装下）
+        self.chat.preferred_height_changed.connect(self._on_preferred_height)
         # 把 PDF 拖到立绘/消息区任何位置都算「给桌宠资料」:由聊天面板预填导入话术
         self.setAcceptDrops(True)
 
@@ -350,7 +369,8 @@ class PetWindow(QWidget):
             "QWidget#chatpanel{background:transparent; border:none;}"
         )
         panel_layout = QVBoxLayout(self._panel)
-        panel_layout.setContentsMargins(2, 0, 2, 0)
+        # 上边距 6 就是输入条和立绘之间那道缝(外层 spacing 已归零)
+        panel_layout.setContentsMargins(2, _STACK_GAP, 2, 0)
         panel_layout.setSpacing(4)
         panel_layout.addWidget(self.chat.footer)
 
@@ -501,7 +521,10 @@ class PetWindow(QWidget):
     def eventFilter(self, watched, event) -> bool:
         if watched in {self._sprite_host, self._sprite_viewport, self.sprite}:
             if event.type() == QEvent.Type.Enter:
-                self.badge.setVisible(True)
+                # 聊天展开时不显示名牌:那块 30px 的预留行会把桌宠推离对话,
+                # 展开状态下用户也不需要靠名牌认出这是谁。
+                if not self._chat_visible:
+                    self.badge.setVisible(True)
                 self._on_pet_hover_enter()
             elif event.type() == QEvent.Type.Leave:
                 QTimer.singleShot(80, self._hide_badge_if_not_hovered)
@@ -522,8 +545,13 @@ class PetWindow(QWidget):
 
     def _apply_heights(self) -> None:
         self._update_sprite_size()
+        # 名牌那行只在收起态预留；展开聊天时归零，桌宠就贴身贴着最近一条消息
+        badge_h = 0 if self._chat_visible else BADGE_ROW_H
+        self._sprite_grid.setRowMinimumHeight(0, badge_h)
+        if self._chat_visible:
+            self.badge.setVisible(False)
         # 立绘区高度跟随立绘实际高度（Live2D 全身模型是竖长比例，不能固定死）
-        host_h = BADGE_ROW_H + self._sprite_viewport.height()
+        host_h = badge_h + self._sprite_viewport.height()
         self._sprite_host.setFixedHeight(host_h)
         self._msg_area.setVisible(self._chat_visible)
         self._panel.setVisible(self._chat_visible)
@@ -536,13 +564,47 @@ class PetWindow(QWidget):
         # 单栏竖排:整栏同宽,消息区高度由拖拽手柄控制
         self._msg_area.setFixedHeight(self._chat_h)
         self._msg_area.setFixedWidth(CHAT_COLUMN_WIDTH - 4)
-        footer_h = max(self._panel.sizeHint().height(), _FOOTER_MIN_H)
         width = max(CHAT_COLUMN_WIDTH, self._sprite_viewport.width() + 16)
-        spacing = max(0, self.layout().spacing()) if self.layout() is not None else 0
+        # 输入条 hasHeightForWidth=True（内部输入框随列宽换行），外层布局是按
+        # heightForWidth(width) 给它分高度的，而 sizeHint() 是按理想宽度算的：
+        # 只要出现气泡，两者就差 13px。窗口若按 sizeHint() 算就会矮 13px，
+        # QVBoxLayout 只能把输入条往上顶，结果立绘压住输入条。
+        # 所以必须用真实列宽去问它要多高，两种算法取大。
+        footer_h = self._footer_height(width)
+        self._footer_h = footer_h
+        # 外层 spacing 是 0，唯一的间隙是输入条自己的上边距（已含在 footer_h 里）。
+        # 再额外加 _STACK_GAP 会算两遍，窗口底部会留出一条空白。
         self.setFixedSize(
             width,
-            self._chat_h + host_h + footer_h + (spacing * 2),
+            self._chat_h + host_h + footer_h,
         )
+
+    def _footer_height(self, width: int) -> int:
+        """输入条在给定列宽下实际需要多高。
+
+        sizeHint() 只按理想宽度算，窄列宽下会低估（内部 HBox 行会因内容变化
+        从 28px 长到 41px）。低估会让外层布局把输入条往上顶，压住立绘。
+        """
+        height = max(self._panel.sizeHint().height(), _FOOTER_MIN_H)
+        if self._panel.hasHeightForWidth():
+            height = max(height, self._panel.heightForWidth(width))
+        return height
+
+    def _sync_footer_height(self) -> None:
+        """输入条需求变了就重算窗口高度。
+
+        加气泡、出提示行都会改变输入条内部 HBox 的高度，但不会调 _apply_heights；
+        不补这一手，窗口就停在旧高度，布局只能把输入条往上挤。
+        """
+        self._footer_sync_pending = False
+        if not self._chat_visible:
+            return
+        width = max(CHAT_COLUMN_WIDTH, self._sprite_viewport.width() + 16)
+        if self._footer_height(width) == self._footer_h:
+            return
+        self._apply_heights()
+        if self.layout() is not None:
+            self.layout().activate()
 
     def _on_handle_drag(self, delta: int) -> None:
         # 锚定底边：向下拖手柄 → 对话框变高；窗口顶部上移保持底边不动
@@ -551,10 +613,35 @@ class PetWindow(QWidget):
         new_h = max(CHAT_MIN_H, min(CHAT_MAX_H, self._chat_h + delta))
         if new_h == self._chat_h:
             return
+        # 用户亲自拖过手柄就不再自动改高度：他的手选优先于自适应
+        self._chat_h_locked = True
         self._chat_h = new_h
         self._apply_heights()
         self.move(self.x(), bottom - self.height() + 1)
         self._clamp_to_screen()
+
+    def _auto_height_cap(self) -> int:
+        """自适应高度上限：不超过固定上限，也不占满屏高（留出桌面空间）。"""
+        screen = self._screen_for_geometry()
+        limit = CHAT_MAX_H
+        if screen is not None:
+            limit = min(limit, int(screen.availableGeometry().height() * _AUTO_HEIGHT_SCREEN_RATIO))
+        return max(CHAT_MIN_H, limit)
+
+    def _on_preferred_height(self, needed: int) -> None:
+        """聊天内容变高/变矮时自动调整消息区高度，始终锚定窗口底边。"""
+        if self._chat_h_locked or not self._chat_visible:
+            return
+        target = max(CHAT_MIN_H, min(self._auto_height_cap(), int(needed)))
+        if target == self._chat_h:
+            return
+        geo = self.geometry()
+        bottom = geo.bottom()
+        self._chat_h = target
+        self._apply_heights()
+        self.move(self.x(), bottom - self.height() + 1)
+        self._clamp_to_screen()
+        self._msg_area.setVisible(self._chat_visible)
 
     def _place_bottom_right(self) -> None:
         screens = QGuiApplication.screens()
@@ -616,9 +703,10 @@ class PetWindow(QWidget):
         """托盘「显示桌宠」/双击托盘：强制可见并回到可点区域。
 
         解决：连续拖动后整窗出屏、只 show() 仍看不见；以及用户主动显示时
-        覆盖反作弊的自动隐藏（直到用户再点隐藏或反作弊解除后重新命中）。
+        覆盖当前全屏免打扰的自动隐藏。
         """
         self._force_visible = True
+        self._visibility_revision += 1
         # show() 不会还原最小化窗口；先恢复正常状态，避免托盘显示成功但用户仍看不见。
         if self.isMinimized():
             self.showNormal()
@@ -633,7 +721,8 @@ class PetWindow(QWidget):
         self._refresh_visible_layout()
 
     def request_hide(self) -> None:
-        """用户主动隐藏：清掉 force_visible，允许反作弊继续管理。"""
+        """用户主动隐藏：免打扰结束后也保持隐藏。"""
+        self._visibility_revision += 1
         self._force_visible = False
         self.hide()
 
@@ -778,6 +867,10 @@ class PetWindow(QWidget):
         menu.addSeparator()
         act_meeting = menu.addAction("打开桌宠空间")
         act_meeting.triggered.connect(self.meeting_requested.emit)
+        # 设置入口:以前只有托盘右键有,而 Win11 默认把托盘图标折进溢出区,
+        # 用户找不到「怎么改配置」。桌宠右键是最不需要摸索的入口。
+        act_settings = menu.addAction("⚙ 设置")
+        act_settings.triggered.connect(self.settings_requested.emit)
 
         menu.addSeparator()
         act_reset = menu.addAction("回到右下角")
@@ -847,6 +940,12 @@ class PetWindow(QWidget):
             self._drag_offset = None
             self._drag_last_x = None
             self._drag_was_moved = False
+        if event.type() == QEvent.Type.LayoutRequest and self._chat_visible:
+            # 子控件（尤其输入条内部那行 HBox）需求高度变了，窗口高度要跟上。
+            # 用 0ms 单发排队：在布局还没走完时改 setFixedSize 会递归。
+            if not self._footer_sync_pending:
+                self._footer_sync_pending = True
+                QTimer.singleShot(0, self._sync_footer_height)
         return super().event(event)
 
     def hideEvent(self, event) -> None:

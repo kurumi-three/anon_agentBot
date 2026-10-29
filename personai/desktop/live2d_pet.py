@@ -44,8 +44,22 @@ _DEFAULT_ASPECT = 2.0
 # 底部裁剪上限。全身模型的头部大约只占顶上 20~25%,想切出「头+肩」的紧半身像
 # 需要裁掉七成以上,卡在 0.6 会够不着。留 0.82 作硬上限:再高就只剩额头了。
 MAX_BOTTOM_CROP = 0.82
-IDLE_FRAME_MS = 66
-ACTIVE_FRAME_MS = 33
+
+# 帧率档位:(空闲帧间隔ms, 活动帧间隔ms)。原先固定 66/33(15/30fps),
+# 实测整帧(模型 Update+Draw+回读)中位只要 ~2ms,一半的帧预算都浪费在等定时器上,
+# 所以默认提到 30/60fps。弱机(软件 GL)靠 _adapt_interval 自动降档,不会硬卡。
+FRAME_PRESETS: dict[str, tuple[int, int]] = {
+    'saver': (66, 33),      # 15 / 30 fps:笔记本电池、远程桌面
+    'standard': (33, 33),   # 30 / 30 fps
+    'smooth': (33, 16),     # 30 / 60 fps:默认(静置省一点,动作/说话/拖动满 60)
+    'ultra': (16, 16),      # 60 / 60 fps:全程满帧,吃 CPU 换顺滑
+}
+# 由快到慢。自适应降档按这个顺序退,不能退到比当前档更快的档。
+FRAME_PRESET_ORDER = ('ultra', 'smooth', 'standard', 'saver')
+DEFAULT_FRAME_PRESET = 'smooth'
+# 默认档位=档位表里的 smooth。保留这两个名字是因为测试与外部代码按它们断言。
+IDLE_FRAME_MS = FRAME_PRESETS[DEFAULT_FRAME_PRESET][0]
+ACTIVE_FRAME_MS = FRAME_PRESETS[DEFAULT_FRAME_PRESET][1]
 
 def _crop_visible_frame(image: QImage, width: int, height: int) -> QImage:
     """Return exactly the top region that the translucent widget displays.
@@ -198,8 +212,24 @@ class Live2DPet(QWidget):
         self._bottom_crop = min(max(crop, 0.0), MAX_BOTTOM_CROP)
         self._aspect = self._base_aspect * (1.0 - self._bottom_crop)
 
+        # 帧率档位:读 app-config 的 companionFps(saver/standard/smooth),
+        # 改完重启桌宠生效。自适应降档:渲染耗时逼近帧预算时自动退一档,
+        # 避免弱机(软件 GL / 远程桌面)上 60fps 变成卡顿+满载。
+        self._idle_interval, self._active_interval = self._resolve_frame_preset()
+        self._frame_preset = self._preset_name()
+        self._preset_floor = 0            # 自适应已降了几档(只能降到最保守档)
+        self._render_ms = 0.0             # 渲染耗时的指数滑动均值(降档依据)
+        self._slow_ticks = 0
+        self._fast_ticks = 0
+        # 首帧要编译 shader/建 FBO/上传模型,单帧能到几百 ms。开头这段不参与
+        # 升降档判断,否则每次开聊天(重建渲染尺寸)都会把帧率误降到最低档。
+        self._adapt_skip = 45
+
         self._timer = QTimer(self)
-        self._timer.setInterval(IDLE_FRAME_MS)
+        # PreciseTimer:默认 CoarseTimer 会为了省电把间隔浮动 5%,帧间隔不稳
+        # 比帧率低更「顿」——每帧时间抖一下,动作看着就是一顿一顿的。
+        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._timer.setInterval(self._idle_interval)
         self._timer.timeout.connect(self._tick)
         self._timer.start()
 
@@ -241,6 +271,8 @@ class Live2DPet(QWidget):
             return
         self._size = size
         self.setFixedSize(size, height)
+        # 尺寸变了 = FBO/渲染目标要重建,下一帧必然慢,别让它污染降档判断
+        self._restart_warmup()
 
     def set_bottom_crop(self, crop: float) -> None:
         """切换底部裁剪:聊天时切半身像、收起时回全身。
@@ -277,6 +309,7 @@ class Live2DPet(QWidget):
         if crop_changed or self.width() != size or self.height() != height:
             self.setFixedSize(size, height)
             self.update()
+            self._restart_warmup()
         self._ensure_animation_timer()
         if state_changed:
             timer = getattr(self, "_timer", None)
@@ -362,10 +395,70 @@ class Live2DPet(QWidget):
         if level > 0.0:
             self._activate_animation()
 
+    def _preset_name(self) -> str:
+        """app-config 的 companionFps,非法值/读不到时用默认档。"""
+        try:
+            from personai.config import load_app_config
+
+            name = str(load_app_config().get('companionFps') or DEFAULT_FRAME_PRESET)
+        except Exception:  # noqa: BLE001
+            name = DEFAULT_FRAME_PRESET
+        return name if name in FRAME_PRESETS else DEFAULT_FRAME_PRESET
+
+    def _resolve_frame_preset(self) -> tuple[int, int]:
+        return FRAME_PRESETS[self._preset_name()]
+
+    def _adapt_interval(self, base: int, active: bool) -> int:
+        """按实测渲染耗时把帧间隔退一档/升回去。
+
+        退档条件:连续 45 帧渲染耗时均值超过帧预算的 65%(留下合成/上屏余量);
+        升回条件:连续 120 帧不超过预算的 30%,避免在临界点上来回跳。
+        降到底(最保守档)为止,不会再往下无限退。
+        刚显示的一小段时间不参与判断:首帧要编译 shader / 建 FBO / 上传模型,
+        单帧能到几百 ms,否则每次开聊天都会把帧率误降到最低档。
+        """
+        if self._adapt_skip > 0:
+            self._adapt_skip -= 1
+            self._slow_ticks = self._fast_ticks = 0
+            return self._active_interval if active else self._idle_interval
+        order = [FRAME_PRESETS[k] for k in FRAME_PRESET_ORDER]
+        try:
+            idx = order.index((self._idle_interval, self._active_interval))
+        except ValueError:
+            idx = 0
+        if self._render_ms > base * 0.65:
+            self._slow_ticks += 1
+            self._fast_ticks = 0
+            if self._slow_ticks >= 45 and idx < len(order) - 1:
+                self._slow_ticks = 0
+                self._preset_floor += 1
+                self._idle_interval, self._active_interval = order[idx + 1]
+                _log.warning(
+                    "立绘渲染 %.1f ms 超出 %.0f ms 帧预算，帧率降一档：%d/%d fps",
+                    self._render_ms, base, 1000 // max(1, self._idle_interval),
+                    1000 // max(1, self._active_interval),
+                )
+        elif self._render_ms < base * 0.30 and self._preset_floor > 0:
+            self._fast_ticks += 1
+            self._slow_ticks = 0
+            if self._fast_ticks >= 120:
+                self._fast_ticks = 0
+                self._preset_floor -= 1
+                self._idle_interval, self._active_interval = order[idx - 1]
+                _log.info(
+                    "立绘渲染回到 %.1f ms，帧率升回：%d/%d fps",
+                    self._render_ms, 1000 // max(1, self._idle_interval),
+                    1000 // max(1, self._active_interval),
+                )
+        else:
+            self._slow_ticks = 0
+            self._fast_ticks = 0
+        return self._active_interval if active else self._idle_interval
+
     def _activate_animation(self) -> None:
         self._active_until = time.monotonic() + 3.0
-        if self._timer.interval() != ACTIVE_FRAME_MS:
-            self._timer.setInterval(ACTIVE_FRAME_MS)
+        if self._timer.interval() != self._active_interval:
+            self._timer.setInterval(self._active_interval)
 
     # —— 绘制 ——
 
@@ -398,7 +491,8 @@ class Live2DPet(QWidget):
         active = (self._dragging or time.monotonic() < self._active_until
                   or self._animation_name not in ('', 'idle')
                   or (self._handle is not None and self._handle.mouth_open is not None))
-        interval = ACTIVE_FRAME_MS if active else IDLE_FRAME_MS
+        interval = self._adapt_interval(
+            self._active_interval if active else self._idle_interval, active)
         if self._timer.interval() != interval:
             self._timer.setInterval(interval)
         self._frame_pending = True
@@ -426,6 +520,8 @@ class Live2DPet(QWidget):
             "window_size": (top.width(), top.height()),
             "dpr": round(float(self.devicePixelRatioF()), 3),
             "target_fps": round(1000 / self._timer.interval()),
+            "render_ms": round(self._render_ms, 2),
+            "frame_preset": self._preset_name(),
         }
 
     def _ensure_animation_timer(self) -> None:
@@ -454,7 +550,14 @@ class Live2DPet(QWidget):
         ph = max(1, int(round(self.height() * dpr)))
         # 底部裁剪:按未裁剪的完整高度渲染,只画上面部分(水印区留在画外)
         full_ph = max(1, int(round(ph / (1.0 - self._bottom_crop)))) if self._bottom_crop else ph
-        image = self._renderer.render(self._handle, pw, full_ph)
+        # 只回读顶部 ph 行：裁切并进了渲染器那次拷贝，不再额外 copy + 缩放
+        started = time.perf_counter()
+        image = self._renderer.render(self._handle, pw, full_ph, visible_height=ph)
+        # 实测耗时决定能不能守住当前帧率(见 _adapt_interval)。
+        # EMA 取 0.2:大约 5 帧就跟上变化,又不被单帧毛刺带偏。
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        self._render_ms = (self._render_ms * 0.8 + elapsed_ms * 0.2
+                           if self._render_ms else elapsed_ms)
         if image is None or image.isNull():
             # 渲染失败时 paintEvent 不绘制 → 画面定格在上一帧,看着就是"卡住不动"。
             # 渲染器里 makeCurrent 失败是静默返回的,不留一行日志,所以这里必须
@@ -473,6 +576,8 @@ class Live2DPet(QWidget):
         # Convert the oversized full-model frame into the exact pixels the
         # compact widget displays. Do not leave clipping to the Windows
         # layered-window compositor after repeated full/chat shape switches.
+        # 常驻回读缓冲已是目标尺寸，这行是零拷贝 no-op；只有走了 toImage
+        # 回退路径（无 numpy/PyOpenGL/驱动不支持）时才会真的裁剪。
         image = _crop_visible_frame(image, pw, ph)
         image.setDevicePixelRatio(dpr)
         self._frames += 1
@@ -498,7 +603,7 @@ class Live2DPet(QWidget):
         painter.end()
         self._last_paint_at = time.monotonic()
 
-    # —— 可见性：隐藏时停渲染，省 GL（反作弊隐藏桌宠期间不空跑）——
+    # —— 可见性：隐藏时停渲染，省 GL（免打扰隐藏桌宠期间不空跑）——
 
     def hideEvent(self, event) -> None:  # noqa: N802
         self._timer.stop()
@@ -507,6 +612,13 @@ class Live2DPet(QWidget):
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         self._ensure_animation_timer()
+        self._restart_warmup()
+
+    def _restart_warmup(self, frames: int = 30) -> None:
+        """重新进入「慢帧不算数」的观察期(显示/改尺寸后渲染目标要重建)。"""
+        self._adapt_skip = max(int(getattr(self, "_adapt_skip", 0)), frames)
+        self._slow_ticks = 0
+        self._fast_ticks = 0
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)

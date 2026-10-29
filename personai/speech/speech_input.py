@@ -19,6 +19,7 @@ from PySide6.QtMultimedia import QAudioFormat, QAudioSource, QMediaDevices
 from personai.config import get_personai_dir, load_app_config
 from personai.common.log import get_logger
 from personai.providers.provider_client import Provider, load_providers
+from personai.speech.model_download import LocalModelMissing, ensure_asr_model
 
 _log = get_logger("speech_input")
 
@@ -422,7 +423,8 @@ def transcribe_wav(path: Path, config: Optional[SpeechConfig] = None) -> str:
 def resolve_local_model_dir() -> Path:
     cfg = load_app_config()
     configured = cfg.get("speechLocalModelPath")
-    if isinstance(configured, str) and configured.strip():
+    custom = isinstance(configured, str) and configured.strip()
+    if custom:
         path = Path(configured)
     else:
         path = get_personai_dir() / "speech-models" / DEFAULT_LOCAL_MODEL
@@ -439,8 +441,14 @@ def resolve_local_model_dir() -> Path:
         )
     missing = [name for name in required if not (path / name).is_file()]
     if missing:
-        raise FileNotFoundError(
-            f"本地语音模型不完整：{path}（缺少 {', '.join(missing)}）"
+        if custom:
+            raise FileNotFoundError(
+                f"本地语音模型不完整：{path}（缺少 {', '.join(missing)}）"
+            )
+        # 默认路径缺模型：走首次启用自动下载，而不是裸报错。
+        raise LocalModelMissing(
+            "paraformer",
+            "本地语音模型尚未下载，首次使用本地语音输入需下载约 234 MB。",
         )
     return path
 
@@ -624,6 +632,7 @@ class SpeechInput(QObject):
     voice_detected = Signal()
     transcribed = Signal(str)
     failed = Signal(str)
+    model_downloading = Signal(int, int)  # downloaded, total（首次使用本地识别时自动下载模型）
     _worker_done = Signal(str, int)
     _worker_failed = Signal(str, int)
     # KWS 异步装门:构建线程 → 主线程安装(spotter, 代数)
@@ -1227,6 +1236,15 @@ class SpeechInput(QObject):
     def _transcribe_local_worker(self, pcm: bytes, seq: int) -> None:
         try:
             text = transcribe_pcm_local(pcm)
+        except LocalModelMissing as exc:
+            _log.info("本地语音模型缺失，自动下载：%s", exc.key)
+            try:
+                ensure_asr_model(progress=self.model_downloading.emit)
+                text = transcribe_pcm_local(pcm)
+            except Exception as e:  # noqa: BLE001
+                _log.warning("本地语音模型下载或识别失败：%s", e)
+                self._worker_failed.emit(str(e), seq)
+                return
         except Exception as e:  # noqa: BLE001
             _log.warning(f"本地语音识别失败: {e}")
             self._worker_failed.emit(str(e), seq)
