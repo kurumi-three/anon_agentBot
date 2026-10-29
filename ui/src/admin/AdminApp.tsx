@@ -11,6 +11,7 @@ import { ProjectsPage, PacksPage, BackupPage, DiagnosticsPage } from './Resource
 import { resolvePage, sectionFor, sections } from './navigation';
 import { BrandMark, Icon, type IconName } from './icons';
 import { useAdminTheme, type AdminTheme } from './appearance';
+import { useWheelSelectGuard } from './wheel-guard';
 import './admin.css';
 
 const configPages: Record<string, { title: string; description: string }> = {
@@ -26,6 +27,8 @@ const configPages: Record<string, { title: string; description: string }> = {
 };
 
 export function AdminApp({ token, logout }: { token: string; logout: () => void }) {
+  // 滚轮悬停未聚焦的 select 不得改值（详见 wheel-guard.ts）。
+  useWheelSelectGuard();
   const client = useMemo(() => new AdminClient(token, logout), [token, logout]);
   const [page, setPage] = useState(() => resolvePage(new URLSearchParams(window.location.search).get('page')));
   const [navOpen, setNavOpen] = useState(() => window.innerWidth > 760);
