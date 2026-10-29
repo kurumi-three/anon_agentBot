@@ -1,4 +1,4 @@
-import type {AgentEvent, Snapshot} from '../types';
+import type {AgentEvent, SessionInputResponse, Snapshot} from '../types';
 
 import type {
   ToolExecutionPage,
@@ -7,13 +7,42 @@ import type {
   ArtifactCheck,
   ArtifactContent,
   ConfirmedTaskResponse,
+  WorkspaceInfo,
+  FilePolicyReply,
 } from '../types';
 
-import type {NativeBridge, NativeCallback, TaskBridgeClient} from './types';
+import type {NativeBridge, NativeCallback, TaskBridgeClient, UploadImageReply, MessageImageReply, SettingsReply} from './types';
 import {parseSnapshot, parseJson, parseSessionDetail} from './parse';
 
 export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBridgeClient {
   type NativeArgument = string | number | boolean;
+  // Bound native decode work and avoid a base64 image cache outliving its view.
+  let imageQueue: Promise<unknown> = Promise.resolve();
+  const messageImage: TaskBridgeClient['messageImage'] = (sessionId, messageId, attachmentId, thumbnail) => {
+    const job = () => new Promise<MessageImageReply>(resolve => {
+      const fn = nativeBridge.messageImage, signal = nativeBridge.messageImageLoaded;
+      if (!fn || !signal) { resolve({ ok: false, error: '当前桌面端不支持历史图片，请重启程序' }); return; }
+      const requestId = `image-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      let settled = false;
+      const done = (reply: MessageImageReply) => {
+        if (settled) return;
+        settled = true; window.clearTimeout(timer); signal.disconnect?.(handler); resolve(reply);
+      };
+      const handler: NativeCallback = raw => {
+        const reply = parseJson<MessageImageReply & {requestId?: string}>(raw, {ok:false});
+        if (reply.requestId === requestId) done(reply);
+      };
+      const timer = window.setTimeout(() => done({ok:false,error:'图片读取超时，请重试'}), 15000);
+      signal.connect(handler);
+      try { fn(sessionId, messageId, attachmentId, thumbnail, requestId, raw => {
+        const reply = parseJson<MessageImageReply>(raw, {ok:false});
+        if (!reply.ok) done(reply);
+      }); } catch { done({ok:false,error:'图片读取失败，请重试'}); }
+    });
+    const next = imageQueue.then(job, job);
+    imageQueue = next;
+    return next;
+  };
   const call = (method: keyof NativeBridge, ...args: NativeArgument[]): Promise<Snapshot> =>
     new Promise((resolve) => {
       const callback = (payload: string) => resolve(parseSnapshot(payload));
@@ -75,9 +104,50 @@ export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBri
 
   return {
     native,
-    openSettings: (page) => nativeBridge.openSettings
-      ? callJson('openSettings', { ok: false, reason: '无法打开设置，请重新启动桌宠后重试。' }, page)
-      : Promise.resolve({ ok: false, reason: '设置需在桌面版中打开；浏览器预览不连接本地配置。' }),
+    openSettings: (page, signal) => new Promise<SettingsReply>(resolve => {
+      const open = nativeBridge.openSettings;
+      const ready = nativeBridge.settingsReady, failed = nativeBridge.settingsError;
+      if (!open || !ready || !failed) {
+        resolve({ ok: false, reason: native
+          ? '无法打开设置，请重新启动桌宠后重试。'
+          : '设置需在桌面版中打开；浏览器预览不连接本地配置。' });
+        return;
+      }
+      if (signal?.aborted) { resolve({ ok: false, reason: 'cancelled' }); return; }
+      const requestId = `settings-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      let settled = false;
+      const done = (reply: SettingsReply) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        ready.disconnect?.(onReady);
+        failed.disconnect?.(onError);
+        signal?.removeEventListener('abort', onAbort);
+        resolve(reply);
+      };
+      const parseReply = (payload: string) =>
+        parseJson<SettingsReply & { requestId?: string } | null>(payload, null);
+      const onReady: NativeCallback = payload => {
+        const reply = parseReply(payload);
+        if (reply?.requestId === requestId) done(typeof reply.url === 'string' && reply.url
+          ? { ok: true, url: reply.url } : { ok: false, reason: '设置地址无效，请重试。' });
+      };
+      const onError: NativeCallback = payload => {
+        const reply = parseReply(payload);
+        if (reply?.requestId === requestId) done({ ok: false, reason: reply.reason || '无法打开设置。' });
+      };
+      const onAbort = () => done({ ok: false, reason: 'cancelled' });
+      const timer = window.setTimeout(() => done({ ok: false, reason: '打开设置超时，请重试。' }), 15000);
+      ready.connect(onReady);
+      failed.connect(onError);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      try {
+        open(page, requestId, payload => {
+          const reply = parseReply(payload);
+          if (!reply?.ok) done({ ok: false, reason: reply?.reason || '无法打开设置。' });
+        });
+      } catch { done({ ok: false, reason: '无法打开设置，请重新启动桌宠后重试。' }); }
+    }),
     subscribeWorkspaceNavigation(listener) {
       let active = true;
       const signal = nativeBridge.workspaceNavigation;
@@ -127,6 +197,12 @@ export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBri
         { result: { ok: false, reason: 'invalid_response', sessionId }, snapshot: parseSnapshot('{}') },
         sessionId,
       ),
+    retrySession: (sessionId, turnId, clientSubmitId) => {
+      if (!nativeBridge.retrySession) return Promise.reject(new Error('当前桌面端不支持原会话重试，请完全退出后重启'));
+      return callJson<SessionInputResponse>('retrySession',
+        { result: { ok: false, reason: 'invalid_response', sessionId }, snapshot: parseSnapshot('{}') },
+        sessionId, turnId, clientSubmitId);
+    },
     continueSession: (sessionId, content, clientSubmitId) =>
       callJson(
         'continueSession',
@@ -138,6 +214,24 @@ export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBri
         content,
         clientSubmitId,
       ),
+    continueSessionWithAttachments: (sessionId, content, clientSubmitId, attachments) => {
+      // Never silently discard images when paired with an older desktop.
+      const fn = nativeBridge.continueSessionWithAttachments;
+      if (!fn) {
+        if (attachments?.length) return Promise.reject(new Error('当前桌面端不支持图片续聊，请重启程序'));
+        return callJson<SessionInputResponse>('continueSession',
+          { result: { ok: false, reason: 'invalid_response', sessionId }, snapshot: parseSnapshot('{}') },
+          sessionId, content, clientSubmitId);
+      }
+      return callJson<SessionInputResponse>(
+        'continueSessionWithAttachments',
+        { result: { ok: false, reason: 'invalid_response', sessionId }, snapshot: parseSnapshot('{}') },
+        sessionId,
+        content,
+        clientSubmitId,
+        JSON.stringify(attachments || []),
+      );
+    },
     respondInteraction: (
       sessionId,
       interactionId,
@@ -221,15 +315,58 @@ export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBri
         clientSubmitId,
       ),
     createTask: (title, desc) => call('createTask', title, desc),
-    createPlannedTask: (title, desc, contract) => callJson<ConfirmedTaskResponse>('createPlannedTask',
+    sendChat: (text) => callJson<ConfirmedTaskResponse>('sendChat',
+      { result: { ok: false, error: '发送结果未确认，请查看会话列表，避免重复发送。' }, snapshot: parseSnapshot('{}') },
+      text),
+    // 旧桌面端可能没有这两个 slot，缺失时要给出可读降级而不是抛异常炸掉左栏。
+    workspaceInfo: () => new Promise<WorkspaceInfo>((resolve) => {
+      const fn = nativeBridge.workspaceInfo;
+      if (!fn) { resolve({ ok: false, error: '当前桌面端不支持查询工作区' }); return; }
+      fn((payload) => resolve(parseJson<WorkspaceInfo>(payload, { ok: false })));
+    }),
+    chooseWorkspace: () => new Promise<WorkspaceInfo>((resolve) => {
+      const fn = nativeBridge.chooseWorkspace;
+      if (!fn) { resolve({ ok: false, error: '当前桌面端不支持选择工作区' }); return; }
+      fn((payload) => resolve(parseJson<WorkspaceInfo>(payload, { ok: false })));
+    }),
+    startChat: (text, root, preset, attachments) => {
+      // Image sends require the attachment-aware slot.
+      const withAttachments = nativeBridge.sendChatWithPolicyAttachments;
+      if (attachments?.length && !withAttachments) return Promise.reject(new Error('当前桌面端不支持图片发送，请重启程序'));
+      if (attachments && attachments.length && withAttachments) {
+        return callJson<ConfirmedTaskResponse>('sendChatWithPolicyAttachments',
+          { result: { ok: false, error: '发送失败' }, snapshot: parseSnapshot('{}') },
+          text, root, preset, JSON.stringify(attachments));
+      }
+      return nativeBridge.sendChatWithPolicy
+        ? callJson<ConfirmedTaskResponse>('sendChatWithPolicy', { result: { ok: false, error: '发送失败' }, snapshot: parseSnapshot('{}') }, text, root, preset)
+        : Promise.reject(new Error('当前桌面端不支持会话权限预设，请重启桌面程序'));
+    },
+    messageImage,
+    uploadImage: (dataUrl) => new Promise<UploadImageReply>((resolve) => {
+      const fn = nativeBridge.uploadImage;
+      if (!fn) { resolve({ ok: false, error: '当前桌面端不支持发送图片，请重启桌面程序' }); return; }
+      fn(dataUrl, payload => resolve(parseJson<UploadImageReply>(payload, { ok: false })));
+    }),
+    sessionPermissions: (sessionId) => new Promise<FilePolicyReply>((resolve) => {
+      const fn = nativeBridge.sessionPermissions;
+      if (!fn) { resolve({ok:false,error:'当前桌面端不支持会话权限'}); return; }
+      fn(sessionId, payload => resolve(parseJson<FilePolicyReply>(payload,{ok:false})));
+    }),
+    setSessionPermissions: (sessionId,preset,approval,revision) => new Promise<FilePolicyReply>((resolve) => {
+      const fn = nativeBridge.setSessionPermissions;
+      if (!fn) { resolve({ok:false,error:'当前桌面端不支持会话权限'}); return; }
+      fn(sessionId,preset,approval,revision,payload => resolve(parseJson<FilePolicyReply>(payload,{ok:false})));
+    }),
+    createPlannedTask: (title, desc, contract, runtimeKind = 'chat_api', workspaceRoot = '', filePreset = 'read-only') => callJson<ConfirmedTaskResponse>('createPlannedTask',
       { result: { ok: false, error: '创建结果未确认，请查看委托箱，避免重复创建。' }, snapshot: parseSnapshot('{}') },
-      title, desc, JSON.stringify(contract)),
+      title, desc, JSON.stringify(contract), runtimeKind, workspaceRoot, filePreset),
     reviewTaskPlan: (taskId, revision, action, feedback) => callJson<ConfirmedTaskResponse>('reviewTaskPlan',
       { result: { ok: false, error: '操作结果未确认，请重新打开委托箱核实，不要重复批准。' }, snapshot: parseSnapshot('{}') },
       taskId, revision, action, feedback),
-    createConfirmedTask: (title, desc, contract) => callJson<ConfirmedTaskResponse>('createConfirmedTask',
+    createConfirmedTask: (title, desc, contract, runtimeKind = 'chat_api', workspaceRoot = '', filePreset = 'read-only') => callJson<ConfirmedTaskResponse>('createConfirmedTask',
       { result: { ok: false, error: '创建结果未确认，请先查看委托箱，避免重复创建。' }, snapshot: parseSnapshot('{}') },
-      title, desc, JSON.stringify(contract)),
+      title, desc, JSON.stringify(contract), runtimeKind, workspaceRoot, filePreset),
     startTask: (taskId) => call('startTask', taskId),
     stopTask: (taskId) => call('stopTask', taskId),
     removeTask: (taskId) => call('removeTask', taskId),

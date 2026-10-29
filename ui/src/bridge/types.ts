@@ -13,6 +13,7 @@ import type {
   SessionInputResponse,
   Snapshot,
   UsageStatsReply,
+  FilePolicyReply,
 } from '../types';
 
 import type {
@@ -23,7 +24,22 @@ import type {
   ArtifactContent,
   TaskContract,
   ConfirmedTaskResponse,
+  WorkspaceInfo,
 } from '../types';
+
+import type { AttachmentRefJson } from '../types';
+export type { AttachmentRefJson } from '../types';
+export type MessageImageReply = { ok: boolean; dataUrl?: string; error?: string };
+export type LoadMessageImage = (sessionId: string, messageId: string, attachmentId: string, thumbnail: boolean) => Promise<MessageImageReply>;
+
+export type UploadImageReply = {
+  ok: boolean;
+  attachment?: AttachmentRefJson;
+  error?: string;
+  code?: string;
+};
+
+export type SettingsReply = { ok: boolean; url?: string; reason?: string };
 
 export type NativeCallback = (payload: string) => void;
 export type NativeSignal = {
@@ -35,10 +51,14 @@ export type NativeSignal = {
 
 
 export type NativeBridge = {
-  openSettings?(page: string, callback: NativeCallback): void;
+  openSettings?(page: string, requestId: string, callback: NativeCallback): void;
+  settingsReady?: NativeSignal;
+  settingsError?: NativeSignal;
   workspacePage?(callback: NativeCallback): void;
   workspaceNavigation?: NativeSignal;
   artifactChecked?: NativeSignal;
+  messageImageLoaded?: NativeSignal;
+  messageImage?(sessionId: string, messageId: string, attachmentId: string, thumbnail: boolean, requestId: string, callback: NativeCallback): void;
   artifacts(sessionId: string, before: number, limit: number, callback: NativeCallback): void;
   artifactEvidence(sessionId: string, artifactId: string, callback: NativeCallback): void;
   verifyArtifact(sessionId: string, artifactId: string, requestId: string, callback: NativeCallback): void;
@@ -47,8 +67,18 @@ export type NativeBridge = {
   agentEvent?: NativeSignal;
   snapshot(callback: NativeCallback): void;
   createTask(title: string, desc: string, callback: NativeCallback): void;
-  createConfirmedTask(title: string, desc: string, contractJson: string, callback: NativeCallback): void;
-  createPlannedTask(title: string, desc: string, contractJson: string, callback: NativeCallback): void;
+  sendChat(text: string, callback: NativeCallback): void;
+  sendChatWithPolicy?(text: string, root: string, preset: string, callback: NativeCallback): void;
+  sendChatWithPolicyAttachments?(text: string, root: string, preset: string, attachmentsJson: string, callback: NativeCallback): void;
+  retrySession?(sessionId: string, turnId: string, clientSubmitId: string, callback: NativeCallback): void;
+  continueSessionWithAttachments?(sessionId: string, content: string, clientSubmitId: string, attachmentsJson: string, callback: NativeCallback): void;
+  uploadImage?(dataUrl: string, callback: NativeCallback): void;
+  sessionPermissions?(sessionId: string, callback: NativeCallback): void;
+  setSessionPermissions?(sessionId: string, preset: string, approval: string, revision: number, callback: NativeCallback): void;
+  workspaceInfo?(callback: NativeCallback): void;
+  chooseWorkspace?(callback: NativeCallback): void;
+  createConfirmedTask(title: string, desc: string, contractJson: string, runtimeKind?: string, workspaceRoot?: string, filePreset?: string, callback?: NativeCallback): void;
+  createPlannedTask(title: string, desc: string, contractJson: string, runtimeKind?: string, workspaceRoot?: string, filePreset?: string, callback?: NativeCallback): void;
   reviewTaskPlan(taskId: string, revision: number, action: string, feedback: string, callback: NativeCallback): void;
   startTask(taskId: string, callback: NativeCallback): void;
   stopTask(taskId: string, callback: NativeCallback): void;
@@ -149,7 +179,7 @@ export type SessionDeleteResult = {
 };
 
 export type TaskBridgeClient = {
-  openSettings(page: string): Promise<{ ok: boolean; reason?: string }>;
+  openSettings(page: string, signal?: AbortSignal): Promise<SettingsReply>;
   subscribeWorkspaceNavigation(listener: (page: string) => void): () => void;
   native: boolean;
   subscribe(listener: (snapshot: Snapshot) => void): () => void;
@@ -173,6 +203,7 @@ export type TaskBridgeClient = {
     limit?: number,
   ): Promise<AgentSessionCard[]>;
   cancelSession(sessionId: string): Promise<SessionCancelResponse>;
+  retrySession(sessionId: string, turnId: string, clientSubmitId: string): Promise<SessionInputResponse>;
   continueSession(
     sessionId: string,
     content: string,
@@ -209,8 +240,17 @@ export type TaskBridgeClient = {
     clientSubmitId: string,
   ): Promise<DiscussionControlResponse>;
   createTask(title: string, desc: string): Promise<Snapshot>;
-  createConfirmedTask(title: string, desc: string, contract: TaskContract): Promise<ConfirmedTaskResponse>;
-  createPlannedTask(title: string, desc: string, contract: TaskContract): Promise<ConfirmedTaskResponse>;
+  sendChat(text: string): Promise<ConfirmedTaskResponse>;
+  workspaceInfo(): Promise<WorkspaceInfo>;
+  chooseWorkspace(): Promise<WorkspaceInfo>;
+  startChat(text: string, root: string, preset: string, attachments?: AttachmentRefJson[]): Promise<ConfirmedTaskResponse>;
+  continueSessionWithAttachments(sessionId: string, content: string, clientSubmitId: string, attachments?: AttachmentRefJson[]): Promise<SessionInputResponse>;
+  uploadImage(dataUrl: string): Promise<UploadImageReply>;
+  messageImage: LoadMessageImage;
+  sessionPermissions(sessionId: string): Promise<FilePolicyReply>;
+  setSessionPermissions(sessionId: string, preset: string, approval: string, revision: number): Promise<FilePolicyReply>;
+  createConfirmedTask(title: string, desc: string, contract: TaskContract, runtimeKind?: string, workspaceRoot?: string, filePreset?: string): Promise<ConfirmedTaskResponse>;
+  createPlannedTask(title: string, desc: string, contract: TaskContract, runtimeKind?: string, workspaceRoot?: string, filePreset?: string): Promise<ConfirmedTaskResponse>;
   reviewTaskPlan(taskId: string, revision: number, action: string, feedback: string): Promise<ConfirmedTaskResponse>;
   startTask(taskId: string): Promise<Snapshot>;
   stopTask(taskId: string): Promise<Snapshot>;
