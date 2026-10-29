@@ -40,6 +40,7 @@ class ProviderEdit(Revision):
     thinkingMode: Literal["default", "disabled", "enabled"] = "default"
     temperature: float = Field(default=0.7, ge=0, le=2, allow_inf_nan=False)
     enabled: StrictBool = True
+    supportsImages: StrictBool = False
     credential: str | None = Field(default=None, max_length=8000, repr=False)
 
     @field_validator('name', 'model', 'baseUrl')

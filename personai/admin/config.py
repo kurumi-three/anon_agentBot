@@ -21,27 +21,49 @@ FIELDS = {
     ],
     'permissions': [
         field('tools.webAccess.enabled', '联网搜索与网页读取', False),
-        field('tools.uiAutomation.enabled', '界面自动化', False, hint='允许对白名单窗口点击和按键。'),
+        field('tools.uiAutomation.enabled', '界面自动化', False, hint='允许对白名单窗口点击和按键；白名单为空时拒绝所有操作。'),
+        field('tools.uiAutomation.allowedProcesses', '允许操作的进程（每行一个进程名）', [], kind='lines',
+              hint='例如 notes.exe。留空会拒绝所有自动化操作，也不能通过对话开启；支持名称前缀加 *，请填写需要操作的应用。'),
         field('tools.selfConfig.enabled', '允许桌宠申请调整权限', False),
         field('tools.learnSkill.enabled', '自学技能', False),
     ],
     'behavior': [
         field('deskNotes.enabled', '书桌笺巡检', True),
         field('notifications.enabled', '系统通知', True),
-        field('antiCheatAutoHidePet', '反作弊游戏自动隐藏桌宠', False),
+    ],
+    'privacy': [
+        field('privacy.fullscreenDoNotDisturb', '全屏免打扰', False,
+              hint='Windows：前台应用全屏时隐藏主桌宠、暂停后台屏幕感知；退出全屏后恢复。手动隐藏桌宠的选择会保留。'),
+        field('privacy.excludedProcesses', '截图排除应用（每行一个进程名）', [], kind='lines',
+              hint='例如 notes.exe。前台为列表中的应用时暂停后台截图，窗口截图工具也拒绝这些目标。忽略大小写和 .exe 后缀，不支持通配符；不会对其他截图中的可见窗口逐个遮罩。'),
     ],
     'execution': [
         field('scheduler.enabled', '定时任务', True),
         field('autoReview.enabled', '自动验收', False, hint='委托完成后额外调用评审模型。'),
         field('autoReview.readArtifacts', '验收时读取交付文件', False, hint='文件正文节选会发送给评审模型。'),
         field('agentSessionRetentionDays', '终态会话保留天数', 60, minimum=0, maximum=3650, hint='0 表示不自动清理。'),
+        field('tools.allowFullAccess', '允许会话选择完全文件访问', False, hint='默认关闭。开启后，新建会话可选择 danger-full-access，允许受支持文件工具读写任意本地路径；这是应用层策略，不是 OS 沙箱。仅在你理解风险时启用。'),
+        field('tools.workspaceRoot', '工具工作区根目录', '', hint='新会话的默认目录，用于相对路径和工作区写入。留空时使用应用安装目录；已有会话保持原目录。读取其他本地目录可直接在对话里提供绝对路径，无需修改这里；写入由会话权限控制。'),
+        field('tools.readScope', '旧版工具读取范围', 'workspace',
+              choices=[{'id': 'workspace', 'label': '仅工作区内（默认）'},
+                       {'id': 'anywhere', 'label': '允许读取任意本地路径（类似编码助手，仍拒绝密钥文件）'}],
+              hint='仅用于不绑定会话的旧版工具调用。当前会话可直接读取其他本地目录，不受此开关限制；密钥文件、凭据目录与 deniedPaths 仍受过滤，写入权限单独控制。'),
+        field('tools.extraWorkspaceRoots', '旧版工具额外可读目录（每行一个绝对路径）', [], kind='lines',
+              hint='仅用于不绑定会话的旧版工具调用；当前会话不会继承此列表，也不会通过聊天修改它。每行填一个已有项目目录，凭据和系统目录仍被拒绝。当前会话读取其他目录可直接发送路径。'),
+        field('tools.maxRounds', '单轮最多工具步数', 8, minimum=1, maximum=12,
+              hint='一次提问里模型最多能连续调用几轮工具。调太小会“读完就断”（轮数用尽，还没汇总）；调太大则会多花请求。默认 8。'),
+        field('tools.codexRunner.enabled', '启用外部 Codex Runner', False,
+              hint='可选能力：把单助手任务交给本机 Codex CLI，在固定会话工作区内读取、修改和测试目标项目。Runner 不参与 PersonAI 自身代码开发。'),
+        field('tools.codexRunner.executable', 'Codex CLI 可执行文件', 'codex',
+              hint='默认从 PATH 查找；也可填写 codex.exe 的绝对路径。'),
+        field('tools.codexRunner.timeoutSeconds', '外部 Runner 超时（秒）', 1800, minimum=30, maximum=3600),
     ],
     'memory': [
         field('autoMemoryEnabled', '自动提取长期记忆', True),
         field('conversationHabitsEnabled', '学习对话习惯', True),
     ],
     'vision': [
-        field('visionProviderId', '带图聊天的视觉模型', '', kind='provider', hint='留空跟随屏幕感知模型。'),
+        field('visionProviderId', '带图聊天的备用视觉模型', '', kind='provider', hint='主模型勾选“支持图片”时直接用主模型；未勾选时才使用这里的模型。留空沿用屏幕感知或已有视觉模型选择规则。'),
         field('enabled', '后台屏幕感知', False, hint='定时截图；发生变化时发送给所选视觉模型分析，保存文字摘要。'),
         field('ocr_fallback_enabled', '本地 OCR 回退', False),
         field('interval_seconds', '截图间隔（秒）', 30, minimum=5, maximum=3600),
@@ -80,6 +102,12 @@ FIELDS = {
         field('uiTheme.presetId', '主题配色', 'rose'),
         field('uiTheme.mode', '明暗模式', 'Auto', choices=['Auto', 'Light', 'Dark']),
         field('companionLive2D', 'Live2D model3.json 本机路径', '', hint='留空恢复默认形象；修改形象后重启桌宠。'),
+        field('companionFps', '立绘帧率', 'smooth',
+              choices=[{'id': 'ultra', 'label': '极致（全程 60 fps）'},
+                       {'id': 'smooth', 'label': '流畅（空闲 30 / 动作 60 fps，默认）'},
+                       {'id': 'standard', 'label': '标准（30 / 30 fps）'},
+                       {'id': 'saver', 'label': '省电（15 / 30 fps）'}],
+              hint='帧间隔不稳比帧率低更显卡顿；渲染跟不上时自动降一档。重启桌宠生效。'),
     ],
     'recall': [
         field('enabled', '记录和召回过往对话', True),
@@ -107,7 +135,8 @@ APPLY_HINTS = {
     'decision': '开关仅影响显式接口调用；程序启动、聊天和任务均不预热或自动调用本地模型。',
     'permissions': '后续工具调用使用新权限；已经执行的操作不会撤销。',
     'behavior': '通知和巡检在下次触发时读取新配置。',
-    'execution': '定时任务和验收在下次触发时读取；会话保留天数在下次启动清理时生效。',
+    'privacy': '保存后约 2 秒内应用免打扰状态，截图前也会重新检查。可从托盘关闭后台屏幕感知或手动显示、隐藏桌宠；已发出的模型请求无法撤回。',
+    'execution': '定时任务和验收在下次触发时读取；会话保留天数在下次启动清理时生效；工具工作区根目录与外部 Runner 设置在新任务启动时生效。',
     'memory': '后续记忆提取和习惯学习使用新配置。',
     'vision': '桌宠运行时会重启屏幕感知；带图聊天在下次调用时使用新模型。',
     'speech': '朗读在下次播放时使用新配置；语音输入和持续监听设置请重启桌宠后使用。试听使用已保存配置。',
@@ -141,6 +170,9 @@ def snapshot(section):
     if section == 'vision':
         raw = {**settings_store.load_vision_settings(),
                'visionProviderId': raw.get('visionProviderId', '')}
+    elif section == 'speech':
+        from personai.speech.model_download import local_model_status
+        extra['localModels'] = local_model_status()
     elif section == 'recall':
         from personai.memory import embeddings as memory_embeddings
         raw = memory_embeddings.load_settings()
@@ -188,6 +220,9 @@ def _validate(fields, values):
             valid = isinstance(v, list) and len(v) <= 30 and all(isinstance(s, str) and 0 < len(s) <= 200 for s in v)
         else:
             valid = isinstance(v, str) and len(v) <= 8000
+        if valid and f['key'] == 'privacy.excludedProcesses':
+            valid = all(s.strip() and s.strip().casefold() != '.exe'
+                        and not any(c in s for c in '\\/:*?"<>|') for s in v)
         if not valid:
             raise ValueError(f"{f['label']}：值或范围无效")
         if f['choices'] is not None:
@@ -232,11 +267,24 @@ def save(section, expected, values):
                 p = Path(values['companionLive2D'])
                 if not p.is_file() or not p.name.endswith('.model3.json'):
                     raise ValueError('请选择存在的 Live2D .model3.json 文件')
+            if section == 'execution':
+                root_value = str(values.get('tools.workspaceRoot') or '').strip()
+                if root_value:
+                    from pathlib import Path
+                    if not Path(root_value).expanduser().is_dir():
+                        raise ValueError('工具工作区根目录必须是已存在的文件夹，或留空使用应用安装目录')
+                from personai.tools.policy import validate_workspace_root
+                for extra in values.get('tools.extraWorkspaceRoots') or []:
+                    resolved_extra, reason = validate_workspace_root(str(extra))
+                    if resolved_extra is None:
+                        raise ValueError(f'额外可读目录「{extra}」：{reason}')
             cfg = load_app_config()
             for key, value in values.items():
                 _set(cfg, key, value)
             settings_store.save_app_config(cfg)
-            if section == 'permissions':
+            if section in ('permissions', 'execution'):
+                # 内置工具的 handler 在注册时捕获一份 ToolsConfig（含 workspaceRoot /
+                # allowedPaths），不重建的话改完工作区根目录这一轮仍然按旧根判断。
                 from personai.tools.registry import invalidate_default_registry
                 invalidate_default_registry()
         event_bus.publish('admin.settings_changed', {'section': section}, source='admin')

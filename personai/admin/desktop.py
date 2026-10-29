@@ -20,13 +20,13 @@ PAGES = {'overview': 'settings', 'coding': 'projects', 'models': 'settings', 'se
          'workspaces': 'projects', 'projects': 'projects', 'capabilities': 'permissions',
          **{key: key for key in ('logs', 'usage', 'vision', 'speech', 'appearance',
              'recall', 'qq', 'packs', 'plugins', 'data', 'diagnostics', 'deliveries',
-             'permissions', 'decision', 'behavior', 'execution')}}
+             'permissions', 'decision', 'behavior', 'privacy', 'execution')}}
 _preview_lock = threading.RLock()
 _previews = {}
 _desktop_count = 0
 
 
-def admin_url(service, page='models'):
+def admin_url(service, page='models', *, embedded: bool = False):
     if page not in PAGES:
         raise ValueError('未知的管理页面')
     if not service.running or not service._admin_token:
@@ -38,7 +38,22 @@ def admin_url(service, page='models'):
         host = '::1'
     if ':' in host:
         host = '[' + host + ']'
-    return f'http://{host}:{service.settings.port}/admin/?page={PAGES[page]}#token={quote(service._admin_token, safe="")}'
+    entry = '/admin/embed' if embedded else '/admin/'
+    return f'http://{host}:{service.settings.port}{entry}?page={PAGES[page]}#token={quote(service._admin_token, safe="")}'
+
+
+def ensure_admin_url(page='models', *, embedded: bool = False):
+    if page not in PAGES:
+        raise ValueError('未知的管理页面')
+    from dataclasses import replace
+    from personai.services.agent_api_service import get_agent_api_service
+
+    service = get_agent_api_service()
+    if not service.settings.enabled:
+        service.settings = replace(service.settings, enabled=True)
+    if not service.start() or not service.wait_until_ready(12):
+        raise ValueError('Web 后台启动失败。请检查端口是否被占用，以及 是否已执行 uv sync --locked。')
+    return admin_url(service, page, embedded=embedded)
 
 
 class AdminLauncher(QObject):
@@ -72,16 +87,7 @@ class AdminLauncher(QObject):
         def start():
             url, error = '', ''
             try:
-                from dataclasses import replace
-                from personai.services.agent_api_service import get_agent_api_service
-                service = get_agent_api_service()
-                # An explicit click also works for profiles created when the API
-                # was optional and disabled. Keep their configured host and port.
-                if not service.settings.enabled:
-                    service.settings = replace(service.settings, enabled=True)
-                if not service.start() or not service.wait_until_ready(12):
-                    raise ValueError('Web 后台启动失败。请检查端口是否被占用，以及 是否已执行 uv sync --locked。')
-                url = admin_url(service)
+                url = ensure_admin_url(self._requested_page or 'models')
             except Exception as exc:
                 error = str(exc) if isinstance(exc, ValueError) else '无法启动管理后台，请查看运行日志。'
             try:
@@ -97,12 +103,6 @@ class AdminLauncher(QObject):
             return
         if not error:
             try:
-                from personai.admin.window import AdminWindow
-
-                if self._window is None:
-                    # Keep this as a top-level window so it has its own taskbar
-                    # entry; AdminLauncher is a QObject, not a QWidget parent.
-                    self._window = AdminWindow()
                 page = PAGES.get(self._requested_page)
                 target = QUrl(url)
                 if page is not None:
@@ -110,6 +110,12 @@ class AdminLauncher(QObject):
                     query.removeAllQueryItems('page')
                     query.addQueryItem('page', page)
                     target.setQuery(query)
+                from personai.admin.window import AdminWindow
+
+                if self._window is None:
+                    # Keep this as a top-level window so it has its own taskbar
+                    # entry; AdminLauncher is a QObject, not a QWidget parent.
+                    self._window = AdminWindow()
                 self._window.open_url(target.toString(), page=page)
             except Exception:
                 from personai.common.log import get_logger

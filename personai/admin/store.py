@@ -187,7 +187,7 @@ def settings_snapshot():
     cfg = settings.app_config
     providers = [{key: p.get(key, default) for key, default in
                   (('id', ''), ('name', ''), ('baseUrl', ''), ('model', ''),
-                   ('temperature', 0.7), ('enabled', True), ('protocol', 'openai'), ('thinkingMode', 'default'))} |
+                   ('temperature', 0.7), ('enabled', True), ('protocol', 'openai'), ('thinkingMode', 'default'), ('supportsImages', False))} |
                  {'hasCredential': bool(p.get('apiKey') or p.get('apiKeyStored'))}
                  for p in settings.providers]
     return {'revision': revision([cfg, settings.providers]), 'providers': providers,
@@ -225,6 +225,9 @@ def save_provider(body):
             settings.providers.append(provider)
         provider.update(name=body.name, baseUrl=store.normalize_base_url(body.baseUrl),
                         model=body.model, temperature=body.temperature, enabled=body.enabled, protocol=body.protocol, thinkingMode=body.thinkingMode)
+        # Older clients omit capabilities; keep an existing declaration on edit.
+        if 'supportsImages' in body.model_fields_set or 'supportsImages' not in provider:
+            provider['supportsImages'] = body.supportsImages
         if body.credential is not None:
             provider['apiKey'] = body.credential
             provider['apiKeyStored'] = bool(body.credential)
