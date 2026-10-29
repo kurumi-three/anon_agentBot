@@ -28,7 +28,7 @@
   屏幕感知走 sidecar 的 `summarize.generate_summary`，在同进程服务里也记一笔。
 - 来源靠 `usage.usage_source("diary")` 这类上下文标注，不靠改每个函数签名。新线程不继承
   上下文，漏标的调用落进 `other`——仪表盘上看到 `其它` 就说明有新调用忘了标注。
-  现有来源：`desktop` `qq` `task` `diary` `memory` `study` `evaluation` `skill`
+  桌宠闲聊和工作台对话共同归入 `desktop`。现有来源：`desktop` `qq` `task` `diary` `memory` `study` `evaluation` `skill`
   `automation` `vision` `other`。
 - 库是独立的 `usage.db`（`llm_usage` 表），不放进 `agent-sessions.db`：会话会被
   `prune_old_sessions` 按龄级联删除，而用量属于账单历史，不该跟着会话消失。
