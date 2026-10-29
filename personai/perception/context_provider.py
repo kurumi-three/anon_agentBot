@@ -12,7 +12,7 @@
 - **新鲜度门**：快照只在有变更时才写，capturedAt 反映最后改动时间。超过
   FRESH_WINDOW_SECONDS 视为过期、不注入——既避免塞隔夜陈旧数据，也充当隐私门
   （监听没开 → 文件不更新 → 自然过期）。
-- 活动窗口**不在此注入**：env_awareness 只用它做反作弊本地检测，有意不落盘、
+- 活动窗口**不在此注入**：env_awareness 只用它做隐私与免打扰的本地检测，有意不落盘、
   不发 AI，这里保持一致。
 """
 from __future__ import annotations
@@ -120,9 +120,12 @@ def read_vision_context(
     """读 vision-context.json；缺失/损坏/过期都返回 None（调用方据此跳过注入）。
 
     与 code-context 同构：vision_watcher 只在屏幕有显著变化时才写，capturedAt
-    反映最后一次成功分析的时间。监听没开/暂停 → 文件不更新 → 自然过期，
-    既避免塞陈旧画面，也充当隐私门。
+    反映最后一次成功分析的时间。隐私或免打扰规则暂停期间不注入；
+    监听关闭后文件不再更新，并按新鲜度过期。
     """
+    from personai.perception.desktop_privacy import read_desktop_privacy
+    if read_desktop_privacy().pause_capture:
+        return None
     path = get_personai_dir() / "vision-context.json"
     try:
         data = json.loads(path.read_text("utf-8"))
