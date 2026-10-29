@@ -1,6 +1,6 @@
 export const sections = [
   { id: 'models', label: '模型', pages: [{ id: 'settings', label: '模型配置' }, { id: 'usage', label: '用量与费用' }, { id: 'decision', label: '本地模型' }] },
-  { id: 'pet', label: '桌宠', pages: [{ id: 'appearance', label: '外观' }, { id: 'speech', label: '语音' }, { id: 'vision', label: '视觉' }, { id: 'behavior', label: '行为与通知' }] },
+  { id: 'pet', label: '桌宠', pages: [{ id: 'appearance', label: '外观' }, { id: 'speech', label: '语音' }, { id: 'vision', label: '视觉' }, { id: 'privacy', label: '隐私与免打扰' }, { id: 'behavior', label: '行为与通知' }] },
   { id: 'memory', label: '记忆', pages: [{ id: 'memories', label: '记忆内容' }, { id: 'recall', label: '记忆设置' }, { id: 'packs', label: '参考资料' }, { id: 'learning', label: '学习记录' }] },
   { id: 'plugins', label: '插件市场', pages: [{ id: 'plugins', label: '插件市场' }] },
   { id: 'workspace', label: '工作区', pages: [{ id: 'projects', label: '项目' }, { id: 'deliveries', label: '交付验收' }, { id: 'execution', label: '执行设置' }] },
