@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
-from personai.agent import evaluation as agent_evaluation, sessions as agent_sessions
+from personai.agent import file_permissions, evaluation as agent_evaluation, sessions as agent_sessions
 from personai.common import event_bus
 from personai.agent.host import get_agent_host
 from personai.agent.runtime import (
@@ -32,6 +32,7 @@ _COMMAND_ALIASES = {
 
 _SESSION_EVENT_TYPES = {
     "agent.session.created",
+    "agent.session.policy_changed",
     "agent.session.deleted",
     "agent.session.cancel_requested",
     "agent.session.control_dispatched",
@@ -107,7 +108,7 @@ def _card(session: dict) -> dict:
     stats = agent_sessions.message_stats(session_id)
     error_message = (
         agent_sessions.latest_error_message(session_id)
-        if session.get("status") == "failed" else None
+        if session.get("status") in {"failed", "interrupted"} else None
     )
     latest_error = str((error_message or {}).get("content") or "")
     children = agent_sessions.list_child_sessions(session_id)
@@ -163,6 +164,7 @@ def _card(session: dict) -> dict:
             str(item.get("status") or "") == "running"
             for item in agent_runs
         ),
+        "latestTurnId": str((agent_sessions.latest_turn(session_id) or {}).get("id") or ""),
         "error": latest_error,
         "errorReason": _error_reason(latest_error),
         "cancellable": get_agent_host().has_runtime(session_id),
@@ -214,6 +216,7 @@ def send_session_input(
     content: str,
     *,
     client_submit_id: str,
+    attachments: Optional[list] = None,
 ) -> dict:
     """Start the next Turn of one durable single-Agent Session.
 
@@ -233,7 +236,7 @@ def send_session_input(
             "reason": "unsupported_session_type",
             "sessionId": normalized_id,
         }
-    if not prompt:
+    if not prompt and not attachments:
         return {"ok": False, "reason": "input_empty", "sessionId": normalized_id}
     if not submit_id:
         return {
@@ -246,6 +249,8 @@ def send_session_input(
             normalized_id,
             prompt,
             client_submit_id=submit_id,
+            # 只有真的带图才多传一个参数：普通文字输入保持原有调用形状。
+            **({"attachments": attachments} if attachments else {}),
         )
     except RuntimeBusyError:
         reason = "session_busy"
@@ -271,6 +276,36 @@ def send_session_input(
     return {"ok": False, "reason": reason, "sessionId": normalized_id}
 
 
+def retry_session_turn(session_id: str, *, turn_id: str = "", client_submit_id: str) -> dict:
+    normalized = str(session_id or "").strip()
+    host = get_agent_host()
+    session = host.get_session(normalized)
+    if session is None:
+        return {"ok": False, "reason": "session_not_found", "sessionId": normalized}
+    if session.get("kind") not in {"agent", "task", "chat"} or not session.get("agent_target_id"):
+        return {"ok": False, "reason": "unsupported_session_type", "sessionId": normalized}
+    if not str(client_submit_id or "").strip():
+        return {"ok": False, "reason": "client_submit_id_required", "sessionId": normalized}
+    try:
+        execution = host.retry_turn(normalized, turn_id=turn_id, client_submit_id=client_submit_id)
+        return {"ok": True, "reason": "retry_started", "sessionId": normalized, "execution": execution}
+    except RuntimeBusyError:
+        reason = "session_busy"
+    except AgentTargetNotFound:
+        reason = "target_not_found"
+    except AgentTargetDisabled:
+        reason = "target_disabled"
+    except RuntimeAdapterNotFound:
+        reason = "runtime_unavailable"
+    except RuntimeLaunchError:
+        reason = "runtime_launch_failed"
+    except ValueError as exc:
+        reason = str(exc) if str(exc) in {"retry_turn_changed", "retry_not_needed"} else "invalid_request"
+    except Exception:
+        reason = "internal_error"
+    return {"ok": False, "reason": reason, "sessionId": normalized}
+
+
 @agent_sessions.read_snapshot()
 def list_session_cards(
     *,
@@ -278,6 +313,8 @@ def list_session_cards(
     kind: Optional[str] = None,
     include_children: bool = False,
     limit: int = 50,
+    exclude_conversation_channel: str = '',
+    conversation_channel: str = '',
 ) -> list[dict]:
     """Return recent sessions enriched for desktop or mobile list views."""
     sessions = agent_sessions.list_sessions(
@@ -285,6 +322,8 @@ def list_session_cards(
         kind=(kind or "").strip() or None,
         root_only=not bool(include_children),
         limit=_limit(limit),
+        exclude_conversation_channel=exclude_conversation_channel,
+        conversation_channel=conversation_channel,
     )
     return [_card(session) for session in sessions]
 
@@ -294,12 +333,14 @@ def search_sessions(
     *,
     limit: int = 30,
     include_archived: bool = False,
+    exclude_conversation_channel: str = '',
 ) -> list[dict]:
-    """搜会话（标题优先、必要时翻正文），返回与列表同构的卡片。"""
+    """Search durable session cards without leaking excluded channel records."""
     sessions = agent_sessions.search_sessions(
         str(query or ""),
         limit=_limit(limit),
         include_archived=include_archived,
+        exclude_conversation_channel=exclude_conversation_channel,
     )
     cards: list[dict] = []
     for session in sessions:
@@ -405,8 +446,14 @@ def get_session_detail(
     ]
     from personai.agent import tool_evidence
     evidence_page = tool_evidence.page(session_id)
+    try:
+        file_policy, file_policy_error = file_permissions.get(session_id), ''
+    except (ValueError, OSError) as exc:
+        file_policy, file_policy_error = None, str(exc)
     return {
         "session": session,
+        "filePolicy": file_policy,
+        "filePolicyError": file_policy_error,
         "cancellable": get_agent_host().has_runtime(session_id),
         "harnessSpec": agent_sessions.get_harness_spec(session_id),
         "controllable": get_agent_host().can_control_session(session_id),
@@ -626,11 +673,15 @@ def update_session_evaluation(
     )
 
 @agent_sessions.read_snapshot()
-def session_snapshot(*, recent_limit: int = 20) -> dict:
+def session_snapshot(*, recent_limit: int = 20, exclude_conversation_channel: str = '') -> dict:
     """Return exact aggregate counts plus recent enriched sessions."""
     return {
-        "counts": agent_sessions.session_counts(root_only=True),
-        "sessions": list_session_cards(limit=_limit(recent_limit)),
+        "counts": agent_sessions.session_counts(
+            root_only=True, exclude_conversation_channel=exclude_conversation_channel,
+        ),
+        "sessions": list_session_cards(
+            limit=_limit(recent_limit), exclude_conversation_channel=exclude_conversation_channel,
+        ),
     }
 
 
@@ -672,6 +723,10 @@ def _error_reason(error: object) -> str | None:
     text = str(error or "").strip().lower()
     if not text:
         return None
+    if "tool_round_limit:" in text:
+        return "tool_budget"
+    if "工具指令写进了正文" in text or "工具调用兼容性" in text:
+        return "tool_protocol"
     text = re.sub(r"https?://\S+", "", text)
     if any(token in text for token in (
         "timeout", "timed out", "connection refused", "connection reset",
@@ -863,7 +918,8 @@ def _workspace_event(event: Mapping[str, Any]) -> dict[str, Any]:
         room_type = "workspace.tool.updated"
         invalidated = [f"tool_executions:{session_id}"] if session_id else []
     elif event_type in {
-        "agent.session.created", "agent.session.finished", "agent.session.status_changed",
+        "agent.session.created",
+    "agent.session.policy_changed", "agent.session.finished", "agent.session.status_changed",
         "agent.evaluation.started", "agent.evaluation.updated",
     }:
         room_type = "workspace.session.updated"
@@ -916,6 +972,7 @@ def dispatch_session_command(
     target: str = "coordinator",
     agent_id: str = "",
     client_submit_id: str = "",
+    attachments: Optional[list] = None,
 ) -> dict[str, Any]:
     """Route room/CLI/future QQ commands through one business entry point."""
     normalized_id = str(session_id or "").strip()
@@ -932,11 +989,14 @@ def dispatch_session_command(
         }
     if normalized_type == "cancel":
         result = cancel_session(normalized_id)
+    elif normalized_type == "retry_turn":
+        result = retry_session_turn(normalized_id, turn_id=content, client_submit_id=client_submit_id)
     elif normalized_type == "input":
         result = send_session_input(
             normalized_id,
             content,
             client_submit_id=client_submit_id,
+            **({"attachments": attachments} if attachments else {}),
         )
     else:
         from personai.agent import collaboration_control as agent_discussion_control_service
@@ -947,6 +1007,7 @@ def dispatch_session_command(
                 content,
                 target=target,
                 client_submit_id=client_submit_id,
+                **({"attachments": attachments} if attachments else {}),
             )
         elif normalized_type == "pause":
             result = agent_discussion_control_service.pause_session(

@@ -11,7 +11,10 @@ from personai.agent.runtime import (
     RuntimeHandle,
     RuntimeRequest,
 )
+from personai.common.log import get_logger
 from personai.providers.provider_client import complete_chat_result, resolve_model_config, resolve_model_config_by_id, stream_chat
+
+_log = get_logger(__name__)
 
 
 def _safe_emit(callback: Optional[Callable[..., Any]], *args: Any) -> None:
@@ -37,6 +40,7 @@ class ChatApiRuntimeHandle:
         resolve_default: Callable[[str], Any],
         complete_fn: Optional[Callable[..., Any]] = None,
         tools_enabled: Optional[bool] = None,
+        vision_resolver: Optional[Callable[[], Any]] = None,
     ) -> None:
         self.request = request
         self.events = events
@@ -49,6 +53,7 @@ class ChatApiRuntimeHandle:
         self._resolve_default = resolve_default
         self._complete_fn = complete_fn or complete_chat_result
         self._tools_enabled_override = tools_enabled
+        self._vision_resolver = vision_resolver
         self._messages = list(request.messages)
         self._stop = threading.Event()
         self._lock = threading.RLock()
@@ -57,6 +62,163 @@ class ChatApiRuntimeHandle:
         self._thread: Optional[threading.Thread] = None
         self._started = False
         self._controls = None
+        self._vision_resolved = False
+        self._vision_config: Any = None
+        self._image_route = "none"
+
+    # ------------------------------------------------------- image projection
+
+    def _vision_config_for_turn(self) -> Any:
+        """Resolve the image-capable provider once per turn.
+
+        The main chat model is usually text-only; sending ``image_url`` parts to
+        it fails with a 400. Resolving once per turn keeps the tool loop on a
+        single model instead of flipping mid-loop.
+        """
+        if not self._vision_resolved:
+            self._vision_resolved = True
+            try:
+                from personai.providers.provider_client import resolve_vision_model_config
+
+                resolver = self._vision_resolver or resolve_vision_model_config
+                self._vision_config = resolver()
+            except Exception as exc:  # noqa: BLE001
+                _log.warning(f"解析视觉模型失败，本轮按纯文本处理: {exc}")
+                self._vision_config = None
+        return self._vision_config
+
+    @staticmethod
+    def _turn_attachments(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Attachments carried by this turn's user input.
+
+        Not simply the newest ``role == 'user'`` message: the host appends
+        synthetic user-role context (the file-permission snapshot) after the real
+        prompt, so that heuristic would always see an attachment-free message.
+        Everything after the last assistant reply is this turn's input.
+        """
+        last_reply = -1
+        for index, message in enumerate(messages):
+            if str(message.get("role") or "") == "assistant":
+                last_reply = index
+        for message in reversed(messages[last_reply + 1:]):
+            if str(message.get("role") or "") == "user" and message.get("_attachments"):
+                return list(message.get("_attachments") or [])
+        return []
+
+    @staticmethod
+    def _as_ref(raw: Any):
+        from personai.attachments.store import AttachmentRef
+
+        if isinstance(raw, AttachmentRef):
+            return raw
+        if isinstance(raw, dict) and raw.get("attachmentId"):
+            return AttachmentRef.from_json(raw)
+        return None
+
+    def _materialize(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Turn stored references into content parts for an image-capable route."""
+        from personai.attachments.store import image_part
+
+        projected: list[dict[str, Any]] = []
+        for message in messages:
+            raw_refs = message.get("_attachments") or []
+            if not raw_refs:
+                projected.append(message)
+                continue
+            parts: list[dict[str, Any]] = []
+            text = str(message.get("content") or "")
+            if text:
+                parts.append({"type": "text", "text": text})
+            for raw in raw_refs:
+                ref = self._as_ref(raw)
+                if ref is None:
+                    continue
+                try:
+                    parts.append(image_part(ref))
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning(f"图片 {ref.attachment_id} 读取失败，本轮跳过: {exc}")
+            if not parts:
+                projected.append({**{k: v for k, v in message.items() if k != "_attachments"}})
+                continue
+            projected.append({**{k: v for k, v in message.items() if k != "_attachments"},
+                              "content": parts})
+        return projected
+
+    def _offload(self, messages: list[dict[str, Any]], *, reason: str) -> list[dict[str, Any]]:
+        """Replace image bytes with text on a route that cannot see them.
+
+        A text-only model must never receive image parts (400), but it still has
+        to know the image existed, so the placeholder names the file and says
+        why the content is unavailable.
+        """
+        from personai.attachments.store import offload_placeholder
+
+        projected: list[dict[str, Any]] = []
+        for message in messages:
+            raw_refs = message.get("_attachments") or []
+            if not raw_refs:
+                projected.append(message)
+                continue
+            notes = []
+            for raw in raw_refs:
+                ref = self._as_ref(raw)
+                if ref is None:
+                    continue
+                notes.append(offload_placeholder(ref, reason=reason))
+            text = str(message.get("content") or "")
+            if notes:
+                text = (text + "\n\n" if text else "") + "\n".join(notes)
+            projected.append({**{k: v for k, v in message.items() if k != "_attachments"},
+                              "content": text})
+        return projected
+
+    _VISION_CLAUSE = (
+        "当前对话上下文包含用户附带的图片，你能看到图片内容。"
+        "不要说「没有图像识别工具」「无法查看图片」或要求用户重新描述图片；"
+        "直接根据图片内容回答，需要更多细节时再问具体问题。"
+    )
+
+    @staticmethod
+    def _with_system_note(messages: list[dict[str, Any]], note: str) -> list[dict[str, Any]]:
+        """Append one capability statement to the system message."""
+        if not note:
+            return messages
+        shaped = [dict(message) for message in messages]
+        for message in shaped:
+            if message.get("role") == "system":
+                base = str(message.get("content") or "").strip()
+                message["content"] = f"{base}\n\n{note}".strip() if base else note
+                return shaped
+        return [{"role": "system", "content": note}, *shaped]
+
+    def _project(self, messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], Any, Any]:
+        """Decide this call's route and shape the messages for it.
+
+        A main model explicitly declared image-capable keeps its images and
+        handles the turn itself. Text-only main models use the vision fallback
+        for new images, and text placeholders for historical images.
+        """
+        self._image_route = "text"
+        # 整个上下文都没有附件时直接原样返回，既不查历史也不碰视觉配置。
+        if not any(message.get("_attachments") for message in messages):
+            base_config = self._config()
+            return messages, base_config, base_config
+        base_config = self._config()
+        if getattr(base_config, "supports_images", False) is True:
+            self._image_route = "main-vision"
+            # Includes historical images, so follow-up questions and tool results
+            # remain on the main model with access to the same picture.
+            return self._with_system_note(self._materialize(messages), self._VISION_CLAUSE), base_config, base_config
+        if not self._turn_attachments(messages):
+            return self._offload(messages, reason="history"), base_config, base_config
+        vision = self._vision_config_for_turn()
+        if vision is None:
+            # Degrade loudly instead of letting the model invent a reason.
+            self._image_route = "unconfigured"
+            _log.warning("本轮带图片，但没有配置视觉模型；已降级为纯文本")
+            return self._offload(messages, reason="no_vision_model"), base_config, base_config
+        self._image_route = "vision"
+        return self._with_system_note(self._materialize(messages), self._VISION_CLAUSE), vision, base_config
 
     def bind_session_controls(self, store: Any) -> None:
         from personai.agent.controls import RuntimeControls
@@ -131,7 +293,8 @@ class ChatApiRuntimeHandle:
         return not thread.is_alive()
 
     def _config(self) -> Any:
-        provider_id = str(self.request.target.get("providerId") or "").strip()
+        target = getattr(self.request, "target", None) or {}
+        provider_id = str(target.get("providerId") or "").strip()
         if provider_id:
             config = self._resolve_by_id(provider_id)
             if config is None:
@@ -153,6 +316,8 @@ class ChatApiRuntimeHandle:
 
     def _usage_source(self) -> str:
         channel = str((self.request.conversation or {}).get("channel") or "")
+        if channel == "pet":
+            return "desktop"
         return channel if channel in {"desktop", "qq"} else "task"
 
     def _run(self) -> None:
@@ -236,10 +401,11 @@ class ChatApiRuntimeHandle:
                 if use_tools:
                     full = self._run_with_tools(config, on_delta)
                 else:
+                    projected, call_config, _ = self._project(self._messages)
                     full = self._stream_fn(
-                        self._messages,
+                        projected,
                         mode=self.request.mode,
-                        config=config,
+                        config=call_config,
                         on_delta=on_delta,
                         should_stop=self._stop.is_set,
                         max_tokens=self.request.max_tokens,
@@ -261,16 +427,22 @@ class ChatApiRuntimeHandle:
                 raise RuntimeError("provider returned an empty assistant message")
             _safe_emit(self.events.on_message, full)
         except Exception as exc:  # noqa: BLE001
+            from personai.tools.loop import ToolBudgetReached
+            budget_reached = isinstance(exc, ToolBudgetReached)
             if self._controls:
                 try:
-                    self._controls.close("cancelled" if self._stop.is_set() else "failed")
+                    self._controls.close("cancelled" if self._stop.is_set() else "interrupted" if budget_reached else "failed")
                 except Exception as cleanup_error:  # Still settle the runtime on storage failure.
+                    budget_reached = False
                     exc = RuntimeError(f"{exc}; control cleanup failed: {cleanup_error}")
             if self._stop.is_set():
                 _safe_emit(self.events.on_finished, "cancelled")
                 return
-            _safe_emit(self.events.on_error, str(exc))
-            _safe_emit(self.events.on_finished, "failed")
+            # 异常消息为空时不能直通：下游 host.on_error 会兜底成 "runtime failed"，
+            # UI 再翻译成「Agent 运行环境不可用」，把真实故障类型说错。
+            message = str(exc).strip() or f"{type(exc).__name__}(无错误消息)"
+            _safe_emit(self.events.on_error, message)
+            _safe_emit(self.events.on_finished, "interrupted" if budget_reached else "failed")
             return
         _safe_emit(self.events.on_finished, "completed")
 
@@ -292,10 +464,11 @@ class ChatApiRuntimeHandle:
             timeout = self.request.timeout
             if tools:
                 timeout = max(float(timeout or 0), tools_cfg.tool_timeout_seconds)
+            projected, call_config, _ = self._project(messages)
             return self._complete_fn(
-                messages,
+                projected,
                 mode=self.request.mode,
-                config=config,
+                config=call_config,
                 max_tokens=self.request.max_tokens,
                 timeout=timeout,
                 should_stop=self._stop.is_set,
@@ -305,10 +478,11 @@ class ChatApiRuntimeHandle:
 
         def stream_fn(messages, **kwargs):
             self._messages = without_tool_loop_prompts(messages, registry)
+            projected, call_config, _ = self._project(messages)
             return self._stream_fn(
-                messages,
+                projected,
                 mode=self.request.mode,
-                config=config,
+                config=call_config,
                 on_delta=kwargs.get("on_delta"),
                 should_stop=kwargs.get("should_stop") or self._stop.is_set,
                 max_tokens=self.request.max_tokens,
@@ -364,6 +538,7 @@ class ChatApiRuntimeHandle:
             should_stop=self._stop.is_set,
             on_checkpoint=self._checkpoint if self._controls else None,
             log_tag="chat_api",
+            pause_on_budget=self.request.pause_on_tool_budget,
         )
 
 

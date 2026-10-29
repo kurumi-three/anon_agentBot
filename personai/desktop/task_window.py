@@ -11,9 +11,11 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWebChannel import QWebChannel
+from PySide6.QtWebEngineCore import QWebEngineContextMenuRequest, QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QDialog, QStackedWidget, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QMenu, QStackedWidget, QVBoxLayout
 
 from personai.memory import decision_cards
 from personai.common import event_bus
@@ -77,6 +79,39 @@ def _frontend_url() -> QUrl | None:
 
 
 _artifact_check_gate = threading.BoundedSemaphore(1)
+_message_image_gate = threading.BoundedSemaphore(2)
+
+
+def workspace_info_payload() -> dict:
+    """新会话默认工作区和部署能力；已有会话使用各自固定的目录。"""
+    from personai.tools.policy import load_tools_config
+
+    from personai.agent.file_permissions import full_access_enabled
+    cfg = load_tools_config()
+    root = str(cfg.workspace_root)
+    return {
+        'ok': True,
+        'root': root,
+        'name': Path(root).name or root,
+        'readScope': 'anywhere',
+        'fullAccessAvailable': full_access_enabled(),
+    }
+
+
+def apply_workspace_root(path: str) -> dict:
+    """把 path 写成工具工作区根目录。
+
+    故意走设置页同一条保存路径（snapshot → save）：那里才有路径校验、
+    「重建工具注册表」和设置变更广播。自己直接写 app-config 的话，
+    内置工具 handler 拿的还是旧根，改完不生效。
+    """
+    from personai.admin import config as admin_config
+
+    current = admin_config.snapshot('execution')
+    values = dict(current['values'])
+    values['tools.workspaceRoot'] = str(path)
+    admin_config.save('execution', current['revision'], values)
+    return workspace_info_payload()
 
 
 class _TaskCanvasBridge(QObject):
@@ -84,7 +119,10 @@ class _TaskCanvasBridge(QObject):
     snapshotChanged = Signal(str)
     agentEvent = Signal(str)
     artifactChecked = Signal(str)
+    messageImageLoaded = Signal(str)
     workspaceNavigation = Signal(str)
+    settingsReady = Signal(str)
+    settingsError = Signal(str)
     _sessionEventReceived = Signal(str)
     _taskEventReceived = Signal()
 
@@ -92,6 +130,10 @@ class _TaskCanvasBridge(QObject):
         super().__init__(window)
         self._manager = manager
         self._window = window
+        self._settings_lock = threading.Lock()
+        self._settings_pending: tuple[str, str] | None = None
+        self._settings_worker_running = False
+        self._settings_closed = False
         self._harness = HarnessRuntime()
         self._snapshot_timer = QTimer(self)
         self._snapshot_timer.setSingleShot(True)
@@ -145,7 +187,7 @@ class _TaskCanvasBridge(QObject):
             agent_targets = [get_agent_host().get_agent_target(ASSISTANT_TARGET_ID)]
         except Exception:  # noqa: BLE001
             agent_targets = []
-        overview = self._harness.overview(recent_limit=60)
+        overview = self._harness.overview(recent_limit=60, exclude_conversation_channel='pet')
         return {
             "schemaVersion": 2,
             "assistant": assistant_identity(),
@@ -165,17 +207,58 @@ class _TaskCanvasBridge(QObject):
     def snapshot(self) -> str:
         return self._json(self._snapshot())
 
-    @Slot(str, result=str)
-    def openSettings(self, page_key: str) -> str:
+    @Slot(str, str, result=str)
+    def openSettings(self, page_key: str, request_id: str) -> str:
         from personai.admin.desktop import PAGES
 
+        if not request_id or len(request_id) > 100:
+            return self._json({"ok": False, "reason": "无效的设置请求"})
         if page_key not in PAGES:
-            return self._json({"ok": False, "reason": "未知的设置页面"})
+            return self._json({"ok": False, "requestId": request_id, "reason": "未知的设置页面"})
+        with self._settings_lock:
+            if self._settings_closed:
+                return self._json({"ok": False, "requestId": request_id, "reason": "桌宠空间已关闭"})
+            # Retain the latest selection while one worker starts the API.
+            self._settings_pending = (page_key, request_id)
+            if self._settings_worker_running:
+                return self._json({"ok": True, "requestId": request_id})
+            self._settings_worker_running = True
         try:
-            self._window.show_settings(page_key)
-        except Exception as exc:  # noqa: BLE001
-            return self._json({"ok": False, "reason": str(exc)})
-        return self._json({"ok": True})
+            threading.Thread(target=self._load_settings, name="personai-settings-open", daemon=True).start()
+        except RuntimeError:
+            with self._settings_lock:
+                self._settings_worker_running = False
+                self._settings_pending = None
+            return self._json({"ok": False, "requestId": request_id, "reason": "无法启动设置，请重试。"})
+        return self._json({"ok": True, "requestId": request_id})
+
+    def _load_settings(self) -> None:
+        from personai.admin.desktop import ensure_admin_url
+
+        while True:
+            with self._settings_lock:
+                if self._settings_closed or self._settings_pending is None:
+                    self._settings_worker_running = False
+                    return
+                page_key, request_id = self._settings_pending
+                self._settings_pending = None
+            try:
+                url = ensure_admin_url(page_key, embedded=True)
+                payload = {"ok": True, "requestId": request_id, "url": url}
+            except Exception as exc:  # noqa: BLE001
+                reason = str(exc) if isinstance(exc, ValueError) else "无法启动设置，请查看运行日志。"
+                payload = {"ok": False, "requestId": request_id, "reason": reason}
+            with self._settings_lock:
+                if self._settings_closed or self._settings_pending is not None:
+                    continue
+            try:
+                signal = self.settingsReady if payload["ok"] else self.settingsError
+                signal.emit(self._json(payload))
+            except RuntimeError:
+                # The WebEngine window can be destroyed during API startup.
+                with self._settings_lock:
+                    self._settings_closed = True
+                    self._settings_pending = None
 
     @Slot(result=str)
     def workspacePage(self) -> str:
@@ -307,6 +390,9 @@ class _TaskCanvasBridge(QObject):
 
     @Slot(int)
     def _cleanup(self, _result: int = 0) -> None:
+        with self._settings_lock:
+            self._settings_closed = True
+            self._settings_pending = None
         self._snapshot_timer.stop()
         self._delta_timer.stop()
         self._pending_deltas.clear()
@@ -447,12 +533,19 @@ class _TaskCanvasBridge(QObject):
                 kind=kind,
                 include_children=include_children,
                 limit=limit,
+                exclude_conversation_channel='pet',
             )
         )
 
     @Slot(str, result=str)
     def cancelSession(self, session_id: str) -> str:
         result = self._harness.cancel(session_id)
+        return self._json({"result": result, "snapshot": self._snapshot()})
+
+    @Slot(str, str, str, result=str)
+    def retrySession(self, session_id: str, turn_id: str, client_submit_id: str) -> str:
+        result = self._harness.send(session_id, command_type="retry_turn",
+                                    content=turn_id, client_submit_id=client_submit_id)
         return self._json({"result": result, "snapshot": self._snapshot()})
 
     @Slot(str, str, str, result=str)
@@ -469,6 +562,87 @@ class _TaskCanvasBridge(QObject):
             client_submit_id=client_submit_id,
         )
         return self._json({"result": result, "snapshot": self._snapshot()})
+
+    @Slot(str, str, str, bool, str, result=str)
+    def messageImage(self, session_id: str, message_id: str, attachment_id: str,
+                     thumbnail: bool, request_id: str) -> str:
+        if not request_id or len(request_id) > 100 or not _message_image_gate.acquire(blocking=False):
+            return self._json({"ok": False, "error": "图片读取繁忙，请重试"})
+        def work():
+            try:
+                from personai.attachments.store import message_image
+                result = message_image(session_id, message_id, attachment_id, thumbnail=thumbnail)
+            except Exception:
+                result = {"ok": False, "error": "图片读取失败，请重试"}
+            finally:
+                _message_image_gate.release()
+            try:
+                self.messageImageLoaded.emit(self._json({"requestId": request_id, **result}))
+            except RuntimeError:
+                pass
+        try:
+            threading.Thread(target=work, name="message-image", daemon=True).start()
+        except Exception:
+            _message_image_gate.release()
+            return self._json({"ok": False, "error": "图片读取失败，请重试"})
+        return self._json({"ok": True})
+
+    @Slot(str, result=str)
+    def uploadImage(self, data_url: str) -> str:
+        """Admit one pasted image and return its durable reference.
+
+        The frontend downscales before calling this: a multi-megabyte base64
+        string would otherwise cross the WebChannel as one JSON payload.
+        """
+        from personai.attachments import store as attachment_store
+
+        try:
+            payload, media_type = attachment_store.decode_data_url(data_url)
+            ref = attachment_store.admit(payload, declared_media_type=media_type)
+            return self._json({"ok": True, "attachment": ref.to_json()})
+        except attachment_store.AttachmentError as exc:
+            return self._json({"ok": False, "error": str(exc), "code": exc.code})
+        except Exception as exc:  # noqa: BLE001
+            return self._json({"ok": False, "error": f"图片处理失败：{exc}"})
+
+    @Slot(str, str, str, str, result=str)
+    def continueSessionWithAttachments(
+        self,
+        session_id: str,
+        content: str,
+        client_submit_id: str,
+        attachments_json: str,
+    ) -> str:
+        try:
+            refs = self._attachment_refs(attachments_json)
+        except (TypeError, ValueError) as exc:
+            result = {"ok": False, "reason": "invalid_attachments", "error": str(exc)}
+        else:
+            result = self._harness.send(
+                session_id,
+                content=content,
+                client_submit_id=client_submit_id,
+                attachments=refs or None,
+            )
+        return self._json({"result": result, "snapshot": self._snapshot()})
+
+    @staticmethod
+    def _attachment_refs(payload: str) -> list:
+        """Parse the attachment list the frontend keeps after ``uploadImage``."""
+        import json as _json
+
+        from personai.attachments import store as attachment_store
+
+        try:
+            parsed = _json.loads(payload or "[]")
+        except (TypeError, ValueError) as exc:
+            raise ValueError("图片引用无效") from exc
+        if not isinstance(parsed, list) or len(parsed) > 8:
+            raise ValueError("图片引用无效或数量超过上限")
+        refs = attachment_store.refs_from_json(parsed)
+        if len(refs) != len(parsed):
+            raise ValueError("图片引用无效")
+        return refs
 
     @Slot(str, str, str, str, str, result=str)
     def respondInteraction(
@@ -622,8 +796,92 @@ class _TaskCanvasBridge(QObject):
             self._manager.create_canvas_task(title, desc)
         return self.snapshot()
 
+    @Slot(str, result=str)
+    def sendChat(self, text: str) -> str:
+        """新建一个「对话」会话（kind=chat）并立刻发出第一句。
+
+        和「发起委托」分开：不建任务契约、不进委托箱、不要求验收。
+        用户只想要一个能直接说话的会话时，不必填任何表单。
+        """
+        return self.sendChatWithPolicy(text, '', 'read-only')
+
     @Slot(str, str, str, result=str)
-    def createConfirmedTask(self, title: str, desc: str, contract_json: str) -> str:
+    def sendChatWithPolicy(self, text: str, root: str, preset: str) -> str:
+        return self.sendChatWithPolicyAttachments(text, root, preset, '[]')
+
+    @Slot(str, str, str, str, result=str)
+    def sendChatWithPolicyAttachments(
+        self, text: str, root: str, preset: str, attachments_json: str,
+    ) -> str:
+        from personai.agent.harness import normalize_conversation_input
+        try:
+            refs = self._attachment_refs(attachments_json)
+            content = normalize_conversation_input(text, has_attachments=bool(refs))
+            started = self._harness.start_conversation(content, channel='desktop',
+                workspace_root=root, permission_preset=preset, attachments=refs or None)
+            result = {'ok': True, 'taskId': str(started.get('sessionId') or '')}
+        except (ValueError, RuntimeError) as exc:
+            result = {'ok': False, 'error': str(exc)}
+        return self._json({'result': result, 'snapshot': self._snapshot()})
+
+    @Slot(str, result=str)
+    def sessionPermissions(self, session_id: str) -> str:
+        from personai.agent import file_permissions
+        try:
+            return self._json({'ok': True, 'policy': file_permissions.ensure(session_id)})
+        except Exception as exc:
+            return self._json({'ok': False, 'error': str(exc)})
+
+    @Slot(str, str, str, int, result=str)
+    def setSessionPermissions(self, session_id: str, preset: str, approval: str, revision: int) -> str:
+        from personai.agent import file_permissions
+        try:
+            policy = file_permissions.set_policy(session_id, preset=preset, approval=approval, revision=revision)
+            return self._json({'ok': True, 'policy': policy})
+        except Exception as exc:
+            return self._json({'ok': False, 'error': str(exc)})
+
+    @Slot(result=str)
+    def workspaceInfo(self) -> str:
+        """新会话的默认工作区与部署能力。
+
+        已有会话的目录和权限由 sessionPermissions 返回，不从全局设置推断。
+        """
+        try:
+            return self._json(workspace_info_payload())
+        except Exception as exc:  # noqa: BLE001
+            return self._json({'ok': False, 'error': str(exc)})
+
+    @Slot(result=str)
+    def chooseWorkspace(self) -> str:
+        """选择新会话的工作区目录，返回给输入框草稿。
+
+        已有会话继续使用创建时固定的目录；选择动作不修改全局配置。
+        """
+        from PySide6.QtWidgets import QFileDialog
+
+        try:
+            start = str(_execution_values().get('tools.workspaceRoot') or '').strip()
+        except Exception:  # noqa: BLE001
+            start = ''
+        path = QFileDialog.getExistingDirectory(
+            None, '选择新会话的工作区目录', start or str(Path.home()),
+        )
+        if not path:
+            return self._json({'ok': False, 'cancelled': True})
+        try:
+            selected = Path(path).expanduser().resolve(strict=True)
+            if not selected.is_dir():
+                raise ValueError('工作区必须是已存在的目录')
+            from personai.agent.file_permissions import full_access_enabled
+            return self._json({'ok': True, 'root': str(selected), 'name': selected.name,
+                'readScope': 'anywhere', 'fullAccessAvailable': full_access_enabled()})
+        except Exception as exc:  # noqa: BLE001
+            return self._json({'ok': False, 'error': str(exc)})
+
+    @Slot(str, str, str, result=str)
+    @Slot(str, str, str, str, str, str, result=str)
+    def createConfirmedTask(self, title: str, desc: str, contract_json: str, runtime_kind: str = 'chat_api', workspace_root: str = '', file_preset: str = 'read-only') -> str:
         """Validate before creating anything. This does not start execution or grant permissions."""
         try:
             from personai.agent.contract import normalize_contract
@@ -632,7 +890,8 @@ class _TaskCanvasBridge(QObject):
                 raise ValueError("请填写任务目标")
             if self._manager is None:
                 raise ValueError("桌宠空间尚未就绪")
-            task = self._manager.create_canvas_task(title, desc, task_contract=contract)
+            task = self._manager.create_canvas_task(title, desc, task_contract=contract,
+                runtime_kind=runtime_kind, workspace_root=workspace_root, file_preset=file_preset)
             result = {"ok": True, "taskId": task["id"]}
         except (ValueError, TypeError) as exc:
             result = {"ok": False, "error": str(exc)}
@@ -647,7 +906,8 @@ class _TaskCanvasBridge(QObject):
         return self.snapshot()
 
     @Slot(str, str, str, result=str)
-    def createPlannedTask(self, title: str, desc: str, contract_json: str) -> str:
+    @Slot(str, str, str, str, str, str, result=str)
+    def createPlannedTask(self, title: str, desc: str, contract_json: str, runtime_kind: str = 'chat_api', workspace_root: str = '', file_preset: str = 'read-only') -> str:
         from personai.agent.contract import normalize_contract
         try:
             contract = normalize_contract(json.loads(contract_json))
@@ -655,7 +915,8 @@ class _TaskCanvasBridge(QObject):
                 raise ValueError('请填写任务目标，标题和内容合计不超过 15998 字')
             if self._manager is None:
                 raise ValueError('桌宠空间尚未就绪')
-            task = self._manager.create_canvas_task(title, desc, task_contract=contract, plan_first=True)
+            task = self._manager.create_canvas_task(title, desc, task_contract=contract, plan_first=True,
+                runtime_kind=runtime_kind, workspace_root=workspace_root, file_preset=file_preset)
             result = {'ok': True, 'taskId': task['id']}
         except (ValueError, TypeError) as exc:
             result = {'ok': False, 'error': str(exc)}
@@ -728,6 +989,54 @@ class _TaskCanvasBridge(QObject):
         return self.snapshot()
 
 
+class _TaskWebView(QWebEngineView):
+    """Keep native text editing without exposing browser navigation commands."""
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        event.accept()
+        request = self.lastContextMenuRequest()
+        if request is None:
+            return
+        request.setAccepted(True)
+        flags = request.editFlags()
+        flag = QWebEngineContextMenuRequest.EditFlag
+        action = QWebEnginePage.WebAction
+        shortcut = QKeySequence.StandardKey
+        menu = QMenu(self)
+        menu.setObjectName("taskTextContextMenu")
+
+        def add(label, web_action, enabled, key=None):
+            item = menu.addAction(label)
+            item.setEnabled(bool(enabled))
+            if key is not None:
+                item.setShortcut(QKeySequence(key))
+            item.triggered.connect(
+                lambda checked=False, command=web_action: self.page().triggerAction(command)
+            )
+
+        if request.isContentEditable():
+            if flags & (flag.CanUndo | flag.CanRedo):
+                add("撤销", action.Undo, flags & flag.CanUndo, shortcut.Undo)
+                add("重做", action.Redo, flags & flag.CanRedo, shortcut.Redo)
+                menu.addSeparator()
+            add("剪切", action.Cut, flags & flag.CanCut, shortcut.Cut)
+            add("复制", action.Copy, flags & flag.CanCopy, shortcut.Copy)
+            add("粘贴", action.PasteAndMatchStyle, flags & flag.CanPaste, shortcut.Paste)
+            menu.addSeparator()
+            add("全选", action.SelectAll, flags & flag.CanSelectAll, shortcut.SelectAll)
+        elif request.selectedText() and flags & flag.CanCopy:
+            add("复制", action.Copy, True, shortcut.Copy)
+        if request.linkUrl().isValid() and not request.linkUrl().isEmpty():
+            if menu.actions():
+                menu.addSeparator()
+            add("复制链接", action.CopyLinkToClipboard, True)
+        if not menu.actions():
+            menu.deleteLater()
+            return
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(event.globalPos())
+
+
 class TaskCanvasWindow(QDialog):
     """Web 桌宠空间窗口。"""
 
@@ -749,7 +1058,11 @@ class TaskCanvasWindow(QDialog):
 
         self._content_stack = QStackedWidget(self)
         root.addWidget(self._content_stack, 1)
-        self.view = QWebEngineView(self)
+        self.view = _TaskWebView(self)
+        # The packaged file:// workspace embeds settings from the local HTTP API.
+        self.view.settings().setAttribute(
+            QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, True,
+        )
         self._content_stack.addWidget(self.view)
 
         self.channel = QWebChannel(self.view.page())
