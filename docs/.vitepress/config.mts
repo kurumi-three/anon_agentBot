@@ -55,6 +55,7 @@ export default defineConfig({
           { text: '用量与缓存', link: '/usage-and-cache' },
           { text: '备份与恢复', link: '/backup-and-recovery' },
           { text: '性能与诊断', link: '/performance-and-diagnostics' },
+          { text: '提示注入防护', link: '/prompt-injection-defense' },
           { text: '工具选择与本地模型', link: '/triage' }
         ]
       },

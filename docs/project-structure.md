@@ -33,7 +33,7 @@ Python 主模块与 Rust workspace 各自构建、各自管理依赖，不互相
 | `channels/` | 桌面/QQ 公共会话入口、渠道绑定与路由 | `conversation_bridge.py`、`conversation_contracts.py`、`route_manager.py`、`qq_channel.py` |
 | `providers/` | 模型客户端、协议、请求传输与可选本地推理 | `provider_client.py`、`provider_protocols.py`、`provider_transport.py`、`decision.py` |
 | `speech/` | 识别、语音合成、播放与取消 | `speech_input.py`、`tts_engines.py`、`voice.py` |
-| `perception/` | 代码/视觉监听、窗口识别、防护状态和上下文读取 | `code_watcher/`、`vision_watcher/`、`context_provider.py` |
+| `perception/` | 代码/视觉监听、窗口识别、隐私与免打扰和上下文读取 | `code_watcher/`、`vision_watcher/`、`context_provider.py` |
 | `prompts/` | 主桌宠身份、角色/知识加载、提示词与协作协议 | `assistant_identity.py`、`prompt_builder.py`、`protocols/` |
 | `workspace/` | 项目登记、帮手配置、任务卡、书桌笺和定时任务 | `workspaces.py`、`members.py`、`task_service.py`、`scheduled_tasks.py` |
 | `learning/` | 学习工作流、资料导入与检索、项目精读和成长记录 | `workflow.py`、`study_ingest.py`、`study_index.py`、`growth.py` |
@@ -97,6 +97,23 @@ prompts  → 角色、知识、工作区与当前上下文
 
 桌宠空间沿 `ui/src/bridge/` 访问 Qt WebChannel；后台沿 `ui/src/admin/api.ts`
 访问 HTTP API。浏览器预览 mock 仍只用于明确的预览入口。
+
+
+| 前端位置 | 职责 | 修改入口 |
+| --- | --- | --- |
+| `ui/src/App.tsx` | 组装工作区、会话面板、页面上下文与用户动作 | 跨面板编排，不在这里新增页面主体分支 |
+| `ui/src/space/registry.ts`、`builtin.tsx`、`use-pages.ts` | 页面及设置落点注册、导航、卸载回退 | 新页面调用 `registerPage()` 并保留返回的卸载函数 |
+| `ui/src/space/use-*.ts` | 连接与主题、运行事件、会话详情、派生视图、任务动作、设置请求 | 按生命周期职责修改，沿用已有 bridge 契约 |
+| `ui/src/space/*Layout.tsx`、`WorkspaceHeader.tsx`、`SettingsOverlay.tsx` | 会话布局、顶栏与设置容器 | 接收数据和回调，业务生命周期由对应 Hook 管理 |
+| `ui/src/components/` | 页面及会话面板组件 | 展示和局部交互；侧栏读取注册定义 |
+| `ui/src/space/tool-display.ts`、`builtin-tools.ts` | 工具活动的名称与展示规则 | 不改变后端工具执行或权限 |
+
+每个工作区使用稳定的页面注册表，运行中注册与卸载会同步更新侧栏和页面。
+卸载当前页优先回到工作台，没有工作台时选择剩余页面中排序最靠前的一项；
+空注册表保留外壳，同 ID 重新注册不会自动抢回已经回退的焦点。
+设置分区只声明已有后台页面的默认落点，不会自动创建管理页面或 API。
+完整示例和接口边界见仓库中的 `ui/src/space/README.md`，可从 `ui/README.md` 进入。
+Python 插件安装器与前端动态模块加载尚未接通，Python 窗口的导航白名单仍需单独维护。
 
 `personai/prompts/protocols/` 的 Markdown 通过包资源接口读取，Python 包和
 Windows 打包配置均包含这些协议文件。`roles/`、`personai/skills/`、内置素材
