@@ -26,6 +26,28 @@ def _timeout(value):
     return httpx.Timeout(value, connect=min(value, 10), write=min(value, 10), pool=min(value, 5))
 
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "0.0.0.0"})
+
+
+def _is_loopback(url: str) -> bool:
+    try:
+        return (httpx.URL(url).host or "").lower() in _LOOPBACK_HOSTS
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _client(timeout, url: str) -> "httpx.AsyncClient":
+    """Build a client that never routes loopback traffic through a proxy.
+
+    httpx defaults to ``trust_env=True``, which on Windows reads the proxy from
+    the registry. With a system proxy configured (common in mainland networks)
+    that sends ``http://127.0.0.1:11434`` to the proxy as well, so a local model
+    server answers 502 for a request that never left the machine. Corporate
+    proxies stay enabled for every non-loopback host.
+    """
+    return httpx.AsyncClient(timeout=_timeout(timeout), trust_env=not _is_loopback(url))
+
+
 async def _controlled(operation, should_stop, deadline):
     async def watch():
         while not should_stop():
@@ -56,7 +78,7 @@ def post(url, *, headers, json, timeout, should_stop=None, deadline=None):
     stop = should_stop or (lambda: False)
     deadline = deadline if deadline is not None else time.monotonic() + timeout
     async def request():
-        async with httpx.AsyncClient(timeout=_timeout(timeout)) as client:
+        async with _client(timeout, url) as client:
             return await client.post(url, headers=headers, json=json)
     return asyncio.run(_controlled(request(), stop, deadline))
 
@@ -98,7 +120,7 @@ def stream(method, url, *, headers, json, timeout, should_stop=None, deadline=No
         raise RequestCancelled('模型请求已取消')
 
     async def request():
-        async with httpx.AsyncClient(timeout=_timeout(timeout)) as client:
+        async with _client(timeout, url) as client:
             async with client.stream(method, url, headers=headers, json=json) as response:
                 content = await response.aread() if response.status_code >= 400 else b''
                 await emit('response', (response.status_code, content))

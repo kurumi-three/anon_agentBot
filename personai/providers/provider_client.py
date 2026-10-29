@@ -83,6 +83,7 @@ class ModelConfig:
     provider_name: str = ""
     protocol: str = "openai"
     thinking_mode: str = "default"
+    supports_images: bool = False
 
     def __post_init__(self):
         validate_protocol(self.protocol)
@@ -108,6 +109,7 @@ class Provider:
     enabled: bool
     protocol: str = "openai"
     thinking_mode: str = "default"
+    supports_images: bool = False
 
     def __repr__(self) -> str:
         return (
@@ -147,6 +149,7 @@ def load_providers() -> list[Provider]:
                 enabled=bool(p.get("enabled", True)),
                 protocol=p.get("protocol", "openai"),
                 thinking_mode=p.get("thinkingMode", "default"),
+                supports_images=p.get("supportsImages") is True,
             )
         )
     return out
@@ -229,6 +232,7 @@ def resolve_model_config(mode: Mode = "default") -> ModelConfig:
                 return ModelConfig(
                     active.base_url, active.api_key, active.model, active.temperature,
                     provider_id=active.id, provider_name=active.name, protocol=active.protocol, thinking_mode=active.thinking_mode,
+                    supports_images=active.supports_images,
                 )
     except Exception as e:  # 读取失败静默回退 env，不阻塞
         _log.warning(f"读配置失败，回退 env: {e}")
@@ -249,10 +253,30 @@ def resolve_model_config_by_id(provider_id: Optional[str]) -> Optional[ModelConf
                 return ModelConfig(
                     p.base_url, p.api_key, p.model, p.temperature,
                     provider_id=p.id, provider_name=p.name, protocol=p.protocol, thinking_mode=p.thinking_mode,
+                    supports_images=p.supports_images,
                 )
     except Exception as e:  # noqa: BLE001
         _log.warning(f"按 id 解析配置失败: {e}")
     return None
+
+
+def _auto_vision_config() -> Optional[ModelConfig]:
+    """用户没指定视觉模型时，按名字挑出唯一的视觉模型作兜底。
+
+    命中就写日志说明用了哪一条，否则用户后面看到「模型看不到图片」会不知道
+    到底有没有配过；没命中就返回 None，让调用方明确降级。
+    """
+    try:
+        from personai.providers.vision_pick import pick_vision_candidate
+
+        picked = pick_vision_candidate(load_providers())
+    except Exception as exc:  # noqa: BLE001
+        _log.warning(f"探测视觉模型失败: {exc}")
+        return None
+    if picked is None:
+        return None
+    _log.info(f"未配置 visionProviderId，自动选用视觉模型 {picked.model}（{picked.id}）")
+    return resolve_model_config_by_id(picked.id)
 
 
 def resolve_vision_model_config() -> Optional[ModelConfig]:
@@ -263,6 +287,7 @@ def resolve_vision_model_config() -> Optional[ModelConfig]:
       1. app-config 的 visionProviderId（显式指定给全 app 用）
       2. 屏幕感知（sidecar vision_watcher）里已选的 vision_provider_id
          —— 用户在设置里配过屏幕感知模型时直接复用，不必配两遍
+      3. 配置里恰好只有一个模型名带 vision/-vl 的 provider（探测式兜底，写日志）
     都没配返回 None，调用方应降级为纯文本而不是硬发图。
     """
     try:
@@ -278,10 +303,12 @@ def resolve_vision_model_config() -> Optional[ModelConfig]:
         from personai.common.settings_store import load_vision_settings
 
         pid = load_vision_settings().get("vision_provider_id")
-        return resolve_model_config_by_id(pid if isinstance(pid, str) else None)
+        cfg = resolve_model_config_by_id(pid if isinstance(pid, str) else None)
+        if cfg is not None:
+            return cfg
     except Exception as e:  # noqa: BLE001
         _log.warning(f"读屏幕感知视觉模型失败: {e}")
-        return None
+    return _auto_vision_config()
 
 
 # ---------- 聊天补全 ----------
@@ -323,6 +350,36 @@ def _chunk_delta(obj: dict) -> str:
     return content if isinstance(content, str) else ""
 
 
+def describe_error(exc: BaseException) -> str:
+    """可诊断的异常描述。
+
+    httpx 的连接类异常经常 str() 是空串(尤其连接超时/池超时),只打 str(exc)
+    会留下「重试:%s」后面什么都没有的日志,线上无法判断是 DNS、拒绝连接还是
+    超时。所以类型名始终带上,消息为空时显式说明,不留空尾。
+    """
+    detail = str(exc).strip()
+    name = type(exc).__name__
+    return f"{name}: {detail}" if detail else f"{name}(无错误消息)"
+
+
+def _annotate_connect_error(exc: BaseException, attempts: int, what: str) -> None:
+    """就地把「连不上」的消息换成可诊断的句子。
+
+    保留原异常类型：上游可能按 httpx 类型捕获，换类型是破坏契约。只换消息，
+    因为空消息异常走到 Agent 层会被兜底成 "runtime failed"，UI 再翻译成
+    「Agent 运行环境当前不可用」——把网络故障说成运行环境故障，排查方向直接跑偏。
+    """
+    note = (
+        f"模型接口{what}:{describe_error(exc)};本次共尝试 {attempts} 次。"
+        "请检查网络、代理设置与模型服务地址(base_url)是否可用。"
+    )
+    try:
+        exc.args = (note,)
+    except Exception:  # noqa: BLE001
+        # 只读/不可变异常就放弃修饰，宁可消息粗糙也不能盖掉真实异常。
+        pass
+
+
 def _post_with_retry(
     url: str, headers: dict, payload: dict, timeout: float, retries: int, should_stop=None
 ) -> httpx.Response:
@@ -337,8 +394,9 @@ def _post_with_retry(
             return _post(url, headers=headers, json=payload, timeout=timeout, should_stop=should_stop, deadline=deadline)
         except _RETRIABLE_ERRORS as e:
             if attempt >= attempts:
+                _annotate_connect_error(e, attempts, "连接失败")
                 raise
-            _log.warning("连接失败,准备第 %d/%d 次重试:%s", attempt, attempts - 1, e)
+            _log.warning("连接失败,准备第 %d/%d 次重试:%s", attempt, attempts - 1, describe_error(e))
             if _interruptible_sleep(_RETRY_BACKOFF_SECONDS * attempt, should_stop, deadline):
                 raise RequestCancelled('模型请求已取消') from e
     raise AssertionError("unreachable")  # 循环要么 return 要么 raise
@@ -678,8 +736,9 @@ def stream_chat(
                               streamed=True, status="error", timer=timer)
                 raise
             if collected or attempt >= attempts:
+                _annotate_connect_error(e, attempts, "流式连接失败")
                 raise
-            _log.warning("流式连接失败,准备第 %d/%d 次重试:%s", attempt, attempts - 1, e)
+            _log.warning("流式连接失败,准备第 %d/%d 次重试:%s", attempt, attempts - 1, describe_error(e))
             if _interruptible_sleep(_RETRY_BACKOFF_SECONDS * attempt, should_stop, deadline):
                 raise RequestCancelled('模型请求已取消') from e
         except RequestCancelled:
