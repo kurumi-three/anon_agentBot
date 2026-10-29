@@ -6,7 +6,8 @@ export function useResource<T>(client: AdminClient, path: string) {
   const reload = useCallback(() => setVersion(v => v + 1), []);
   const [state, setState] = useState<{ path: string; data?: T; error: string; loading: boolean }>({ path, error: '', loading: true });
   useEffect(() => { let active = true; setState(old => ({ path, data: old.path === path ? old.data : undefined, error: '', loading: true })); client.request<T>(path).then(data => { if (active) setState({ path, data, error: '', loading: false }); }).catch(error => { if (active) setState(old => ({ ...old, error: error instanceof Error ? error.message : '读取失败', loading: false })); }); return () => { active = false; }; }, [client, path, version]);
-  return { data: state.path === path ? state.data : undefined, error: state.error, loading: state.loading, reload };
+  const setData = useCallback((data: T) => setState({ path, data, error: '', loading: false }), [path]);
+  return { data: state.path === path ? state.data : undefined, error: state.error, loading: state.loading, reload, setData };
 }
 export function Notice({ error = false, children }: { error?: boolean; children: ReactNode }) { return <div className={`notice ${error ? 'error' : ''}`} role={error ? 'alert' : 'status'}>{children}</div>; }
 export function Empty({ children = '暂无记录' }: { children?: ReactNode }) { return <div className="empty">{children}</div>; }

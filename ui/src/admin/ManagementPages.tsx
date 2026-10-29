@@ -7,7 +7,8 @@ import { MemoryHealth, type MemoryHealthData } from './MemoryHealth';
 import { Icon } from './icons';
 
 type Field = { key:string; label:string; default:any; kind:string; choices?: any[]; minimum?:number; maximum?:number; hint?:string };
-type Config = { section:string; revision:string; fields:Field[]; values:Record<string,any>; applyHint?:string; memory?:MemoryHealthData; status?:string | { state?: string; error?: string } };
+type LocalModel = { key:string; label:string; sizeHint:number; purpose:'asr'|'kws'; ready:boolean; downloading:boolean; downloaded:number; total:number; error:string };
+type Config = { section:string; revision:string; fields:Field[]; values:Record<string,any>; applyHint?:string; memory?:MemoryHealthData; status?:string | { state?: string; error?: string }; localModels?: Record<string, LocalModel> };
 
 export function ConfigPage({ client, section, title, description = '调整配置后点击保存。' }: { client:AdminClient; section:string; title:string; description?:string }) {
   const resource = useResource<Config>(client, '/config/' + section);
@@ -20,6 +21,12 @@ export function ConfigPage({ client, section, title, description = '调整配置
   const dirty = !resource.data || JSON.stringify(draft) !== JSON.stringify(resource.data.values);
   const operation = useAdminAction(client, 'config-' + section, resource.reload);
   const busy = saving || resource.loading || operation.busy;
+  const anyModelDownloading = !!resource.data?.localModels && Object.values(resource.data.localModels).some(model => model.downloading);
+  useEffect(() => {
+    if (!anyModelDownloading) return;
+    const timer = setInterval(() => resource.reload(), 1500);
+    return () => clearInterval(timer);
+  }, [anyModelDownloading, resource.reload]);
   const save = async () => {
     if (!resource.data || busy || !dirty) return;
     setSaving(true); setFailed(false);
@@ -62,6 +69,20 @@ export function ConfigPage({ client, section, title, description = '调整配置
         </div>;
       })}
       {section === 'recall' && <div className="form-actions"><button type="button" disabled={busy || dirty} onClick={() => run('recall.import', '导入对话', true)}>导入已有对话</button><button type="button" disabled={busy || dirty} onClick={() => run('recall.index', '建立向量索引', true)}>建立向量索引</button><button type="button" disabled={busy || dirty} onClick={() => run('recall.probe', '探测向量接口')}>探测向量接口</button></div>}
+      {section === 'speech' && resource.data?.localModels && <section className="local-models" aria-label="本地语音模型">
+        <div className="settings-section-heading"><div><h2>本地语音模型</h2><small>首次使用本地语音输入会自动下载；也可提前下载，之后离线可用。</small></div></div>
+        {Object.values(resource.data.localModels).map(model => {
+          const pct = model.total ? Math.min(100, Math.round(model.downloaded * 100 / model.total)) : 0;
+          const downloading = model.downloading;
+          const failed = !model.ready && !downloading && !!model.error;
+          return <div key={model.key} className="local-model-row">
+            <div className="local-model-copy"><strong>{model.label}</strong><small>{model.ready ? '已就绪，本地识别可用。' : downloading ? `正在下载 ${pct}%` : failed ? `下载失败：${model.error}` : `未下载 · 约 ${Math.round(model.sizeHint / 1048576)} MB`}</small></div>
+            {model.ready
+              ? <span className="local-model-ready"><Icon name="check" size={14} />已就绪</span>
+              : <button type="button" disabled={busy || dirty || downloading} onClick={() => { void operation.run({ action: 'speech.model_download', id: model.key }, '下载' + model.label); }}>{downloading ? '下载中…' : failed ? '重试' : '下载'}</button>}
+          </div>;
+        })}
+      </section>}
       {section === 'speech' && <div className="form-actions"><button type="button" disabled={busy || dirty} onClick={() => run('speech.probe', '检查语音服务')}>检查语音服务</button></div>}
     </form>}
     {section === 'speech' && <VoicePreview client={client} disabled={dirty || busy} />}
