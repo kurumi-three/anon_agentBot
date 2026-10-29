@@ -14,6 +14,22 @@ from personai.agent.runtime import RuntimeEvents
 from personai.agent.collaboration_events import DiscussionEvents
 from personai.prompts.assistant_identity import ASSISTANT_ID, ASSISTANT_TARGET_ID
 
+MAX_CONVERSATION_CHARS = 8000
+
+def normalize_conversation_input(text: str, *, has_attachments: bool = False) -> str:
+    """Validate a plain-chat first message before anything is persisted.
+
+    A conversation needs no title, contract or plan, so the only user errors
+    worth catching here are empty and oversized input. A message that carries
+    only images is legitimate, so the empty check is skipped for it.
+    """
+    content = (text or '').strip()
+    if not content and not has_attachments:
+        raise ValueError('请先输入内容')
+    if len(content) > MAX_CONVERSATION_CHARS:
+        raise ValueError(f'内容太长（{len(content)} 字），请拆成几条发')
+    return content
+
 
 @dataclass(frozen=True)
 class HarnessSpec:
@@ -28,6 +44,8 @@ class HarnessSpec:
     system_prompt: str = ""
     task_contract: Optional[dict] = None
     approved_plan: Optional[dict] = None
+    runtime_kind: str = "chat_api"
+    file_policy: Optional[dict] = None
 
     def __post_init__(self) -> None:
         from personai.agent.contract import normalize_contract
@@ -41,7 +59,7 @@ class HarnessSpec:
                 raise ValueError('计划审核当前只支持单助手委托')
         if self.task_contract and self.strategy != "single":
             raise ValueError("任务确认当前只支持单助手委托")
-        for name in ("objective", "strategy", "title", "workspace_id", "target_id", "system_prompt"):
+        for name in ("objective", "strategy", "title", "workspace_id", "target_id", "system_prompt", "runtime_kind"):
             value = getattr(self, name)
             if not isinstance(value, str):
                 raise ValueError(f"{name} must be a string")
@@ -53,6 +71,20 @@ class HarnessSpec:
             object.__setattr__(self, "strategy", "sequential")
         if self.strategy not in {"single", "sequential"}:
             raise ValueError(f"Unsupported Harness strategy: {self.strategy}")
+        if self.runtime_kind not in {"chat_api", "codex_cli"}:
+            raise ValueError("Unsupported Harness runtime")
+        if self.runtime_kind == "codex_cli" and self.strategy != "single":
+            raise ValueError("External Runner currently supports single-agent tasks only")
+        if self.file_policy is not None:
+            if not isinstance(self.file_policy, dict):
+                raise ValueError("Invalid file_policy")
+            from copy import deepcopy
+            policy = deepcopy(self.file_policy)
+            if policy.get("preset") not in {"read-only", "workspace-write"}:
+                raise ValueError("External Runner supports read-only or workspace-write mode")
+            if policy.get("root") is not None and not isinstance(policy.get("root"), str):
+                raise ValueError("Invalid file policy root")
+            object.__setattr__(self, "file_policy", policy)
         if not isinstance(self.participant_ids, (tuple, list)):
             raise ValueError("participant_ids must be a list or tuple")
         if any(not isinstance(item, str) or not item.strip() for item in self.participant_ids):
@@ -80,8 +112,10 @@ class HarnessSpec:
             "targetId": self.target_id,
             "participantIds": list(self.participant_ids),
             "systemPrompt": self.system_prompt,
+            "runtimeKind": self.runtime_kind,
             **({"taskContract": normalize_contract(self.task_contract)} if self.task_contract else {}),
             **({'approvedPlan': self.approved_plan} if self.approved_plan else {}),
+            **({'filePolicy': self.file_policy} if self.file_policy else {}),
             **({"assistantId": ASSISTANT_ID} if self.target_id == ASSISTANT_TARGET_ID else {}),
         }
 
@@ -180,21 +214,54 @@ class HarnessRuntime:
         from personai.agent.conversation_channel import ConversationChannel
         return ConversationChannel(self._conversation, channel=channel, workspace_id=workspace_id)
 
-    def overview(self, *, recent_limit: int = 60) -> dict:
+    def start_conversation(
+        self,
+        content: str,
+        *,
+        channel: str = 'desktop',
+        workspace_id: str = '',
+        title: str = '',
+        client_submit_id: str = '',
+        workspace_root: str = '',
+        permission_preset: str = '',
+        attachments: Optional[list] = None,
+    ) -> dict:
+        """Start a plain conversation: kind='chat', no task contract.
+
+        Delegation stays on ``start`` so a chat can never pick up acceptance
+        criteria, a plan gate or a delivery manifest by accident.
+        """
+        return self._conversation.start(
+            normalize_conversation_input(content, has_attachments=bool(attachments)),
+            channel=channel,
+            workspace_id=workspace_id, title=title, client_submit_id=client_submit_id,
+            workspace_root=workspace_root, permission_preset=permission_preset,
+            attachments=attachments,
+            pause_on_tool_budget=channel == 'desktop',
+        )
+
+    def overview(self, *, recent_limit: int = 60, exclude_conversation_channel: str = '') -> dict:
         from personai.agent import session_service as service
 
-        result = service.session_snapshot(recent_limit=recent_limit)
+        result = service.session_snapshot(
+            recent_limit=recent_limit,
+            exclude_conversation_channel=exclude_conversation_channel,
+        )
         return {**result, "workspace": service.project_workspace(result["sessions"])}
+
 
     def list_runs(
         self, *, status: str = "", kind: str = "",
         include_children: bool = False, limit: int = 50,
+        exclude_conversation_channel: str = '',
     ) -> list[dict]:
         from personai.agent import session_service as service
 
         return service.list_session_cards(
             status=status, kind=kind, include_children=include_children, limit=limit,
+            exclude_conversation_channel=exclude_conversation_channel,
         )
+
 
     def detail(
         self, run_id: str, *, after_version: int = 0,
@@ -343,6 +410,7 @@ class HarnessRuntime:
     def send(
         self, run_id: str, content: str = "", *, command_type: str = "",
         target: str = "coordinator", agent_id: str = "", client_submit_id: str = "",
+        attachments: Optional[list] = None,
     ) -> dict[str, Any]:
         """Dispatch a message or an explicit control (which may have no text).
 
@@ -383,6 +451,7 @@ class HarnessRuntime:
             result = service.dispatch_session_command(
                 run_id, command, content=content, target=target,
                 agent_id=agent_id, client_submit_id=submit_id,
+                attachments=attachments,
             )
         return {**result, "clientSubmitId": submit_id}
 
