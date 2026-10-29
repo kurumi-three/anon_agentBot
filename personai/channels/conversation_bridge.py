@@ -38,6 +38,12 @@ class ConversationBridge:
         """Post a user message. Assistant replies arrive through events."""
         return self._channel.submit(content, session_id=session_id, events=events, **options)
 
+    def history(self, *, limit=100):
+        return self._channel.history(limit=limit)
+
+    def history_messages(self, session_id, *, limit=500):
+        return self._channel.history_messages(session_id, limit=limit)
+
     def get_session(self, session_id):
         return self._channel.get_session(session_id)
 
@@ -62,5 +68,11 @@ class ConversationBridge:
     def confirmation_question(self, interaction):
         return self._channel.confirmation_question(interaction)
 
-    def confirmation_reply(self, text):
-        return self._channel.confirmation_reply(text)
+    def confirmation_reply(self, text, interaction=None, *, voice=True):
+        return self._channel.confirmation_reply(text, interaction, voice=voice)
+
+    def confirmation_requires_passphrase(self, interaction):
+        return self._channel.confirmation_requires_passphrase(interaction)
+
+    def confirmation_reprompt(self, interaction=None):
+        return self._channel.confirmation_reprompt(interaction)
