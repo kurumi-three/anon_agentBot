@@ -14,7 +14,10 @@ use crate::abi::{RawStr, RawStrSlice};
 
 /// 生命周期正常返回。
 pub const LIFECYCLE_OK: i32 = 0;
-/// 生命周期内部 panic，已被插件侧兜住（宿主据此把插件标记为失败，进程继续跑）。
+/// 生命周期内部 panic，已被插件侧兜住（进程继续跑）。
+///
+/// 宿主当前的用法很薄：**只把它翻成一句日志**，不标记失败、也不跳过后续钩子 ——
+/// `on_load` panic 之后 `on_enable` 照样会被调用。插件不要指望"宿主看到这个码会做点什么"。
 pub const LIFECYCLE_PANICKED: i32 = 1;
 
 /// 插件元数据：**由插件作者声明**（对应 Bukkit `plugin.yml` 的 name / depend / softdepend）。

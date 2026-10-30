@@ -208,7 +208,7 @@ Web 管理后台 → **系统 → 备份**：手动下载配置、记忆和运�
 ## 模块与目录结构
 
 仓库由两个独立构建的模块组成：**主模块**（仓库根，Python + uv）负责桌宠助手本体，
-**harness 模块**（`harness/`，Rust cargo workspace）是一套自研的 agent harness，
+**harness 模块**（`anon_harness/`，Rust cargo workspace）是一套自研的 agent harness，
 两者不互相导入源码，交互契约尚未定型，详见 [harness 模块](docs/harness.md)。
 harness 当前是**原生动态库插件宿主**：宿主只负责加载插件、维护服务注册表与转发查找，
 能力全部由插件以服务形式提供，插件之间互相取用（模型层代码暂存于 `harness-backup/`）。
@@ -239,7 +239,7 @@ sidecar/                 由后台服务导入的代码监听和视觉感知库
 roles/                   主桌宠的分层人设
 knowledge/、study/        知识和教材资料
 tools/                   构建、诊断与冒烟脚本
-harness/                 harness 模块（Rust workspace，独立构建）
+anon_harness/                 harness 模块（Rust workspace，独立构建）
   harness-api/           契约层：跨 dylib 边界类型、插件契约、服务与启动代理 API（零第三方依赖）
   harness-core/          宿主：服务表 + 启动代理表、HostApi 能力表、插件加载器、数据目录与入口
     src/proxy/tui/       内置全屏 TUI 代理（两栏布局：对话 + 输入 / 信息栏）
@@ -249,7 +249,7 @@ harness/                 harness 模块（Rust workspace，独立构建）
 模块职责、依赖方向和旧路径对应关系见 [代码结构与开发入口](docs/project-structure.md)；
 harness 模块的构建方式与边界见 [harness 模块](docs/harness.md)。
 
-主模块的 `personai/agent/harness.py` 是任务规格与控制子系统，与 Rust `harness/` 模块同名但无关。
+主模块的 `personai/agent/harness.py` 是任务规格与控制子系统，与 Rust `anon_harness/` 模块同名但无关。
 
 ## Prompt 结构
 
@@ -276,7 +276,7 @@ harness 模块的构建方式与边界见 [harness 模块](docs/harness.md)。
 - **Rust 接口参考**（rustdoc）：宿主交互类示例用 `no_run` 保证可编译，纯语义类示例会真实运行：
 
   ```bash
-  cargo doc --manifest-path harness/Cargo.toml --no-deps --open
+  cargo doc --manifest-path anon_harness/Cargo.toml --no-deps --open
   ```
 
 - **服务接口用法**（接口即 key、优先级接替、已知限制与可运行示例）：

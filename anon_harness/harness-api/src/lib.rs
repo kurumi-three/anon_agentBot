@@ -4,8 +4,10 @@ pub mod context;
 pub mod event;
 pub mod host;
 pub mod memory;
+pub mod model;
 pub mod plugin;
 pub mod priority;
+pub mod provider;
 pub mod proxy;
 pub mod service;
 
@@ -15,7 +17,31 @@ pub use plugin::{
 };
 pub use priority::Priority;
 
-pub const ABI_VERSION: u32 = 2;
+/// 跨 dylib 契约版本；宿主加载插件时**第一个**校验它。
+///
+/// # 什么时候必须 +1
+///
+/// 判据不是"改了代码"，而是**"旧插件配新宿主会不会不安全"**。除了函数表增删，
+/// 还有一类容易漏掉的：**跨边界类型的布局变化** ——
+///
+/// - 边界结构体增删字段（`HostApi` / `PluginVTable` / `RawStr`）；
+/// - **枚举判别式的移位**：给跨边界的枚举加 / 删 / 重排变体；
+/// - **能力 trait 增删方法**：插件实现它、宿主通过 `&dyn` 调用，方法就是 vtable 槽位
+///   （同理，给方法加默认实现也照样占一个槽）。
+///
+/// 枚举移位那条代价最高，因为**它不会报错**：`ModelRef` 从两变体变成三变体后，
+/// 旧插件写入的判别值 `0`（旧的 `Decision`）在新宿主里被读成 `0`（新的 `Llm`），
+/// 于是宿主拿着一个判别模型去调 `complete()` —— 静默错位，一路到未定义行为才炸。
+/// 实测证据：v2→v3 改造中，未重建的示例插件让"判别模型往返"这一步打印
+/// "harness:decision 不是判别模型"；重建插件后立刻恢复正常。
+///
+/// 版本不一致时宿主在**调用任何符号之前**就拒绝加载（`LoadError::VersionMismatch`），
+/// 这正是它存在的意义：把静默错位换成一条明确的错误。
+///
+/// # 版本历史
+///
+/// - **3 → 4**：`LlmModel` 增加 `encode` / `decode`（消息转译进入生成能力契约）。
+pub const ABI_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NamespacedKey {

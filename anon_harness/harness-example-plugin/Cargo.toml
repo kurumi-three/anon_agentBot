@@ -9,3 +9,8 @@ crate-type = ["cdylib"]
 
 [dependencies]
 harness-api = { path = "../harness-api" }
+
+# 插件自带提供商时要解析参数：契约层零第三方依赖（`LoadSpec::params` 是 JSON 文本），
+# 解析是**使用方**的事 —— 插件自己带 serde / serde_json 即可，宿主不为它背依赖
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

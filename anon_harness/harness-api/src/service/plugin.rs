@@ -88,3 +88,42 @@ pub unsafe fn get<I: ?Sized + ServiceInterface>() -> Option<&'static I> {
 
     unsafe { raw.load::<I>() }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::NamespacedKey;
+
+    trait Greeter: Send + Sync {
+        fn greet(&self) -> &'static str;
+    }
+
+    impl ServiceInterface for dyn Greeter + 'static {
+        const NAME: NamespacedKey = NamespacedKey::new("test", "greeter");
+    }
+
+    struct SimpleGreeter;
+
+    impl Greeter for SimpleGreeter {
+        fn greet(&self) -> &'static str {
+            "你好"
+        }
+    }
+
+    static GREETER: SimpleGreeter = SimpleGreeter;
+
+    /// 普通进程里没有宿主能力表（宿主没调用 `plugin_entry`）：
+    /// 注册必须**被拒**，而不是 panic 或假装成功。
+    #[test]
+    fn registering_without_a_host_is_refused() {
+        assert!(!register::<dyn Greeter>(&GREETER));
+        // 实现本身是好的：被拒的原因是"没有宿主"，不是服务坏了
+        assert_eq!(GREETER.greet(), "你好");
+    }
+
+    /// 同一前提下查找返回 `None`：调用方据此走降级路径。
+    #[test]
+    fn looking_up_without_a_host_returns_nothing() {
+        assert!(unsafe { get::<dyn Greeter>() }.is_none());
+    }
+}

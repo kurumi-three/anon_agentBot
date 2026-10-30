@@ -146,7 +146,11 @@ impl RawStrSlice {
 #[derive(Clone, Copy)]
 pub struct RawService(*const c_void);
 
-// 裸指针默认不是 Send/Sync，这里显式声明：句柄指向的服务实例在使用期间必须一直有效。
+// 裸指针默认不是 Send/Sync，这里显式声明。
+//
+// **前提（属于契约，编译期替它背不了书）**：被指对象必须是 `Sync`，
+// 或者该句柄只在单线程使用。`store` 是安全函数且不要求 `T: Sync`，
+// 所以这条前提由调用方负责 —— 写在这里，免得被读成"随便什么都能跨线程"。
 unsafe impl Send for RawService {}
 unsafe impl Sync for RawService {}
 

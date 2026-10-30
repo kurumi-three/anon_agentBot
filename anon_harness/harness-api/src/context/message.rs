@@ -1,9 +1,13 @@
-//! DeepSeek Chat Completions 的消息类型。
+//! 对话消息：harness 的**中立**消息格式。
 //!
-//! 字段与官方 wire 格式一一对应：四种角色（system / user / assistant / tool）共用一套字段，
-//! 只是有些字段只对特定角色有意义（`tool_calls` 只出现在 assistant，`tool_call_id` 只在 tool）。
+//! 字段与 OpenAI 兼容的 chat 协议对齐（DeepSeek 即兼容该协议），四种角色
+//! （system / user / assistant / tool）共用一套字段，只是有些字段只对特定角色有意义
+//! （`tool_calls` 只出现在 assistant，`tool_call_id` 只在 tool）。
 //!
-//! 两条约定（来自 DeepSeek 实测）：
+//! **这里不是某个后端的 wire 结构**：把它翻成自己协议的形状是各生成后端
+//! （`LlmModel` 实现）的责任 —— 例如 DeepSeek 客户端只取 `role` + `content` 两项外发。
+//!
+//! 两条约定（来自实测）：
 //!
 //! 1. `tool_calls[].function.arguments` 保持**原始 JSON 字符串**，流出期间不解析；
 //! 2. thinking 模式下 `reasoning_content` 随助手回合一起保留，**带工具时必须回传**。
@@ -18,7 +22,7 @@ pub enum Role {
 }
 
 impl Role {
-    /// wire 格式里的角色名。
+    /// 协议里的角色名。
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::System => "system",
@@ -36,7 +40,10 @@ pub struct Message {
     pub role: Role,
     /// 正文；assistant 只发起工具调用时可以为空。
     pub content: Option<String>,
-    /// 可选的参与者名字，用于区分同一角色下的不同参与者。
+    /// 可选的参与者名字。
+    ///
+    /// **当前是保留位**：canonical 层没有任何生产者或消费者，而 DeepSeek 客户端
+    /// 不发送它 —— 带上会被当成无法编码的字段而整轮失败。给它找到真实用途，或者删掉。
     pub name: Option<String>,
     /// thinking 模式的推理内容（assistant 专有）。
     pub reasoning_content: Option<String>,
