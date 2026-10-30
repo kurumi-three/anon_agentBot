@@ -139,10 +139,9 @@ FIELDS = {
               hint='主人账号：完全权限，可用工具和完整记忆。'),
         field('friend_ids', '好友白名单（每行一个 QQ 号）', [], kind='lines',
               hint='好友可以私聊机器人：会话和记忆独立，不共享你的内容。'),
-        field('friend_tools', '好友可用的工具（每行一个工具名）', [], kind='lines',
-              hint='好友能用的安全工具，如 web_search、web_fetch（联网检索）。'
-                   '文件读写、命令执行、屏幕和自动化类工具无论是否填写都不会对好友开放。'
-                   '留空则好友只能纯聊天。'),
+        field('friend_tools', '好友可用的工具', [], kind='tool-choices',
+              hint='勾选好友能用的安全工具（如联网检索）。灰色不可选的涉及本地文件、命令或屏幕，'
+                   '无论是否勾选都不会对好友开放。不勾则好友只能纯聊天。'),
         field('token', 'Access Token', '', kind='password', hint='留空保留已存口令。'),
     ],
 }
@@ -202,6 +201,20 @@ def snapshot(section):
         raw = asdict(load_qq_settings(with_token=False))
         raw['token'] = ''
         extra['status'] = get_qq_channel_service().status()
+        # 好友工具勾选列表：枚举当前注册的全部工具；本地能力标记不可选
+        try:
+            from personai.tools.registry import get_default_registry
+            from personai.tools.file_sandbox import FILE_TOOLS
+            blocked = set(FILE_TOOLS) | {'external_command', 'external_file_change', 'external_tool',
+                                         'external_plan', 'get_screen_summary', 'save_document',
+                                         'click_game_window', 'send_game_key'}
+            extra['toolChoices'] = sorted(
+                ({'id': spec.name, 'label': spec.name, 'disabled': True} if spec.name in blocked
+                 else {'id': spec.name, 'label': spec.name}
+                 for spec in get_default_registry().list_specs()),
+                key=lambda c: (c.get('disabled', False), c['id']))
+        except Exception:
+            extra['toolChoices'] = []
     elif section == 'appearance':
         from personai.desktop import theme_presets
         raw['uiTheme'] = theme_presets.load_ui_theme()
@@ -213,6 +226,9 @@ def snapshot(section):
         if f['kind'] == 'provider':
             f['choices'] = [{'id': '', 'label': '跟随默认 / 未配置'}] + [
                 {'id': p['id'], 'label': p.get('name') or p['id']} for p in providers if p.get('enabled', True)]
+        elif f['kind'] == 'tool-choices':
+            # extra 里已枚举好（qq 段）；其它段用不到这种控件，防御性留空
+            f['choices'] = extra.get('toolChoices', [])
     # Include the encrypted QQ credential marker, never its value in a response.
     version = values
     if section == 'qq':
@@ -236,6 +252,13 @@ def _validate(fields, values):
                 valid = valid and int(v) == v
         elif kind == 'lines':
             valid = isinstance(v, list) and len(v) <= 30 and all(isinstance(s, str) and 0 < len(s) <= 200 for s in v)
+        elif kind == 'tool-choices':
+            # 勾选列表的值是工具名数组；不可选（disabled）项在这里就拦掉
+            choices = f['choices'] or []
+            selectable = {c['id'] for c in choices if not c.get('disabled')}
+            valid = (isinstance(v, list) and len(v) <= 30
+                     and all(isinstance(s, str) and 0 < len(s) <= 200 for s in v)
+                     and all(s in selectable for s in v))
         else:
             valid = isinstance(v, str) and len(v) <= 8000
         if valid and f['key'] == 'privacy.excludedProcesses':
@@ -243,7 +266,7 @@ def _validate(fields, values):
                         and not any(c in s for c in '\\/:*?"<>|') for s in v)
         if not valid:
             raise ValueError(f"{f['label']}：值或范围无效")
-        if f['choices'] is not None:
+        if f['choices'] is not None and kind != 'tool-choices':
             allowed = [c['id'] if isinstance(c, dict) else c for c in f['choices']]
             if v not in allowed:
                 raise ValueError(f"{f['label']}：请选择有效选项")
