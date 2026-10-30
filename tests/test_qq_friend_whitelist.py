@@ -80,13 +80,18 @@ class FriendRestrictionTests(unittest.TestCase):
 
     def test_friend_tools_disabled_at_runtime(self):
         from personai.agent.runtimes.chat_api import ChatApiRuntimeHandle
+        from personai.channels import qq_channel
+        from personai.channels.qq_channel import QQSettings
 
         class _Req:
             conversation = {'channel': 'qq', 'senderId': '1111111'}
         handle = ChatApiRuntimeHandle.__new__(ChatApiRuntimeHandle)
         handle._tools_enabled_override = True  # 即使全局工具开着
         handle.request = _Req()
-        self.assertFalse(handle._use_tools())
+        # 未配置 friendTools：好友纯聊天（不受全局开关影响）
+        empty = QQSettings(True, 'ws://127.0.0.1:3001', '1', '2', '', (), ())
+        with unittest.mock.patch.object(qq_channel, 'load_qq_settings', return_value=empty):
+            self.assertFalse(handle._use_tools())
 
         class _ReqOwner:
             conversation = {'channel': 'qq'}
@@ -97,8 +102,9 @@ class FriendRestrictionTests(unittest.TestCase):
         from personai.prompts.prompt_builder import build_system_prompt
         friend = build_system_prompt(user_message='x', channel='qq', sender_id='1111111')
         self.assertIn('非主人本人', friend)
-        # 无 friendTools 配置时：无工具声明；主人的记忆/习惯段不注入
-        self.assertIn('不读取本地文件', friend)
+        # 身份块必有工具边界声明（无配置→「不读取本地文件」；有配置→
+        # 「不能读取本地文件」）；测试机的真实配置两种都可能出现
+        self.assertTrue('不读取本地文件' in friend or '不能读取本地文件' in friend, friend[-400:])
         self.assertNotIn('对话习惯', friend)
         owner = build_system_prompt(user_message='x', channel='qq')
         self.assertNotIn('非主人本人', owner)

@@ -7,6 +7,31 @@ import { MemoryHealth, type MemoryHealthData } from './MemoryHealth';
 import { Icon } from './icons';
 
 type Field = { key:string; label:string; default:any; kind:string; choices?: any[]; minimum?:number; maximum?:number; hint?:string; advanced?:boolean };
+
+/** 工具勾选列表：后端给出全部可选工具（含「不可选」标记），前端渲染成复选框。 */
+function ToolChoiceList({ id, disabled, field, values, onChange }: {
+  id: string; disabled?: boolean; field: Field; values: string[]; onChange: (value: string[]) => void;
+}) {
+  const choices: { id: string; label: string; disabled?: boolean }[] = field.choices || [];
+  const selected = new Set(values);
+  const toggle = (name: string, checked: boolean) => {
+    const next = new Set(selected);
+    if (checked) next.add(name); else next.delete(name);
+    onChange(choices.filter(c => !c.disabled && next.has(c.id)).map(c => c.id));
+  };
+  if (!choices.length) return <p className="muted">当前没有已注册的工具。</p>;
+  return <div className="tool-choice-list" id={id} role="group" aria-label={field.label}>
+    {choices.map(choice => {
+      const checked = selected.has(choice.id);
+      return <label key={choice.id} className={'check tool-choice' + (choice.disabled ? ' unavailable' : '')}>
+        <input type="checkbox" checked={checked} disabled={disabled || choice.disabled}
+          onChange={event => toggle(choice.id, event.target.checked)} />
+        <span>{choice.label}</span>
+        {choice.disabled && <small className="muted">（本地电脑能力，不对好友开放）</small>}
+      </label>;
+    })}
+  </div>;
+}
 type LocalModel = { key:string; label:string; sizeHint:number; purpose:'asr'|'kws'; ready:boolean; downloading:boolean; downloaded:number; total:number; error:string };
 type Config = { section:string; revision:string; fields:Field[]; values:Record<string,any>; applyHint?:string; memory?:MemoryHealthData; status?:string | { state?: string; error?: string }; localModels?: Record<string, LocalModel> };
 
@@ -34,7 +59,9 @@ export function ConfigPage({ client, section, title, description = '调整配置
       <div className="config-label"><label htmlFor={id}>{field.label}</label>{field.hint && <small id={id + '-hint'}>{field.hint}</small>}</div>
       <div className="config-control">{field.kind === 'boolean'
         ? <input {...controlProps} className="toggle" type="checkbox" role="switch" checked={!!draft[field.key]} onChange={event => update(event.target.checked)} />
-        : multiline
+        : field.kind === 'tool-choices'
+          ? <ToolChoiceList {...controlProps} field={field} values={(draft[field.key] || []) as string[]} onChange={update} />
+          : multiline
           ? <textarea {...controlProps} rows={field.kind === 'lines' ? 4 : 7} value={field.kind === 'lines' ? (draft[field.key] || []).join('\n') : (draft[field.key] || '')} onChange={event => update(field.kind === 'lines' ? event.target.value.split('\n') : event.target.value)} />
           : field.kind === 'provider' || field.choices
             ? <select {...controlProps} value={draft[field.key] ?? ''} onChange={event => update(event.target.value)}>{(field.choices || []).map(choice => <option key={choice.id ?? choice} value={choice.id ?? choice}>{choice.label ?? choice}</option>)}</select>

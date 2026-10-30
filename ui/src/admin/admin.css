@@ -313,3 +313,9 @@ tbody tr:last-child td { border-bottom: 0; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* QQ 好友工具勾选列表 */
+.tool-choice-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px 14px; padding: 4px 0; }
+.tool-choice-list .tool-choice { display: flex; align-items: center; gap: 8px; font-weight: 400; font-size: 13px; }
+.tool-choice-list .tool-choice.unavailable { opacity: .5; }
+.tool-choice-list .tool-choice small { margin-left: auto; font-size: 11px; }
