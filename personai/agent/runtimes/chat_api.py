@@ -305,6 +305,12 @@ class ChatApiRuntimeHandle:
         return self._resolve_default(self.request.mode)
 
     def _use_tools(self) -> bool:
+        # QQ 好友（非主人）：只能纯聊天。桌宠能读工作区、执行命令、花主人的
+        # API 钱——远程好友触发这些等于把电脑后门开放给通讯录。
+        conversation = self.request.conversation or {}
+        if (str(conversation.get("channel") or "") == "qq"
+                and str(conversation.get("senderId") or "")):
+            return False
         if self._tools_enabled_override is not None:
             return bool(self._tools_enabled_override)
         try:

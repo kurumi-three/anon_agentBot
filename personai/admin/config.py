@@ -9,10 +9,10 @@ from personai.common import event_bus, settings_store
 from personai.config import atomic_write_json, get_personai_dir, load_app_config
 
 
-def field(key, label, default, *, kind=None, choices=None, minimum=None, maximum=None, hint=''):
+def field(key, label, default, *, kind=None, choices=None, minimum=None, maximum=None, hint='', advanced=False):
     return dict(key=key, label=label, default=default,
                 kind=kind or ('boolean' if type(default) is bool else 'number' if type(default) in (float, int) else 'text'),
-                choices=choices, minimum=minimum, maximum=maximum, hint=hint)
+                choices=choices, minimum=minimum, maximum=maximum, hint=hint, advanced=advanced)
 
 
 FIELDS = {
@@ -110,23 +110,35 @@ FIELDS = {
               hint='帧间隔不稳比帧率低更显卡顿；渲染跟不上时自动降一档。重启桌宠生效。'),
     ],
     'recall': [
-        field('enabled', '记录和召回过往对话', True),
-        field('summaryEnabled', '长对话自动摘要', True, hint='压缩短期窗口外的历史，保留目标、决定、更正和待办；调用模型会产生用量。'),
-        field('summaryProviderId', '摘要模型', '', kind='provider', hint='留空使用当前聊天模型，也可单独选择适合压缩的模型。'),
-        field('summaryMinTurns', '摘要触发轮数', 6, minimum=2, maximum=16),
-        field('summaryInputChars', '摘要原文预算（字符）', 12000, minimum=2000, maximum=32000, hint='历史达到此长度时也会触发；单次按此预算取完整轮次，特别长的单轮保留首尾并标记省略。'),
-        field('summaryMaxChars', '摘要长度上限（字符）', 2400, minimum=400, maximum=2400),
+        field('enabled', '召回过往对话', True, hint='关闭后不向聊天注入历史片段；仍可管理和试搜。'),
+        field('recordEnabled', '保存过往对话', True, hint='关闭后停止新增对话片段；已有记忆保留。'),
+        field('summaryEnabled', '长对话自动摘要', True, hint='压缩短期窗口外的历史，保留目标、决定、更正和待办；调用模型会产生用量。', advanced=True),
+        field('summaryProviderId', '摘要模型', '', kind='provider', hint='留空使用当前聊天模型，也可单独选择适合压缩的模型。', advanced=True),
+        field('summaryMinTurns', '摘要触发轮数', 6, minimum=2, maximum=16, advanced=True),
+        field('summaryInputChars', '摘要原文预算（字符）', 12000, minimum=2000, maximum=32000, hint='历史达到此长度时也会触发；单次按此预算取完整轮次，特别长的单轮保留首尾并标记省略。', advanced=True),
+        field('summaryMaxChars', '摘要长度上限（字符）', 2400, minimum=400, maximum=2400, advanced=True),
         field('embeddingEnabled', '向量语义检索', False, hint='开启后会把对话文本发送至所选向量服务。关闭时使用本地关键词检索。'),
         field('providerId', '向量服务 Provider', '', kind='provider'),
         field('model', 'Embedding 模型名', ''),
-        field('vectorBackend', '向量检索方式', 'auto', choices=[{'id': 'auto', 'label': '自动（优先 FAISS/HNSW）'}, {'id': 'exact', 'label': '精确扫描'}], hint='自动模式使用本地索引加速；未安装或索引不可用时回退完整扫描。'),
-        field('similarityThreshold', '语义相似度门槛', .55, minimum=0, maximum=1, hint='越高越严格。关键词检索继续参与合并，建议用召回试搜检查效果。'),
+        field('vectorBackend', '向量检索方式', 'auto', choices=[{'id': 'auto', 'label': '自动（优先 FAISS/HNSW）'}, {'id': 'exact', 'label': '精确扫描'}], hint='自动模式使用本地索引加速；未安装或索引不可用时回退完整扫描。', advanced=True),
+        field('similarityThreshold', '语义相似度门槛', .55, minimum=0, maximum=1, hint='越高越严格。关键词检索继续参与合并，建议用召回试搜检查效果。', advanced=True),
+    ],
+    'conversation-memory': [
+        field('summaryEnabled', '自动压缩当前会话', True, hint='只整理本会话较早内容，完整对话仍保留；会调用模型并计入用量。'),
+        field('summaryProviderId', '摘要模型', '', kind='provider', hint='留空使用当前聊天模型。'),
+        field('summaryMinTurns', '摘要触发轮数', 6, minimum=2, maximum=16),
+        field('summaryInputChars', '摘要原文预算（字符）', 12000, minimum=2000, maximum=32000),
+        field('summaryMaxChars', '摘要长度上限（字符）', 2400, minimum=400, maximum=2400),
     ],
     'qq': [
         field('enabled', '启用 QQ 私聊', False),
-        field('url', 'NapCat WebSocket 地址', 'ws://127.0.0.1:3001'),
+        field('url', 'OneBot v11 WebSocket 地址', 'ws://127.0.0.1:3001',
+              hint='兼容 NapCat、LLOneBot 等提供 OneBot v11 正向 WebSocket 的 QQ 接入端。'),
         field('bot_id', '机器人 QQ 号', ''),
-        field('owner_id', '允许使用的 QQ 号', ''),
+        field('owner_id', '允许使用的 QQ 号', '',
+              hint='主人账号：完全权限，可用工具和完整记忆。'),
+        field('friend_ids', '好友白名单（每行一个 QQ 号）', [], kind='lines',
+              hint='好友只能纯聊天：无工具、不共享你的记忆和上下文，各自的会话互相隔离。留空则仅主人可用。'),
         field('token', 'Access Token', '', kind='password', hint='留空保留已存口令。'),
     ],
 }
@@ -141,7 +153,8 @@ APPLY_HINTS = {
     'vision': '桌宠运行时会重启屏幕感知；带图聊天在下次调用时使用新模型。',
     'speech': '朗读在下次播放时使用新配置；语音输入和持续监听设置请重启桌宠后使用。试听使用已保存配置。',
     'appearance': '桌面主题会更新；更换 Live2D 形象需重启桌宠。',
-    'recall': '后续召回和摘要使用新配置；切换向量模型后需重新建立索引。',
+    'recall': '后续召回使用新配置；切换向量模型后需重新建立索引。',
+    'conversation-memory': '后续会话使用新的压缩策略；原始对话记录不会被删除。',
     'qq': '保存后重新建立 QQ 连接。',
 }
 
@@ -173,11 +186,12 @@ def snapshot(section):
     elif section == 'speech':
         from personai.speech.model_download import local_model_status
         extra['localModels'] = local_model_status()
-    elif section == 'recall':
+    elif section in {'recall', 'conversation-memory'}:
         from personai.memory import embeddings as memory_embeddings
         raw = memory_embeddings.load_settings()
-        extra['status'] = memory_embeddings.status_text()
-        extra['memory'] = memory_embeddings.diagnostics()
+        if section == 'recall':
+            extra['status'] = memory_embeddings.status_text()
+            extra['memory'] = memory_embeddings.diagnostics()
     elif section == 'qq':
         from personai.channels.qq_channel import load_qq_settings
         from personai.services.qq_channel_service import get_qq_channel_service
@@ -250,12 +264,17 @@ def save(section, expected, values):
             settings_store.save_app_config(cfg)
         elif section == 'recall':
             from personai.memory import embeddings as memory_embeddings
-            memory_embeddings.save_settings(enabled=values['enabled'], embedding_enabled=values['embeddingEnabled'],
+            memory_embeddings.save_settings(enabled=values['enabled'], record_enabled=values['recordEnabled'],
+                embedding_enabled=values['embeddingEnabled'],
                 provider_id=values['providerId'], model=values['model'],
-                **{k: v for k, v in values.items() if k not in {'enabled', 'embeddingEnabled', 'providerId', 'model'}})
+                **{k: v for k, v in values.items() if k not in {'enabled', 'recordEnabled', 'embeddingEnabled', 'providerId', 'model'}})
+        elif section == 'conversation-memory':
+            from personai.memory import embeddings as memory_embeddings
+            memory_embeddings.save_settings(**values)
         elif section == 'qq':
             from personai.channels.qq_channel import QQSettings, save_qq_settings
-            save_qq_settings(QQSettings(values['enabled'], values['url'], values['bot_id'], values['owner_id']), new_token=values['token'])
+            save_qq_settings(QQSettings(values['enabled'], values['url'], values['bot_id'], values['owner_id'],
+                                        friend_ids=tuple(values.get('friend_ids') or ())), new_token=values['token'])
         else:
             if section == 'speech':
                 from personai.speech.tts_engines import validate_tts_config

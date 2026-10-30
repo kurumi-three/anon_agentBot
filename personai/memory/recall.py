@@ -29,10 +29,16 @@ def _scope(session: dict, profile: dict) -> tuple[str, str]:
     workspace = str(session.get('workspace_id') or '')
     if channel == 'pet':
         channel = 'desktop'
-    if channel == 'qq' and not workspace.startswith('qq:'):
-        # Old/imported QQ sessions without a verified peer namespace stay local
-        # to that session. Channel metadata alone never grants cross-peer recall.
-        workspace = 'session:' + str(session.get('id') or '')
+    if channel == 'qq':
+        # 好友（非主人）会话：记忆完全隔离到「该好友自己的命名空间」。
+        # 主人的长期记忆、偏好、事实对好友不可见；好友之间也互不可见。
+        sender = str(profile.get('senderId') or '')
+        if sender:
+            return channel, f'qq-friend:{sender}'
+        if not workspace.startswith('qq:'):
+            # Old/imported QQ sessions without a verified peer namespace stay local
+            # to that session. Channel metadata alone never grants cross-peer recall.
+            workspace = 'session:' + str(session.get('id') or '')
     return channel, workspace
 
 
@@ -55,9 +61,8 @@ def runtime_context(session_id: str, profile: dict | None, *, should_stop=lambda
 
 def capture_completed_turn(session_id: str, turn_id: str, profile: dict | None = None, *, index=True) -> bool:
     """Called only after Host durably finishes the turn. No LLM call here."""
-    from personai.memory.facts import is_auto_memory_enabled
     try:
-        if not memory_embeddings.load_settings()['enabled'] or not is_auto_memory_enabled():
+        if not memory_embeddings.load_settings()['recordEnabled']:
             return False
         with agent_sessions.read_snapshot():
             turn = agent_sessions.get_turn(turn_id)

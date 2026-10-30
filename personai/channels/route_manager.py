@@ -53,6 +53,9 @@ class RouteRequest:
     presentation: ConversationPresentation = field(default_factory=ConversationPresentation)
     workspace_root: str = ''
     permission_preset: str = ''
+    # 发送方标识（QQ 好友白名单场景）：主人为空，好友为自己的 QQ 号。
+    # 好友会话工具受限、记忆隔离都由这个字段驱动。
+    sender_id: str = ''
     # Image references already admitted to the attachment store. Immutable so a
     # frozen request cannot be mutated after routing.
     attachments: tuple = ()
@@ -60,7 +63,7 @@ class RouteRequest:
     def __post_init__(self) -> None:
         if not isinstance(self.content, str) or (not self.content.strip() and not self.attachments):
             raise ValueError('Conversation content must be non-empty text')
-        for name in ('channel', 'workspace_id', 'session_id', 'client_submit_id', 'workspace_root', 'permission_preset'):
+        for name in ('channel', 'workspace_id', 'session_id', 'client_submit_id', 'workspace_root', 'permission_preset', 'sender_id'):
             object.__setattr__(self, name, _identifier(getattr(self, name), name))
         if not isinstance(self.title, str):
             raise ValueError('title must be a string')
@@ -85,10 +88,12 @@ class RouteDecision:
     title: str
     presentation: ConversationPresentation
     target_id: str = ASSISTANT_TARGET_ID
+    sender_id: str = ''
 
     def conversation_profile(self) -> dict:
         """Serialize at the existing storage/runtime boundary."""
-        return {'channel': self.key.channel, 'emotionEnabled': self.presentation.emotion_enabled}
+        return {'channel': self.key.channel, 'emotionEnabled': self.presentation.emotion_enabled,
+                **({'senderId': self.sender_id} if self.sender_id else {})}
 
 
 class RouteManager:
@@ -150,4 +155,5 @@ class RouteManager:
         return RouteDecision(key=key, policy=policy,
             title=request.title or policy.title_prefix + ' · ' + request.content[:40],
             presentation=ConversationPresentation(
-                policy.supports_emotion and request.presentation.emotion_enabled))
+                policy.supports_emotion and request.presentation.emotion_enabled),
+            sender_id=request.sender_id)

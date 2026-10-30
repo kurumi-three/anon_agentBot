@@ -35,6 +35,15 @@ class QQSettings:
     bot_id: str = ""
     owner_id: str = ""
     token: str = field(default="", repr=False)
+    # 允许私聊机器人号的其它 QQ 号：各自独立会话，但不能触发工具、
+    # 也不共享主人的记忆（只看得到自己聊过的内容）。QQ 号逗号分隔。
+    friend_ids: tuple[str, ...] = ()
+
+    @property
+    def allowed_peers(self) -> tuple[str, ...]:
+        """全部允许的发送方：主人 + 好友白名单（去重，不含机器人自己）。"""
+        peers = [self.owner_id, *(pid for pid in self.friend_ids if pid and pid != self.owner_id)]
+        return tuple(dict.fromkeys(p for p in peers if p and p != self.bot_id))
 
     def validate(self) -> None:
         parsed = None
@@ -53,6 +62,20 @@ class QQSettings:
             raise ValueError("Access Token 须为 16～1024 位无空格的 ASCII 字符，与 NapCat 配置一致。")
 
 
+def _parse_friend_ids(raw: object) -> tuple[str, ...]:
+    """配置里的好友白名单：逗号/换行分隔的 QQ 号，去重去空。"""
+    if isinstance(raw, (list, tuple)):
+        items = [str(x) for x in raw]
+    else:
+        items = re.split(r"[,\n，]", str(raw or ""))
+    seen: list[str] = []
+    for item in items:
+        pid = qq_id(item)
+        if pid and pid not in seen:
+            seen.append(pid)
+    return tuple(seen)
+
+
 def load_qq_settings(*, with_token: bool = True) -> QQSettings:
     raw = load_json_guarded(get_personai_dir() / "qq-channel.json", {})
     raw = raw if isinstance(raw, dict) else {}
@@ -62,7 +85,8 @@ def load_qq_settings(*, with_token: bool = True) -> QQSettings:
         if not token and raw.get("tokenProtected"):
             token = unprotect_secret(str(raw["tokenProtected"]))
     return QQSettings(raw.get("enabled") is True, str(raw.get("url") or QQSettings.url),
-                      str(raw.get("botId") or ""), str(raw.get("ownerId") or ""), token)
+                      str(raw.get("botId") or ""), str(raw.get("ownerId") or ""), token,
+                      _parse_friend_ids(raw.get("friendIds")))
 
 
 def save_qq_settings(settings: QQSettings, *, new_token: str = "") -> None:
@@ -72,7 +96,7 @@ def save_qq_settings(settings: QQSettings, *, new_token: str = "") -> None:
     # Blank password field retains the existing credential. Never render it in UI.
     token = new_token or (load_qq_settings().token if settings.enabled else "")
     effective = QQSettings(settings.enabled, settings.url.strip(), settings.bot_id.strip(),
-                           settings.owner_id.strip(), token)
+                           settings.owner_id.strip(), token, _parse_friend_ids(settings.friend_ids))
     if settings.enabled:
         effective.validate()
     protected = str(raw.get("tokenProtected") or "")
@@ -82,6 +106,7 @@ def save_qq_settings(settings: QQSettings, *, new_token: str = "") -> None:
         protected = protect_secret(new_token)
     atomic_write_json(path, {"schemaVersion": 1, "enabled": settings.enabled,
         "url": effective.url, "botId": effective.bot_id, "ownerId": effective.owner_id,
+        "friendIds": list(effective.friend_ids),
         "tokenProtected": protected})
 
 
@@ -102,7 +127,7 @@ def parse_private_message(event: object, settings: QQSettings) -> PrivateMessage
     if not isinstance(event, dict) or event.get("post_type") != "message" or event.get("message_type") != "private":
         return None
     bot, peer = qq_id(event.get("self_id")), qq_id(event.get("user_id"))
-    if bot != settings.bot_id or peer != settings.owner_id or peer == bot:
+    if bot != settings.bot_id or peer not in settings.allowed_peers or peer == bot:
         return None
     # Ignore ancient queued commands after long downtime. Dedup receipts retain
     # 30 days, so expired receipts cannot turn old deliveries into new tool runs.
@@ -236,11 +261,31 @@ HELP = ("直接发文字即可与桌宠继续对话。\n/状态 查看当前进�
 class QQRouter:
     def __init__(self, settings: QQSettings, store: QQStore, *, bridge=None, wake=lambda: None):
         self.settings, self.store = settings, store
-        self.bridge = bridge or ConversationBridge(channel='qq',
-            workspace_id=f'qq:{settings.bot_id}:{settings.owner_id}')
+        # 每个发送方各自的命名空间：好友与主人、好友与好友之间
+        # 会话绑定、记忆、工作区全部隔离。bridge 按消息对延迟创建。
+        self._bridges: dict[str, ConversationBridge] = {}
+        # 向后兼容：旧调用方传单个 bridge 实例——所有人共用（测试/旧代码路径）。
+        # 新代码应传 factory(peer_id) -> ConversationBridge。
+        if bridge is not None and not callable(bridge):
+            self._bridge_factory = lambda peer: bridge
+        else:
+            self._bridge_factory = bridge or (lambda peer: ConversationBridge(channel='qq',
+                workspace_id=f'qq:{settings.bot_id}:{peer}'))
         self.wake = wake
         self._lock = threading.RLock()
         self._closed = False
+
+    def _bridge(self, peer_id: str) -> ConversationBridge:
+        bridge = self._bridges.get(peer_id)
+        if bridge is None:
+            bridge = self._bridge_factory(peer_id)
+            self._bridges[peer_id] = bridge
+        return bridge
+
+    @property
+    def bridge(self) -> ConversationBridge:
+        """向后兼容：主人命名空间的桥。"""
+        return self._bridge(self.settings.owner_id)
 
     def reply(self, message: PrivateMessage, key: str, text: str) -> None:
         # Markdown/LaTeX → QQ 纯文本：提示词引导是软约束，出口转换是硬保证。
@@ -249,7 +294,7 @@ class QQRouter:
 
     def handle(self, message: PrivateMessage) -> None:
         with self._lock:
-            if self._closed or message.bot_id != self.settings.bot_id or message.peer_id != self.settings.owner_id:
+            if self._closed or message.bot_id != self.settings.bot_id or message.peer_id not in self.settings.allowed_peers:
                 return
             if not self.store.claim(message):
                 return
@@ -258,15 +303,16 @@ class QQRouter:
                 self.store.record(message.key, 'done')
                 return
             sid = self.store.binding(message.bot_id, message.peer_id)
+            bridge = self._bridge(message.peer_id)
             try:
-                session = self.bridge.get_session(sid) if sid else None
+                session = bridge.get_session(sid) if sid else None
                 if not session:
                     sid = ''
                 if message.text.startswith('/'):
                     self._command(message, sid, session)
                     self.store.record(message.key, 'done', sid)
                     return
-                if sid and self.bridge.is_busy(sid):
+                if sid and bridge.is_busy(sid):
                     self.reply(message, 'busy', '上一条还在处理中；可发 /状态 查看进度，或 /停止 后再发新要求。')
                     self.store.record(message.key, 'done', sid)
                     return
@@ -289,8 +335,9 @@ class QQRouter:
                             '这一步需要你确认，请打开电脑上的桌宠空间查看具体操作并允许或拒绝。也可发 /停止 取消。')
                 events = ConversationEvents(on_message=on_message, on_finished=on_finished, on_interaction=on_interaction)
                 submit_id = 'qq:' + message.key
-                result = self.bridge.submit(message.text, session_id=sid,
-                    client_submit_id=submit_id, events=events)
+                sender = '' if message.peer_id == self.settings.owner_id else message.peer_id
+                result = bridge.submit(message.text, session_id=sid,
+                    client_submit_id=submit_id, events=events, sender_id=sender)
                 if not sid:
                     sid = result['sessionId']
                     self.store.bind(message, sid)
@@ -302,25 +349,26 @@ class QQRouter:
 
     def _command(self, message: PrivateMessage, sid: str, session: dict | None) -> None:
         command = message.text
+        bridge = self._bridge(message.peer_id)
         if command == '/帮助':
             text = HELP
         elif command == '/新对话':
-            if sid and self.bridge.is_busy(sid):
+            if sid and bridge.is_busy(sid):
                 text = '当前仍在执行，请等待完成或先发 /停止，再开始新对话。'
             else:
                 self.store.bind(message, '')
                 text = '已切换到新对话，下一条文字会创建独立会话；旧记录仍在桌宠空间。'
         elif command == '/停止':
-            result = self.bridge.cancel(sid) if sid else {}
+            result = bridge.cancel(sid) if sid else {}
             text = '已请求停止当前执行；已发生的操作不会撤销。' if result.get('ok') else '当前没有可取消的执行。'
         elif command == '/状态':
-            waiting = self.bridge.pending(sid) if sid else []
+            waiting = bridge.pending(sid) if sid else []
             labels = {'running': '处理中', 'completed': '已完成', 'failed': '失败',
                       'cancelled': '已取消', 'interrupted': '已中断', 'paused': '已暂停', 'pausing': '准备暂停'}
             text = ('当前会话：' + ('等待你在桌宠空间确认操作' if waiting else
                     labels.get(str(session.get('status')), '尚未开始'))) if session else '还没有 QQ 会话，直接发文字即可开始。'
         elif command == '/结果':
-            text = (self.bridge.latest_reply(sid) if sid else '') or '当前会话还没有完成的回复。'
+            text = (bridge.latest_reply(sid) if sid else '') or '当前会话还没有完成的回复。'
         else:
             text = HELP
         self.reply(message, 'command', text)

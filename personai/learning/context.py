@@ -24,7 +24,12 @@ def runtime_context(session_id, turn_id, profile=None, *, should_stop=lambda: Fa
             channel = actual.get('channel')
             workspace = str(session.get('workspace_id') or '')
             if channel == 'qq':
-                scope = ('qq', workspace if workspace.startswith('qq:') else 'session:' + session_id)
+                sender = str(actual.get('senderId') or '')
+                if sender:
+                    # 好友会话：学习记录也隔离到好友自己的命名空间
+                    scope = ('qq', f'qq-friend:{sender}')
+                else:
+                    scope = ('qq', workspace if workspace.startswith('qq:') else 'session:' + session_id)
             elif channel in {'desktop', 'pet'}:
                 scope = ('desktop', workspace)
             else:
