@@ -88,6 +88,9 @@ _DIMENSIONS: dict[str, str] = {
     "active_hours": "活跃时段",
     "input_mode": "输入方式",
     "topic_interest": "话题偏好",
+    # 风格观察学习（参考 MaiBot learn_style）：从用户自己的发言里
+    # 提取「场景 → 句式」规律，anon 越聊越像用户本人。
+    "phrase_style": "口头禅与句式",
 }
 
 # 明确反馈规则表：(正则, 维度, 写入值)
@@ -365,11 +368,16 @@ def _habit_extraction_prompt() -> str:
         "规则（核心：宁可不报，不可错报）：\n"
         "- 只在用户明显表现出倾向时输出；普通问答不输出。\n"
         "- value 写成给助手的指令（「回复要简短」），不是对用户的描述。\n"
+        "- phrase_style 维度特殊：提取用户自己的口头禅和惯用句式，value 写成\n"
+        "  「当 <场景> 时，用 <句式>」的格式（如「表达惊叹时用『我嘞个』」）。\n"
+        "  只提取用户自己用过的、有辨识度的表达，不要归纳通用句式。\n"
         "- 一轮最多 2 条。没有就返回 { \"habits\": [] }，空数组是常态。\n"
         "- 不要因为用户这一次问得短/长就下结论，那是内容不是习惯。\n\n"
         "示例：\n"
         "用户：你能不能别每次都问我一遍，烦死了\n"
         '→ { "dimension": "autonomy", "value": "少确认少提问，能自己判断的直接做" }\n\n'
+        "用户：这游戏也太好玩了吧我嘞个\n"
+        '→ { "dimension": "phrase_style", "value": "表达惊叹时用『我嘞个』" }\n\n'
         "用户：帮我看看这个报错 → 普通请求，输出空数组"
     )
 
@@ -495,20 +503,36 @@ def build_habits_section() -> str:
         return ""
 
     habits = store.get("habits", {})
-    lines = [
-        f"- {_DIMENSIONS.get(key, key)}：{item.get('value')}"
-        for key, item in sorted(
-            habits.items(),
-            key=lambda kv: -int(kv[1].get("evidence", 1) or 1),
-        )
-        if item.get("active") and item.get("value")
-    ]
-    if not lines:
+    # phrase_style 是「场景→句式」规律，不是行为指令，注入格式区分开：
+    # 指令式习惯（回复要简短）照旧；句式习惯（惊叹时用『我嘞个』）单列，
+    # 并说明可自然使用但不必硬套。
+    style_lines = []
+    normal_lines = []
+    for key, item in sorted(
+        habits.items(),
+        key=lambda kv: -int(kv[1].get("evidence", 1) or 1),
+    ):
+        if not item.get("active") or not item.get("value"):
+            continue
+        line = f"- {_DIMENSIONS.get(key, key)}：{item.get('value')}"
+        if key == "phrase_style":
+            style_lines.append(f"  {item.get('value')}")
+        else:
+            normal_lines.append(line)
+    if not normal_lines and not style_lines:
         return ""
-    return (
-        "[和用户说话的习惯]（从过往对话里学到的互动偏好；"
-        "用户当前明确要求与此冲突时，以当前为准）\n" + "\n".join(lines)
-    )
+    parts = []
+    if normal_lines:
+        parts.append(
+            "[和用户说话的习惯]（从过往对话里学到的互动偏好；"
+            "用户当前明确要求与此冲突时，以当前为准）\n" + "\n".join(normal_lines)
+        )
+    if style_lines:
+        parts.append(
+            "[用户惯用句式]（用户自己常说的话，聊得来时可以自然地用，"
+            "但别生硬堆砌）\n" + "\n".join(style_lines)
+        )
+    return "\n\n".join(parts)
 
 
 # ── 管理 ──
