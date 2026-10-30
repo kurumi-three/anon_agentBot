@@ -138,7 +138,11 @@ FIELDS = {
         field('owner_id', '允许使用的 QQ 号', '',
               hint='主人账号：完全权限，可用工具和完整记忆。'),
         field('friend_ids', '好友白名单（每行一个 QQ 号）', [], kind='lines',
-              hint='好友只能纯聊天：无工具、不共享你的记忆和上下文，各自的会话互相隔离。留空则仅主人可用。'),
+              hint='好友可以私聊机器人：会话和记忆独立，不共享你的内容。'),
+        field('friend_tools', '好友可用的工具（每行一个工具名）', [], kind='lines',
+              hint='好友能用的安全工具，如 web_search、web_fetch（联网检索）。'
+                   '文件读写、命令执行、屏幕和自动化类工具无论是否填写都不会对好友开放。'
+                   '留空则好友只能纯聊天。'),
         field('token', 'Access Token', '', kind='password', hint='留空保留已存口令。'),
     ],
 }
@@ -274,7 +278,8 @@ def save(section, expected, values):
         elif section == 'qq':
             from personai.channels.qq_channel import QQSettings, save_qq_settings
             save_qq_settings(QQSettings(values['enabled'], values['url'], values['bot_id'], values['owner_id'],
-                                        friend_ids=tuple(values.get('friend_ids') or ())), new_token=values['token'])
+                                        friend_ids=tuple(values.get('friend_ids') or ()),
+                                        friend_tools=tuple(values.get('friend_tools') or ())), new_token=values['token'])
         else:
             if section == 'speech':
                 from personai.speech.tts_engines import validate_tts_config
