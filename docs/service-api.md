@@ -4,10 +4,10 @@
 > 宿主侧另有一份进程内入口，属于 `harness-core` 的 crate 内实现、**不是公开契约**，
 > 只在第 8 节一句话带过。
 >
-> 实现位置：`harness/harness-api/src/service/`；跨 dylib 的底层类型在 `harness/harness-api/src/abi.rs`。
-> 契约版本 `ABI_VERSION = 2`（定义在 `harness-api/src/lib.rs`，约束整个宿主 ⇄ 插件契约）。
+> 实现位置：`anon_harness/harness-api/src/service/`；跨 dylib 的底层类型在 `anon_harness/harness-api/src/abi.rs`。
+> 契约版本 `ABI_VERSION = 4`（定义在 `harness-api/src/lib.rs`，约束整个宿主 ⇄ 插件契约）。
 > 逐项签名与 rustdoc 示例见
-> `cargo doc --manifest-path harness/Cargo.toml --open`。
+> `cargo doc --manifest-path anon_harness/Cargo.toml --open`。
 
 ## 1. 这套机制解决什么
 
@@ -122,21 +122,21 @@ println!("{}", users.display_name("42"));   // 不管注册的是哪个实现，
 
 ## 4. 可运行的示例代码
 
-两个示例都在 `harness/harness-api/examples/`，只用上面的公开接口：
+两个示例都在 `anon_harness/harness-api/examples/`，只用上面的公开接口：
 
 ```bash
 # 定义接口 → 挂接口名 → 类型擦除句柄往返（纯内存语义，可直接断言）
-cargo run --manifest-path harness/Cargo.toml -p harness-api --example service_interface
+cargo run --manifest-path anon_harness/Cargo.toml -p harness-api --example service_interface
 
 # 插件骨架：元数据 + 生命周期 + 注册 / 取用
 # 注意：非宿主进程里注册会返回 false，这正是「没有宿主就没有服务表」的预期行为
-cargo run --manifest-path harness/Cargo.toml -p harness-api --example plugin_skeleton
+cargo run --manifest-path anon_harness/Cargo.toml -p harness-api --example plugin_skeleton
 ```
 
-被宿主**真实加载**的完整插件见 `harness/harness-example-plugin/`：
+被宿主**真实加载**的完整插件见 `anon_harness/harness-example-plugin/`：
 
 ```bash
-cargo run --manifest-path harness/Cargo.toml -p harness-core   # 宿主加载它，看到注册与启用的全过程
+cargo run --manifest-path anon_harness/Cargo.toml -p harness-core   # 宿主加载它，看到注册与启用的全过程
 ```
 
 > rustdoc 里的示例同样是可编译的：宿主交互类用 `no_run`（保证编译），
@@ -306,5 +306,5 @@ proxy::register(&Web);
 
 - 服务接口的**源码级**变更（`ServiceInterface`、`service::*` 的签名）影响所有插件源码；
 - `HostApi` / `RawService` / `PluginVTable` 的**布局级**变更属于 ABI 破坏 ——
-  开发阶段暂不递增 `ABI_VERSION`，但所有插件必须同步重编译；
+  跨边界结构体字段、枚举判别式、能力 trait 的 vtable 槽位一旦变化，必须 +1 `ABI_VERSION`（版本历史见 `lib.rs`）；所有插件必须同步重编译；
 - 服务实现本身可以随意替换 —— 这正是「接口即 key」要买到的东西。

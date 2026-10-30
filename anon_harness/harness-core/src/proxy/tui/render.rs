@@ -1,7 +1,7 @@
 //! `AppState` → 画面。
 //!
 //! 布局对照 opencode：**左栏上下**（上=对话记录，下=输入框），**右栏**为信息栏。
-//! 右栏当前是纯文本占位，等实际设计落地后替换内容、不动布局骨架。
+//! 右栏渲染 reducer 写入的状态（在位的模型、轮次进度、用量与失败原因），不动布局骨架。
 //!
 //! 观感都在本文件顶部的常量里调：内容与边框的边距（[`PANEL_PADDING_X`]）、
 //! 各元素的背景色（[`USER_BLOCK_BG`] / [`INPUT_BG`]）、面板间隙（[`PANEL_GAP`]）、
@@ -50,8 +50,10 @@ const INPUT_BG: Option<Color> = None;
 /// 各面板的边框：**内容区（对话记录）无边框**，交给底色与留白分区；
 /// 输入框与信息栏保留边框。
 ///
-/// 想给某个面板去框、或只留某几条边（如只要一条上分隔线），改这三个常量即可
-/// （`Borders::TOP` / `Borders::LEFT` 等），渲染代码不用动。
+/// 想给某个面板去框、或只留某几条边（如只要一条上分隔线）可以改这三个常量
+/// （`Borders::TOP` / `Borders::LEFT` 等），但**不是免费的**：内区尺寸（折行宽度、
+/// 输入框高度）目前按「上下左右都有边框」估算，见 `inner_width` 与 `input_height`，
+/// 改边框时要一并跟改，否则折行位置与高度会与实际渲染对不上。
 const CHAT_BORDERS: Borders = Borders::NONE;
 const INPUT_BORDERS: Borders = Borders::ALL;
 const INFO_BORDERS: Borders = Borders::ALL;
@@ -71,7 +73,7 @@ pub fn draw(frame: &mut Frame, app: &mut AppState) {
 
     draw_chat(frame, app, chat);
     draw_input(frame, app, input);
-    draw_info(frame, right);
+    draw_info(frame, app, right);
 }
 
 /// 输入区高度（含边框）：默认留出 [`INPUT_MIN_ROWS`] 行内容，随内容增长但有上限。
@@ -186,13 +188,19 @@ fn draw_input(frame: &mut Frame, app: &mut AppState, area: Rect) {
     frame.set_cursor_position(Position::new(inner.x + column, inner.y + shown as u16));
 }
 
-/// 画右栏信息栏：当前是纯文本占位，等实际设计。
-fn draw_info(frame: &mut Frame, area: Rect) {
+/// 画右栏信息栏：当前接的模型、一轮的进行与结果（状态由 reducer 写）。
+fn draw_info(frame: &mut Frame, app: &AppState, area: Rect) {
+    let status = if app.status.is_empty() {
+        "（暂无状态）"
+    } else {
+        app.status.as_str()
+    };
+
     let lines = vec![
         Line::from("信息栏").style(Style::new().fg(Color::Gray).add_modifier(Modifier::BOLD)),
         Line::default(),
         Line::from(Span::styled(
-            "（占位）内容待设计。",
+            status.to_string(),
             Style::new().fg(Color::DarkGray),
         )),
     ];
@@ -372,6 +380,22 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
+    /// 测试用状态：自带一段对话内容 —— 渲染断言需要非空记录，
+    /// 而真实状态的对话记录现在完全由事件驱动。
+    fn app_with_transcript() -> AppState {
+        let mut app = AppState::new();
+
+        app.blocks.push(Block::note(
+            "（占位）对话记录区：agent 接线后由事件日志投影渲染。",
+        ));
+        app.blocks
+            .push(Block::user("用户消息占位：用于检查左栏排版与滚动"));
+        app.blocks
+            .push(Block::assistant("助手消息占位：这里是助手正文的展示位置"));
+
+        app
+    }
+
     /// 把缓冲区拼成逐行文本。
     ///
     /// 宽字符在缓冲区里占两格、第二格是填充空格，直接拼接会得到"对 话"这种假象，
@@ -443,7 +467,7 @@ mod tests {
     }
 
     fn app_with_many_blocks(count: usize) -> AppState {
-        let mut app = AppState::new();
+        let mut app = app_with_transcript();
 
         for index in 0..count {
             app.blocks.push(Block::note(format!("第 {index} 行占位")));
@@ -456,7 +480,7 @@ mod tests {
     /// 靠无边框面板多补的那一格顶回来。
     #[test]
     fn chat_text_lines_up_with_the_input_text() {
-        let mut app = AppState::new();
+        let mut app = app_with_transcript();
 
         for ch in "x".chars() {
             app.editor.insert_char(ch);
@@ -489,7 +513,7 @@ mod tests {
     /// 而不是缩进后的文字。
     #[test]
     fn message_background_edges_match_the_input_panel() {
-        let mut app = AppState::new();
+        let mut app = app_with_transcript();
         let mut terminal = Terminal::new(TestBackend::new(84, 16)).unwrap();
 
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
@@ -515,7 +539,7 @@ mod tests {
     /// 输入框内容区被压成 0 高，"输入正常但看不见"。
     #[test]
     fn typed_text_is_visible_in_the_input_panel() {
-        let mut app = AppState::new();
+        let mut app = app_with_transcript();
 
         for ch in "abc".chars() {
             app.editor.insert_char(ch);
@@ -528,7 +552,7 @@ mod tests {
 
     #[test]
     fn input_panel_always_has_a_content_line() {
-        let mut app = AppState::new();
+        let mut app = app_with_transcript();
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
 
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
@@ -542,7 +566,7 @@ mod tests {
 
     #[test]
     fn padding_takes_effect_horizontally_only() {
-        let mut app = AppState::new();
+        let mut app = app_with_transcript();
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
 
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
@@ -555,19 +579,47 @@ mod tests {
 
     #[test]
     fn both_columns_and_all_three_panels_are_drawn() {
-        let mut app = AppState::new();
+        let mut app = app_with_transcript();
         let screen = render(&mut app, 100, 30);
 
         assert!(screen.contains("（占位）对话记录区"), "左栏上方是对话内容");
         assert!(screen.contains(" 输入 "), "左栏下方是输入框（带边框标题）");
         assert!(screen.contains(" 信息 "), "右栏是信息栏（带边框标题）");
-        assert!(screen.contains("信息栏"), "右栏先放纯文本占位");
+        assert!(screen.contains("信息栏"), "右栏有信息栏标题");
+    }
+
+    /// 右栏渲染的是 reducer 写入的状态，不是写死的占位文案。
+    ///
+    /// 状态值用 reducer 真会写的短文案：右栏内宽只有 26 列，更长的会被折行、
+    /// 在画面里不再是连续字符串（那是 `Wrap` 的正常行为，不是缺陷）。
+    #[test]
+    fn the_info_panel_shows_the_state_the_reducer_wrote() {
+        let mut app = app_with_transcript();
+        app.status = "第 3 轮：等待模型…".to_string();
+
+        let screen = render(&mut app, 100, 30);
+
+        assert!(
+            screen.contains("第 3 轮：等待模型…"),
+            "右栏应当显示 reducer 写的状态：{screen}"
+        );
+    }
+
+    /// 状态为空时右栏不能是一片空白 —— 否则看不出是"没有状态"还是"渲染坏了"。
+    #[test]
+    fn an_empty_status_still_says_something() {
+        let mut app = app_with_transcript();
+        app.status = String::new();
+
+        let screen = render(&mut app, 100, 30);
+
+        assert!(screen.contains("（暂无状态）"), "空状态应当有兜底文案");
     }
 
     /// 内容区去掉了边框：只剩内容与一格边距（`CHAT_BORDERS = NONE`）。
     #[test]
     fn chat_content_has_no_border_only_padding() {
-        let mut app = AppState::new();
+        let mut app = app_with_transcript();
         let screen = render(&mut app, 96, 24);
         let line = screen
             .lines()
@@ -583,7 +635,7 @@ mod tests {
     /// 输入框保留边框，且边框内还有一格边距。
     #[test]
     fn input_panel_keeps_border_and_padding() {
-        let mut app = AppState::new();
+        let mut app = app_with_transcript();
         let screen = render(&mut app, 96, 24);
         let title_row = screen
             .lines()
@@ -601,7 +653,7 @@ mod tests {
 
     #[test]
     fn placeholder_transcript_is_visible() {
-        let mut app = AppState::new();
+        let mut app = app_with_transcript();
         let screen = render(&mut app, 100, 30);
 
         assert!(screen.contains("用户消息占位"));
@@ -610,7 +662,7 @@ mod tests {
 
     #[test]
     fn user_block_is_painted_and_assistant_block_is_not() {
-        let mut app = AppState::new();
+        let mut app = app_with_transcript();
         let mut terminal = Terminal::new(TestBackend::new(96, 24)).unwrap();
 
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
@@ -633,7 +685,7 @@ mod tests {
 
     #[test]
     fn user_block_background_keeps_an_inset_from_the_panel_edge() {
-        let mut app = AppState::new();
+        let mut app = app_with_transcript();
         let mut terminal = Terminal::new(TestBackend::new(96, 24)).unwrap();
 
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
@@ -685,7 +737,7 @@ mod tests {
     /// 输入框底色跟随 [`INPUT_BG`] 常量：开着就铺满整块，关着就完全跟随终端背景。
     #[test]
     fn input_panel_background_follows_the_constant() {
-        let mut app = AppState::new();
+        let mut app = app_with_transcript();
         let mut terminal = Terminal::new(TestBackend::new(96, 24)).unwrap();
 
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
@@ -709,7 +761,7 @@ mod tests {
 
     #[test]
     fn input_panel_shows_three_content_rows_by_default() {
-        let app = AppState::new();
+        let app = app_with_transcript();
 
         assert_eq!(
             input_height(&app, 80),
@@ -720,7 +772,7 @@ mod tests {
 
     #[test]
     fn input_panel_grows_with_content_but_stays_bounded() {
-        let mut app = AppState::new();
+        let mut app = app_with_transcript();
         let default_height = input_height(&app, 80);
 
         // 窄宽度（内容区 16 列）下 20 个汉字必然折成 4 行以上，超过默认的 3 行
@@ -736,7 +788,7 @@ mod tests {
             "但不能无上限地吞掉对话区"
         );
 
-        let mut app = AppState::new();
+        let mut app = app_with_transcript();
 
         for _ in 0..12 {
             app.editor.insert_char('a');
@@ -774,7 +826,7 @@ mod tests {
 
     #[test]
     fn narrow_terminal_does_not_panic() {
-        let mut app = AppState::new();
+        let mut app = app_with_transcript();
 
         for width in [1u16, 2, 5, 20] {
             let screen = render(&mut app, width, 3);

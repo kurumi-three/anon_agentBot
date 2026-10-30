@@ -34,7 +34,22 @@ pub struct Terminal {
 
 impl Terminal {
     /// 进入全屏界面。
+    ///
+    /// **失败时也恢复终端**：`enable_raw_mode()` 一旦成功，终端就已经被改动了，
+    /// 而此刻 `Self` 还没构造出来、`Drop` 不会跑 —— 不在这里恢复，
+    /// 用户就会停在一个无回显、Ctrl+C 不再是 SIGINT 的 shell 里。
     pub fn enter() -> io::Result<Self> {
+        match Terminal::enter_inner() {
+            Ok(terminal) => Ok(terminal),
+            Err(error) => {
+                Terminal::restore_screen();
+                Err(error)
+            }
+        }
+    }
+
+    /// 真正做进入动作的那一段：任一步失败就冒泡，恢复由 [`Terminal::enter`] 统一负责。
+    fn enter_inner() -> io::Result<Self> {
         enable_raw_mode()?;
 
         let mut stdout = io::stdout();

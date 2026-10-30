@@ -1,12 +1,41 @@
 //! 界面状态与 reducer：`Action` → `AppState`，渲染只读它。
 //!
 //! 状态与渲染分离是刻意的（设计见仓库 `docs/harness-agent-loop.md` 6.2）：
-//! reducer 与渲染都是纯函数，可以脱开终端单测；将来接 agent 时，只是多一路
-//! 事件来源（事件日志 → 同一个 reducer），不需要第二套渲染代码。
+//! reducer 与渲染都是纯函数，可以脱开终端单测。
+//!
+//! 输入有两路，汇进同一个 reducer：
+//! - [`Action`]：键盘 / 鼠标 / 粘贴翻译后的用户意图；
+//! - [`UiEvent`]：对话线程经事件总线回来的进展（用户消息、助手回复、轮结束）。
+//!
+//! reducer 自身不做 I/O：需要外部执行的意图以 [`Effect`] 交还给界面循环。
 
+use harness_api::agent::{TurnEndReason, TurnId, Usage};
 use ratatui::layout::{Position, Rect};
 
 use super::editor::Editor;
+
+/// reducer 需要外部执行的效果（界面循环负责落地）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    /// 把一条用户输入交给对话线程。
+    Submit(String),
+}
+
+/// 对话线程回流的进展。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UiEvent {
+    /// 一轮开始：界面进入"思考中"。
+    TurnStarted { turn: TurnId },
+    /// 用户消息：界面据此追加用户块。
+    UserText { text: String },
+    /// 助手回复。
+    AssistantText { text: String, usage: Option<Usage> },
+    /// 一轮结束：退出"思考中"；失败时带原因。
+    TurnFinished {
+        reason: TurnEndReason,
+        error: Option<String>,
+    },
+}
 
 /// 用户意图：键盘 / 鼠标 / 粘贴翻译后的动作，reducer 的唯一输入。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +84,7 @@ pub enum Role {
 
 /// 对话记录里的一块内容。
 ///
-/// 当前只有"角色 + 文本"；将来接 agent 时在这里扩展工具块与 reasoning 块，
+/// 当前只有"角色 + 文本"；将来接工具时在这里扩展工具块与 reasoning 块，
 /// 渲染侧按角色/类型分支即可。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
@@ -87,7 +116,7 @@ impl Block {
 }
 
 pub struct AppState {
-    /// 对话记录（当前是占位内容，将来由事件日志投影而来）。
+    /// 对话记录：只由对话事件投影而来（界面自己不往里塞消息）。
     pub blocks: Vec<Block>,
     /// 输入编辑器。
     pub editor: Editor,
@@ -101,6 +130,15 @@ pub struct AppState {
     pub input_area: Rect,
     /// 输入框内部滚动偏移（行）：输入内容超过框高时，框内首行对应的视觉行号。
     pub input_scroll: u16,
+    /// 是否有一轮正在进行：进行中拦下重复提交。
+    pub pending: bool,
+    /// 正在跑这一轮的后台线程。
+    ///
+    /// 留着它只为了一件事：判断线程是不是**已经没了却没发出结束事件**
+    /// （模型实现里 panic）。不留句柄的话，界面会永远停在"等待模型…"并静默拒收一切提交。
+    pub turn_thread: Option<std::thread::JoinHandle<()>>,
+    /// 信息栏文本（当前接的模型、上一轮结果等）。
+    pub status: String,
     /// 是否退出事件循环。
     pub should_quit: bool,
 }
@@ -108,24 +146,27 @@ pub struct AppState {
 impl AppState {
     pub fn new() -> Self {
         Self {
-            blocks: AppState::placeholder_blocks(),
+            blocks: Vec::new(),
             editor: Editor::new(),
             scroll: 0,
             follow: true,
             viewport: 0,
             input_area: Rect::ZERO,
             input_scroll: 0,
+            pending: false,
+            turn_thread: None,
+            status: String::new(),
             should_quit: false,
         }
     }
 
-    /// 应用一个动作。
-    pub fn apply(&mut self, action: Action) {
+    /// 应用一个用户动作；需要外部执行的意图以 [`Effect`] 返回。
+    pub fn apply(&mut self, action: Action) -> Option<Effect> {
         match action {
             Action::None => {}
             Action::Quit => self.should_quit = true,
             Action::ClearInput => self.editor.clear(),
-            Action::Submit => self.submit(),
+            Action::Submit => return self.submit(),
             Action::Newline => self.editor.insert_newline(),
             Action::Insert(ch) => self.editor.insert_char(ch),
             Action::Paste(text) => self.paste(&text),
@@ -143,6 +184,68 @@ impl AppState {
             Action::PageDown => self.scroll_by(self.page() as isize),
             Action::ScrollToBottom => self.follow = true,
         }
+
+        None
+    }
+
+    /// 应用一条来自对话线程的进展。
+    pub fn apply_ui_event(&mut self, event: UiEvent) {
+        match event {
+            UiEvent::TurnStarted { turn } => self.status = format!("第 {turn} 轮：等待模型…"),
+            UiEvent::UserText { text } => self.push(Block::user(text)),
+            UiEvent::AssistantText { text, usage } => {
+                self.push(Block::assistant(text));
+
+                if let Some(usage) = usage {
+                    self.status = format!(
+                        "上一轮用量：prompt {} / completion {} / total {}",
+                        usage.prompt_tokens, usage.completion_tokens, usage.total_tokens
+                    );
+                }
+            }
+            UiEvent::TurnFinished { reason, error } => {
+                self.pending = false;
+                self.turn_thread = None;
+                self.status = format!("空闲（上一轮：{}）", reason.as_str());
+
+                if let Some(error) = error {
+                    self.push(Block::note(format!("本轮失败：{error}")));
+                }
+            }
+        }
+    }
+
+    /// 后台线程已经结束、这一轮却没收到结束事件 —— 线程是被 panic 带走的。
+    ///
+    /// 把它变成一次**可见的失败**并放行后续提交；返回是否真的处理了。
+    /// 不做这件事的后果不是少一条日志，而是界面永久卡在"等待模型…"、Enter 从此无效。
+    pub fn turn_thread_vanished(&mut self) -> bool {
+        if !self.pending {
+            return false;
+        }
+
+        let Some(handle) = &self.turn_thread else {
+            return false;
+        };
+
+        if !handle.is_finished() {
+            return false;
+        }
+
+        self.pending = false;
+        self.turn_thread = None;
+        self.status = "空闲（上一轮：对话线程意外结束）".to_string();
+        self.push(Block::note(
+            "本轮失败：对话线程意外结束（模型实现里可能有 panic）",
+        ));
+
+        true
+    }
+
+    /// 追加一块内容并恢复跟随。
+    fn push(&mut self, block: Block) {
+        self.blocks.push(block);
+        self.follow = true;
     }
 
     /// 鼠标点击：落在输入框里就把光标移到点击处，点别处不动。
@@ -168,22 +271,21 @@ impl AppState {
         self.editor.insert_str(&normalized);
     }
 
-    /// 提交输入。
+    /// 提交输入：把文本作为一次投递交给界面循环。
     ///
-    /// **当前是占位行为**：对话层尚未接线，所以输入不写入对话记录，只回一条占位响应。
-    /// 接线后这里改为投递 `followup` / `steer`（见 `docs/harness-agent-loop.md` 6.4）。
-    fn submit(&mut self) {
-        if self.editor.is_empty() {
-            return;
+    /// 这里**不写对话记录** —— 用户块同样由事件驱动（`UserMessage` 事件回来时才追加），
+    /// 保证"界面上出现的内容都来自事件"这条纪律不被绕过。
+    /// 一轮还在跑时直接丢弃本次提交（编辑器内容保留），避免并发跑两轮。
+    fn submit(&mut self) -> Option<Effect> {
+        if self.editor.is_empty() || self.pending {
+            return None;
         }
 
         let text = self.editor.take();
-
-        self.blocks.push(Block::note(format!(
-            "（占位响应）对话层尚未接线：本次 {count} 个字符未投递，等 agent 接线后改为发送给模型。",
-            count = text.chars().count()
-        )));
+        self.pending = true;
         self.follow = true;
+
+        Some(Effect::Submit(text))
     }
 
     /// 滚动对话区：一旦用户主动滚动就解除跟随。
@@ -198,15 +300,6 @@ impl AppState {
     fn page(&self) -> u16 {
         self.viewport.saturating_sub(1).max(1)
     }
-
-    /// 骨架阶段的占位内容：标注清楚是占位，避免被误读成真实消息。
-    fn placeholder_blocks() -> Vec<Block> {
-        vec![
-            Block::note("（占位）对话记录区：agent 接线后由事件日志投影渲染。"),
-            Block::user("用户消息占位：用于检查左栏排版与滚动"),
-            Block::assistant("助手消息占位：这里是助手正文的展示位置"),
-        ]
-    }
 }
 
 impl Default for AppState {
@@ -219,42 +312,85 @@ impl Default for AppState {
 mod tests {
     use super::*;
 
-    fn placeholder_count(state: &AppState) -> usize {
+    fn block_count(state: &AppState) -> usize {
         state.blocks.len()
     }
 
     #[test]
-    fn typing_then_submitting_keeps_input_out_of_transcript() {
+    fn submitting_hands_the_text_over_instead_of_writing_it() {
         let mut state = AppState::new();
-        let before = placeholder_count(&state);
 
         for ch in "你好".chars() {
             state.apply(Action::Insert(ch));
         }
 
-        state.apply(Action::Submit);
+        let effect = state.apply(Action::Submit);
 
+        assert_eq!(effect, Some(Effect::Submit("你好".to_string())));
         assert!(state.editor.is_empty(), "提交后输入区必须清空");
-        assert_eq!(placeholder_count(&state), before + 1, "只追加占位响应");
-
-        let last = state.blocks.last().unwrap();
-
-        assert_eq!(last.role, Role::Note);
-        assert!(last.text.contains("2 个字符"), "占位响应回报提交规模");
-
-        for block in &state.blocks {
-            assert!(!block.text.contains("你好"), "输入内容不写入对话记录");
-        }
+        assert_eq!(
+            block_count(&state),
+            0,
+            "提交本身不写对话记录：等事件回来才追加"
+        );
+        assert!(state.pending, "提交后进入等待状态");
     }
 
     #[test]
     fn submitting_empty_input_does_nothing() {
         let mut state = AppState::new();
-        let before = placeholder_count(&state);
+        let before = block_count(&state);
 
         state.apply(Action::Submit);
 
-        assert_eq!(placeholder_count(&state), before);
+        assert_eq!(block_count(&state), before);
+    }
+
+    /// 后台线程被模型里的 panic 带走时，界面必须**放行并解释**，
+    /// 而不是永远停在"等待模型…"、Enter 从此无效。
+    #[test]
+    fn a_vanished_turn_thread_is_surfaced_instead_of_hanging() {
+        let mut state = AppState::new();
+        state.pending = true;
+        state.turn_thread = Some(std::thread::spawn(|| {}));
+
+        while state
+            .turn_thread
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished())
+        {
+            std::thread::yield_now();
+        }
+
+        assert!(
+            state.turn_thread_vanished(),
+            "线程已结束却没结束事件，算异常"
+        );
+        assert!(!state.pending, "应当放行后续提交");
+        assert!(state.status.contains("意外结束"), "{}", state.status);
+        assert!(
+            state
+                .blocks
+                .iter()
+                .any(|block| block.role == Role::Note && block.text.contains("意外结束")),
+            "应当在对话记录里留下可读原因"
+        );
+    }
+
+    #[test]
+    fn a_running_turn_thread_is_left_alone() {
+        let mut state = AppState::new();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+
+        state.pending = true;
+        state.turn_thread = Some(std::thread::spawn(move || {
+            let _ = wait.recv();
+        }));
+
+        assert!(!state.turn_thread_vanished(), "线程还在跑就不该动它");
+        assert!(state.pending);
+
+        drop(release); // 放它结束
     }
 
     #[test]
