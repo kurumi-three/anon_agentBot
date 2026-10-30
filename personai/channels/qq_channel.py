@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 from personai.channels.conversation_bridge import ConversationBridge, ConversationEvents
 from personai.channels.qq_text import to_qq_text
+from personai.attachments.store import LIMITS
 from personai.config import atomic_write_json, get_personai_dir, load_json_guarded
 from personai.common.secret_store import SecretStoreError, protect_secret, unprotect_secret
 
@@ -137,6 +138,9 @@ class PrivateMessage:
     message_id: str
     text: str
     unsupported: bool = False
+    # OneBot image 段的 url（有图消息才非空）；下载与入库在 handle 里做，
+    # 解析层只负责把引用带出来，失败不影响文字部分。
+    image_urls: tuple[str, ...] = ()
 
     @property
     def key(self) -> str:
@@ -160,6 +164,7 @@ def parse_private_message(event: object, settings: QQSettings) -> PrivateMessage
         return None
     body = event.get("message")
     unsupported = False
+    image_urls: list[str] = []
     if isinstance(body, str):
         # CQ payloads aren't text or executable instructions. Ask for plain text.
         unsupported = "[CQ:" in body
@@ -176,12 +181,21 @@ def parse_private_message(event: object, settings: QQSettings) -> PrivateMessage
                     chunks.append(value)
                 else:
                     unsupported = True
+            elif segment.get("type") == "image" and isinstance(segment.get("data"), dict):
+                # OneBot v11 图片段：data.url 是接入端（NapCat）给出的可下载
+                # 地址。只收 https/http，文件路径形式（file://）不碰。
+                url = segment["data"].get("url") or segment["data"].get("https")
+                if isinstance(url, str) and url.startswith(("http://", "https://")):
+                    image_urls.append(url)
+                else:
+                    unsupported = True
             elif segment.get("type") != "reply":
                 unsupported = True
         text = "".join(chunks)
     else:
         return None
-    return PrivateMessage(bot, peer, message_id, text.strip(), unsupported)
+    return PrivateMessage(bot, peer, message_id, text.strip(), unsupported,
+                          tuple(image_urls[:_MAX_IMAGES_PER_MESSAGE]))
 
 
 class QQStore:
@@ -286,6 +300,31 @@ HELP = ("直接发文字即可与桌宠继续对话。\n/状态 查看当前进�
         "/停止 取消当前执行\n/新对话 开始独立会话（旧记录保留）\n"
         "需要工具授权时，请在电脑的桌宠空间确认；QQ 暂不接受授权指令。")
 
+# 一条 QQ 消息最多带的图片数；与附件库的 LIMITS 对齐（那边是 8，
+# QQ 场景收紧到 4：私聊连发 8 张图的场景罕见，小上限能更早拦异常消息）。
+_MAX_IMAGES_PER_MESSAGE = 4
+
+
+def _fetch_image(url: str) -> bytes | None:
+    """下载 OneBot 图片段指向的图片。失败返回 None（不阻断文字处理）。
+
+    信任边界：URL 来自 NapCat（本机回环的接入端），不是模型输出，
+    但下载结果仍要走附件库的先验后存（admit 解码+尺寸校验+重编码），
+    恶意构造的图片文件在入库层被拦。
+    """
+    try:
+        from personai.providers.provider_transport import _client
+        with _client(timeout=20.0, url=url) as client:
+            response = client.get(url)
+        if response.status_code != 200:
+            return None
+        data = response.content
+        if not data or len(data) > LIMITS["maxImageBytes"]:
+            return None
+        return data
+    except Exception:
+        return None
+
 # 忙碌提示：本地随机挑一条，不花模型调用（忙的时候更不该加延迟）。
 # 语气与 anon 的角色卡一致：松弛、轻微俏皮、不客服腔。
 _BUSY_REPLIES = (
@@ -346,10 +385,13 @@ class QQRouter:
                 return
             if not self.store.claim(message):
                 return
-            if message.unsupported or not message.text or len(message.text) > 8000:
-                self.reply(message, 'notice', '这边目前只看得懂 1～8000 字的文字哦，图片语音文件先转成文字再发给我吧 (｡•́︿•̀｡)')
+            if message.unsupported or (not message.text and not message.image_urls) or len(message.text) > 8000:
+                self.reply(message, 'notice', '这边目前只看得懂文字和图片哦，语音文件先转成文字再发给我吧 (｡•́︿•̀｡)')
                 self.store.record(message.key, 'done')
                 return
+            # QQ 图片 → 附件库：下载后走 admit（解码/尺寸/重编码校验），
+            # 入库失败只丢弃该图不阻断文字。
+            attachments = self._admit_images(message)
             sid = self.store.binding(message.bot_id, message.peer_id)
             bridge = self._bridge(message.peer_id)
             try:
@@ -357,9 +399,10 @@ class QQRouter:
                 if not session:
                     sid = ''
                 if message.text.startswith('/'):
-                    self._command(message, sid, session)
-                    self.store.record(message.key, 'done', sid)
-                    return
+                    if not attachments:  # 带图的消息不可能是纯命令
+                        self._command(message, sid, session)
+                        self.store.record(message.key, 'done', sid)
+                        return
                 if sid and bridge.is_busy(sid):
                     self.reply(message, 'busy', _busy_reply())
                     self.store.record(message.key, 'done', sid)
@@ -385,7 +428,8 @@ class QQRouter:
                 submit_id = 'qq:' + message.key
                 sender = '' if message.peer_id == self.settings.owner_id else message.peer_id
                 result = bridge.submit(message.text, session_id=sid,
-                    client_submit_id=submit_id, events=events, sender_id=sender)
+                    client_submit_id=submit_id, events=events, sender_id=sender,
+                    attachments=[ref.to_json() for ref in attachments] or None)
                 if not sid:
                     sid = result['sessionId']
                     self.store.bind(message, sid)
@@ -394,6 +438,23 @@ class QQRouter:
                 # Don't expose provider errors/URLs/credentials to a chat gateway.
                 self.store.record(message.key, 'failed', sid)
                 self.reply(message, 'failure', '叝，这边出问题了，主人去电脑上看下模型配置和运行记录吧。不会自动重试的 (｡•́︿•̀｡)')
+
+    def _admit_images(self, message: PrivateMessage) -> list:
+        """下载消息里的 QQ 图片并入库。全部失败/无图返回空列表。"""
+        refs = []
+        for url in message.image_urls:
+            data = _fetch_image(url)
+            if data is None:
+                continue
+            try:
+                from personai.attachments.store import admit
+                refs.append(admit(data, name='qq-image'))
+            except Exception:
+                continue  # 入库校验失败（非图/超大/损坏）只丢这张
+        if message.image_urls and not refs and not message.text:
+            # 纯图消息但一张都没进：告知而非静默吞掉
+            self.reply(message, 'notice', '图片没接住，可能是格式或大小问题，试试重新发一张？(・ω・)？')
+        return refs
 
     def _command(self, message: PrivateMessage, sid: str, session: dict | None) -> None:
         command = message.text
