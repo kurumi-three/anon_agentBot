@@ -34,8 +34,10 @@ def build_conversation_prompt(user_message: str, profile: dict) -> str:
     from personai.prompts.prompt_builder import build_system_prompt
     # Presentation capabilities must not add control labels to assistant prose.
     # 渠道语境从会话档案透传：QQ 轮次知道自己在手机私聊里，桌面轮次零变化。
+    # senderId 非空 = 好友（非主人）：受限身份，无工具无主人记忆。
     channel = str((profile or {}).get("channel") or "")
-    return build_system_prompt(user_message=user_message, channel=channel)
+    sender = str((profile or {}).get("senderId") or "")
+    return build_system_prompt(user_message=user_message, channel=channel, sender_id=sender)
 
 
 class ConversationService:

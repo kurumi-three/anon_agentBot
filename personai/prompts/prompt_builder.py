@@ -153,7 +153,7 @@ def current_time_section() -> str:
     )
 
 
-def channel_clause(channel: str) -> str:
+def channel_clause(channel: str, sender_id: str = "") -> str:
     """渠道语境块：让模型知道本轮消息从哪里来、该怎么回。
 
     参考 nekro-agent 的 runtime_contract 思路：不同渠道（桌面工作台 / QQ 私聊）
@@ -162,7 +162,7 @@ def channel_clause(channel: str) -> str:
     """
     text = str(channel or "").strip().lower()
     if text == "qq":
-        return (
+        base_clause = (
             "## 当前渠道：QQ 私聊\n"
             "- 本轮消息由用户通过手机 QQ 发来，不是坐在电脑前。回复会以 QQ 私聊消息送达。\n"
             "- 用口语化的短句回复，像聊天，不要写报告；避免 Markdown 表格、代码块、标题这类在手机上难以阅读的格式；必要时列简短要点即可。\n"
@@ -170,6 +170,13 @@ def channel_clause(channel: str) -> str:
             "- 用户此刻看不到电脑屏幕：涉及桌宠空间、工具授权或文件操作时，提醒用户回电脑确认，不要描述“你现在可以看到…”。\n"
             "- 角色风格不变，但渠道边界优先：诚实与事实准确性不受渠道影响。"
         )
+        if str(sender_id or "").strip():
+            base_clause += (
+                "\n- 本轮对话来自主人的好友（非主人本人）：不掌握主人已有的记忆、"
+                "习惯和上下文；不要提及或猜测任何关于主人电脑、文件或过往对话的内容。"
+                "本轮没有可用的工具，也不读取本地文件。正常聊天、回答问题即可。"
+            )
+        return base_clause
     return ""
 
 
@@ -179,11 +186,13 @@ def build_system_prompt(
     *,
     model_info: Optional[str] = None,
     channel: str = "",
+    sender_id: str = "",
 ) -> str:
     """顶层：角色人设 + 本轮命中的 pack 上下文，拼成最终 system 提示词。
 
     mode 仅为旧调用兼容保留，不再影响角色、风格、记忆或模型选择。
     channel 为空或 "desktop" 时不注入渠道块；QQ 等远程渠道注入渠道语境。
+    sender_id 非空表示 QQ 好友（非主人）：注入受限身份块（无工具、无主人记忆）。
     任一环节失败（角色文件缺失、packs 读取异常）都不应阻塞对话——
     缺角色时退回最小中性提示词，缺 pack 时只是不注入领域上下文。
     """
@@ -239,12 +248,20 @@ def build_system_prompt(
         _log.warning(f"不可信内容声明注入失败，跳过: {e}")
         untrusted_section = ""
 
+    # 好友（非主人）会话：长期记忆/习惯/感知上下文全部不注入——
+    # 那是「关于主人」的信息，好友不可见。这里在拼装层直接丢弃这些段，
+    # 而不是改各渲染函数：单一控制点，遗漏面最小。
+    if channel == "qq" and sender_id:
+        habits_section = ""
+        memory_section = ""
+        context_section = ""
+
     # 顺序：角色 → 渠道语境 → 当前时间 → 对话习惯 → 记忆 → 当前上下文 → 本地 knowledge 笔记 → 命中 pack
     # 习惯是「怎么说话」,紧跟角色定义;记忆是「知道什么」,放后面；渠道块紧跟角色，
     # 因为它改写的是「本轮怎么说话」
     sections = [
         base,
-        channel_clause(channel),
+        channel_clause(channel, sender_id),
         current_time_section(),
         habits_section,
         memory_section,
