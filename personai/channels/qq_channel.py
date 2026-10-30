@@ -227,10 +227,19 @@ class QQStore:
                 conn.execute("INSERT OR IGNORE INTO outbox(id,bot,peer,content,created) VALUES(?,?,?,?,?)",
                     (f"{key}:{index}", bot, peer, prefix + part, time.time()))
 
-    def pending(self, bot: str, peer: str) -> dict | None:
+    def pending(self, bot: str, peer: str = '') -> dict | None:
+        """取一条待发消息；peer 为空时取任意发送方（发送循环用）。
+
+        历史签名是 (bot, peer) 只发主人；好友白名单后 outbox 里有多人的
+        消息，发送循环必须逐条按各自 peer 发出，否则好友的回复永远 pending。
+        """
         with self.connect() as conn:
-            row = conn.execute("SELECT * FROM outbox WHERE bot=? AND peer=? AND state='pending' ORDER BY seq LIMIT 1",
-                               (bot, peer)).fetchone()
+            if peer:
+                row = conn.execute("SELECT * FROM outbox WHERE bot=? AND peer=? AND state='pending' ORDER BY seq LIMIT 1",
+                                   (bot, peer)).fetchone()
+            else:
+                row = conn.execute("SELECT * FROM outbox WHERE bot=? AND state='pending' ORDER BY seq LIMIT 1",
+                                   (bot,)).fetchone()
             return dict(row) if row else None
 
     def queued_count(self, bot: str, peer: str) -> int:
