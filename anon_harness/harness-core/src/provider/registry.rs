@@ -14,17 +14,18 @@ use std::sync::{LazyLock, Mutex};
 
 use harness_api::provider::{Provider, ProviderRegistry};
 
-use crate::provider::DeepSeekProvider;
+use crate::provider::chat::presets;
 
-/// 宿主内置的提供商表。
-///
-/// 后端按能力开关：`--features jev` 打开 jev（依赖重，见 `Cargo.toml`）。
+/// 不依赖重后端的提供商：本地 llama.cpp（std + ureq，无额外依赖）。
+static BASE_PROVIDERS: &[&dyn Provider] = &[&crate::provider::llama::PROVIDER];
+
+/// 重依赖后端：`--features jev` 才编译（依赖很重，见 `Cargo.toml`）。
 #[cfg(feature = "jev")]
-static BUILTINS: &[&dyn Provider] = &[&DeepSeekProvider, &crate::provider::jev::JevProvider];
+static EXTRA_PROVIDERS: &[&dyn Provider] = &[&crate::provider::jev::JevProvider];
 
-/// 未开启 jev 时的内置提供商表。
+/// 未开启 jev 时没有额外提供商。
 #[cfg(not(feature = "jev"))]
-static BUILTINS: &[&dyn Provider] = &[&DeepSeekProvider];
+static EXTRA_PROVIDERS: &[&dyn Provider] = &[];
 
 /// 宿主注册进服务表的实例。
 pub static PROVIDER_REGISTRY: LazyLock<DefaultProviderRegistry> =
@@ -43,11 +44,18 @@ impl DefaultProviderRegistry {
         }
     }
 
-    /// 预置宿主内置提供商。
+    /// 预置宿主内置提供商：预设表（一行一个服务商）+ 重依赖后端。
+    ///
+    /// 预设列表是**单点维护**的：加一家服务商只改 `presets::PRESETS`，
+    /// 这里不必再列一遍（列两遍必然漏一处）。
     pub fn with_builtins() -> Self {
         let registry = Self::new();
 
-        for provider in BUILTINS {
+        for preset in presets::PRESETS {
+            registry.register(*preset);
+        }
+
+        for provider in BASE_PROVIDERS.iter().chain(EXTRA_PROVIDERS) {
             registry.register(*provider);
         }
 

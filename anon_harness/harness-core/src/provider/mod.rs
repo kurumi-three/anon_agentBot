@@ -1,4 +1,4 @@
-//! 提供商层的实现侧：宿主自带的三个提供商 + 注册表默认实现。
+//! 提供商层的实现侧：通用文本基座 + 各家方言 + 预设 + 注册表默认实现。
 //!
 //! 契约在 [`harness_api::provider`]（`Provider` / `LoadSpec` / `LoadError` / `ProviderRegistry`），
 //! 这里只放**实现** —— 与 `harness-core/src/model` 对 `ModelService`、
@@ -15,16 +15,31 @@
 //! 插件要给宿主加后端有两条路：实现能力 trait 后登记进目录（模型已在手），
 //! 或实现 [`Provider`] 后登记进提供商表、**由宿主按配置调用**（需要按 `dir` / `params` 装载）。
 //!
+//! # 文本后端的四层
+//!
+//! ```text
+//! 预设（presets）     kind → 默认端点/模型/环境变量，一行一个服务商
+//! 方言（dialect）     同一协议下各家的差异（thinking 字段、鉴权、路径、探活）
+//! 基座（Chat）        协议 + 传输 + 编解码的骨架，实现 LlmModel
+//! 预设装载            Preset 同时是 Provider：按配置 + 默认值装出 Chat
+//! ```
+//!
+//! 换一个 OpenAI 兼容服务商 = 加一行预设常量；有方言差异才写一个 [`Dialect`] 实现。
+//! 完全不同的后端（本地推理、私有协议）仍可以绕过基座，直接 `impl LlmModel`。
+//!
 //! # 消息转译
 //!
-//! 请求体与响应体的形状**不在契约层**：每个实现 [`LlmModel`] 的后端自己给出
+//! 请求体与响应体的形状**不在契约层**：实现 [`LlmModel`] 的后端自己给出
 //! `encode` / `decode`（见 [`harness_api::model::LlmModel`]）。
-//! 于是 harness 只认识 `Message` 与 `Reply`，换一个后端 = 换一份转译，
-//! harness 与别的后端都不动。
+//! 基座已给出 OpenAI 兼容的那一份，方言只补差异。
+//! 于是 harness 只认识 `Message` 与 `Reply`。
 
 mod assemble;
 mod deepseek;
 mod registry;
+
+pub mod chat;
+pub mod llama;
 
 #[cfg(feature = "jev")]
 pub mod jev;
@@ -34,7 +49,8 @@ use harness_api::provider::{LoadError, LoadSpec};
 use serde::de::DeserializeOwned;
 
 pub use assemble::{LoadReport, assemble, assemble_with};
-pub use deepseek::{DEFAULT_ENDPOINT, DEFAULT_MODEL, DeepSeek, DeepSeekProvider};
+pub use chat::{Chat, ChatOptions, ChatParams, ChatSpec};
+pub use deepseek::{DEFAULT_ENDPOINT, DEFAULT_MODEL, DIALECT, ENV_API_KEY, ENV_API_KEY_ALIAS};
 pub use harness_api::provider::{Provider, ProviderRegistry};
 pub use registry::{DefaultProviderRegistry, PROVIDER_REGISTRY};
 
@@ -52,10 +68,6 @@ pub fn parse_params<T: DeserializeOwned + Default>(spec: &LoadSpec) -> Result<T,
     })
 }
 
-/// 密钥（首选）。
-pub const ENV_API_KEY: &str = "DEEPSEEK_API_KEY";
-/// 密钥（兼容别名）。
-pub const ENV_API_KEY_ALIAS: &str = "HARNESS_API_KEY";
 /// 模型名，默认 [`DEFAULT_MODEL`]。
 pub const ENV_MODEL: &str = "HARNESS_MODEL";
 /// 端点覆盖，默认 [`DEFAULT_ENDPOINT`]。
@@ -69,15 +81,21 @@ pub const ENV_THINKING: &str = "HARNESS_THINKING";
 /// 没写才看环境变量 —— "开箱即用"（配了密钥就能聊）与"显式配置可覆盖"两者都在。
 pub fn from_env() -> Option<&'static dyn LlmModel> {
     let api_key = read(ENV_API_KEY).or_else(|| read(ENV_API_KEY_ALIAS))?;
-    let model = DeepSeek::new(
-        read(ENV_ENDPOINT).unwrap_or_else(|| DEFAULT_ENDPOINT.to_string()),
+
+    let chat = Chat::new(ChatSpec {
+        kind: "deepseek",
+        dialect: &DIALECT,
+        endpoint: read(ENV_ENDPOINT).unwrap_or_else(|| DEFAULT_ENDPOINT.to_string()),
         api_key,
-        read(ENV_MODEL).unwrap_or_else(|| DEFAULT_MODEL.to_string()),
-        thinking_enabled(),
-    );
+        model: read(ENV_MODEL).unwrap_or_else(|| DEFAULT_MODEL.to_string()),
+        options: ChatOptions {
+            thinking: thinking_enabled(),
+        },
+        timeout: chat::REMOTE_TIMEOUT,
+    });
 
     // 与提供商装载同一手法：目录只存 `&'static`，进程期模型故意泄漏
-    Some(Box::leak(Box::new(model)))
+    Some(Box::leak(Box::new(chat)))
 }
 
 /// 思考模式默认**关闭**：基础对话要的是快与省 token，而不是推理过程。
