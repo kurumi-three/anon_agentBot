@@ -25,6 +25,11 @@ from personai.common.log import get_logger
 _log = get_logger("knowledge_loader")
 
 MAX_DOCS = 4
+# 注入门槛：1 分只是「查询里某个词在正文出现过一次」，几乎不相关（一句
+# 「帮我看看这个项目」就能让全部笔记拿到 1 分整段注入）。
+# 2 分 = 一个完整中文主题词命中，或两个英文词命中——这才是「真的在问
+# 这个主题」。门槛定 2：拦掉磁磁碰碰的 1 分，保住主题命中。
+MIN_RELEVANCE_SCORE = 2
 MAX_DOC_CHARS = 1800
 # 正文前缀参与打分，避免整文件扫描开销
 SCORE_BODY_CHARS = 800
@@ -147,9 +152,16 @@ def select_relevant_docs(
     user_message: str,
     *,
     max_docs: int = MAX_DOCS,
+    min_score: int = MIN_RELEVANCE_SCORE,
 ) -> list[KnowledgeDoc]:
+    """按相关分选文档；低于门槛的不注入。
+
+    门槛的必要性：评分体系里 score=1 只意味着「查询里某个词在正文里出现过
+    一次」——一句「帮我看看这个项目」就能让全部笔记拿到 1 分并整段注入，
+    每轮白送几千 token 且与问题无关。2 分（完整主题词命中）才值得进。
+    """
     scored = [(d, _score_doc(d, user_message)) for d in docs]
-    scored = [p for p in scored if p[1] > 0]
+    scored = [p for p in scored if p[1] >= max(1, min_score)]
     scored.sort(key=lambda p: (-p[1], p[0].relative_path))
     return [d for d, _ in scored[:max_docs]]
 
