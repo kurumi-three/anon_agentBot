@@ -304,13 +304,48 @@ class ChatApiRuntimeHandle:
             return config
         return self._resolve_default(self.request.mode)
 
+    def _restrict_registry_for_friend(self, registry: Any) -> Any:
+        """好友会话：把全局注册表投影到「好友可用工具」白名单。
+
+        与 _use_tools 分工：那边决定「有没有工具」，这里决定「有哪些」。
+        文件/命令/自动化/屏幕/写入类工具硬排除——即使主人误填进 friendTools
+        也不生效，这类能力永远不面向远程好友。
+        """
+        conversation = self.request.conversation or {}
+        sender = str(conversation.get("senderId") or "")
+        if not (str(conversation.get("channel") or "") == "qq" and sender):
+            return registry
+        from personai.tools.file_sandbox import FILE_TOOLS
+        from personai.channels.qq_channel import load_qq_settings
+        try:
+            allowed = set(load_qq_settings().friend_tools)
+        except Exception:
+            allowed = set()
+        # 硬排除：本地文件系统、外部命令、屏幕、写入、自动化
+        allowed -= set(FILE_TOOLS)
+        allowed -= {"external_command", "external_file_change", "external_tool",
+                    "external_plan", "get_screen_summary", "save_document",
+                    "click_game_window", "send_game_key"}
+        if not allowed:
+            return registry
+        from personai.tools.registry import ToolRegistry
+        filtered = ToolRegistry()
+        for spec in registry.list_specs():
+            if spec.name in allowed:
+                filtered.register(spec, replace=True)
+        return filtered
+
     def _use_tools(self) -> bool:
-        # QQ 好友（非主人）：只能纯聊天。桌宠能读工作区、执行命令、花主人的
-        # API 钱——远程好友触发这些等于把电脑后门开放给通讯录。
+        # QQ 好友（非主人）：默认纯聊天。若主人配置了好友可用工具
+        # （friendTools），仅开放其中的安全工具（见 _restrict_registry_for_friend）。
         conversation = self.request.conversation or {}
         if (str(conversation.get("channel") or "") == "qq"
                 and str(conversation.get("senderId") or "")):
-            return False
+            from personai.channels.qq_channel import load_qq_settings
+            try:
+                return bool(load_qq_settings().friend_tools)
+            except Exception:
+                return False
         if self._tools_enabled_override is not None:
             return bool(self._tools_enabled_override)
         try:
@@ -455,10 +490,10 @@ class ChatApiRuntimeHandle:
     def _run_with_tools(self, config: Any, on_delta: Callable[[str], None]) -> str:
         from personai.tools.loop import run_tool_loop_with_fallback, without_tool_loop_prompts
         from personai.tools.policy import load_tools_config
-        from personai.tools.registry import get_default_registry
+        from personai.tools.registry import get_default_registry, ToolRegistry
 
         tools_cfg = load_tools_config()
-        registry = get_default_registry()
+        registry = self._restrict_registry_for_friend(get_default_registry())
 
         def complete_fn(messages, **kwargs):
             self._messages = without_tool_loop_prompts(messages, registry)

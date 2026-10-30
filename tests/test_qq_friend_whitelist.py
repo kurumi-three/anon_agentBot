@@ -5,6 +5,7 @@ from __future__ import annotations
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from personai.channels.qq_channel import (
@@ -96,11 +97,46 @@ class FriendRestrictionTests(unittest.TestCase):
         from personai.prompts.prompt_builder import build_system_prompt
         friend = build_system_prompt(user_message='x', channel='qq', sender_id='1111111')
         self.assertIn('非主人本人', friend)
-        self.assertIn('没有可用的工具', friend)
-        # 主人的记忆/习惯段不注入
+        # 无 friendTools 配置时：无工具声明；主人的记忆/习惯段不注入
+        self.assertIn('不读取本地文件', friend)
         self.assertNotIn('对话习惯', friend)
         owner = build_system_prompt(user_message='x', channel='qq')
         self.assertNotIn('非主人本人', owner)
+
+    def test_friend_with_tools_gets_restricted_registry(self):
+        """friendTools 配了安全工具时：好友能用它们，硬排除类仍不可见。"""
+        from personai.agent.runtimes.chat_api import ChatApiRuntimeHandle
+        from personai.tools.registry import ToolRegistry, ToolSpec
+        from personai.channels import qq_channel
+
+        # 造一个注册表：安全工具 + 危险工具各一
+        spec = lambda name: ToolSpec(name=name, description='', parameters={}, handler=lambda a: None)  # noqa: E731
+        registry = ToolRegistry()
+        registry.register(spec('web_search'), replace=True)
+        registry.register(spec('read_file'), replace=True)
+        registry.register(spec('external_command'), replace=True)
+
+        class _Req:
+            conversation = {'channel': 'qq', 'senderId': '1111111'}
+        handle = ChatApiRuntimeHandle.__new__(ChatApiRuntimeHandle)
+        handle.request = _Req()
+
+        # 未配置 friendTools：注册表原样（_use_tools 已返回 False，不会走到工具环）
+        with unittest.mock.patch.object(qq_channel, 'load_qq_settings',
+                return_value=unittest.mock.Mock(friend_tools=())):
+            self.assertIs(handle._restrict_registry_for_friend(registry), registry)
+
+        # 配置了 web_search：只有它可见；read_file/external_command 被硬排除
+        from personai.channels.qq_channel import QQSettings
+        cfg = QQSettings(True, 'ws://127.0.0.1:3001', '1', '2', '', (), ('web_search', 'read_file', 'external_command'))
+        with unittest.mock.patch.object(qq_channel, 'load_qq_settings', return_value=cfg):
+            filtered = handle._restrict_registry_for_friend(registry)
+            names = [s.name for s in filtered.list_specs()]
+            self.assertEqual(names, ['web_search'])
+
+        # _use_tools 也随 friendTools 打开
+        with unittest.mock.patch.object(qq_channel, 'load_qq_settings', return_value=cfg):
+            self.assertTrue(handle._use_tools())
 
     def test_learning_scope_isolated_for_friends(self):
         from personai.memory.recall import _scope

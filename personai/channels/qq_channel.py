@@ -35,9 +35,12 @@ class QQSettings:
     bot_id: str = ""
     owner_id: str = ""
     token: str = field(default="", repr=False)
-    # 允许私聊机器人号的其它 QQ 号：各自独立会话，但不能触发工具、
-    # 也不共享主人的记忆（只看得到自己聊过的内容）。QQ 号逗号分隔。
+    # 允许私聊机器人号的其它 QQ 号：各自独立会话，不共享主人的记忆
+    # （只看得到自己聊过的内容）。QQ 号逗号分隔。
     friend_ids: tuple[str, ...] = ()
+    # 好友可用的安全工具白名单（按工具名）：联网检索/记忆等不碰本地
+    # 文件系统的能力。文件/命令/自动化类工具无论何时都不对好友开放。
+    friend_tools: tuple[str, ...] = ()
 
     @property
     def allowed_peers(self) -> tuple[str, ...]:
@@ -76,6 +79,20 @@ def _parse_friend_ids(raw: object) -> tuple[str, ...]:
     return tuple(seen)
 
 
+def _parse_name_list(raw: object) -> tuple[str, ...]:
+    """工具名列表：逗号/换行分隔，去重去空。"""
+    if isinstance(raw, (list, tuple)):
+        items = [str(x) for x in raw]
+    else:
+        items = re.split(r"[,\n，]", str(raw or ""))
+    seen: list[str] = []
+    for item in items:
+        name = item.strip()
+        if name and name not in seen:
+            seen.append(name)
+    return tuple(seen)
+
+
 def load_qq_settings(*, with_token: bool = True) -> QQSettings:
     raw = load_json_guarded(get_personai_dir() / "qq-channel.json", {})
     raw = raw if isinstance(raw, dict) else {}
@@ -86,7 +103,8 @@ def load_qq_settings(*, with_token: bool = True) -> QQSettings:
             token = unprotect_secret(str(raw["tokenProtected"]))
     return QQSettings(raw.get("enabled") is True, str(raw.get("url") or QQSettings.url),
                       str(raw.get("botId") or ""), str(raw.get("ownerId") or ""), token,
-                      _parse_friend_ids(raw.get("friendIds")))
+                      _parse_friend_ids(raw.get("friendIds")),
+                      _parse_name_list(raw.get("friendTools")))
 
 
 def save_qq_settings(settings: QQSettings, *, new_token: str = "") -> None:
@@ -96,7 +114,8 @@ def save_qq_settings(settings: QQSettings, *, new_token: str = "") -> None:
     # Blank password field retains the existing credential. Never render it in UI.
     token = new_token or (load_qq_settings().token if settings.enabled else "")
     effective = QQSettings(settings.enabled, settings.url.strip(), settings.bot_id.strip(),
-                           settings.owner_id.strip(), token, _parse_friend_ids(settings.friend_ids))
+                           settings.owner_id.strip(), token, _parse_friend_ids(settings.friend_ids),
+                           _parse_name_list(settings.friend_tools))
     if settings.enabled:
         effective.validate()
     protected = str(raw.get("tokenProtected") or "")
@@ -107,6 +126,7 @@ def save_qq_settings(settings: QQSettings, *, new_token: str = "") -> None:
     atomic_write_json(path, {"schemaVersion": 1, "enabled": settings.enabled,
         "url": effective.url, "botId": effective.bot_id, "ownerId": effective.owner_id,
         "friendIds": list(effective.friend_ids),
+        "friendTools": list(effective.friend_tools),
         "tokenProtected": protected})
 
 
