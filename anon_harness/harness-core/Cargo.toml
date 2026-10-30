@@ -15,8 +15,8 @@ ratatui = "0.29"
 # 折行与光标定位要按显示列算宽度，CJK 一个字符占两列
 unicode-width = "0.2"
 
-# 模型调用：OpenAI 兼容 HTTP（阻塞式、自带 TLS），只在对话的后台线程里用
-ureq = "3"
+# 模型调用走 `harness-api` 的 `chat` 基座（它内部用 ureq）：宿主不直接依赖 HTTP 客户端，
+# 这样"换一个基座实现"只需要替换 api crate，不必改宿主依赖。
 
 # jev 判别模型后端：进程内加载 DeBERTa-v3 权重做推理。
 #

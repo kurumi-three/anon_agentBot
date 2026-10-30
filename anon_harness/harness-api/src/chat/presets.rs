@@ -12,12 +12,12 @@
 //! 方言差异（DeepSeek 的 `thinking`、llama.cpp 的模板参数）不在这里表达 ——
 //! 那是 [`Dialect`](super::dialect::Dialect) 的职责，这里只引用它。
 
-use harness_api::model::ModelRef;
-use harness_api::provider::{LoadError, LoadSpec, Provider};
+use crate::model::ModelRef;
+use crate::provider::{LoadError, LoadSpec, Provider};
 
+use super::deepseek;
 use super::dialect::Dialect;
-use super::{Chat, ChatOptions, ChatParams, ChatSpec, REMOTE_TIMEOUT};
-use crate::provider::{deepseek, read};
+use super::{Chat, ChatOptions, ChatParams, ChatSpec, REMOTE_TIMEOUT, parse_chat_params, read_env};
 
 /// 一家 OpenAI 兼容服务商的默认配置。
 pub struct Preset {
@@ -41,7 +41,7 @@ impl Provider for Preset {
     }
 
     fn load(&self, spec: &LoadSpec) -> Result<ModelRef, LoadError> {
-        let params: ChatParams = crate::provider::parse_params(spec)?;
+        let params: ChatParams = parse_chat_params(spec)?;
 
         // 密钥三级：配置 → 预设的环境变量。都没有就是配置错误，明确报出来
         // （不回退到降级件 —— 用户既然显式配了这个槽位，静默降级只会让人以为配好了）
@@ -49,7 +49,7 @@ impl Provider for Preset {
             .api_key
             .map(|key| key.trim().to_string())
             .filter(|key| !key.is_empty())
-            .or_else(|| self.env_keys.iter().find_map(|name| read(name)));
+            .or_else(|| self.env_keys.iter().find_map(|name| read_env(name)));
 
         if self.key_required && api_key.is_none() {
             return Err(LoadError::Backend {

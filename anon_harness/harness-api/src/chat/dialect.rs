@@ -12,8 +12,8 @@
 
 use serde_json::{Map, Value};
 
-use harness_api::agent::Usage;
-use harness_api::model::Reply;
+use crate::agent::Usage;
+use crate::model::Reply;
 
 use super::transport::Transport;
 use super::wire::{ChatResponse, WireUsage};

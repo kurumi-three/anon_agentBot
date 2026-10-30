@@ -1,8 +1,9 @@
-//! 提供商层的实现侧：通用文本基座 + 各家方言 + 预设 + 注册表默认实现。
+//! 提供商层的宿主侧：装配器 + 注册表 + 需要进程/重依赖的内置后端。
 //!
 //! 契约在 [`harness_api::provider`]（`Provider` / `LoadSpec` / `LoadError` / `ProviderRegistry`），
-//! 这里只放**实现** —— 与 `harness-core/src/model` 对 `ModelService`、
-//! `harness-core/src/event` 对 `EventService` 的分工完全同构。
+//! 可复用的文本基座在 [`harness_api::chat`]，这里只放**宿主自己的部分** ——
+//! 与 `harness-core/src/model` 对 `ModelService`、`harness-core/src/event` 对 `EventService`
+//! 的分工完全同构。
 //!
 //! ```text
 //! 装配期（一次）  config.json → 注册表按 kind 查 Provider → load(spec) → ModelRef → 目录登记
@@ -15,17 +16,19 @@
 //! 插件要给宿主加后端有两条路：实现能力 trait 后登记进目录（模型已在手），
 //! 或实现 [`Provider`] 后登记进提供商表、**由宿主按配置调用**（需要按 `dir` / `params` 装载）。
 //!
-//! # 文本后端的四层
+//! # 文本后端的四层（基座在 `harness-api`）
 //!
 //! ```text
-//! 预设（presets）     kind → 默认端点/模型/环境变量，一行一个服务商
-//! 方言（dialect）     同一协议下各家的差异（thinking 字段、鉴权、路径、探活）
-//! 基座（Chat）        协议 + 传输 + 编解码的骨架，实现 LlmModel
-//! 预设装载            Preset 同时是 Provider：按配置 + 默认值装出 Chat
+//! harness-api/src/chat/    预设 / 方言 / 基座 / 装载 —— 插件也能复用
+//! harness-core/src/provider/
+//!   assemble / registry    宿主侧：按配置装配、注册表
+//!   llama                  内置本地后端（进程管理留在宿主）
+//!   jev                    内置判别后端（--features jev）
 //! ```
 //!
-//! 换一个 OpenAI 兼容服务商 = 加一行预设常量；有方言差异才写一个 [`Dialect`] 实现。
-//! 完全不同的后端（本地推理、私有协议）仍可以绕过基座，直接 `impl LlmModel`。
+//! 基座与预设放在契约层是刻意的：`harness-core` 是 bin crate，插件依赖不到；
+//! 若基座只在宿主里，插件写一个 OpenAI 兼容后端就得把传输与协议解析再抄一遍。
+//! 宿主侧只保留"装配"与"需要进程/重依赖的内置后端"。
 //!
 //! # 消息转译
 //!
@@ -35,29 +38,29 @@
 //! 于是 harness 只认识 `Message` 与 `Reply`。
 
 mod assemble;
-mod deepseek;
-mod registry;
-
-pub mod chat;
 pub mod llama;
+mod registry;
 
 #[cfg(feature = "jev")]
 pub mod jev;
 
+use harness_api::chat::{Chat, ChatOptions, ChatSpec, REMOTE_TIMEOUT, read_env};
 use harness_api::model::LlmModel;
 use harness_api::provider::{LoadError, LoadSpec};
 use serde::de::DeserializeOwned;
 
+use harness_api::chat::deepseek::{
+    DEFAULT_ENDPOINT, DEFAULT_MODEL, DIALECT, ENV_API_KEY, ENV_API_KEY_ALIAS,
+};
+
 pub use assemble::{LoadReport, assemble, assemble_with};
-pub use chat::{Chat, ChatOptions, ChatParams, ChatSpec};
-pub use deepseek::{DEFAULT_ENDPOINT, DEFAULT_MODEL, DIALECT, ENV_API_KEY, ENV_API_KEY_ALIAS};
 pub use harness_api::provider::{Provider, ProviderRegistry};
 pub use registry::{DefaultProviderRegistry, PROVIDER_REGISTRY};
 
 /// 把 [`LoadSpec`] 里的参数解析成强类型；没写参数视为全用默认值。
 ///
-/// 放在 core 而不是 api：契约层零第三方依赖，不认识 `serde_json`。
-/// 插件要结构化参数，自己依赖 `serde_json` 解析 `spec.params` 文本即可。
+/// 服务的是宿主内置后端（`llama` / `jev`）的参数，不属于插件开发 API；
+/// OpenAI 兼容服务商的通用参数解析在 `harness_api::chat` 里（预设装载用那一份）。
 pub fn parse_params<T: DeserializeOwned + Default>(spec: &LoadSpec) -> Result<T, LoadError> {
     if !spec.has_params() {
         return Ok(T::default());
@@ -80,18 +83,18 @@ pub const ENV_THINKING: &str = "HARNESS_THINKING";
 /// 这是**配置缺省时的回退**：`config.json` 里写了 `llm` 槽位就以配置为准，
 /// 没写才看环境变量 —— "开箱即用"（配了密钥就能聊）与"显式配置可覆盖"两者都在。
 pub fn from_env() -> Option<&'static dyn LlmModel> {
-    let api_key = read(ENV_API_KEY).or_else(|| read(ENV_API_KEY_ALIAS))?;
+    let api_key = read_env(ENV_API_KEY).or_else(|| read_env(ENV_API_KEY_ALIAS))?;
 
     let chat = Chat::new(ChatSpec {
         kind: "deepseek",
         dialect: &DIALECT,
-        endpoint: read(ENV_ENDPOINT).unwrap_or_else(|| DEFAULT_ENDPOINT.to_string()),
+        endpoint: read_env(ENV_ENDPOINT).unwrap_or_else(|| DEFAULT_ENDPOINT.to_string()),
         api_key,
-        model: read(ENV_MODEL).unwrap_or_else(|| DEFAULT_MODEL.to_string()),
+        model: read_env(ENV_MODEL).unwrap_or_else(|| DEFAULT_MODEL.to_string()),
         options: ChatOptions {
             thinking: thinking_enabled(),
         },
-        timeout: chat::REMOTE_TIMEOUT,
+        timeout: REMOTE_TIMEOUT,
     });
 
     // 与提供商装载同一手法：目录只存 `&'static`，进程期模型故意泄漏
@@ -100,15 +103,8 @@ pub fn from_env() -> Option<&'static dyn LlmModel> {
 
 /// 思考模式默认**关闭**：基础对话要的是快与省 token，而不是推理过程。
 fn thinking_enabled() -> bool {
-    read(ENV_THINKING)
+    read_env(ENV_THINKING)
         .is_some_and(|value| matches!(value.as_str(), "enabled" | "on" | "true" | "1" | "yes"))
-}
-
-/// 读一个环境变量；空白视作未设置。
-pub(crate) fn read(name: &str) -> Option<String> {
-    let value = std::env::var(name).ok()?.trim().to_string();
-
-    if value.is_empty() { None } else { Some(value) }
 }
 
 #[cfg(test)]

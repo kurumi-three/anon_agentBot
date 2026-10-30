@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::provider::chat::Transport;
+use harness_api::chat::Transport;
 
 /// 拉起一个 llama-server 所需的全部参数。
 pub struct ServerSpec {

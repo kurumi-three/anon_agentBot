@@ -17,7 +17,7 @@
 anon_harness/
   Cargo.toml            workspace 虚拟清单（不产出根包）
   Cargo.lock            workspace 统一锁文件
-  harness-api/          契约层：跨 dylib 的类型与接口，零第三方依赖
+  harness-api/          契约层 + 可复用文本基座（chat 模块依赖 serde / ureq）
     src/lib.rs            NamespacedKey（注册身份）+ ABI_VERSION + 公共导出 + export_plugin! 宏
     src/abi.rs            边界类型：RawStr / RawStrSlice / RawService / HostApi
     src/host.rs           宿主能力表访问：service 与 proxy 各自用它；log() 是公开入口
@@ -38,6 +38,12 @@ anon_harness/
     src/model/protocol.rs 判别协议：Question / Answer / Response / Answers
     src/provider/mod.rs   提供商契约：Provider（kind + load）+ LoadSpec + LoadError
                           + ProviderRegistry（服务身份 harness:provider，插件可注册自己的后端）
+    src/chat/mod.rs       可复用基座：Chat（encode → post → decode）+ ChatSpec / ChatOptions / ChatParams
+    src/chat/transport.rs HTTP 传输：请求 / 探活双超时、错误正文截断
+    src/chat/wire.rs      OpenAI 兼容 wire 形状（方言附加字段走 flatten）
+    src/chat/dialect.rs   方言钩子：路径 / 鉴权 / 附加字段 / 解码 / 探活（标准 OpenAI 实现）
+    src/chat/deepseek.rs  DeepSeek 方言（thinking 字段）+ 预设常量
+    src/chat/presets.rs   服务商预设：一行一个 kind（插件也能复用）
     src/agent/mod.rs      对话数据契约：TurnId / StepId / Usage / StepOutcome / TurnEndReason 等
     src/memory/mod.rs     占位：待后继功能实现
   harness-core/         宿主：数据目录 + 两张独立注册表 + 能力表实现 + 插件加载器 + 内置启动代理
@@ -69,12 +75,6 @@ anon_harness/
     src/provider/mod.rs      实现侧：parse_params 辅助 + 环境变量回退（契约在 harness-api）
     src/provider/registry.rs 提供商注册表默认实现（harness:provider）：预设 + llama + 插件注册 + 同名覆盖警告
     src/provider/assemble.rs 装配器：config → 提供商 → 目录（逐条容错 + 能力校验）
-    src/provider/chat/       通用文本基座：Chat（impl LlmModel 骨架）+ 传输 / wire / 方言 / 预设
-      transport.rs           HTTP：双超时、状态码、错误正文截断
-      wire.rs                OpenAI 兼容 wire 形状（方言附加字段走 flatten）
-      dialect.rs             方言钩子：路径 / 鉴权 / 附加字段 / 解码 / 探活
-      presets.rs             服务商预设：一行一个 kind（deepseek / qwen / moonshot / zhipu / openrouter / ollama）
-    src/provider/deepseek/   方言：thinking 字段（客户端本体在 chat/）
     src/provider/llama/      本地 llama.cpp 后端：托管 / 外部两种形态
       server.rs              llama-server 生命周期：挑端口 → spawn → 等就绪 → shutdown
       dialect.rs             /v1 路径、无鉴权、chat_template_kwargs、/health 探活
@@ -483,7 +483,7 @@ panic hook 走同一条幂等 `restore_screen()`，因此正常退出、`?` 提�
 | **提供商** | 怎么装出来 | 契约在 `harness-api/src/provider/`（`Provider::kind` + `load(LoadSpec) -> ModelRef` + `ProviderRegistry`），实现在 `harness-core/src/provider/` | `deepseek` / `qwen` / `moonshot` / `zhipu` / `openrouter` / `ollama`（预设，共用基座）、`llama`（本地 llama.cpp 托管/外部）、`jev`（读 1.7 GB 权重），以及**插件自带的**（示例插件注册了 `hello:plugin-llm`） |
 | **目录** | 现在谁在位 | 契约在 `harness-api`、默认实现在 `harness-core/src/model/`，服务身份 `harness:model` | `harness:llm`、`harness:decision`、`harness:embedding` |
 
-### 文本后端的四层（基座 / 方言 / 预设）
+### 文本后端的四层（基座 / 方言 / 预设，都在 `harness-api`）
 
 OpenAI 兼容的生成后端只有三处会变：端点、模型名、密钥从哪读；再加少量方言差异
 （DeepSeek 的 `thinking`、llama.cpp 的模板参数）。所以它们被拆成四层，新增一家服务商
@@ -491,10 +491,10 @@ OpenAI 兼容的生成后端只有三处会变：端点、模型名、密钥从�
 
 | 层 | 位置 | 职责 |
 | --- | --- | --- |
-| 预设 | `chat/presets.rs` | `kind → 默认端点 / 模型 / 环境变量`，一行一个服务商 |
-| 方言 | `chat/dialect.rs` | 路径、鉴权头、请求附加字段、响应解码、探活 |
-| 基座 | `chat/mod.rs` | `Chat`：`complete = encode → post → decode` 的唯一骨架 |
-| 装载 | `Preset` 实现 `Provider` | 按配置覆盖预设默认值，装出 `Chat` |
+| 预设 | `harness-api/src/chat/presets.rs` | `kind → 默认端点 / 模型 / 环境变量`，一行一个服务商 |
+| 方言 | `harness-api/src/chat/dialect.rs` | 路径、鉴权头、请求附加字段、响应解码、探活 |
+| 基座 | `harness-api/src/chat/mod.rs` | `Chat`：`complete = encode → post → decode` 的唯一骨架 |
+| 装载 | `Preset` 实现 `Provider`（同在 api 内） | 按配置覆盖预设默认值，装出 `Chat` |
 
 `Preset` 同时是**数据**与**提供商**：每个预设是一个静态实例，`registry` 直接迭代 `PRESETS` 注册，
 所以加一家服务商只改 `presets.rs` 一处。有方言差异（如 DeepSeek 的 `thinking`）才写一个
@@ -549,6 +549,40 @@ Qwen3-0.6B 是 GGUF 量化权重，推理在 llama.cpp（C++ SIMD）里，harnes
 前两条的区别只在于**谁构造模型**：第 1 条是插件自己造，第 2 条是宿主按配置调插件去造。
 示例插件（`harness-example-plugin`）两条都演示了。
 
+**复用文本基座**（插件加一家 OpenAI 兼容服务商时）：不必自己实现传输与 `encode` / `decode` ——
+`harness_api::chat::Chat` 已经提供了骨架，插件只写一个 `Dialect`（或直接用内置预设）：
+
+```rust
+use harness_api::chat::{Chat, ChatOptions, ChatSpec, Dialect, REMOTE_TIMEOUT};
+
+struct MyDialect;
+
+impl Dialect for MyDialect {
+    // 只覆盖真正不同的那个钩子；路径 / 鉴权 / 解码默认就是 OpenAI 兼容行为
+    fn extend_request(
+        &self,
+        body: &mut serde_json::Map<String, serde_json::Value>,
+        _options: &ChatOptions,
+    ) {
+        body.insert("custom_flag".to_string(), true.into());
+    }
+}
+
+let chat = Chat::new(ChatSpec {
+    kind: "myllm",
+    dialect: &MyDialect,
+    endpoint: "https://api.example.com".to_string(),
+    api_key: "sk-...".to_string(),
+    model: "my-model".to_string(),
+    options: ChatOptions::default(),
+    timeout: REMOTE_TIMEOUT,
+});
+
+Ok(ModelRef::Llm(Box::leak(Box::new(chat))))
+```
+
+这也是把 `chat` 放在 api crate 而不是宿主的原因：宿主是 bin crate，插件依赖不到它。
+
 ```rust
 // 插件侧：自带提供商（完整可编译版本见 harness-example-plugin/src/lib.rs）
 struct MyProvider;
@@ -559,7 +593,8 @@ impl Provider for MyProvider {
     }
 
     fn load(&self, spec: &LoadSpec) -> Result<ModelRef, LoadError> {
-        // 参数是 **JSON 文本**：契约层零第三方依赖，解析由使用方负责
+        // 参数是 **JSON 文本**：契约层原本零依赖，`chat` 模块引入了 serde_json；
+        // 插件自己的参数仍在插件侧解析
         let params: MyParams = serde_json::from_str(&spec.params)
             .map_err(|error| LoadError::Params { reason: error.to_string() })?;
 
@@ -755,14 +790,14 @@ Windows 上是对应的 `.dll`，由 `DLL_PREFIX` / `DLL_SUFFIX` 拼出），依
 | 事件（`EventId` 派生自类型全路径、取消位、监听器、`harness:event` 服务） | **已完成**：事件本身就是一个服务，宿主提供默认实现；内置 9 个 agent 对话事件；监听器累积、按优先级与注册序派发 |
 | 模型层（能力契约 / 提供商 / 目录） | **已完成**：`LlmModel`（生成）+ `DecisionModel`（判别）+ `Embedding`（向量）三层契约；提供商 `deepseek` 等六个预设（共用 `chat` 基座）、`llama`（本地，托管/外部两形态）、`jev`（`--features jev`）；目录 `harness:model` 挂 `harness:llm` / `harness:decision` / `harness:embedding` 三个 canonical key；配置见 `~/.harness/config.json` |
 | 提供商契约与注册表（插件可自带后端） | **已完成**：契约在 `harness-api/src/provider/`，注册表是服务 `harness:provider`（key = `kind`，同名覆盖）；插件 `register` 后宿主按配置调用它的 `load` —— 无需给 `HostApi` 加字段、不动 ABI。示例插件注册了 `hello:plugin-llm` 并实测接替默认件 |
-| 文本后端基座（`chat`：传输 / wire / 方言 / 预设） | **已完成**：`Chat` 给出 `encode → post → decode` 唯一骨架；六个 OpenAI 兼容服务商只加预设常量；DeepSeek 的 `thinking` 走方言钩子；新增服务商不碰契约层、不动 ABI |
+| 文本后端基座（`chat`：传输 / wire / 方言 / 预设） | **已完成**：`Chat` 给出 `encode → post → decode` 唯一骨架；六个 OpenAI 兼容服务商只加预设常量；DeepSeek 的 `thinking` 走方言钩子；新增服务商只加预设/方言，不动 ABI |
 | 本地 llama.cpp 后端（GGUF + llama-server） | **已完成**：外部常驻（探活 `/health`）与托管（挑空闲端口、异步 `prewarm`、显式 `shutdown_all`）两种形态；`chat_template_kwargs` 关思考；真实 0.6B 权重实测拉起/就绪/调用/回收 |
 | 生成后端接入（DeepSeek Chat Completions，非流式） | **已完成**：上下文快照进、回复出；`finish_reason` 当数据处理；无后端时走降级件并报出原因。流式、工具调用、重试**未做** |
 | 启动代理（宿主内置 `tui`，插件可接替或新增） | **已完成**：`Proxy`（能力）+ `ProxyIdentity`（身份）各自独立；落表按**名字**归一化，同名覆盖并记警告；代理表与 service 表独立 |
 | 内置 TUI（两栏布局：对话记录 / 输入框 / 信息栏） | **界面骨架已完成**：真实输入与光标、**鼠标点击定位与滚轮滚动**、**粘贴（含中文）**、中文按显示宽度折行、滚动与跟随、终端恢复双兜底、内容边距 / 元素底色 / 各面板边框可调、按键诊断日志；对话层**未接线**（Enter 提交只回占位响应），右栏信息栏为纯文本占位 |
 | 命名空间身份（`NamespacedKey`） | **已完成**：service 用它做隔离（同名可并存）；proxy 只用它的名字部分（命名空间作来源标注） |
 | 数据目录与清单文件（`~/.harness`、`HARNESS_HOME` 覆盖、版本校验） | **已完成**：目录解析/创建 + 清单写入/读回往返 |
-| 单元测试（元数据投影、命名空间身份、两张表的注册与查找、数据目录与清单、配置、名字归一化、模型目录、装配器、文本基座/方言/预设、llama 权重与启动参数、TUI 折行/光标/按键/鼠标/粘贴/布局/底色） | **已完成**：225 个测试通过（api 25 + core 189 + plugin 7 + doctest 4，其中 4 个标 `ignore`：2 个 doctest + 2 个需要本机 llama-server 的冒烟）；`clippy --all-targets` 零告警、`cargo fmt --check` 无差异（2026-11-01 实测） |
+| 单元测试（元数据投影、命名空间身份、两张表的注册与查找、数据目录与清单、配置、名字归一化、模型目录、装配器、文本基座/方言/预设、llama 权重与启动参数、TUI 折行/光标/按键/鼠标/粘贴/布局/底色） | **已完成**：225 个测试通过（api 61 + core 153 + plugin 7 + doctest 4，其中 4 个标 `ignore`：2 个 doctest + 2 个需要本机 llama-server 的冒烟）；`clippy --all-targets` 零告警、`cargo fmt --check` 无差异（2026-11-01 实测） |
 | 插件运行时上下文 `PluginContext`（服务注册、配置、资源访问） | 仅占位（在 `plugin.rs`），成员与方法待后继功能定稿 |
 | 上下文装配（窗口预算、压缩与遗忘） | 消息类型与模板、`History` 上下文管理**已落地**（多轮因此成立）；窗口预算、压缩、遗忘**未做** |
 | 依赖图（`depends` / `soft_depends` 拓扑排序） | 未开始（数据已在 `PluginMeta` 里） |

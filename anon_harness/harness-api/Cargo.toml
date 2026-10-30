@@ -3,5 +3,16 @@ name = "harness-api"
 version = "0.1.0"
 edition = "2024"
 
-# 契约层：只有跨 dylib 的类型与接口，不依赖 HTTP / 运行时 / 序列化
+# 契约层 + 可复用的文本后端基座。
+#
+# 大部分模块（abi / model / provider / event / service / proxy / context / agent）
+# 仍然零第三方依赖；`chat` 模块例外 —— 它是给插件复用的实现基座：
+#   - serde / serde_json：wire 形状与配置解析
+#   - ureq：阻塞式 HTTP 传输
+#
+# 为什么放在这里而不是宿主：`harness-core` 是 bin crate，插件依赖不到；
+# 基座若只在宿主里，插件写一个 OpenAI 兼容后端就得把传输与协议解析再抄一遍。
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = "3"

@@ -1,8 +1,8 @@
 # harness 模块：Rust 侧独立构建单元
 #
 # 分层：
-#   harness-api             契约层（宿主与插件之间的跨 dylib 契约，零依赖）
-#   harness-core            宿主（服务注册表 + HostApi 能力表 + 插件加载器）
+#   harness-api             契约层 + 可复用文本后端基座（chat 模块依赖 serde/ureq）
+#   harness-core            宿主（服务注册表 + HostApi 能力表 + 插件加载器 + 内置后端）
 #   harness-example-plugin  示例插件（cdylib，演示注册服务）
 #
 # 服务接口包（api crate）由服务的提供方发布，供宿主与插件共同依赖；

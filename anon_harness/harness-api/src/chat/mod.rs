@@ -6,6 +6,14 @@
 //! OpenAI 兼容编解码、服务商方言。前三个与服务商无关，第四个才是差异。
 //! 本模块把前三件抽成一份，把第四件交给 [`Dialect`]。
 //!
+//! # 为什么在契约层（`harness-api`）
+//!
+//! **插件也要能复用基座**：插件实现自己的后端时，若不依赖本模块，就得把传输与协议解析
+//! 再抄一遍；而 `harness-core` 是 bin crate，插件根本依赖不到。
+//! 所以基座与预设放在 api crate —— 插件依赖一个 crate 就能写出兼容后端，
+//! 这与「契约层只放跨 dylib 类型」的旧纪律相比多了一条：**可复用的实现也属于插件开发 API**。
+//! 代价是 api crate 引入 `serde` / `ureq`（见 `Cargo.toml` 的说明）。
+//!
 //! ```text
 //! complete(messages) = encode(messages) → transport.post_json(url) → dialect.decode(body)
 //! ```
@@ -23,6 +31,7 @@
 //! 所以端点放在 [`OnceLock`] 里：装配期能定就定，托管模式由 `prewarm` 回填。
 //! 两种形态共用一个类型，`complete` 在端点未就绪时明确报错，而不是连一个空地址。
 
+pub mod deepseek;
 pub mod dialect;
 pub mod presets;
 mod transport;
@@ -33,8 +42,9 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use harness_api::context::Message;
-use harness_api::model::{Fatal, LlmModel, Model, Reply};
+use crate::context::Message;
+use crate::model::{Fatal, LlmModel, Model, Reply};
+use crate::provider::{LoadError, LoadSpec};
 
 pub use self::dialect::{ChatOptions, Dialect, OpenAi};
 pub use self::presets::{PRESETS, Preset};
@@ -280,10 +290,34 @@ pub struct ChatParams {
     pub thinking: bool,
 }
 
+/// 解析 `LoadSpec.params` 成通用 chat 参数；没写参数视为全用默认值。
+///
+/// 放在本模块而不是宿主：预设装载就在本 crate 内完成，
+/// 不该让"一个 crate 装出来"这件事反过来依赖 `harness-core`。
+pub(crate) fn parse_chat_params(spec: &LoadSpec) -> Result<ChatParams, LoadError> {
+    if !spec.has_params() {
+        return Ok(ChatParams::default());
+    }
+
+    serde_json::from_str(&spec.params).map_err(|error| LoadError::Params {
+        reason: error.to_string(),
+    })
+}
+
+/// 读一个环境变量；空白视作未设置。
+///
+/// 公开给宿主：预设表与宿主的环境变量回退（`from_env`）用同一套判空规则，
+/// 两处各写一份必然漂移（一处把空白当已设置，另一处不算）。
+pub fn read_env(name: &str) -> Option<String> {
+    let value = std::env::var(name).ok()?.trim().to_string();
+
+    if value.is_empty() { None } else { Some(value) }
+}
+
 #[cfg(test)]
 mod tests {
-    use harness_api::context::{ToolCall, assistant, user};
-    use harness_api::model::Model;
+    use crate::context::{ToolCall, assistant, user};
+    use crate::model::Model;
     use serde_json::Value;
 
     use super::dialect::OpenAi;
@@ -332,7 +366,7 @@ mod tests {
 
     #[test]
     fn several_messages_keep_their_order_and_roles() {
-        use harness_api::context::{assistant, system};
+        use crate::context::{assistant, system};
 
         let encoded = request(
             &chat(false),

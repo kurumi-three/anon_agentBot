@@ -9,8 +9,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::provider::chat::Transport;
-use crate::provider::chat::dialect::{ChatOptions, Dialect};
+use harness_api::chat::{ChatOptions, Dialect, Transport};
 
 /// llama-server 的方言。
 pub struct LlamaDialect;
