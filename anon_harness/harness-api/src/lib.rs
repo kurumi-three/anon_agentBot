@@ -1,5 +1,22 @@
+//! harness 的契约层 + 可复用文本后端基座。
+//!
+//! 两个层次，放在同一个 crate 里但含义不同：
+//!
+//! | 模块 | 含义 | 依赖 |
+//! | --- | --- | --- |
+//! | `abi` / `plugin` / `host` / `service` / `proxy` / `event` / `context` / `agent` / `model` / `provider` | 跨 dylib 的**契约** | 零第三方依赖 |
+//! | [`chat`] | 可复用的**实现基座** | `serde` / `serde_json` / `ureq` |
+//!
+//! `chat` 放这里的理由不是"契约"，而是**插件开发 API**：插件实现自己的文本后端时，
+//! 可以直接用 [`chat::Chat`] 复用传输与 OpenAI 兼容协议，只写一个 [`chat::Dialect`]。
+//! 宿主 `harness-core` 是 bin crate，插件根本依赖不到，所以基座不能只留在宿主里。
+//!
+//! 跨 dylib 的版本纪律见 [`ABI_VERSION`]：`chat` 的增删**不**改变 ABI ——
+//! 它不被宿主通过 trait object 调用（宿主调的是 [`model::LlmModel`]）。
+
 pub mod abi;
 pub mod agent;
+pub mod chat;
 pub mod context;
 pub mod event;
 pub mod host;

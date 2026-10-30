@@ -14,7 +14,7 @@ use std::sync::{LazyLock, Mutex};
 
 use harness_api::provider::{Provider, ProviderRegistry};
 
-use crate::provider::chat::presets;
+use harness_api::chat::presets;
 
 /// 不依赖重后端的提供商：本地 llama.cpp（std + ureq，无额外依赖）。
 static BASE_PROVIDERS: &[&dyn Provider] = &[&crate::provider::llama::PROVIDER];

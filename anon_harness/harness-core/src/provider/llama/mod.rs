@@ -34,8 +34,8 @@ use harness_api::model::{Fatal, LlmModel, Model, ModelRef, Reply};
 use harness_api::provider::{LoadError, LoadSpec, Provider};
 
 use self::server::{Server, ServerSpec};
-use crate::provider::chat::{Chat, ChatOptions, ChatSpec};
 use crate::provider::parse_params;
+use harness_api::chat::{Chat, ChatOptions, ChatSpec};
 
 pub use self::dialect::DIALECT;
 

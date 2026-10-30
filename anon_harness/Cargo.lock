@@ -751,6 +751,11 @@ dependencies = [
 [[package]]
 name = "harness-api"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "ureq",
+]
 
 [[package]]
 name = "harness-core"
@@ -767,7 +772,6 @@ dependencies = [
  "serde_json",
  "tokenizers 0.23.2",
  "unicode-width 0.2.0",
- "ureq",
 ]
 
 [[package]]

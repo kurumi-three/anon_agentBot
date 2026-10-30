@@ -1,6 +1,6 @@
 //! DeepSeek 方言：与标准 OpenAI 兼容协议相比，只多一个 `thinking` 字段。
 //!
-//! 客户端本体（传输、协议、编解码）在 [`crate::provider::chat`]，本模块只放
+//! 客户端本体（传输、协议、编解码）在 [`crate::chat`]，本模块只放
 //! **这一家的差异**：
 //!
 //! | 差异 | 落点 |
@@ -9,11 +9,14 @@
 //! | 响应里的 `reasoning_content` | 协议层已覆盖（OpenAI 兼容形状） |
 //! | 空正文的原因解释 | 协议层已覆盖（按 `finish_reason` 分开说） |
 //!
-//! 预设（端点 / 默认模型 / 密钥环境变量）在 [`crate::provider::chat::presets`]。
+//! 预设（端点 / 默认模型 / 密钥环境变量）在 [`crate::chat::presets`]。
+//!
+//! 放在契约层而不是宿主：插件如果想加一家"像 DeepSeek 一样多一个字段"的服务商，
+//! 照着本模块写一个 `Dialect` 即可，不必自己重实现传输与协议。
 
 use serde_json::{Map, Value, json};
 
-use crate::provider::chat::dialect::{ChatOptions, Dialect};
+use crate::chat::{ChatOptions, Dialect};
 
 /// 官方端点（不含路径）。
 pub const DEFAULT_ENDPOINT: &str = "https://api.deepseek.com";
@@ -45,18 +48,17 @@ pub static DIALECT: DeepSeekDialect = DeepSeekDialect;
 
 #[cfg(test)]
 mod tests {
-    use harness_api::context::{Message, Role, ToolCall, assistant, system, user};
-    use harness_api::model::LlmModel;
+    use crate::chat::{Chat, ChatOptions, ChatParams, ChatSpec, REMOTE_TIMEOUT, parse_chat_params};
+    use crate::context::{Message, Role, ToolCall, assistant, system, user};
+    use crate::model::LlmModel;
+    use crate::provider::LoadSpec;
     use serde_json::{Value, json};
-
-    use super::*;
-    use crate::provider::chat::{Chat, ChatParams, ChatSpec, REMOTE_TIMEOUT};
 
     /// 转译测试用的客户端：不联网、不发请求，只看 encode / decode 两个纯函数。
     fn model(thinking: bool) -> Chat {
         Chat::new(ChatSpec {
             kind: "deepseek",
-            dialect: &DIALECT,
+            dialect: &super::DIALECT,
             endpoint: "https://example.invalid".to_string(),
             api_key: "sk-test".to_string(),
             model: "deepseek-flash".to_string(),
@@ -72,8 +74,8 @@ mod tests {
         serde_json::from_str(&body).expect("编码结果应当是 JSON")
     }
 
-    fn spec(params: serde_json::Value) -> crate::provider::LoadSpec {
-        crate::provider::LoadSpec {
+    fn spec(params: serde_json::Value) -> LoadSpec {
+        LoadSpec {
             dir: None,
             params: if params.is_null() {
                 String::new()
@@ -187,7 +189,7 @@ mod tests {
 
         assert_eq!(reply.text, "答案");
         assert_eq!(reply.reasoning.as_deref(), Some("推理"));
-        assert_eq!(reply.usage, Some(harness_api::agent::Usage::new(10, 5, 15)));
+        assert_eq!(reply.usage, Some(crate::agent::Usage::new(10, 5, 15)));
         assert_eq!(reply.finish_reason.as_deref(), Some("stop"));
     }
 
@@ -202,7 +204,7 @@ mod tests {
             )
             .expect("少一个用量字段不该让整个响应失败");
 
-        assert_eq!(reply.usage, Some(harness_api::agent::Usage::new(10, 5, 0)));
+        assert_eq!(reply.usage, Some(crate::agent::Usage::new(10, 5, 0)));
     }
 
     #[test]
@@ -251,8 +253,8 @@ mod tests {
 
     #[test]
     fn params_default_to_the_official_endpoint_and_model() {
-        let params: ChatParams = crate::provider::parse_params(&spec(serde_json::Value::Null))
-            .expect("缺省参数应当用默认值");
+        let params: ChatParams =
+            parse_chat_params(&spec(serde_json::Value::Null)).expect("缺省参数应当用默认值");
 
         assert_eq!(params.api_key, None);
         assert_eq!(params.model, None);
@@ -261,7 +263,7 @@ mod tests {
 
     #[test]
     fn params_keep_what_the_config_says() {
-        let params: ChatParams = crate::provider::parse_params(&spec(serde_json::json!({
+        let params: ChatParams = parse_chat_params(&spec(serde_json::json!({
             "apiKey": "sk-test",
             "model": "deepseek-reasoner",
             "endpoint": "https://example.invalid",
