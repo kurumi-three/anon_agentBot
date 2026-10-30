@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from personai.channels.conversation_bridge import ConversationBridge, ConversationEvents
+from personai.channels.qq_text import to_qq_text
 from personai.config import atomic_write_json, get_personai_dir, load_json_guarded
 from personai.common.secret_store import SecretStoreError, protect_secret, unprotect_secret
 
@@ -193,7 +194,8 @@ class QQStore:
         # Bound an individual reply. Full output remains in the canonical history.
         if len(text) > 28000:
             text = text[:28000] + "\n（内容较长，完整结果请在桌宠空间查看。）"
-        parts = [text[i:i + 1800] for i in range(0, len(text), 1800)]
+        # QQ 渠道用纯文本模式，无需分段切分
+        parts = [text]
         with self.connect() as conn:
             for index, part in enumerate(parts):
                 prefix = f"[{index + 1}/{len(parts)}] " if len(parts) > 1 else ""
@@ -241,7 +243,8 @@ class QQRouter:
         self._closed = False
 
     def reply(self, message: PrivateMessage, key: str, text: str) -> None:
-        self.store.enqueue(message.bot_id, message.peer_id, message.key + ':' + key, text)
+        # Markdown/LaTeX → QQ 纯文本：提示词引导是软约束，出口转换是硬保证。
+        self.store.enqueue(message.bot_id, message.peer_id, message.key + ':' + key, to_qq_text(text))
         self.wake()
 
     def handle(self, message: PrivateMessage) -> None:
