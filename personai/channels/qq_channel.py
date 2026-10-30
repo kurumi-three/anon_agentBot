@@ -266,6 +266,25 @@ HELP = ("直接发文字即可与桌宠继续对话。\n/状态 查看当前进�
         "/停止 取消当前执行\n/新对话 开始独立会话（旧记录保留）\n"
         "需要工具授权时，请在电脑的桌宠空间确认；QQ 暂不接受授权指令。")
 
+# 忙碌提示：本地随机挑一条，不花模型调用（忙的时候更不该加延迟）。
+# 语气与 anon 的角色卡一致：松弛、轻微俏皮、不客服腔。
+_BUSY_REPLIES = (
+    "还在忙上一条呢，稍等一下下 ovo",
+    "上一条还在处理中，等它弄完再发新的嘛 (｡•́︿•̀｡)",
+    "慢一点慢一点，手头这条还没搞完呢 o.o",
+    "等一下下~ 正在处理你上一句话 (๑•̀ㅂ•́)و",
+    "还在想上一条呢，马上就好啦 ovo",
+    "别急嘛，上一条还在跑 (´･ω･`)",
+    "喘口气~ 上一条还没处理完 (ovo)",
+    "排队排队，上一条还没弄完呢 ╰(°▽°)╯",
+)
+
+
+def _busy_reply() -> str:
+    """随机忙碌提示；末尾附上可用的命令提示，不想看的用户可以忽略。"""
+    from random import choice
+    return choice(_BUSY_REPLIES) + "\n（急的话发 /停止 可以取消上一条）"
+
 
 class QQRouter:
     def __init__(self, settings: QQSettings, store: QQStore, *, bridge=None, wake=lambda: None):
@@ -308,7 +327,7 @@ class QQRouter:
             if not self.store.claim(message):
                 return
             if message.unsupported or not message.text or len(message.text) > 8000:
-                self.reply(message, 'notice', '目前支持 1～8000 字的纯文字私聊；图片、语音和文件请先转换成文字。')
+                self.reply(message, 'notice', '这边目前只看得懂 1～8000 字的文字哦，图片语音文件先转成文字再发给我吧 (｡•́︿•̀｡)')
                 self.store.record(message.key, 'done')
                 return
             sid = self.store.binding(message.bot_id, message.peer_id)
@@ -322,7 +341,7 @@ class QQRouter:
                     self.store.record(message.key, 'done', sid)
                     return
                 if sid and bridge.is_busy(sid):
-                    self.reply(message, 'busy', '上一条还在处理中；可发 /状态 查看进度，或 /停止 后再发新要求。')
+                    self.reply(message, 'busy', _busy_reply())
                     self.store.record(message.key, 'done', sid)
                     return
                 # Final messages are durable before on_message.
@@ -336,8 +355,8 @@ class QQRouter:
                 def on_finished(status):
                     with callback_lock:
                         if not state['answered']:
-                            self.reply(message, 'final', '这次执行已取消。' if status == 'cancelled' else
-                                '这次没有获得完整回复，请在桌宠空间查看运行记录；不会自动重复执行。')
+                            self.reply(message, 'final', '这轮被取消啦。' if status == 'cancelled' else
+                                '这次没拿到完整回复，去电脑上的桌宠空间看看运行记录吧；不会自动重跑的。')
                 def on_interaction(interaction):
                     if interaction.get('status') == 'waiting' and interaction.get('type') == 'confirmation':
                         self.reply(message, 'approval:' + str(interaction.get('interactionId') or ''),
@@ -354,7 +373,7 @@ class QQRouter:
             except Exception:
                 # Don't expose provider errors/URLs/credentials to a chat gateway.
                 self.store.record(message.key, 'failed', sid)
-                self.reply(message, 'failure', '桌宠暂时无法处理这条消息，请检查电脑上的模型配置和运行记录。不会自动重试任务。')
+                self.reply(message, 'failure', '叝，这边出问题了，主人去电脑上看下模型配置和运行记录吧。不会自动重试的 (｡•́︿•̀｡)')
 
     def _command(self, message: PrivateMessage, sid: str, session: dict | None) -> None:
         command = message.text
@@ -363,21 +382,21 @@ class QQRouter:
             text = HELP
         elif command == '/新对话':
             if sid and bridge.is_busy(sid):
-                text = '当前仍在执行，请等待完成或先发 /停止，再开始新对话。'
+                text = '上一条还在处理中，等它完成或先发 /停止，再并新对话哦 (´･ω･`)'
             else:
                 self.store.bind(message, '')
                 text = '已切换到新对话，下一条文字会创建独立会话；旧记录仍在桌宠空间。'
         elif command == '/停止':
             result = bridge.cancel(sid) if sid else {}
-            text = '已请求停止当前执行；已发生的操作不会撤销。' if result.get('ok') else '当前没有可取消的执行。'
+            text = '好嘞，停下来啦。已经做过的部分不会撤回哦。' if result.get('ok') else '现在没有在跑的东西，不用停 (・ω・)？'
         elif command == '/状态':
             waiting = bridge.pending(sid) if sid else []
             labels = {'running': '处理中', 'completed': '已完成', 'failed': '失败',
                       'cancelled': '已取消', 'interrupted': '已中断', 'paused': '已暂停', 'pausing': '准备暂停'}
             text = ('当前会话：' + ('等待你在桌宠空间确认操作' if waiting else
-                    labels.get(str(session.get('status')), '尚未开始'))) if session else '还没有 QQ 会话，直接发文字即可开始。'
+                    labels.get(str(session.get('status')), '尚未开始'))) if session else '还没有开始过对话，直接发文字就行哦 ovo'
         elif command == '/结果':
-            text = (bridge.latest_reply(sid) if sid else '') or '当前会话还没有完成的回复。'
+            text = (bridge.latest_reply(sid) if sid else '') or '这边还没有发过完整回复呢，先聊点什么吧 ovo'
         else:
             text = HELP
         self.reply(message, 'command', text)
