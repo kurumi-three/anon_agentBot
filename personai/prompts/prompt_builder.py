@@ -153,15 +153,37 @@ def current_time_section() -> str:
     )
 
 
+def channel_clause(channel: str) -> str:
+    """渠道语境块：让模型知道本轮消息从哪里来、该怎么回。
+
+    参考 nekro-agent 的 runtime_contract 思路：不同渠道（桌面工作台 / QQ 私聊）
+    的表达需求不同，渠道事实（多用户环境、远程无法确认操作）也只对特定渠道成立。
+    桌面渠道不注入（保持原样，零回归）；未知渠道同样不注入——宁缺勿错。
+    """
+    text = str(channel or "").strip().lower()
+    if text == "qq":
+        return (
+            "## 当前渠道：QQ 私聊\n"
+            "- 本轮消息由用户通过手机 QQ 发来，不是坐在电脑前。回复会以 QQ 私聊消息送达。\n"
+            "- 用口语化的短句回复，像聊天，不要写报告；避免 Markdown 表格、代码块、标题这类在手机上难以阅读的格式；必要时列简短要点即可。\n"
+            "- 消息可能带情绪或随手语气，先回应人，再处理事。\n"
+            "- 用户此刻看不到电脑屏幕：涉及桌宠空间、工具授权或文件操作时，提醒用户回电脑确认，不要描述“你现在可以看到…”。\n"
+            "- 角色风格不变，但渠道边界优先：诚实与事实准确性不受渠道影响。"
+        )
+    return ""
+
+
 def build_system_prompt(
     mode: str = "default",
     user_message: str = "",
     *,
     model_info: Optional[str] = None,
+    channel: str = "",
 ) -> str:
     """顶层：角色人设 + 本轮命中的 pack 上下文，拼成最终 system 提示词。
 
     mode 仅为旧调用兼容保留，不再影响角色、风格、记忆或模型选择。
+    channel 为空或 "desktop" 时不注入渠道块；QQ 等远程渠道注入渠道语境。
     任一环节失败（角色文件缺失、packs 读取异常）都不应阻塞对话——
     缺角色时退回最小中性提示词，缺 pack 时只是不注入领域上下文。
     """
@@ -217,10 +239,12 @@ def build_system_prompt(
         _log.warning(f"不可信内容声明注入失败，跳过: {e}")
         untrusted_section = ""
 
-    # 顺序：角色 → 当前时间 → 对话习惯 → 记忆 → 当前上下文 → 本地 knowledge 笔记 → 命中 pack
-    # 习惯是「怎么说话」,紧跟角色定义;记忆是「知道什么」,放后面
+    # 顺序：角色 → 渠道语境 → 当前时间 → 对话习惯 → 记忆 → 当前上下文 → 本地 knowledge 笔记 → 命中 pack
+    # 习惯是「怎么说话」,紧跟角色定义;记忆是「知道什么」,放后面；渠道块紧跟角色，
+    # 因为它改写的是「本轮怎么说话」
     sections = [
         base,
+        channel_clause(channel),
         current_time_section(),
         habits_section,
         memory_section,
