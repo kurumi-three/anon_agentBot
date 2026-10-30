@@ -252,6 +252,18 @@ class BuildToolsHintTest(unittest.TestCase):
         hint = build_tools_hint(_Broken())
         self.assertIn("只读工具", hint)
 
+    def test_hint_encourages_batching_reads(self) -> None:
+        # 每多一轮工具循环就多一整次模型调用；引导模型开局想清楚、并行读取、
+        # 不重复拉同一目录，是减少轮数的主要手段（实测会话里 list_files 被连调 5 次）
+        from personai.tools.loop import build_tools_hint
+
+        hint = build_tools_hint(self._registry("read_file", "list_files", "web_search"))
+        self.assertIn("并行", hint)
+        self.assertIn("不要重复请求", hint)
+        # 引导是通用段落：文件工具不可用时同样适用（如屏幕/状态类工具）
+        hint2 = build_tools_hint(self._registry("get_system_status"))
+        self.assertIn("并行", hint2)
+
     def test_mentions_memory_when_registered(self) -> None:
         from personai.tools.loop import build_tools_hint
 
