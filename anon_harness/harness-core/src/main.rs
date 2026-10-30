@@ -31,6 +31,10 @@ use std::path::PathBuf;
 const DEFAULT_PROXY: &str = "tui";
 
 fn main() {
+    // 托管型本地后端（llama-server）必须显式回收：模型是 `Box::leak` 的，`Drop` 不会跑。
+    // 放在第一行，让下面所有 return 路径都走到它 —— 漏一条就留下一个孤儿进程。
+    let _local_backends = LocalBackendGuard;
+
     // 0. 数据目录：确保 ~/.harness 存在；清单文件首次生成，之后读回校验
     let app = match prepare_home() {
         Ok(app) => app,
@@ -117,6 +121,10 @@ fn main() {
         println!("[宿主] 生成后端：按环境变量接入（{}）", llm.label());
     }
 
+    // 统一预热：托管型本地后端在这里**异步**拉起，冷启动不占首个请求；
+    // 远端后端只是刷新一次探活。降级件是空操作。
+    models.prewarm();
+
     // 4. 两张表各自独立：service 表（插件之间取用）与 proxy 表（宿主启动用）
     println!("[宿主] 已注册服务：{:?}", service::names());
     println!("[宿主] 可用启动代理：{:?}", proxy::names());
@@ -195,6 +203,17 @@ fn main() {
 
 /// 停用守卫：`enable` 之后不管从哪条路离开，`disable` 都会被调用一次。
 struct DisableOnDrop<'a>(&'a LoadedPlugin);
+
+/// 本地后端守卫：进程退出前关停所有托管的 `llama-server`。
+///
+/// 不能靠 `Drop` 兜在模型上：目录只存 `&'static`，`Box::leak` 的模型永不析构。
+struct LocalBackendGuard;
+
+impl Drop for LocalBackendGuard {
+    fn drop(&mut self) {
+        provider::llama::shutdown_all();
+    }
+}
 
 impl Drop for DisableOnDrop<'_> {
     fn drop(&mut self) {
