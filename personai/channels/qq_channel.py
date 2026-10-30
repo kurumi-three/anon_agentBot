@@ -20,8 +20,14 @@ from urllib.parse import urlsplit
 from personai.channels.conversation_bridge import ConversationBridge, ConversationEvents
 from personai.channels.qq_text import to_qq_text
 from personai.attachments.store import LIMITS
+from personai.common.log import get_logger
 from personai.config import atomic_write_json, get_personai_dir, load_json_guarded
 from personai.common.secret_store import SecretStoreError, protect_secret, unprotect_secret
+
+
+from personai.common.log import get_logger
+
+_log = get_logger("qq_channel")
 
 
 def qq_id(value: object) -> str:
@@ -306,23 +312,28 @@ _MAX_IMAGES_PER_MESSAGE = 4
 
 
 def _fetch_image(url: str) -> bytes | None:
-    """下载 OneBot 图片段指向的图片。失败返回 None（不阻断文字处理）。
+    """下载 OneBot 图片段指向的图片。失败返回 None（不阻断文字处理）并写日志。
 
     信任边界：URL 来自 NapCat（本机回环的接入端），不是模型输出，
     但下载结果仍要走附件库的先验后存（admit 解码+尺寸校验+重编码），
     恶意构造的图片文件在入库层被拦。
     """
     try:
-        from personai.providers.provider_transport import _client
-        with _client(timeout=20.0, url=url) as client:
+        import httpx
+        # 同步客户端：这里运行在 router.handle 的工作线程里，不是事件循环。
+        # NapCat 的图片 URL 多为 multimedia.nt.qq.com，走系统代理是合理的。
+        with httpx.Client(timeout=20.0, follow_redirects=True) as client:
             response = client.get(url)
         if response.status_code != 200:
+            _log.warning(f"QQ 图片下载失败 HTTP {response.status_code}: {url[:80]}")
             return None
         data = response.content
         if not data or len(data) > LIMITS["maxImageBytes"]:
+            _log.warning(f"QQ 图片内容异常（{len(data or b'')} bytes）")
             return None
         return data
-    except Exception:
+    except Exception as exc:
+        _log.warning(f"QQ 图片下载异常: {type(exc).__name__}: {exc}")
         return None
 
 # 忙碌提示：本地随机挑一条，不花模型调用（忙的时候更不该加延迟）。
@@ -449,11 +460,16 @@ class QQRouter:
             try:
                 from personai.attachments.store import admit
                 refs.append(admit(data, name='qq-image'))
-            except Exception:
+            except Exception as exc:
+                from personai.attachments.store import AttachmentError
+                if isinstance(exc, AttachmentError):
+                    _log.warning(f"QQ 图片入库被拒（{exc.code}）：{exc.message}")
+                else:
+                    _log.warning(f"QQ 图片入库异常: {type(exc).__name__}: {exc}")
                 continue  # 入库校验失败（非图/超大/损坏）只丢这张
         if message.image_urls and not refs and not message.text:
             # 纯图消息但一张都没进：告知而非静默吞掉
-            self.reply(message, 'notice', '图片没接住，可能是格式或大小问题，试试重新发一张？(・ω・)？')
+            self.reply(message, 'notice', '这张图我没能接住，去电脑日志里看下原因吧 (・ω・)？')
         return refs
 
     def _command(self, message: PrivateMessage, sid: str, session: dict | None) -> None:
