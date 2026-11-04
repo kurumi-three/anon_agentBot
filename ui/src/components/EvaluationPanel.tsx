@@ -73,6 +73,10 @@ export function EvaluationPanel(props: {
     card, evaluation, history, deliverable, busy, bridgeReady, onBegin, onSubmit, onRework, onAutoReview,
   } = props;
   const state = acceptanceState(card);
+  const [expanded, setExpanded] = useState(state === 'evaluating' || state === 'rejected' || state === 'blocked' || state === 'stale');
+  useEffect(() => {
+    setExpanded(state === 'evaluating' || state === 'rejected' || state === 'blocked' || state === 'stale');
+  }, [card.id, state]);
   const [criteriaDraft, setCriteriaDraft] = useState('');
   const [results, setResults] = useState<ResultDraft[]>([]);
   const [summary, setSummary] = useState('');
@@ -113,11 +117,14 @@ export function EvaluationPanel(props: {
   };
 
   return (
-    <section className={`rail-section eval-card ${state}`} aria-label="任务验收">
-      <div className="rail-head">
-        <span>任务验收</span>
+    <details className={`rail-section eval-card ${state}`} aria-label="任务验收" open={expanded}
+      onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary className="rail-head">
+        <span>结果验收（可选）</span>
         <span className={`state-pill ${acceptanceTone(state)}`}>{acceptanceLabel(state)}</span>
-      </div>
+      </summary>
+      <div className="eval-content">
+      <p className="muted">仅用于核对任务交付，不影响继续发送消息。</p>
 
       {state === 'stale' && evaluation && (
         <div className="eval-stale">
@@ -172,10 +179,10 @@ export function EvaluationPanel(props: {
             <button
               className="toolbar-btn tiny"
               disabled={Boolean(busy) || !bridgeReady || !deliverable}
-              title="让独立评审节点先审一遍，结论写进验收记录，你随时可以改判"
+              title="自动检查交付结果并记录结论，之后仍可人工复核"
               onClick={onAutoReview}
             >
-              {busy === 'auto' ? '提交中…' : '让桌宠先审一遍'}
+              {busy === 'auto' ? '提交中…' : '自动检查'}
             </button>
           </div>
         </>
@@ -329,7 +336,7 @@ export function EvaluationPanel(props: {
         <div className="eval-block eval-rework">
           <div className="warn-title">带着验收意见重新委托</div>
           <div className="warn-copy">
-            会把原要求、上次结果和这次的验收意见一起放进新委托；这条记录保留不变。新委托放进委托箱，由你点开始。
+            会把原要求、上次结果和这次的验收意见一起放进新委托；这条记录保留不变。后续任务放进任务计划，由你点开始。
           </div>
           <textarea
             className="interaction-note"
@@ -373,7 +380,8 @@ export function EvaluationPanel(props: {
           )}
         </div>
       )}
-    </section>
+      </div>
+    </details>
   );
 }
 

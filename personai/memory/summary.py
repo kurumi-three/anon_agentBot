@@ -7,8 +7,8 @@ import time
 
 from personai.memory import store as memory_store, embeddings as memory_embeddings
 from personai.config import get_personai_dir
-from personai.storage import update_json
-from personai.log import get_logger
+from personai.common.storage import update_json
+from personai.common.log import get_logger
 from personai.agent.tool_evidence import redact_text
 
 _gate = threading.Lock()
@@ -51,8 +51,8 @@ def _sources(rows, budget):
 
 def context(session_id, *, config, should_stop=lambda: False, complete=None):
     from personai.agent import sessions as agent_sessions, conversation
-    from personai.provider_client import complete_chat, resolve_model_config_by_id
-    from personai.usage import usage_source
+    from personai.providers.provider_client import complete_chat, resolve_model_config_by_id
+    from personai.metrics.usage import usage_source
     settings = memory_embeddings.load_settings()
     if not settings['enabled'] or not settings['summaryEnabled'] or should_stop():
         return ''
@@ -68,7 +68,7 @@ def context(session_id, *, config, should_stop=lambda: False, complete=None):
             try:
                 summary_config = config
                 if settings['summaryProviderId']:
-                    from personai.settings_store import load_provider_settings
+                    from personai.common.settings_store import load_provider_settings
                     provider = next((p for p in load_provider_settings().providers
                                      if p.get('id') == settings['summaryProviderId']), None)
                     if not provider or not provider.get('enabled', True):

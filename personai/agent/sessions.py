@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from personai import event_bus
+from personai.common import event_bus
 from personai.config import get_personai_dir
 
 _write_lock = threading.Lock()
@@ -95,6 +95,7 @@ def _connect() -> sqlite3.Connection:
             session_id TEXT NOT NULL,
             agent_id TEXT NOT NULL DEFAULT '',
             client_submit_id TEXT NOT NULL DEFAULT '',
+            retry_of_turn_id TEXT NOT NULL DEFAULT '',
             status TEXT NOT NULL,
             started_at TEXT NOT NULL,
             completed_at TEXT,
@@ -214,6 +215,37 @@ def _connect() -> sqlite3.Connection:
         );
         CREATE INDEX IF NOT EXISTS idx_artifacts_session ON agent_artifacts(session_id, sequence);
 
+        CREATE TABLE IF NOT EXISTS agent_file_policies (
+            session_id TEXT PRIMARY KEY REFERENCES agent_sessions(id) ON DELETE CASCADE,
+            root TEXT NOT NULL, mode TEXT NOT NULL, approval TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE IF NOT EXISTS agent_permission_events (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+            turn_id TEXT NOT NULL DEFAULT '', event TEXT NOT NULL, payload_json TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        );
+        CREATE TABLE IF NOT EXISTS agent_file_denials (
+            session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+            turn_id TEXT NOT NULL REFERENCES agent_turns(id) ON DELETE CASCADE,
+            fingerprint TEXT NOT NULL, required_mode TEXT NOT NULL, state TEXT NOT NULL,
+            PRIMARY KEY(session_id,turn_id,fingerprint)
+        );
+        CREATE TABLE IF NOT EXISTS agent_message_attachments (
+            message_id TEXT NOT NULL REFERENCES agent_messages(id) ON DELETE CASCADE,
+            ordinal INTEGER NOT NULL,
+            attachment_id TEXT NOT NULL,
+            media_type TEXT NOT NULL,
+            bytes INTEGER NOT NULL,
+            width INTEGER NOT NULL,
+            height INTEGER NOT NULL,
+            name TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            PRIMARY KEY(message_id, ordinal)
+        );
+        CREATE INDEX IF NOT EXISTS idx_message_attachments_message
+            ON agent_message_attachments(message_id, ordinal);
+
         CREATE INDEX IF NOT EXISTS idx_agent_sessions_status
             ON agent_sessions(status, updated_at);
         CREATE INDEX IF NOT EXISTS idx_agent_messages_session_version
@@ -270,10 +302,23 @@ def _connect() -> sqlite3.Connection:
         "CREATE INDEX IF NOT EXISTS idx_agent_sessions_root "
         "ON agent_sessions(root_session_id, created_at)"
     )
+    command_columns = {str(row["name"]) for row in conn.execute("PRAGMA table_info(agent_session_commands)")}
+    if "attachments_json" not in command_columns:
+        try:
+            conn.execute("ALTER TABLE agent_session_commands ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc).lower():
+                raise
     turn_columns = {
         str(row["name"])
         for row in conn.execute("PRAGMA table_info(agent_turns)").fetchall()
     }
+    if "retry_of_turn_id" not in turn_columns:
+        try:
+            conn.execute("ALTER TABLE agent_turns ADD COLUMN retry_of_turn_id TEXT NOT NULL DEFAULT ''")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc).lower():
+                raise
     if "client_submit_id" not in turn_columns:
         try:
             conn.execute(
@@ -370,6 +415,8 @@ def create_session(
                 or normalized_parent_id
             )
     normalized_root_id = normalized_root_id or session_id
+    from personai.agent.file_permissions import initial_policy, insert as insert_file_policy
+    file_policy = initial_policy(harness_spec, normalized_parent_id)
     with _write_lock, _connect() as conn:
         conn.execute(
             """
@@ -397,6 +444,7 @@ def create_session(
                 now,
             ),
         )
+        insert_file_policy(conn, session_id, file_policy)
         if spec_json is not None:
             conn.execute(
                 "INSERT INTO agent_harness_specs (session_id, spec_json) VALUES (?, ?)",
@@ -464,7 +512,10 @@ def list_sessions(
     root_only: bool = False,
     limit: int = 100,
     include_archived: bool = False,
+    exclude_conversation_channel: str = '',
+    conversation_channel: str = '',
 ) -> list[dict]:
+    """List durable sessions, optionally filtering their saved chat channel."""
     clauses: list[str] = []
     values: list[Any] = []
     if status:
@@ -476,15 +527,24 @@ def list_sessions(
     if root_only:
         clauses.append("parent_session_id = ''")
     if not include_archived:
-        # 归档的会话默认从列表里隐去（数据仍在，可从设置入口恢复）
         clauses.append("archived_at = ''")
+    if exclude_conversation_channel:
+        clauses.append("NOT EXISTS (SELECT 1 FROM agent_harness_specs h "
+            "WHERE h.session_id = agent_sessions.id AND "
+            "CASE WHEN json_valid(h.spec_json) THEN "
+            "json_extract(h.spec_json, '$.conversation.channel') ELSE '' END = ?)")
+        values.append(str(exclude_conversation_channel))
+    if conversation_channel:
+        clauses.append("EXISTS (SELECT 1 FROM agent_harness_specs h "
+            "WHERE h.session_id = agent_sessions.id AND "
+            "CASE WHEN json_valid(h.spec_json) THEN "
+            "json_extract(h.spec_json, '$.conversation.channel') ELSE '' END = ?)")
+        values.append(str(conversation_channel))
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     values.append(max(1, min(int(limit), 500)))
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT * FROM agent_sessions"
-            + where
-            + " ORDER BY created_at DESC LIMIT ?",
+            "SELECT * FROM agent_sessions" + where + " ORDER BY created_at DESC LIMIT ?",
             values,
         ).fetchall()
     return [dict(row) for row in rows]
@@ -496,37 +556,50 @@ def search_sessions(
     limit: int = 30,
     include_archived: bool = False,
     search_content: bool = True,
+    exclude_conversation_channel: str = '',
 ) -> list[dict]:
-    """按关键词搜会话：标题/主题命中优先，不够再翻消息正文。
-
-    借鉴 HanaAgent 的两段式检索——标题命中最可能是用户想找的那场，
-    正文命中作为补充（同一场会话只出现一次，标题命中不会被正文挤掉）。
-    """
+    """Search titles first, then message content, with optional channel exclusion."""
     keyword = str(query or "").strip()
     if not keyword:
         return []
     capped = max(1, min(int(limit), 200))
     like = f"%{keyword}%"
     archived_clause = "" if include_archived else " AND archived_at = ''"
-
+    title_channel_clause = (
+        " AND NOT EXISTS (SELECT 1 FROM agent_harness_specs h "
+        "WHERE h.session_id = agent_sessions.id AND "
+        "CASE WHEN json_valid(h.spec_json) THEN "
+        "json_extract(h.spec_json, '$.conversation.channel') ELSE '' END = ?)"
+        if exclude_conversation_channel else ""
+    )
+    title_params = (like, like) + ((str(exclude_conversation_channel),) if exclude_conversation_channel else ()) + (capped,)
     with _connect() as conn:
         title_rows = conn.execute(
             "SELECT * FROM agent_sessions"
-            " WHERE (title LIKE ? OR topic LIKE ?)" + archived_clause
+            " WHERE (title LIKE ? OR topic LIKE ?)" + archived_clause + title_channel_clause
             + " ORDER BY updated_at DESC LIMIT ?",
-            (like, like, capped),
+            title_params,
         ).fetchall()
-        results = [dict(row) for row in title_rows]
+        results = [dict(item) for item in title_rows]
         seen = {str(item.get("id") or "") for item in results}
 
         if search_content and len(results) < capped:
+            content_archived_clause = archived_clause.replace("archived_at", "s.archived_at")
+            content_channel_clause = (
+                " AND NOT EXISTS (SELECT 1 FROM agent_harness_specs h "
+                "WHERE h.session_id = s.id AND "
+                "CASE WHEN json_valid(h.spec_json) THEN "
+                "json_extract(h.spec_json, '$.conversation.channel') ELSE '' END = ?)"
+                if exclude_conversation_channel else ""
+            )
+            content_params = (like,) + ((str(exclude_conversation_channel),) if exclude_conversation_channel else ()) + (capped,)
             content_rows = conn.execute(
                 "SELECT s.* FROM agent_sessions s"
                 " JOIN agent_messages m ON m.session_id = s.id"
-                " WHERE m.content LIKE ?" + archived_clause.replace("archived_at", "s.archived_at")
+                " WHERE m.content LIKE ?" + content_archived_clause + content_channel_clause
                 + " GROUP BY s.id"
-                " ORDER BY s.updated_at DESC LIMIT ?",
-                (like, capped),
+                + " ORDER BY s.updated_at DESC LIMIT ?",
+                content_params,
             ).fetchall()
             for row in content_rows:
                 item = dict(row)
@@ -704,6 +777,7 @@ def start_turn(
     agent_id: str = "",
     *,
     client_submit_id: str = "",
+    retry_of_turn_id: str = "",
 ) -> Optional[dict]:
     if get_session(session_id) is None:
         return None
@@ -721,17 +795,26 @@ def start_turn(
             ).fetchone()
             if existing is not None:
                 return dict(existing)
+        if retry_of_turn_id:
+            original = conn.execute("SELECT * FROM agent_turns WHERE id=?", (retry_of_turn_id,)).fetchone()
+            latest = conn.execute("SELECT id FROM agent_turns WHERE session_id=? ORDER BY rowid DESC LIMIT 1",
+                                  (session_id,)).fetchone()
+            if (original is None or original["session_id"] != session_id
+                    or original["status"] not in {"failed", "cancelled", "interrupted"}
+                    or latest is None or latest["id"] != retry_of_turn_id):
+                raise ValueError("retry_turn_changed")
         conn.execute(
             """
             INSERT INTO agent_turns
-                (id, session_id, agent_id, client_submit_id, status, started_at)
-            VALUES (?, ?, ?, ?, 'running', ?)
+                (id, session_id, agent_id, client_submit_id, retry_of_turn_id, status, started_at)
+            VALUES (?, ?, ?, ?, ?, 'running', ?)
             """,
             (
                 turn_id,
                 session_id,
                 str(agent_id or "").strip(),
                 normalized_submit_id,
+                str(retry_of_turn_id or ""),
                 now,
             ),
         )
@@ -746,6 +829,14 @@ def start_turn(
         source="agent_sessions",
     )
     return turn
+
+
+def latest_turn(session_id: str) -> Optional[dict]:
+    """Newest attempt, including sessions with more than one archive page."""
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM agent_turns WHERE session_id=? ORDER BY rowid DESC LIMIT 1",
+                           (session_id,)).fetchone()
+    return dict(row) if row else None
 
 
 def get_turn(turn_id: str) -> Optional[dict]:
@@ -846,6 +937,7 @@ def append_message(
     agent_id: str = "",
     turn_id: Optional[str] = None,
     status: str = "completed",
+    attachments: Optional[list] = None,
 ) -> Optional[dict]:
     if get_session(session_id) is None:
         return None
@@ -882,6 +974,24 @@ def append_message(
             "UPDATE agent_sessions SET updated_at = ? WHERE id = ?",
             (now, session_id),
         )
+        for ordinal, ref in enumerate(_coerce_refs(attachments)):
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO agent_message_attachments
+                    (message_id, ordinal, attachment_id, media_type, bytes, width, height, name)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    message_id,
+                    ordinal,
+                    ref.attachment_id,
+                    ref.media_type,
+                    int(ref.bytes),
+                    int(ref.width),
+                    int(ref.height),
+                    str(ref.name or ""),
+                ),
+            )
         conn.commit()
     message = get_message(message_id)
     event_bus.publish(
@@ -892,13 +1002,77 @@ def append_message(
     return message
 
 
+def _coerce_refs(attachments: Optional[list]) -> list:
+    """Accept AttachmentRef objects or their JSON form; drop anything malformed."""
+    if not attachments:
+        return []
+    from personai.attachments.store import AttachmentRef
+
+    result = []
+    for item in attachments:
+        if isinstance(item, AttachmentRef):
+            result.append(item)
+        elif isinstance(item, dict) and item.get("attachmentId"):
+            result.append(AttachmentRef.from_json(item))
+    return result
+
+
+def message_attachments(message_ids: list[str]) -> dict[str, list[dict]]:
+    """Attachments for a batch of message ids, keyed by message id."""
+    wanted = [str(value or "").strip() for value in (message_ids or [])]
+    wanted = [value for value in wanted if value]
+    if not wanted:
+        return {}
+    placeholders = ",".join("?" for _ in wanted)
+    with _connect() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT message_id, attachment_id, media_type, bytes, width, height, name
+            FROM agent_message_attachments
+            WHERE message_id IN ({placeholders})
+            ORDER BY message_id ASC, ordinal ASC
+            """,
+            wanted,
+        ).fetchall()
+    grouped: dict[str, list[dict]] = {}
+    for row in rows:
+        grouped.setdefault(str(row["message_id"]), []).append(
+            {
+                "attachmentId": str(row["attachment_id"]),
+                "mediaType": str(row["media_type"]),
+                "bytes": int(row["bytes"]),
+                "width": int(row["width"]),
+                "height": int(row["height"]),
+                "name": str(row["name"] or ""),
+            }
+        )
+    return grouped
+
+
+def _with_attachments(messages: list[dict]) -> list[dict]:
+    """Attach image metadata to a list of message dicts (read paths only)."""
+    if not messages:
+        return messages
+    grouped = message_attachments([str(item.get("id") or "") for item in messages])
+    if not grouped:
+        return messages
+    for message in messages:
+        found = grouped.get(str(message.get("id") or ""))
+        if found:
+            message["attachments"] = found
+    return messages
+
+
 def get_message(message_id: str) -> Optional[dict]:
     with _connect() as conn:
         row = conn.execute(
             "SELECT * FROM agent_messages WHERE id = ?",
             (str(message_id or "").strip(),),
         ).fetchone()
-    return _row(row)
+    message = _row(row)
+    if message:
+        _with_attachments([message])
+    return message
 
 
 def list_messages(
@@ -921,7 +1095,7 @@ def list_messages(
                 max(1, min(int(limit), 500)),
             ),
         ).fetchall()
-    return [dict(row) for row in rows]
+    return _with_attachments([dict(row) for row in rows])
 
 
 def list_conversation_messages(session_id: str, *, limit: int = 60) -> list[dict]:
@@ -943,7 +1117,7 @@ def list_conversation_messages(session_id: str, *, limit: int = 60) -> list[dict
             """,
             (session_id, int(limit) if int(limit) > 0 else -1),
         ).fetchall()
-    return [dict(row) for row in reversed(rows)]
+    return _with_attachments([dict(row) for row in reversed(rows)])
 
 
 def list_turn_messages(turn_id: str) -> list[dict]:
@@ -952,7 +1126,7 @@ def list_turn_messages(turn_id: str) -> list[dict]:
         rows = conn.execute('''SELECT * FROM agent_messages WHERE turn_id=?
             AND role IN ('user','assistant') AND kind NOT IN ('error','interaction_response')
             ORDER BY version''', (turn_id,)).fetchall()
-    return [dict(row) for row in rows]
+    return _with_attachments([dict(row) for row in rows])
 
 
 def list_completed_conversation_turns(*, after_rowid: int = 0, limit: int = 100) -> list[dict]:
@@ -1109,22 +1283,24 @@ def list_active_turns(session_id: str, *, limit: int = 500) -> list[dict]:
     return [dict(row) for row in rows]
 
 
-def session_counts(*, root_only: bool = False) -> dict:
-    """Return exact aggregate counts without loading every session."""
-    where = " WHERE parent_session_id = ''" if root_only else ""
+def session_counts(*, root_only: bool = False, exclude_conversation_channel: str = '') -> dict:
+    """Return exact aggregate counts with an optional saved-channel exclusion."""
+    clauses = ["parent_session_id = ''"] if root_only else []
+    values: list[Any] = []
+    if exclude_conversation_channel:
+        clauses.append("NOT EXISTS (SELECT 1 FROM agent_harness_specs h "
+            "WHERE h.session_id = agent_sessions.id AND "
+            "CASE WHEN json_valid(h.spec_json) THEN "
+            "json_extract(h.spec_json, '$.conversation.channel') ELSE '' END = ?)")
+        values.append(str(exclude_conversation_channel))
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     with _connect() as conn:
-        total = int(
-            conn.execute("SELECT COUNT(*) FROM agent_sessions" + where).fetchone()[0]
-        )
+        total = int(conn.execute("SELECT COUNT(*) FROM agent_sessions" + where, values).fetchone()[0])
         status_rows = conn.execute(
-            "SELECT status, COUNT(*) AS count FROM agent_sessions"
-            + where
-            + " GROUP BY status"
+            "SELECT status, COUNT(*) AS count FROM agent_sessions" + where + " GROUP BY status", values,
         ).fetchall()
         kind_rows = conn.execute(
-            "SELECT kind, COUNT(*) AS count FROM agent_sessions"
-            + where
-            + " GROUP BY kind"
+            "SELECT kind, COUNT(*) AS count FROM agent_sessions" + where + " GROUP BY kind", values,
         ).fetchall()
     by_status = {str(row["status"]): int(row["count"]) for row in status_rows}
     by_kind = {str(row["kind"]): int(row["count"]) for row in kind_rows}
@@ -1139,12 +1315,14 @@ def session_counts(*, root_only: bool = False) -> dict:
     }
 
 
-# ---- durable session control commands -------------------------------------
-
 def _command_dict(row: Optional[sqlite3.Row | dict]) -> Optional[dict]:
     if row is None:
         return None
     item = dict(row)
+    raw_attachments = item.pop("attachments_json", "[]")
+    attachments = json.loads(raw_attachments)
+    if attachments:
+        item["attachments"] = attachments
     raw_result = item.pop("result_json", "{}")
     try:
         result = json.loads(raw_result)
@@ -1162,6 +1340,7 @@ def create_session_command(
     content: str = "",
     client_submit_id: str = "",
     session_status: str = "",
+    attachments: Optional[list] = None,
 ) -> dict:
     normalized_session_id = str(session_id or "").strip()
     normalized_type = str(command_type or "").strip()
@@ -1200,8 +1379,8 @@ def create_session_command(
             INSERT INTO agent_session_commands
                 (id, session_id, command_type, target_agent_id, content,
                  status, client_submit_id, result_json, error,
-                 created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, 'pending', ?, '{}', '', ?, ?)
+                 created_at, updated_at, attachments_json)
+            VALUES (?, ?, ?, ?, ?, 'pending', ?, '{}', '', ?, ?, ?)
             """,
             (
                 command_id,
@@ -1212,6 +1391,7 @@ def create_session_command(
                 normalized_submit_id,
                 now,
                 now,
+                json.dumps([ref.to_json() for ref in _coerce_refs(attachments)], ensure_ascii=False),
             ),
         )
         if normalized_status:

@@ -4,20 +4,23 @@
 开着时也有三重约束：
   1. 白名单只有 webAccess / uiAutomation —— selfConfig
      自身不在可修改范围内，模型没法给自己扩权，也没法把这条路径反锁；
-  2. requires_confirmation=True —— 每次都要用户点头（桌宠语音问，用户口头答）；
+  2. requires_confirmation=True —— 运行时按已有授权决定是否确认；
   3. 每次执行都重查配置 —— 注册后用户把 selfConfig 关掉，立即失效。
+开启 UI 自动化还必须配置进程白名单，审批前与写入前都检查；授权记忆不豁免。
 """
 from __future__ import annotations
 
-from personai.storage import serialized_app_config
+from personai.common.storage import serialized_app_config
 
 from typing import Any, Optional
 
-from ..log import get_logger
+from personai.common.log import get_logger
 from .policy import (
     SELF_CONFIG_ALLOWED_CAPABILITIES,
+    UI_AUTOMATION_ALLOWLIST_REQUIRED,
     capability_label,
     load_selfconfig_config,
+    load_uiautomation_config,
 )
 from .types import ToolResult, ToolSpec
 
@@ -41,7 +44,7 @@ def _read_app_config() -> dict[str, Any]:
 
 
 def _write_app_config(cfg: dict[str, Any]) -> None:
-    from ..settings_store import save_app_config
+    from personai.common.settings_store import save_app_config
 
     save_app_config(cfg)
 
@@ -155,6 +158,22 @@ def remember_approval_if_capability(interaction: dict[str, Any]) -> None:
         remember_capability_approval(str(args.get("capability") or ""))
 
 
+def capability_argument_error(
+    args: dict[str, Any], *, cfg: Optional[dict[str, Any]] = None,
+) -> str:
+    """开启 UI 自动化前检查白名单；审批前与写入前共用，不修改配置。"""
+    capability = str(args.get("capability") or "").strip()
+    if capability != "uiAutomation" or _coerce_enabled(args.get("enabled")) is not True:
+        return ""
+    try:
+        current = cfg if cfg is not None else _read_app_config()
+        if not load_uiautomation_config(current).allowed_processes:
+            return UI_AUTOMATION_ALLOWLIST_REQUIRED
+    except Exception:  # noqa: BLE001 — 无法验证白名单时不申请授权、不启用
+        return "UI 自动化配置读取失败；无法验证进程白名单，未开启能力。"
+    return ""
+
+
 @serialized_app_config
 def tool_set_capability(args: dict[str, Any]) -> ToolResult:
     """开关一项能力（只限白名单内），写回 app-config 并让工具表重建。"""
@@ -180,6 +199,10 @@ def tool_set_capability(args: dict[str, Any]) -> ToolResult:
     label = capability_label(capability)
     try:
         cfg = _read_app_config()
+        # 审批等待期间白名单可能被移除；持有配置写入锁重新检查同一快照。
+        prerequisite_error = capability_argument_error(args, cfg=cfg)
+        if prerequisite_error:
+            return _err(prerequisite_error)
         tools = cfg.get("tools")
         if not isinstance(tools, dict):
             tools = {}
@@ -225,7 +248,8 @@ def maybe_register_self_config_tool(registry: Any) -> None:
                 "开启或关闭你自己的一项能力。只能改两项："
                 "webAccess（联网搜索与网页抓取）、uiAutomation（点击/按键操作窗口）。"
                 "用户要求你联网查资料但你发现没有联网工具时，可用它自助开启。"
-                "每次调用都需要用户口头确认；用户说不行就作罢，不要反复请求。"
+                "开启 uiAutomation 前，用户必须在设置中填写允许操作的进程名；空白名单会直接拒绝。"
+                "确认由运行时按已有授权处理；用户拒绝就作罢，不要反复请求。"
                 "其它任何配置（尤其自改代码）都无法通过它修改。"
             ),
             parameters={
@@ -245,7 +269,9 @@ def maybe_register_self_config_tool(registry: Any) -> None:
                 "additionalProperties": False,
             },
             handler=tool_set_capability,
+            argument_error=capability_argument_error,
             requires_confirmation=True,
             risk="high",
+            strong_confirmation=True,
         )
     )

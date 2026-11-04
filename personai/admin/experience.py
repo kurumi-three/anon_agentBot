@@ -12,7 +12,7 @@ import httpx
 from personai.admin import store as admin_store
 from personai.agent import sessions as agent_sessions
 from personai.memory import recall as conversation_memory, embeddings as memory_embeddings, store as memory_store
-from personai import settings_store
+from personai.common import settings_store
 from personai.agent.tool_evidence import redact_text
 
 _checks = threading.BoundedSemaphore(2)
@@ -29,7 +29,7 @@ def _check_slot():
 
 
 def _model_config(body):
-    from personai.provider_client import ModelConfig
+    from personai.providers.provider_client import ModelConfig
     url = settings_store.normalize_base_url(body.baseUrl)
     credential = body.credential or ''
     if body.id:
@@ -43,17 +43,19 @@ def _model_config(body):
                 if url != provider['baseUrl']:
                     raise ValueError('服务地址已改变，请重新填写 API Key 后测试；不会向新地址发送原密钥。')
                 credential = provider.get('apiKey', '')
-    return ModelConfig(url, credential, body.model.strip(), body.temperature)
+    return ModelConfig(url, credential, body.model.strip(), body.temperature, protocol=body.protocol, thinking_mode=body.thinkingMode)
 
 
 def check_provider(body):
-    from personai.provider_client import complete_chat
+    from personai.providers.provider_client import complete_chat
+    from personai.providers.provider_protocols import ProviderResponseError
     with _check_slot():
         config = _model_config(body)
         started = time.monotonic()
         try:
             if body.operation == 'models':
-                headers = {'Authorization': 'Bearer ' + config.api_key} if config.api_key else {}
+                from personai.providers.provider_protocols import request_headers
+                headers = request_headers(config)
                 # Bound response size and reject redirects so saved credentials
                 # cannot be forwarded to a different origin by the endpoint.
                 with httpx.stream('GET', config.base_url + '/models', headers=headers,
@@ -75,28 +77,42 @@ def check_provider(body):
                 raise ValueError('请先填写或选择要测试的模型。')
             # Uses fixed public text, records usage and never executes tools.
             answer = complete_chat([{'role': 'user', 'content': 'Reply with OK.'}],
-                                   config=config, max_tokens=16, timeout=10, retries=0)
+                                   config=config, max_tokens=2048, timeout=60, retries=0)
             if not answer.strip():
                 return {'ok': False, 'message': '服务返回了空回复，请检查模型是否支持聊天。'}
             return {'ok': True, 'message': f'连接成功，测试耗时 {time.monotonic() - started:.2f} 秒。'}
         except httpx.TimeoutException:
-            return {'ok': False, 'message': '连接超时，请检查地址与服务状态。'}
+            return {'ok': False, 'message': '模型列表请求超时（10 秒），请检查地址与服务状态。' if body.operation == 'models'
+                    else '连接或模型响应超时（测试最多等待 60 秒）；请检查网络或稍后重试。'}
         except httpx.HTTPStatusError as exc:
             return {'ok': False, 'message': f'服务返回 HTTP {exc.response.status_code}；请检查地址、密钥和接口支持。'}
         except httpx.RequestError:
             return {'ok': False, 'message': '无法连接服务，请检查地址与网络。'}
+        except ProviderResponseError as exc:
+            messages = {
+                'output_limit': '服务已响应，但输出达到测试上限，尚未生成完整答案；这不代表协议不兼容。',
+                'reasoning_only': '服务已响应，但只返回了推理内容，没有最终答案；请检查模型的推理设置。',
+                'empty_content': '服务已响应，但最终答案为空；请检查模型状态或服务端输出设置。',
+                'content_filtered': '服务已响应，但测试回复被服务端内容过滤。',
+                'protocol_mismatch': '返回格式与所选协议不匹配，请同时核对模型协议和 Base URL。',
+                'invalid_response': '服务未返回所选协议的有效响应结构，请检查 Base URL 是否为 API 地址。',
+                'incomplete_response': '服务报告本次生成未完成，请检查模型状态后重试。',
+                'incomplete_tool_calls': '服务返回了未完成的工具调用，测试未执行任何工具。',
+                'upstream_error': '服务返回了错误或取消状态，请检查服务商状态和账户信息。',
+            }
+            return {'ok': False, 'message': messages.get(exc.code, '模型响应异常，请检查服务商状态。')}
         except RuntimeError as exc:
             # Upstream errors can echo request headers or secrets. Never return
             # their body (nor model output) from a connection check.
             status = re.match(r'Provider request failed: (\d{3})\b', str(exc))
             return {'ok': False, 'message': '服务返回 HTTP ' + status[1] + '，请检查密钥、模型和账户额度。'
-                    if status else '模型未返回有效回复，请检查接口兼容性。'}
-        except (json.JSONDecodeError, UnicodeError, TypeError, KeyError):
+                    if status else '模型请求未完成；仅凭此结果无法判断是否兼容，请检查服务状态或重试。'}
+        except (json.JSONDecodeError, UnicodeError, TypeError, KeyError, AttributeError, IndexError):
             return {'ok': False, 'message': '服务响应格式不兼容，请手动填写模型名或检查接口。'}
 
 
 def _profile(session_id):
-    from personai.assistant_identity import ASSISTANT_TARGET_ID
+    from personai.prompts.assistant_identity import ASSISTANT_TARGET_ID
     session = agent_sessions.get_session(session_id)
     profile = (agent_sessions.get_harness_spec(session_id) or {}).get('conversation')
     if (not session or session.get('parent_session_id') or session.get('agent_target_id') != ASSISTANT_TARGET_ID

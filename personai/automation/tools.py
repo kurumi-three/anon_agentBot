@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..log import get_logger
+from personai.common.log import get_logger
 from ..tools.policy import load_uiautomation_config
 from ..tools.types import ToolResult, ToolSpec
 
@@ -123,7 +123,7 @@ def maybe_register_uiautomation_tools(registry: Any) -> None:
                 "向指定游戏窗口发送一次鼠标点击。"
                 "坐标是相对窗口左上角的像素（与 detect_game_state / ocr_extract_text 返回的坐标同一套）。"
                 "必须提供 window_title。"
-                "受 tools.uiAutomation 门控：默认关闭；开启后仍会拒绝反作弊游戏、越界坐标、连续失败锁定。"
+                "受 tools.uiAutomation 门控：默认关闭；开启后仍检查进程允许列表、窗口坐标和连续失败锁定。"
             ),
             parameters={
                 "type": "object",
@@ -145,6 +145,7 @@ def maybe_register_uiautomation_tools(registry: Any) -> None:
             handler=tool_click_game_window,
             requires_confirmation=True,
             risk="high",
+            strong_confirmation=True,
         ),
         replace=True,
     )
@@ -173,6 +174,7 @@ def maybe_register_uiautomation_tools(registry: Any) -> None:
             handler=tool_send_game_key,
             requires_confirmation=True,
             risk="high",
+            strong_confirmation=True,
         ),
         replace=True,
     )

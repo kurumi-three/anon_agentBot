@@ -66,10 +66,12 @@ class RuntimeControls:
                         message = self._store.append_message(
                             self._session_id, role="user", kind="instruction",
                             content=content, turn_id=self._turn_id,
+                            **({"attachments": command["attachments"]} if command.get("attachments") else {}),
                         )
                         if message is None:
                             raise RuntimeError("Unable to persist task instruction")
-                        incoming.append({"role": "user", "content": content})
+                        incoming.append({"role": "user", "content": content,
+                            **({"_attachments": command["attachments"]} if command.get("attachments") else {})})
                         self._store.update_session_command(
                             command["id"], status="completed",
                             result={"messageId": message["id"], "turnId": self._turn_id,

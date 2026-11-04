@@ -11,12 +11,12 @@ import threading
 import time
 from pathlib import Path
 
-from personai.provider_transport import post as _post, RequestCancelled
+from personai.providers.provider_transport import post as _post, RequestCancelled
 
 from personai.config import get_personai_dir, load_json_guarded
-from personai.storage import update_json
+from personai.common.storage import update_json
 from personai.memory.store import normalized_vector
-from personai.log import get_logger
+from personai.common.log import get_logger
 
 _log = get_logger('memory_embeddings')
 _lock = threading.Lock()
@@ -114,7 +114,7 @@ def configured(*, root=None) -> EmbeddingConfig | None:
     # never load credentials belonging to another data directory.
     if root is not None and Path(root).resolve() != get_personai_dir().resolve():
         return None
-    from personai.settings_store import load_provider_settings
+    from personai.common.settings_store import load_provider_settings
     for provider in load_provider_settings().providers:
         if provider.get('id') == settings['providerId'] and provider.get('enabled', True):
             url = str(provider.get('baseUrl') or '').rstrip('/')
@@ -179,7 +179,7 @@ def embed(texts: list[str], config: EmbeddingConfig, *, query=False, session_id=
         vectors = [indexed[i] for i in range(len(entries))]
         if len({len(vector) for vector in vectors}) != 1:
             raise ValueError('Inconsistent embedding dimensions')
-        from personai.usage import Usage, estimate_text_tokens, parse_usage, record
+        from personai.metrics.usage import Usage, estimate_text_tokens, parse_usage, record
         measured = parse_usage(body.get('usage'))
         if measured is None:
             measured = Usage(prompt_tokens=sum(estimate_text_tokens(text[:8000]) for text in texts[:16]), estimated=True)

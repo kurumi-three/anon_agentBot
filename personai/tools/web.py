@@ -26,7 +26,7 @@ import socket
 from typing import Any, Optional
 from urllib.parse import urlparse, urlunparse
 
-from ..log import get_logger
+from personai.common.log import get_logger
 from .policy import WebAccessConfig, load_webaccess_config
 from .types import ToolResult, ToolSpec
 
@@ -479,7 +479,7 @@ def tool_web_search(args: dict[str, Any]) -> ToolResult:
         from ddgs import DDGS
     except ImportError:
         return _err(
-            "缺少 ddgs 包，搜索不可用。装一下：pip install ddgs"
+            "缺少 ddgs 包，搜索不可用。装一下：uv sync --locked --extra web"
             "（或只用 web_fetch 直接读你给的链接）"
         )
 

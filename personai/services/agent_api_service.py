@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from ..config import get_personai_dir, load_app_config
-from ..log import get_logger
+from personai.common.log import get_logger
 
 _log = get_logger("agent_api_service")
 _token_lock = threading.RLock()

@@ -1,59 +1,46 @@
 # Tools
 
-These scripts are optional developer tools. They are not imported by the
-application at startup.
+These tools are not imported by the application at startup. Run them from the
+repository root with the project virtual environment.
 
-## Runtime diagnostics
+## Included tools
 
-- `diagnose_wake.py` checks the speech wake-up configuration and local assets.
-- `smoke_mic_levels.py` inspects microphone input levels.
-- `smoke_speech_local.py` verifies local speech recognition without starting
-  the full application.
-- `smoke_voice.py` exercises the configured voice/TTS path.
-
-## Desktop workspace
-
-- `smoke_task_canvas.py` checks the desktop task-canvas bridge.
-- `smoke_memory_index.py` checks memory settings, embedding jobs, summary status
-  and semantic recall in the real admin window with a local fake model service.
-- `benchmark_memory_index.py` measures FAISS/HNSW versus exact retrieval using
-  synthetic vectors in a temporary database. Requires requirements-memory.txt.
-- `smoke_backup_restore.py` checks real WebEngine ZIP upload, confirmation,
-  cancellation and startup restore using disposable data and a local API.
-
-## Reserved local model
-
-- `smoke_decision.py` compares the local model with voice-confirmation rules.
-
-This manual check can load or download model weights. Desktop startup, chat
-and Harness tasks do not call the reserved model or request local tool advice.
-
-For live CPU/memory/thread counts and GUI stalls, use the application's
-`resource_monitor` and `ui_watchdog` logs. The standalone thread-listing script
-was removed because it only inspected its own process, not a running pet.
-
-## Automation
-
-- `probe_game_state.py` inspects the state detected by the game automation
-  pipeline.
+- `build_portable.ps1` synchronizes locked build dependencies with uv and builds
+  the Windows portable distribution from `packaging/personai.spec`.
+- `diagnose_wake.py` checks speech wake-up configuration and local assets.
+- `probe_game_state.py` inspects state detected by the game automation pipeline.
 - `auto_play_galgame.py` runs the opt-in game automation loop.
+- `study_ingest.py` converts PDF/Markdown materials into local `study/` notes;
+  it shares `personai/learning/study_ingest.py` with drag-and-drop and the import tool.
+- `setup_mineru.ps1` installs the optional PDF parser into a separate
+  `venv-mineru/` environment. Without it, PDFs fall back to pypdf extraction.
 
-## Study materials
-
-- `study_ingest.py` converts PDF/Markdown study materials into `study/` notes
-  (the desktop pet can also do this via drag-and-drop or the
-  `import_study_material` tool; all three share `personai/study_ingest.py`).
-- `setup_mineru.ps1` installs MinerU into a separate `venv-mineru/`
-  (Python 3.11) so PDFs with formulas are parsed properly. Optional; without it
-  PDFs fall back to pypdf text extraction.
-
-## Packaging
-
-- `build_portable.ps1` builds the Windows portable distribution.
-
-Use these scripts from the repository root with the project virtual
-environment, for example:
+For example:
 
 ```powershell
-.\\venv\\Scripts\\python.exe tools\\diagnose_wake.py
+uv run --locked --extra speech tools/diagnose_wake.py
 ```
+
+## Local verification scripts
+
+`run_tests.py`, `smoke_*.py`, `benchmark_*.py`, standalone test files and reports
+are local-only and ignored by Git. They are not included in a fresh clone.
+The commands below require an existing local suite:
+
+```powershell
+uv run --locked --extra full tools/run_tests.py
+uv run --locked --extra full tools/run_tests.py tests.test_conversation_bridge
+```
+
+The runner isolates each backend module in a separate process and temporary
+data directory. Local smoke scripts check desktop/WebEngine, memory, backup
+and speech behavior; benchmarks measure rendering, retrieval and wake-up
+performance. Read each script's dependencies and data handling before running
+it. The optional `smoke_decision.py` check can load or download model weights.
+
+Record verification results in the PR and keep scripts and full reports local.
+Missing suites must be reported as not run. See the
+[development standards](../docs/development-standards.md#6-按影响范围验证).
+
+For live CPU/memory/thread counts and GUI stalls, use the application's
+`resource_monitor` and `ui_watchdog` logs.

@@ -12,9 +12,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from personai import member_profiles, members, provider_client
+from personai.workspace import member_profiles, members
+from personai.providers import provider_client
 from personai.config import atomic_write_json, get_personai_dir, load_app_config
-from personai.assistant_identity import ASSISTANT_ID, ASSISTANT_TARGET_ID, assistant_identity
+from personai.prompts.assistant_identity import ASSISTANT_ID, ASSISTANT_TARGET_ID, assistant_identity
 
 DEFAULT_RUNTIME_KIND = "chat_api"
 _TARGET_NAMESPACE = uuid.UUID("1be8be42-9742-4fc1-80ce-09442774860d")

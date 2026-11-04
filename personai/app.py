@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from .config import ensure_personai_dir
-from .lifecycle import ApplicationLifecycle
+from personai.common.lifecycle import ApplicationLifecycle
 from personai.desktop.qt_runtime import configure_application, prepare_qt_application
 from .services.code_watcher_service import CodeWatcherService
 from .services.agent_api_service import get_agent_api_service
@@ -12,7 +12,7 @@ from personai.desktop.tray import TrayController
 from personai.desktop.pet_window import PetWindow
 from personai.desktop.workspace_manager import WorkspaceManager
 
-from .log import get_logger
+from personai.common.log import get_logger
 
 _log = get_logger("app")
 
@@ -67,7 +67,7 @@ def run() -> int:
 
     # 第一行就写清楚跑的是哪份代码。反复出现过「改完让用户重启,用户说还是
     # 不行」,而实际上跑的是没重启的旧进程——日志里没东西能区分这两种情况。
-    from .build_info import build_fingerprint
+    from personai.common.build_info import build_fingerprint
 
     _log.info("PersonAI 启动：%s", build_fingerprint())
 
@@ -106,7 +106,7 @@ def run() -> int:
         _log.exception("会话启动恢复失败，本次停止启动以避免混入新任务")
         return 1
 
-    from .first_run import first_run_needed
+    from personai.common.first_run import first_run_needed
 
     first_run_pending = first_run_needed()
     # 首次配置也在独立 Web 管理窗口完成，避免出现两套设置模型。
@@ -116,10 +116,10 @@ def run() -> int:
 
     # GUI 线程卡死看门狗:桌宠是置顶窗口,主线程一卡,它盖住的那片屏幕
     # 会连带失去响应,而日志里什么都不会留下。独立线程盯心跳,超时打主线程栈。
-    from .ui_watchdog import UiStallWatchdog
+    from personai.common.ui_watchdog import UiStallWatchdog
 
     ui_watchdog = UiStallWatchdog(
-        # 同时盯立绘:进程活着不等于画面在动。Doro 兜底立绘没有这个快照,
+        # 同时盯立绘:进程活着不等于画面在动。静态占位外观没有这个快照,
         # 拿不到就只盯 GUI 线程。
         sprite_liveness=lambda: getattr(pet.sprite, "_liveness", None)
     )
@@ -130,7 +130,7 @@ def run() -> int:
     # 屏幕感知：后台线程截图 + vision 模型生成画面摘要，写 vision-context.json，
     # 由 context_provider 注入提示词。默认关闭，在「模型设置 → 屏幕感知」开启。
     vision_watcher = VisionWatcherService()
-    from .resource_monitor import ResourceMonitor
+    from personai.common.resource_monitor import ResourceMonitor
 
     resource_monitor = ResourceMonitor()
     resource_monitor.start()
@@ -170,14 +170,10 @@ def run() -> int:
 
     notification_service.register_tray(tray)
 
-    # 反作弊：命中内核级反作弊游戏时暂停截图、按配置隐藏桌宠。
-    # 决策逻辑在 AntiCheatCoordinator(可单测),这里只做接线。
-    from .anti_cheat_coordinator import AntiCheatCoordinator
+    from personai.perception.privacy_coordinator import PrivacyCoordinator
 
-    anti_cheat = AntiCheatCoordinator(
-        pet=pet, vision_watcher=vision_watcher, workspace_manager=workspace_manager
-    )
-    env = EnvAwarenessService(on_anti_cheat=anti_cheat.on_anti_cheat)
+    privacy = PrivacyCoordinator(pet=pet, vision_watcher=vision_watcher)
+    env = EnvAwarenessService(on_privacy=privacy.on_privacy)
     # 主桌宠若用了 Live2D，退出时释放离屏 GL 上下文与 Cubism 框架。
     # 没用到时渲染器从未初始化，dispose 是空操作。
     from personai.desktop.live2d_render import Live2DRenderer

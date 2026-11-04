@@ -1,10 +1,10 @@
 """实机探测：截指定窗口 → OCR → 状态判定。只读，绝不点击。
 
 用法（在项目根、用 venv）:
-  venv\\Scripts\\python tools/probe_game_state.py              # 前台窗口
-  venv\\Scripts\\python tools/probe_game_state.py --title Edge  # 标题正则
-  venv\\Scripts\\python tools/probe_game_state.py --list        # 列出可见窗口
-  venv\\Scripts\\python tools/probe_game_state.py --title Edge --save shot.png
+  uv run --locked python tools/probe_game_state.py              # 前台窗口
+  uv run --locked python tools/probe_game_state.py --title Edge  # 标题正则
+  uv run --locked python tools/probe_game_state.py --list        # 列出可见窗口
+  uv run --locked python tools/probe_game_state.py --title Edge --save shot.png
 """
 from __future__ import annotations
 

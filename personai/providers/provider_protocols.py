@@ -1,0 +1,249 @@
+"""Wire adapters; the rest of the application uses Chat Completions messages."""
+from __future__ import annotations
+
+from copy import deepcopy
+import json
+import re
+
+PROTOCOLS = ('openai', 'openai-responses', 'anthropic')
+
+
+class ProviderResponseError(RuntimeError):
+    """Safe diagnostic category; contains no upstream body or credentials."""
+    def __init__(self, code):
+        self.code = code
+        super().__init__(f'Provider response: {code}')
+
+
+def validate_protocol(value):
+    if value not in PROTOCOLS:
+        raise ValueError(f'Unsupported model protocol: {value}')
+    return value
+
+
+def request_headers(config):
+    protocol = validate_protocol(config.protocol)
+    headers = {'Content-Type': 'application/json'}
+    if protocol == 'anthropic':
+        headers['anthropic-version'] = '2023-06-01'
+        if config.api_key:
+            headers['x-api-key'] = config.api_key
+    elif config.api_key:
+        headers['Authorization'] = 'Bearer ' + config.api_key
+    return headers
+
+
+def _content_parts(content, protocol, role):
+    if content is None:
+        return []
+    if isinstance(content, str):
+        content = [{'type': 'text', 'text': content}] if content else []
+    result = []
+    for part in content:
+        kind = part.get('type')
+        if kind == 'text':
+            text_type = 'text' if protocol == 'anthropic' else ('output_text' if role == 'assistant' else 'input_text')
+            result.append({'type': text_type, 'text': part['text']})
+        elif kind == 'image_url':
+            image = part['image_url']
+            url = image['url'] if isinstance(image, dict) else image
+            if protocol == 'anthropic':
+                match = re.fullmatch(r'data:(image/[a-zA-Z0-9.+-]+);base64,(.+)', url, re.DOTALL)
+                source = ({'type': 'base64', 'media_type': match[1], 'data': match[2]} if match
+                          else {'type': 'url', 'url': url})
+                result.append({'type': 'image', 'source': source})
+            else:
+                result.append({'type': 'input_image', 'image_url': url,
+                               'detail': image.get('detail', 'auto') if isinstance(image, dict) else 'auto'})
+        else:
+            raise ValueError(f'Unsupported message content: {kind}')
+    return result
+
+
+def _anthropic_messages(messages):
+    system, output = [], []
+    for message in messages:
+        role = message['role']
+        if role in ('system', 'developer'):
+            system.extend(_content_parts(message.get('content'), 'anthropic', 'user'))
+            continue
+        if role == 'tool':
+            role = 'user'
+            parts = [{'type': 'tool_result', 'tool_use_id': message['tool_call_id'],
+                      'content': message.get('content') or ''}]
+        elif role == 'assistant' and '_anthropic_content' in message:
+            parts = deepcopy(message['_anthropic_content'])
+        else:
+            parts = _content_parts(message.get('content'), 'anthropic', role)
+            for call in message.get('tool_calls') or []:
+                fn = call['function']
+                args = fn['arguments']
+                parts.append({'type': 'tool_use', 'id': call['id'], 'name': fn['name'],
+                              'input': json.loads(args) if isinstance(args, str) else args})
+        if not parts:
+            continue
+        if output and output[-1]['role'] == role:
+            output[-1]['content'].extend(parts)
+        else:
+            output.append({'role': role, 'content': parts})
+    return system, output
+
+
+def _responses_input(messages):
+    output = []
+    for message in messages:
+        role = message['role']
+        if role == 'tool':
+            output.append({'type': 'function_call_output', 'call_id': message['tool_call_id'],
+                           'output': message.get('content') or ''})
+            continue
+        if role == 'assistant' and '_responses_output' in message:
+            output.extend(deepcopy(message['_responses_output']))
+            continue
+        parts = _content_parts(message.get('content'), 'openai-responses', role)
+        if parts:
+            output.append({'role': role, 'content': parts})
+        for call in message.get('tool_calls') or []:
+            fn = call['function']
+            output.append({'type': 'function_call', 'call_id': call['id'], 'name': fn['name'],
+                           'arguments': fn['arguments'] if isinstance(fn['arguments'], str)
+                           else json.dumps(fn['arguments'], ensure_ascii=False)})
+    return output
+
+
+def supports_deepseek_thinking(config):
+    name = config.model.lower().rsplit('/', 1)[-1]
+    return config.protocol == 'openai' and name.startswith(('deepseek-v4', 'deepseek-flash'))
+
+
+def build_request(config, messages, *, stream=False, max_tokens=None, tools=None, tool_choice=None):
+    protocol = validate_protocol(config.protocol)
+    payload = {'model': config.model, 'stream': stream}
+    if protocol == 'openai':
+        suffix = '/chat/completions'
+        payload.update(messages=[{k: v for k, v in m.items() if not k.startswith('_')} for m in messages],
+                       temperature=config.temperature)
+        if supports_deepseek_thinking(config) and config.thinking_mode != 'default':
+            payload['thinking'] = {'type': config.thinking_mode}
+        if max_tokens is not None and max_tokens > 0:
+            payload['max_tokens'] = int(max_tokens)
+        if tools:
+            payload['tools'] = tools
+            if tool_choice is not None:
+                payload['tool_choice'] = tool_choice
+    elif protocol == 'anthropic':
+        suffix = '/messages'
+        system, converted = _anthropic_messages(messages)
+        payload.update(messages=converted, max_tokens=int(max_tokens) if max_tokens and max_tokens > 0 else 4096)
+        if system:
+            payload['system'] = system
+        if tools:
+            payload['tools'] = [{'name': t['function']['name'],
+                                 'description': t['function'].get('description', ''),
+                                 'input_schema': t['function'].get('parameters', {'type': 'object'})} for t in tools]
+            if isinstance(tool_choice, dict):
+                payload['tool_choice'] = {'type': 'tool', 'name': tool_choice['function']['name']}
+            elif tool_choice is not None:
+                payload['tool_choice'] = {'type': 'any' if tool_choice == 'required' else tool_choice}
+    else:
+        suffix = '/responses'
+        payload.update(input=_responses_input(messages), store=False, include=['reasoning.encrypted_content'])
+        if max_tokens is not None and max_tokens > 0:
+            payload['max_output_tokens'] = int(max_tokens)
+        if tools:
+            payload['tools'] = [{'type': 'function', **t['function'], 'strict': False} for t in tools]
+            if isinstance(tool_choice, dict):
+                payload['tool_choice'] = {'type': 'function', 'name': tool_choice['function']['name']}
+            elif tool_choice is not None:
+                payload['tool_choice'] = tool_choice
+    return config.base_url.rstrip('/') + suffix, request_headers(config), payload
+
+
+def response_usage(protocol, data):
+    raw = data.get('usage')
+    if protocol != 'openai-responses' or not isinstance(raw, dict):
+        return raw
+    return {'prompt_tokens': raw.get('input_tokens', 0), 'completion_tokens': raw.get('output_tokens', 0),
+            'prompt_tokens_details': raw.get('input_tokens_details', {}),
+            'completion_tokens_details': raw.get('output_tokens_details', {})}
+
+
+def normalize_response(protocol, data):
+    if not isinstance(data, dict):
+        raise ProviderResponseError('invalid_response')
+    if data.get('error') or data.get('type') == 'error':
+        raise ProviderResponseError('upstream_error')
+    expected = {'openai': 'choices', 'anthropic': 'content', 'openai-responses': 'output'}[protocol]
+    if not isinstance(data.get(expected), list):
+        other_shape = any(isinstance(data.get(key), list) for key in ('choices', 'content', 'output') if key != expected)
+        # Responses failures may omit output; classify their status below.
+        if not (protocol == 'openai-responses' and data.get('status') in ('failed', 'cancelled', 'incomplete')):
+            raise ProviderResponseError('protocol_mismatch' if other_shape else 'invalid_response')
+    if protocol == 'openai':
+        return data
+    if data.get('status') == 'incomplete':
+        details = data.get('incomplete_details') or {}
+        raise ProviderResponseError('output_limit' if details.get('reason') == 'max_output_tokens' else 'incomplete_response')
+    if data.get('status') in ('failed', 'cancelled'):
+        raise ProviderResponseError('upstream_error')
+    content, calls = [], []
+    message = {'role': 'assistant'}
+    if protocol == 'anthropic':
+        blocks = data.get('content') or []
+        message['_anthropic_content'] = deepcopy(blocks)
+        for item in blocks:
+            if item.get('type') == 'text':
+                content.append(item['text'])
+            elif item.get('type') == 'tool_use':
+                calls.append({'id': item['id'], 'type': 'function', 'function': {
+                    'name': item['name'], 'arguments': json.dumps(item['input'], ensure_ascii=False)}})
+        reason = data.get('stop_reason', '')
+        if calls and reason != 'tool_use':
+            raise ProviderResponseError('output_limit' if reason == 'max_tokens' else 'incomplete_tool_calls')
+    else:
+        output = data.get('output') or []
+        # Replay reasoning (including encrypted content) together with function calls.
+        message['_responses_output'] = deepcopy(output)
+        for item in output:
+            if item.get('type') == 'message':
+                content.extend(p['text'] for p in item.get('content', []) if p.get('type') == 'output_text')
+            elif item.get('type') == 'function_call':
+                calls.append({'id': item['call_id'], 'type': 'function', 'function': {
+                    'name': item['name'], 'arguments': item['arguments']}})
+        reason = 'tool_calls' if calls else 'stop'
+    message.update(content=''.join(content), tool_calls=calls)
+    if not message['content'].strip() and not calls:
+        if protocol == 'anthropic' and reason == 'max_tokens':
+            raise ProviderResponseError('output_limit')
+        if protocol == 'anthropic' and any(p.get('type') == 'thinking' for p in blocks):
+            raise ProviderResponseError('reasoning_only')
+    return {'choices': [{'message': message, 'finish_reason': reason}], 'usage': response_usage(protocol, data)}
+
+
+class StreamDecoder:
+    """Decode text-only streaming calls; tool decisions use non-stream completions."""
+    def __init__(self, protocol):
+        self.protocol = protocol
+        self.usage = None
+        self.done = False
+
+    def feed(self, obj):
+        kind = obj.get('type', '')
+        if kind in ('error', 'response.failed', 'response.incomplete') or obj.get('error'):
+            raise RuntimeError('Provider stream reported an error or incomplete response')
+        if self.protocol == 'anthropic':
+            if kind == 'message_start':
+                self.usage = obj.get('message', {}).get('usage') or self.usage
+            elif kind == 'message_delta':
+                self.usage = {**(self.usage or {}), **(obj.get('usage') or {})}
+            elif kind == 'message_stop':
+                self.done = True
+            elif kind == 'content_block_delta' and obj.get('delta', {}).get('type') == 'text_delta':
+                return obj['delta'].get('text', '')
+        else:
+            if kind == 'response.completed':
+                self.usage = response_usage(self.protocol, obj.get('response', {}))
+                self.done = True
+            elif kind == 'response.output_text.delta':
+                return obj.get('delta', '')
+        return ''

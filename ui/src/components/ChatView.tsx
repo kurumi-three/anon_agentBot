@@ -1,49 +1,53 @@
-import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
-import type { AgentSessionCard, Helper } from '../types';
-import type { ChatItem, ChatMemberItem } from '../lib/chat';
-import {
-  acceptanceLabel,
-  acceptanceState,
-  acceptanceTone,
-  clockTime,
-  compact,
-  sessionKindLabel,
-  sessionStatusLabel,
-  sessionTone,
-} from '../lib/derive';
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { AgentSessionCard } from '../types';
+import { groupConversationItems, executionSlotIndex, type ChatItem, type ChatMemberItem, type ProcessRecord } from '../lib/chat';
+import { acceptanceLabel, acceptanceState, acceptanceTone, clockTime, sessionStatusLabel, sessionTone } from '../lib/derive';
 import { stageActivityLabel, type StageSync } from '../lib/stage';
-import { BubbleAvatar } from './PetAvatar';
+import { MessageContent } from './MessageContent';
+import { MessageImages } from './MessageImages';
+import type { LoadMessageImage } from '../bridge/types';
 
-// Scalar props let React retain durable bubbles while only the live one changes.
-const MemberMessage = memo(function MemberMessage(item: ChatMemberItem & { avatarUrl?: string }) {
-  return (
-    <div className={`msg-row ${item.failed ? 'failed' : ''}`.trim()}>
-      <BubbleAvatar id={item.agentId} emoji={item.agentId === 'pet' ? '🎀' : undefined}
-        tint={item.tint} avatarUrl={item.avatarUrl} />
-      <div className="msg-col">
-        <div className="msg-name">{item.name}</div>
-        <div className={`bubble ${item.streaming ? 'streaming' : ''} ${item.failed ? 'failed' : ''}`.trim()}>
-          {item.toolText && !item.text ? (
-            <span className="tool-call" aria-label="正在调用工具">🔧 {item.toolText}</span>
-          ) : item.thinking && !item.text ? (
-            <span className="typing-dots" aria-label="正在输入"><i /><i /><i /></span>
-          ) : (
-            <>{item.text}{item.streaming && <span className="caret">▌</span>}</>
-          )}
-        </div>
-        {!item.streaming && item.time && <div className="msg-time">{clockTime(item.time)}</div>}
+const AssistantMessage = memo(function AssistantMessage(item: ChatMemberItem & { assistantName: string }) {
+  return <div className={`msg-row assistant-message${item.failed ? ' failed' : ''}`}>
+    <div className="msg-col">
+      <div className="msg-name">{item.agentId === 'pet' ? item.assistantName : item.name || item.assistantName}</div>
+      <div className={`bubble${item.streaming ? ' streaming' : ''}${item.failed ? ' failed' : ''}`}>
+        {item.toolText && !item.text ? <span className="tool-call" aria-label="正在调用工具">{item.toolText}</span>
+          : item.thinking && !item.text ? <span className="typing-dots" aria-label="正在处理"><i /><i /><i /></span>
+          : <><MessageContent text={item.text} />{item.streaming && <span className="caret">▌</span>}</>}
       </div>
+      {!item.streaming && item.time && <div className="msg-time">{clockTime(item.time)}</div>}
     </div>
-  );
+  </div>;
 });
 
-// 中栏：用户委托、能力帮手过程和主桌宠统一交付。
+function ExecutionTrace({ records }: { records: ProcessRecord[] }) {
+  const failed = records.some(item => item.type === 'member' ? item.failed : item.type === 'activity' && item.status === 'failed');
+  const running = records.some(item => item.type === 'member' ? item.streaming : item.type === 'activity' && ['running', 'processing', 'pending'].includes(item.status));
+  return <details className={`execution-trace${failed ? ' has-error' : ''}`}>
+    <summary><span>执行过程</span><span className="trace-count">{records.length} 条记录</span>
+      {failed ? <span className="trace-status error">部分步骤失败</span> : running ? <span className="trace-status">处理中</span> : null}
+    </summary>
+    <div className="trace-records">{records.map(item => <article className="trace-record" key={item.id}>
+      <div className="trace-record-head">
+        <strong>{item.type === 'member' ? item.name : item.type === 'activity' ? item.title : '运行记录'}</strong>
+        <span>{item.type === 'activity' ? item.statusLabel : item.type === 'member' && item.failed ? '失败' : ''}</span>
+        {item.time && <time>{clockTime(item.time)}</time>}
+      </div>
+      <div className="trace-record-content">{item.type === 'activity' ? item.detail : item.type === 'member' ? item.text || item.toolText || '正在处理…' : item.text}</div>
+      {item.type === 'activity' && item.uri && <div className="trace-record-uri">{item.uri}</div>}
+    </article>)}</div>
+  </details>;
+}
+
 export function ChatView(props: {
+  loadImage?: LoadMessageImage;
   executionPanel?: ReactNode;
+  deliveryPanel?: ReactNode;
   card: AgentSessionCard | null;
   items: ChatItem[];
   stage: StageSync;
-  helpers: Helper[];
+  assistantName: string;
   detailLoading: boolean;
   pinned: boolean;
   followLatest: boolean;
@@ -54,6 +58,7 @@ export function ChatView(props: {
   stopBusy: boolean;
   cancellable: boolean;
   onRetryAsTask: () => void;
+  onRetryTurn: (turnId: string) => void;
   retryBusy: boolean;
   onOpenComposer: () => void;
   bridgeReady: boolean;
@@ -61,29 +66,13 @@ export function ChatView(props: {
   readThroughVersion: number;
   onMarkSeen: (version: number) => void;
 }) {
-  const {
-    card,
-    items,
-    stage,
-    helpers,
-    detailLoading,
-    pinned,
-    followLatest,
-    onToggleFollow,
-    hasRunningElsewhere,
-    onBackToLive,
-    onStop,
-    stopBusy,
-    cancellable,
-    onRetryAsTask,
-    retryBusy,
-    onOpenComposer,
-    bridgeReady,
-    unreadCount,
-    readThroughVersion,
-    onMarkSeen,
-  } = props;
-
+  const { card, items, stage, assistantName, detailLoading, pinned, followLatest, onToggleFollow,
+    hasRunningElsewhere, onBackToLive, onStop, stopBusy, cancellable, onRetryAsTask, onRetryTurn, retryBusy,
+    onOpenComposer, bridgeReady, unreadCount, readThroughVersion, onMarkSeen } = props;
+  const latestErrorId = [...items].reverse().find(item => item.type === 'error')?.id;
+  const conversation = useMemo(() => groupConversationItems(items), [items]);
+  // 工具执行记录锚在「本轮答复」之前（工具先跑、答复后写），规则见 executionSlotIndex。
+  const executionSlot = useMemo(() => executionSlotIndex(conversation), [conversation]);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const stickBottomRef = useRef(true);
   const previousCardIdRef = useRef<string | null>(null);
@@ -123,176 +112,56 @@ export function ChatView(props: {
     onMarkSeen(readThroughVersion);
   };
 
-  if (!card) {
-    return (
-      <main className="chat-pane">
-        <div className="welcome">
-          <div className="welcome-emoji">🌸</div>
-          <div className="welcome-title">欢迎来到桌宠空间</div>
-          <div className="welcome-copy">
-            告诉桌宠你想做什么，它会使用可用工具处理委托；
-            <br />
-            在这里查看执行进度、交付结果和验收记录。
-          </div>
-          <div className="welcome-actions">
-            <button className="toolbar-btn primary" onClick={onOpenComposer} disabled={!bridgeReady}>
-              ＋ 发起委托
-            </button>
-          </div>
-        </div>
-      </main>
-    );
-  }
-
-  const helperById = new Map(helpers.map((h) => [h.id, h]));
-  const singleAgentSession = ['agent', 'task', 'chat'].includes(card.kind);
-  const activityLabel = stageActivityLabel(card.kind, stage);
-
-  return (
-    <main className="chat-pane">
-      <header className="chat-head">
-        <div className="chat-head-main">
-          <div className="chat-title">{compact(card.title || card.topic || '未命名讨论', 24)}</div>
-          <div className="chat-meta">
-            {singleAgentSession
-              ? `${sessionKindLabel(card.kind)} · ${activityLabel}`
-              : `${card.participantCount} 个能力帮手 · 第 ${stage.round} 轮 · ${activityLabel}`}
-            {detailLoading ? ' · 同步中…' : ''}
-          </div>
-        </div>
-        <span className={`state-pill ${sessionTone(card.status)}`}>
-          {sessionStatusLabel(card.status, card.kind)}
-        </span>
-        {acceptanceState(card) && (
-          <span className={`state-pill ${acceptanceTone(acceptanceState(card))}`} title="验收状态">
-            {acceptanceLabel(acceptanceState(card))}
-          </span>
-        )}
-        <button
-          className={`toolbar-btn tiny follow-toggle ${followLatest ? 'active' : ''}`.trim()}
-          onClick={onToggleFollow}
-          aria-pressed={followLatest}
-        >
-          {followLatest ? '跟随最新' : '已固定'}
-        </button>
-        {pinned && hasRunningElsewhere && (
-          <button className="toolbar-btn tiny" onClick={onBackToLive}>
-            回到进行中
-          </button>
-        )}
-        {cancellable && (
-          <button className="toolbar-btn tiny danger" onClick={onStop} disabled={stopBusy}>
-            {stopBusy
-              ? '停止中…'
-              : singleAgentSession
-                ? '停止执行'
-                : '停止协作'}
-          </button>
-        )}
-      </header>
-
-      {props.executionPanel && <div className="execution-panels">{props.executionPanel}</div>}
-
-      <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
-        {!atBottom && unreadCount > 0 && (
-          <button className="new-message-jump" onClick={scrollToLatest}>
-            {unreadCount > 99 ? '99+' : unreadCount} 条新消息
-          </button>
-        )}
-        <div className="chat-stream">
-          {items.map((item) => {
-            if (item.type === 'time') {
-              return (
-                <div key={item.id} className="time-divider">
-                  <span>{item.label}</span>
-                </div>
-              );
-            }
-            if (item.type === 'system') {
-              return (
-                <div key={item.id} className="system-notice">
-                  <span>📣 {item.text || '主桌宠调度'}</span>
-                </div>
-              );
-            }
-            if (item.type === 'activity') {
-              const icons = {
-                subtask: '▣',
-                handoff: '⇢',
-                command: '⌁',
-                resource: '▤',
-              };
-              return (
-                <div
-                  key={item.id}
-                  className={`activity-event ${item.activityKind} ${item.tone}`.trim()}
-                  title={item.uri || undefined}
-                >
-                  <span className="activity-icon">{icons[item.activityKind]}</span>
-                  <span className="activity-main">
-                    <span className="activity-title">{item.title}</span>
-                    <span className="activity-detail">{item.detail}</span>
-                  </span>
-                  <span className={`state-pill ${item.tone}`}>{item.statusLabel}</span>
-                  <span className="msg-time">{clockTime(item.time)}</span>
-                </div>
-              );
-            }
-            if (item.type === 'mine') {
-              return (
-                <div key={item.id} className="msg-row mine">
-                  <div className="msg-col">
-                    <div className="bubble mine">{item.text}</div>
-                    <div className="msg-time right">{clockTime(item.time)}</div>
-                  </div>
-                </div>
-              );
-            }
-            if (item.type === 'summary') {
-              return (
-                <div key={item.id} className="msg-row center">
-                  <div className="summary-msg">
-                    <div className="summary-msg-head">✨ 主桌宠交付</div>
-                    {item.sections.map((s, i) => (
-                      <div key={`${s.label}-${i}`} className="summary-msg-section">
-                        <span className="summary-msg-label">{s.label}</span>
-                        <span className="summary-msg-body">{s.body}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              );
-            }
-            if (item.type === 'error') {
-              return (
-                <div key={item.id} className="msg-row center">
-                  <div className="error-msg">
-                    <div className="error-msg-head">⚠️ 任务中断</div>
-                    <div className="error-msg-body">{item.text}</div>
-                    <button
-                      className="toolbar-btn tiny"
-                      onClick={onRetryAsTask}
-                      disabled={retryBusy || !bridgeReady}
-                    >
-                      {retryBusy ? '放回中…' : '重新放回委托箱'}
-                    </button>
-                  </div>
-                </div>
-              );
-            }
-            // member bubble
-            const helper = helperById.get(item.agentId);
-            return (
-              <MemberMessage key={item.id} {...item} avatarUrl={helper?.avatarUrl} />
-            );
-          })}
-          {!items.length && (
-            <div className="empty-copy chat-empty">
-              {detailLoading ? '正在读取这场会话…' : '还没有消息。开始执行后会在这里更新。'}
-            </div>
-          )}
-        </div>
+  if (!card) return <main className="chat-pane"><div className="welcome">
+    <div className="welcome-title">新对话</div>
+    <div className="welcome-copy">可以直接提问，或描述需要完成的事。</div>
+  </div></main>;
+  return <main className="chat-pane">
+    <header className="chat-head">
+      <div className="chat-head-main">
+        <div className="chat-title" title={card.title || card.topic}>{card.title || card.topic || '未命名任务'}</div>
+        <div className="chat-meta">{card.errorReason === 'tool_budget' ? '等待继续' : stageActivityLabel(card.kind, stage)}{detailLoading ? ' · 同步中…' : ''}</div>
       </div>
-    </main>
-  );
+      <span className={`state-pill ${(card.errorReason === 'tool_budget' ? 'pending' : sessionTone(card.status))}`}>{(card.errorReason === 'tool_budget' ? '等待继续' : sessionStatusLabel(card.status, card.kind))}</span>
+      {acceptanceState(card) && <span className={`state-pill ${acceptanceTone(acceptanceState(card))}`} title="验收状态">{acceptanceLabel(acceptanceState(card))}</span>}
+      <button className={`toolbar-btn tiny follow-toggle${followLatest ? ' active' : ''}`} onClick={onToggleFollow} aria-pressed={followLatest} title="是否自动切换到最新运行的任务">{followLatest ? '跟随最新' : '已固定'}</button>
+      {pinned && hasRunningElsewhere && <button className="toolbar-btn tiny" onClick={onBackToLive}>回到进行中</button>}
+      {cancellable && <button className="toolbar-btn tiny danger" onClick={onStop} disabled={stopBusy}>{stopBusy ? '停止中…' : '停止执行'}</button>}
+    </header>
+    <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
+      {!atBottom && unreadCount > 0 && <button className="new-message-jump" onClick={scrollToLatest}>{unreadCount > 99 ? '99+' : unreadCount} 条新消息</button>}
+      <div className="chat-stream">{conversation.map((item, index) => {
+        const record = index === executionSlot ? props.executionPanel : null;
+        if (item.type === 'time') return <Fragment key={item.id}>{record}<div className="time-divider"><span>{item.label}</span></div></Fragment>;
+        if (item.type === 'process') return <Fragment key={item.id}>{record}<ExecutionTrace records={item.records} /></Fragment>;
+        if (item.type === 'mine') return <Fragment key={item.id}>{record}<div className="msg-row mine"><div className="msg-col">{Boolean(item.attachments?.length) && <MessageImages sessionId={item.sessionId || card.id} messageId={item.id} attachments={item.attachments || []} loadImage={props.loadImage} />}{item.text && <div className="bubble mine">{item.text}</div>}<div className="msg-time right">{clockTime(item.time)}</div></div></div></Fragment>;
+        if (item.type === 'summary') return <Fragment key={item.id}>{record}<div className="msg-row assistant-message"><div className="msg-col"><div className="msg-name">{assistantName}</div><div className="bubble"><MessageContent text={item.raw} /></div><div className="msg-time">{clockTime(item.time)}</div></div></div></Fragment>;
+        if (item.type === 'error') {
+          const current = item.turnId && card.latestTurnId ? item.turnId === card.latestTurnId : item.id === latestErrorId;
+          const terminal = ['failed', 'interrupted', 'cancelled'].includes(card.status);
+          const retryHere = Boolean(card.agent_target_id) && ['agent', 'task', 'chat'].includes(card.kind);
+          return <Fragment key={item.id}>{record}<div className={'msg-row task-error' + (item.budget ? ' budget-boundary' : '') + (!current || !terminal ? ' historical-error' : '')}>
+            <div className="error-msg" role={current && terminal && !item.budget ? 'alert' : 'status'}>
+              {!current || !terminal ? <details className="attempt-history"><summary>{item.budget ? '上次读取暂停 · 记录已保留' : '上次尝试未完成 · 记录已保留'}</summary>
+                <div className="error-msg-body">{item.text}</div>
+                {!item.budget && item.raw && <pre className="attempt-raw-error">{item.raw}</pre>}
+              </details> : <>
+                <div className="error-msg-head">{item.budget ? '已保存当前进度' : '本轮未完成'}</div>
+                <div className="error-msg-body">{item.text}</div>
+                {!item.budget && item.raw && <details className="attempt-error-details"><summary>查看具体原因</summary><pre>{item.raw}</pre></details>}
+                <button className="toolbar-btn tiny" onClick={() => retryHere ? onRetryTurn(item.turnId || '') : onRetryAsTask()}
+                  disabled={retryBusy || !bridgeReady}>{retryBusy ? '正在继续…' : retryHere ? item.budget ? '继续执行' : '在此会话重试' : '创建后续任务'}</button>
+              </>}
+            </div>
+          </div></Fragment>;
+        }
+        if (item.type === 'member') return <Fragment key={item.id}>{record}<AssistantMessage {...item} assistantName={assistantName} /></Fragment>;
+        return null;
+      })}
+        {executionSlot >= conversation.length && props.executionPanel}
+        {!items.length && <div className="empty-copy chat-empty">{detailLoading ? '正在读取任务记录…' : '还没有消息，执行进度会在这里更新。'}</div>}
+        {props.deliveryPanel}
+      </div>
+    </div>
+  </main>;
 }

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from personai.agent import sessions as agent_sessions
-from personai.log import get_logger
+from personai.common.log import get_logger
 
 _log = get_logger("collaboration_events")
 

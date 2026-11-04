@@ -4,7 +4,7 @@
 """
 from __future__ import annotations
 
-from personai.storage import serialized_app_config
+from personai.common.storage import serialized_app_config
 
 import os
 import threading
@@ -15,8 +15,8 @@ from PySide6.QtCore import Qt, QObject, Signal, QTimer, QCoreApplication, QEvent
 from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QMessageBox
 
-from personai import workspaces
-from personai.log import get_logger
+from personai.workspace import workspaces
+from personai.common.log import get_logger
 
 _log = get_logger("tray")
 
@@ -88,6 +88,10 @@ class TrayController(QObject):
         self._task_canvas = None
         if hasattr(pet_window, "meeting_requested"):
             pet_window.meeting_requested.connect(self._open_task_canvas)
+        # 桌宠右键「⚙ 设置」/ 聊天框「⚙」都汇到这里,和托盘菜单同一个入口:
+        # 设置只有一份(Web 管理后台),三个入口避免互相矛盾的第二套配置窗。
+        if hasattr(pet_window, "settings_requested"):
+            pet_window.settings_requested.connect(self._open_web_admin)
         self.tray = QSystemTrayIcon(_make_icon(), parent=pet_window)
         self.tray.setToolTip("PersonAI Assistant")
 
@@ -200,7 +204,7 @@ class TrayController(QObject):
         self._act_voice.setChecked(bool(load_app_config().get("voiceEnabled", True)))
         self._act_voice.blockSignals(False)
 
-        from personai.settings_store import load_vision_settings
+        from personai.common.settings_store import load_vision_settings
 
         enabled = bool(load_vision_settings().get("enabled", False))
         self._act_vision.blockSignals(True)
@@ -212,7 +216,7 @@ class TrayController(QObject):
         self._act_vision.blockSignals(False)
 
     def _toggle_vision(self, checked: bool) -> None:
-        from personai.settings_store import save_vision_settings
+        from personai.common.settings_store import save_vision_settings
 
         if not callable(self._on_vision_changed):
             self._refresh_menu_status()
@@ -237,7 +241,7 @@ class TrayController(QObject):
     @serialized_app_config
     def _toggle_voice(self, checked: bool) -> None:
         from personai.config import load_app_config
-        from personai.settings_store import save_app_config
+        from personai.common.settings_store import save_app_config
 
         cfg = load_app_config()
         cfg["voiceEnabled"] = checked

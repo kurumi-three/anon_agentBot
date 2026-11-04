@@ -7,8 +7,7 @@ from __future__ import annotations
 import re
 from typing import Optional
 
-from ..anti_cheat import detect_anti_cheat
-from ..log import get_logger
+from personai.common.log import get_logger
 
 try:
     import win32gui
@@ -191,16 +190,13 @@ def verify_click_safe(
     window: WindowHandle,
     client_x: int,
     client_y: int,
-    *,
-    check_anti_cheat: bool = True,
 ) -> tuple[bool, str]:
-    """验证点击操作是否安全（句柄 / 坐标 / 可选反作弊）。
+    """验证点击操作是否安全（句柄、可见性与坐标）。
 
     Args:
         window: 目标窗口
         client_x: 相对窗口外接矩形左上角的 x（与 OCR bbox 同一套）
         client_y: 相对窗口外接矩形左上角的 y
-        check_anti_cheat: 是否拒绝内核级反作弊游戏（safety_guard 可按配置关掉）
 
     Returns:
         (is_safe, error_message) — is_safe=True 时可安全点击
@@ -225,14 +221,5 @@ def verify_click_safe(
             f"坐标超出窗口范围: ({client_x}, {client_y}) >= "
             f"({window.width}, {window.height})"
         )
-
-    # 3. 检查反作弊游戏（防封号；可由上层配置关闭）
-    if check_anti_cheat:
-        match = detect_anti_cheat(window=window.title, process=window.process)
-        if match:
-            return (
-                False,
-                f"拒绝操作反作弊游戏: {match.game} ({match.engine}) — 有封号风险",
-            )
 
     return True, ""

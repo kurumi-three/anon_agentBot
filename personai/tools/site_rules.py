@@ -31,7 +31,7 @@ from typing import Any, Callable, Optional
 from urllib.parse import urljoin, urlparse
 
 from ..config import atomic_write_json, get_personai_dir, load_json_guarded
-from ..log import get_logger
+from personai.common.log import get_logger
 
 _log = get_logger("tools.site_rules")
 

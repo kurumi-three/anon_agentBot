@@ -1,4 +1,4 @@
-# Rust / harness 模块构建产物（workspace 统一在 harness/target）
+# Rust / harness 模块构建产物（workspace 统一在 anon_harness/target）
 **/target/
 *.rs.bk
 
@@ -19,6 +19,11 @@ venv-mineru/
 # 运行时状态与敏感配置(.personai 整体排除,仅保留示例 packs)
 .personai/*
 !.personai/packs/
+# Only the bundled generic examples are tracked; personal packs stay local.
+.personai/packs/*
+!.personai/packs/unity-dev/
+!.personai/packs/writing-assistant/
+!.personai/packs/learning/
 
 # 日志与临时文件
 /deliverables/
@@ -65,5 +70,29 @@ study/*
 !.env.sample
 !.env.template
 
-# Automatically generated local learning notes
-/knowledge/learned/
+# Local knowledge notes (including automatically learned notes)
+/knowledge/
+
+# Local tests, verification scripts and their reports
+test_*.py
+*_test.py
+*.test.ts
+*.test.tsx
+*.test.js
+*.test.jsx
+*.spec.ts
+*.spec.tsx
+*.spec.js
+*.spec.jsx
+tests/
+__tests__/
+/tools/run_tests.py
+/tools/smoke_*.py
+/tools/benchmark_*.py
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage/
+test-results/
+playwright-report/

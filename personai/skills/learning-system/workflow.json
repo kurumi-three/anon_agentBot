@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "id": "learning-system",
+  "entry": "SKILL.md",
+  "activation_terms": [
+    "学习",
+    "复习",
+    "课程",
+    "教材",
+    "错题",
+    "知识点",
+    "上次学",
+    "考考",
+    "没听懂",
+    "想学",
+    "要学",
+    "开始学",
+    "learning-system"
+  ],
+  "contextual_terms": [
+    "继续",
+    "接着",
+    "评估",
+    "作答",
+    "答案",
+    "交付",
+    "导出"
+  ],
+  "sections": {
+    "planning": "references/planning.md",
+    "teaching": "references/teaching.md",
+    "assessment": "references/assessment.md",
+    "review": "references/review.md",
+    "delivery": "references/delivery.md"
+  },
+  "routes": [
+    {
+      "section": "delivery",
+      "terms": [
+        "交付",
+        "导出",
+        "整理成果"
+      ]
+    },
+    {
+      "section": "review",
+      "terms": [
+        "复习",
+        "没听懂",
+        "不理解",
+        "错因",
+        "错题"
+      ]
+    },
+    {
+      "section": "assessment",
+      "terms": [
+        "评估",
+        "考考",
+        "测验",
+        "作答",
+        "答案",
+        "判分"
+      ],
+      "when_pending": true
+    },
+    {
+      "section": "planning",
+      "terms": [
+        "学习计划",
+        "制定计划",
+        "建立科目",
+        "新建科目",
+        "开始学",
+        "我想学",
+        "我要学"
+      ]
+    }
+  ],
+  "default_section": "teaching"
+}

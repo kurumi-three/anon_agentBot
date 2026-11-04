@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .storage import atomic_write_json, json_transaction, update_json
+from personai.common.storage import atomic_write_json, json_transaction, update_json
 
 # 用 stdlib logger 而非 .log:config 是最底层模块,不能反向依赖日志模块
 _log = logging.getLogger("personai.config")
@@ -121,7 +121,7 @@ def get_companion_live2d_path() -> str | None:
     """主桌宠的 Live2D 模型路径（app-config.json 的 companionLive2D）。
 
     返回经校验、确实存在的 .model3.json 绝对路径；未配置 / 文件不存在 / 后缀不对 /
-    JSON 坏掉，一律返回 None —— 上层据此回退到 Doro 立绘。
+    JSON 坏掉，一律返回 None —— 上层据此回退到 无需图片的占位外观。
     """
     value = load_app_config().get("companionLive2D")
     if not isinstance(value, str) or not value.strip():

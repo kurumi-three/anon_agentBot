@@ -53,15 +53,19 @@ export function sessionStatusLabel(status: string, kind = ''): string {
   return status || '未知';
 }
 
+// Group persisted runtime kinds into user-facing record categories.
+export function sessionCategory(kind: string): string {
+  if (kind === 'agent' || kind === 'task') return 'task';
+  if (kind === 'discussion' || kind === 'delegation') return 'collaboration';
+  return kind;
+}
+
 export function sessionKindLabel(kind: string): string {
-  if (kind === 'chat') return '日常对话';
-  return kind === 'delegation'
-    ? '多 Agent 协作'
-    : kind === 'discussion'
-      ? '多 Agent 讨论'
-      : kind === 'agent' || kind === 'task'
-        ? '单 Agent 执行'
-        : kind || '会话';
+  const category = sessionCategory(kind);
+  if (category === 'chat') return '日常对话';
+  if (category === 'task') return '任务';
+  if (category === 'collaboration') return '协作记录';
+  return kind || '会话';
 }
 
 // ── 验收状态（与执行状态分开显示）──
@@ -147,7 +151,14 @@ export function clockTime(value?: string | null): string {
 
 export function friendlySessionError(text?: string | null): string {
   const value = (text || '').trim().toLowerCase();
-  if (!value) return '任务没有正常完成，可以检查模型设置后重新发起。';
+  if (!value) return '本轮没有正常完成，执行记录已保留，可以在此会话重试。';
+  if (value.includes('tool_round_limit:')) return '本轮工具请求已达到上限，已保留读取记录。点击继续执行，处理剩余部分。';
+  if (value.includes('工具指令写进了正文') || value.includes('工具调用兼容性')) {
+    return '模型未能生成有效答复，执行记录已保留。可以在此会话重试，或检查模型的工具调用兼容性。';
+  }
+  if (value.includes('context_length') || value.includes('context window') || value.includes('maximum context') || value.includes('上下文过长')) {
+    return '本轮内容超过模型上下文容量，执行记录已保留。可以缩小读取范围或切换更大上下文的模型后重试。';
+  }
   if (
     value.includes('no model') ||
     value.includes('model config') ||
@@ -178,7 +189,7 @@ export function friendlySessionError(text?: string | null): string {
   if (value.includes('disabled') || value.includes('已停用')) {
     return '对应的 Agent 当前已停用，请启用后重新发起。';
   }
-  return '任务在执行过程中中断，可以检查模型设置后重新发起。';
+  return '本轮处理已中断，执行记录已保留，可以在此会话重试。';
 }
 
 export function messageSpeaker(message: AgentSessionMessage, detail: AgentSessionDetail): string {
@@ -210,9 +221,15 @@ export function clientSubmitId(): string {
 
 export function sessionActionMessage(reason: string): string {
   const labels: Record<string, string> = {
-    accepted: '新的要求已经交给这位 Agent',
-    session_busy: '这位 Agent 还在处理上一轮，请稍后再追加',
-    unsupported_session_type: '这类会话不支持继续追加单 Agent 要求',
+    retry_started: '已在原会话继续处理，之前的执行记录已保留',
+    retry_turn_changed: '会话已有新的回合，请刷新后重试',
+    retry_not_needed: '本轮已完成，可直接发送后续要求',
+    accepted: '已收到补充要求，正在继续处理',
+    instruction_queued: '已收到消息，等待当前步骤结束后处理',
+    invalid_attachments: '图片已丢失、损坏或引用无效，请重新粘贴后发送',
+    attachments_unsupported: '这类历史记录暂不支持图片，请新建对话发送',
+    session_busy: '上一轮仍在处理中，请稍后补充要求',
+    unsupported_session_type: '这类记录不支持原地继续，请创建后续任务',
     session_not_found: '这场会话已经不存在',
     input_empty: '先写下要追加的要求',
     target_not_found: '对应的 Agent 已不存在',
@@ -226,6 +243,9 @@ export function sessionActionMessage(reason: string): string {
 export function discussionControlMessage(reason: string): string {
   const labels: Record<string, string> = {
     instruction_queued: '已收到新要求，等待当前步骤结束后应用',
+    accepted: '已收到消息，正在继续处理',
+    invalid_attachments: '图片已丢失、损坏或引用无效，请重新粘贴后发送',
+    attachments_unsupported: '这类历史记录暂不支持图片，请新建对话发送',
     pause_requested: '已请求暂停，等待当前步骤结束',
     already_paused: '已暂停或正在准备暂停',
     resume_requested: '已收到继续指令',

@@ -14,8 +14,8 @@ import threading
 from personai.agent import sessions as agent_sessions
 from personai.memory import embeddings as memory_embeddings, store as memory_store
 from personai.config import get_personai_dir
-from personai.emotion import parse_leading_emotion
-from personai.log import get_logger
+from personai.desktop.emotion import parse_leading_emotion
+from personai.common.log import get_logger
 from personai.agent.tool_evidence import redact_text
 
 _log = get_logger('conversation_memory')
@@ -27,10 +27,18 @@ MAX_CONTEXT_CHARS = 3200
 def _scope(session: dict, profile: dict) -> tuple[str, str]:
     channel = str(profile.get('channel') or '')
     workspace = str(session.get('workspace_id') or '')
-    if channel == 'qq' and not workspace.startswith('qq:'):
-        # Old/imported QQ sessions without a verified peer namespace stay local
-        # to that session. Channel metadata alone never grants cross-peer recall.
-        workspace = 'session:' + str(session.get('id') or '')
+    if channel == 'pet':
+        channel = 'desktop'
+    if channel == 'qq':
+        # 好友（非主人）会话：记忆完全隔离到「该好友自己的命名空间」。
+        # 主人的长期记忆、偏好、事实对好友不可见；好友之间也互不可见。
+        sender = str(profile.get('senderId') or '')
+        if sender:
+            return channel, f'qq-friend:{sender}'
+        if not workspace.startswith('qq:'):
+            # Old/imported QQ sessions without a verified peer namespace stay local
+            # to that session. Channel metadata alone never grants cross-peer recall.
+            workspace = 'session:' + str(session.get('id') or '')
     return channel, workspace
 
 
@@ -39,7 +47,7 @@ def runtime_context(session_id: str, profile: dict | None, *, should_stop=lambda
     context = None
     try:
         session = agent_sessions.get_session(session_id)
-        if session and profile and profile.get('channel') in {'desktop', 'qq'}:
+        if session and profile and profile.get('channel') in {'desktop', 'pet', 'qq'}:
             channel, scope = _scope(session, profile)
             context = {'session_id': session_id, 'channel': channel, 'scope': scope, 'should_stop': should_stop}
     except Exception:
@@ -53,21 +61,20 @@ def runtime_context(session_id: str, profile: dict | None, *, should_stop=lambda
 
 def capture_completed_turn(session_id: str, turn_id: str, profile: dict | None = None, *, index=True) -> bool:
     """Called only after Host durably finishes the turn. No LLM call here."""
-    from personai.memory.facts import is_auto_memory_enabled
     try:
-        if not memory_embeddings.load_settings()['enabled'] or not is_auto_memory_enabled():
+        if not memory_embeddings.load_settings()['recordEnabled']:
             return False
         with agent_sessions.read_snapshot():
             turn = agent_sessions.get_turn(turn_id)
             session = agent_sessions.get_session(session_id)
             if not turn or turn['session_id'] != session_id or turn['status'] != 'completed' or not session:
                 return False
-            from personai.assistant_identity import ASSISTANT_TARGET_ID
+            from personai.prompts.assistant_identity import ASSISTANT_TARGET_ID
             if session.get('agent_target_id') != ASSISTANT_TARGET_ID or session.get('parent_session_id'):
                 return False
             saved = (agent_sessions.get_harness_spec(session_id) or {}).get('conversation')
             profile = saved or profile
-            if not isinstance(profile, dict) or profile.get('channel') not in {'desktop', 'qq'}:
+            if not isinstance(profile, dict) or profile.get('channel') not in {'desktop', 'pet', 'qq'}:
                 return False
             rows = agent_sessions.list_turn_messages(turn_id)
         user = '\n'.join(str(row['content']) for row in rows if row['role'] == 'user' and row['kind'] != 'interaction_response')

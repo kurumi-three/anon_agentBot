@@ -1,7 +1,7 @@
 """语音唤醒诊断：一次性定位「要很大声才能唤醒」到底卡在哪。
 
 跑法（在项目根目录）：
-    venv\\Scripts\\python.exe tools\\diagnose_wake.py
+    uv run --locked python tools\\diagnose_wake.py
 
 它会：
 1. 列出所有输入设备并标出系统默认的那个（桌宠只听默认设备）
@@ -31,18 +31,7 @@ from PySide6.QtMultimedia import (  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from personai.config import load_app_config  # noqa: E402
-from personai.speech_input import (  # noqa: E402
-    VAD_NOISE_FLOOR_PRIOR,
-    _kws_model_files,
-    _kws_threshold,
-    _qt_sample_format_name,
-    build_kws_keywords_file,
-    pcm_rms,
-    pcm_to_mono16,
-    resolve_kws_model_dir,
-    ungated_onset,
-    vad_thresholds,
-)
+from personai.speech.speech_input import VAD_NOISE_FLOOR_PRIOR, _kws_model_files, _kws_threshold, _qt_sample_format_name, build_kws_keywords_file, pcm_rms, pcm_to_mono16, resolve_kws_model_dir, ungated_onset, vad_thresholds
 
 RECORD_SECONDS = 6.0
 PROBE_THRESHOLDS = (0.15, 0.20, 0.25, 0.30, 0.35, 0.45, 0.55, 0.65)

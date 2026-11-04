@@ -16,7 +16,8 @@ from __future__ import annotations
 import ctypes
 from typing import Optional
 
-from ..log import get_logger
+from personai.common.log import get_logger
+from personai.perception.desktop_privacy import CaptureExcludedError, check_window_capture
 from .types import WindowHandle
 
 _log = get_logger("automation.screen_capture")
@@ -224,17 +225,22 @@ def capture_window(
         region: 窗口内子区域（仅 mss 路径生效）
         bring_to_front: 截前是否切前台（默认 True）
     """
+    check_window_capture(window.process)
     # 先试 PrintWindow：对 GDI 渲染的游戏能直接抓（不抢焦点）
     if region is None and not bring_to_front:
         img = _capture_via_printwindow(window)
         if img is not None:
+            check_window_capture(window.process)
             return img
 
     # mss 需要窗口在前台
     if bring_to_front:
         _bring_to_front(window.hwnd)
 
-    return _capture_via_mss(window, region)
+    check_window_capture(window.process)
+    image = _capture_via_mss(window, region)
+    check_window_capture(window.process)
+    return image
 
 
 def region_offset(region: Optional[dict]) -> tuple[int, int]:

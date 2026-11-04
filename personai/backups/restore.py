@@ -12,7 +12,7 @@ import uuid
 import zipfile
 
 from personai.config import get_personai_dir
-from personai.storage import atomic_write_bytes, atomic_write_json
+from personai.common.storage import atomic_write_bytes, atomic_write_json
 from .archive import (MANIFEST, MAX_UPLOAD, MAX_EXPANDED, MAX_FILES, checked_target,
                       excluded, file_hash, regular_entry, safe_name, sqlite_snapshot)
 
@@ -164,7 +164,7 @@ def _discard_stage(identifier):
             shutil.rmtree(folder)
     except (OSError, ValueError):
         # Cleanup cannot invalidate an already persisted replacement preview.
-        from personai.log import get_logger
+        from personai.common.log import get_logger
         get_logger('backup_restore').warning('旧的恢复预检目录未清理，可在退出后重试')
 
 
@@ -273,7 +273,7 @@ def apply_pending_restore():
             return _save_status({'state': 'rolled_back', 'id': identifier, 'rollbackId': identifier,
                                  'message': '上次恢复中断，已恢复到操作前的数据。'})
         plan = _validate_plan(identifier)
-        from personai.data_manager import export_backup
+        from personai.common.data_manager import export_backup
         backup_name = f'backups/before-restore-{identifier}.zip'
         export_backup(checked_target(_root(), backup_name))
         journal = {'backup': backup_name, 'files': list(plan['files']),

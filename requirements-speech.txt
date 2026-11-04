@@ -1,5 +1,0 @@
-# Optional local ASR, wake-word matching and Edge TTS.
-numpy>=2.0
-sherpa-onnx>=1.13
-pypinyin>=0.53
-edge-tts>=6.1

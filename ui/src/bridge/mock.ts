@@ -1,5 +1,6 @@
 import type {
   AgentEvent,
+  FilePolicy,
   AgentSessionCard,
   AgentSessionCommand,
   AgentSessionCounts,
@@ -26,7 +27,7 @@ import type {
 
 import type {TaskContract} from '../types';
 import {originalCriteria, taskContractDraft} from '../lib/task-contract';
-import type {NativeBridge, NativeCallback} from './types';
+import type {NativeBridge, NativeCallback, AttachmentRefJson} from './types';
 import {asJson, parseJson} from './parse';
 
 // ══════════════════════════════════════════════
@@ -169,6 +170,27 @@ let mockKnowledge: KnowledgeCard[] = [
   },
 ];
 
+const MOCK_WORKSPACE_A = 'E:\\mock-workspace\\personai';
+const MOCK_WORKSPACE_B = 'E:\\mock-workspace\\another-project';
+let mockWorkspaceRoot = MOCK_WORKSPACE_A;
+const mockFilePolicies = new Map<string, FilePolicy>();
+
+function mockFilePolicy(sessionId: string): FilePolicy {
+  let policy = mockFilePolicies.get(sessionId);
+  if (!policy) {
+    policy = { root: MOCK_WORKSPACE_A, mode: 'read-only', approval: 'ask', preset: 'read-only',
+      revision: 1, enforcement: 'partial', enforcementKind: 'application',
+      limitation: '仅注册文件工具的软件层校验；没有操作系统隔离。', fullAccessAvailable: false };
+    mockFilePolicies.set(sessionId, policy);
+  }
+  return policy;
+}
+
+function mockWorkspaceInfo() {
+  const name = mockWorkspaceRoot.split(/[\\/]/).filter(Boolean).pop() || mockWorkspaceRoot;
+  return { root: mockWorkspaceRoot, name, readScope: 'anywhere', fullAccessAvailable: false };
+}
+
 let mockSessions: MockSession[] = [
   {
     id: 'session-seed-done',
@@ -225,7 +247,7 @@ let mockSessions: MockSession[] = [
     id: 'session-seed-agent',
     workspace_id: '',
     kind: 'agent',
-    title: '单 Agent 方案复核',
+    title: '方案复核',
     topic: '复核讨论方案中的边界与遗漏。',
     agent_target_id: 'mock-target-helper-general',
     runtime_kind: 'chat_api',
@@ -1172,24 +1194,141 @@ export function createMockBridge(): NativeBridge {
       ];
       callback(snapshotStr());
     },
-    createConfirmedTask(title, desc, contractJson, callback) {
+    workspaceInfo(callback) {
+      callback(asJson({ ok: true, ...mockWorkspaceInfo() }));
+    },
+    chooseWorkspace(callback) {
+      // 模拟选目录：在两个固定路径之间切换，方便在浏览器预览里看到联动。
+      mockWorkspaceRoot = mockWorkspaceRoot === MOCK_WORKSPACE_A ? MOCK_WORKSPACE_B : MOCK_WORKSPACE_A;
+      callback(asJson({ ok: true, ...mockWorkspaceInfo() }));
+    },
+    sendChatWithPolicy(text, root, preset, callback) {
+      if (!['read-only', 'workspace-write'].includes(preset)) {
+        callback(asJson({ result: { ok: false, error: '权限预设不可用' }, snapshot: currentSnapshot() }));
+        return;
+      }
+      this.sendChat(text, (raw: string) => {
+        const response = parseJson<{result?: {ok?: boolean; taskId?: string}}>(raw, {});
+        const id = response?.result?.taskId;
+        if (response?.result?.ok && id) {
+          mockFilePolicies.set(id, {...mockFilePolicy(id), root: root || mockWorkspaceRoot,
+            mode: preset as FilePolicy['mode'], preset: preset as FilePolicy['preset']});
+        }
+        callback(raw);
+      });
+    },
+    sendChatWithPolicyAttachments(text, root, preset, attachmentsJson, callback) {
+      // 预览环境：附件引用透传，模型提示语里补一句占位，行为与桌面端一致。
+      let refs: AttachmentRefJson[] = [];
+      try { refs = parseJson<AttachmentRefJson[]>(attachmentsJson, []); } catch { refs = []; }
+      const note = refs.length ? `\n[图片×${refs.length}：预览环境不接入真实视觉模型]` : '';
+      (this as unknown as {sendChatWithPolicy: (...a: unknown[]) => void})
+        .sendChatWithPolicy(text ? text + note : `[图片×${refs.length}]`, root, preset, callback);
+    },
+    continueSessionWithAttachments(sessionId, content, clientSubmitId, attachmentsJson, callback) {
+      let refs: AttachmentRefJson[] = [];
+      try { refs = parseJson<AttachmentRefJson[]>(attachmentsJson, []); } catch { refs = []; }
+      const note = refs.length ? `\n[图片×${refs.length}]` : '';
+      (this as unknown as {continueSession: (...a: unknown[]) => void}).continueSession(sessionId, content ? content + note : `[图片×${refs.length}]`, clientSubmitId, callback);
+    },
+    uploadImage(dataUrl, callback) {
+      // 预览环境不落盘：返回一个稳定的假引用，让粘贴→预览→发送链路可验证。
+      const match = /^data:(image\/[a-z+]+);base64,/.exec(dataUrl || '');
+      if (!match) { callback(asJson({ ok: false, error: '仅支持粘贴 PNG / JPEG / WebP / GIF 图片', code: 'invalid_data_url' })); return; }
+      const size = Math.max(1, Math.round((dataUrl.length - (dataUrl.indexOf(',') + 1)) * 3 / 4));
+      const id = `sha256:${(dataUrl.length.toString(16) + '0').padEnd(64, '0').slice(0, 64)}`;
+      callback(asJson({ ok: true, attachment: {
+        attachmentId: id, mediaType: match[1], bytes: size, width: 0, height: 0, name: 'pasted',
+      } }));
+    },
+    sessionPermissions(sessionId, callback) {
+      callback(asJson({ok: true, policy: mockFilePolicy(sessionId)}));
+    },
+    setSessionPermissions(sessionId, preset, approval, revision, callback) {
+      const saved = mockFilePolicy(sessionId);
+      if (revision !== saved.revision || !['read-only', 'workspace-write'].includes(preset)) {
+        callback(asJson({ok: false, error: '权限已变化或预设不可用，请刷新后重试'}));
+        return;
+      }
+      const next = {...saved, mode: preset as FilePolicy['mode'], preset: preset as FilePolicy['preset'],
+        approval: (approval || saved.approval) as FilePolicy['approval']};
+      if (next.mode !== saved.mode || next.approval !== saved.approval) next.revision += 1;
+      mockFilePolicies.set(sessionId, next);
+      callback(asJson({ok: true, policy: next}));
+      publish();
+    },
+    sendChat(text, callback) {
+      // 对话不是委托：没有任务契约、不进委托箱、不要求验收。
+      const content = (text || '').trim();
+      if (!content) {
+        callback(asJson({ result: { ok: false, error: '请先输入内容' }, snapshot: currentSnapshot() }));
+        return;
+      }
+      const id = `session-chat-${Date.now()}`;
+      const session: MockSession = {
+        id,
+        workspace_id: '',
+        agent_target_id: 'agent-target-personai-pet',
+        runtime_kind: 'chat_api',
+        provider_session_id: '',
+        parent_session_id: '',
+        parent_turn_id: '',
+        root_session_id: id,
+        handoff_id: '',
+        kind: 'chat',
+        title: `桌面聊天 · ${content.slice(0, 40)}`,
+        topic: content,
+        status: 'running',
+        created_at: nowIso(),
+        updated_at: nowIso(),
+        completed_at: null,
+        participants: [{ id: 'pet', name: '桌宠', providerId: 'default', position: 0 }],
+        participantCount: 1,
+        messageCount: 1,
+        latestVersion: 1,
+        childCount: 0,
+        activeChildCount: 0,
+        handoffCount: 0,
+        activeHandoffCount: 0,
+        resourceCount: 0,
+        agentRunCount: 0,
+        activeAgentCount: 0,
+        cancellable: true,
+        commandCount: 0,
+        pendingCommandCount: 0,
+        controllable: true,
+        _turns: [],
+        _messages: [{
+          id: `${id}-m1`, session_id: id, version: 1, agent_id: '', role: 'user',
+          kind: 'prompt', status: 'completed', content, created_at: nowIso(),
+        }],
+        _commands: [],
+        _retryQueue: [],
+        _reconvergeCommandIds: [],
+      };
+      mockSessions = [session, ...mockSessions];
+      callback(asJson({ result: { ok: true, taskId: id }, snapshot: currentSnapshot() }));
+      runSingleAgentSimulation(session, content);
+    },
+    createConfirmedTask(title, desc, contractJson, runtimeKind = 'chat_api', workspaceRoot = '', filePreset = 'read-only', callback) {
       // Direct execution remains the default for simple tasks.
       try {
         const input = JSON.parse(contractJson) as TaskContract;
         const contract = taskContractDraft(input.scope || '', input.constraints || '', (input.acceptanceCriteria || []).join('\n'));
         if (!(title.trim() || desc.trim())) throw new Error('请填写任务目标');
         const id = `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-        sampleTasks = [...sampleTasks, { id, title, desc, taskContract: contract, status: 'pending', running: false }];
-        callback(asJson({ result: { ok: true, taskId: id }, snapshot: currentSnapshot() }));
+        sampleTasks = [...sampleTasks, { id, title, desc, taskContract: contract, status: 'pending', running: false,
+          runtimeKind, workspaceRoot, filePreset }];
+        callback?.(asJson({ result: { ok: true, taskId: id }, snapshot: currentSnapshot() }));
       } catch (error) {
-        callback(asJson({ result: { ok: false, error: error instanceof Error ? error.message : '任务确认无效' }, snapshot: currentSnapshot() }));
+        callback?.(asJson({ result: { ok: false, error: error instanceof Error ? error.message : '任务确认无效' }, snapshot: currentSnapshot() }));
       }
     },
-    createPlannedTask(title, desc, contractJson, callback) {
+    createPlannedTask(title, desc, contractJson, runtimeKind = 'chat_api', workspaceRoot = '', filePreset = 'read-only', callback) {
       const id = `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       sampleTasks = [...sampleTasks, { id, title, desc, taskContract: JSON.parse(contractJson),
-        status: 'pending', planReview: { status: 'pending', revision: 0 } }];
-      callback(asJson({ result: { ok: true, taskId: id }, snapshot: currentSnapshot() }));
+        status: 'pending', planReview: { status: 'pending', revision: 0 }, runtimeKind, workspaceRoot, filePreset }];
+      callback?.(asJson({ result: { ok: true, taskId: id }, snapshot: currentSnapshot() }));
     },
     reviewTaskPlan(_id, _revision, _action, _feedback, callback) {
       callback(asJson({ result: { ok: false, error: '浏览器预览不调用真实模型或执行任务，请在桌面程序中使用计划审核。' }, snapshot: currentSnapshot() }));
@@ -1208,7 +1347,7 @@ export function createMockBridge(): NativeBridge {
         id: `session-${Date.now()}`,
         workspace_id: taskId,
         agent_target_id: singleTargetId,
-        runtime_kind: singleAgent ? 'chat_api' : '',
+        runtime_kind: singleAgent ? (task?.runtimeKind || 'chat_api') : '',
         provider_session_id: '',
         parent_session_id: '',
         parent_turn_id: '',
@@ -1305,7 +1444,10 @@ export function createMockBridge(): NativeBridge {
       const target = mockSessions.find((session) => session.id === sessionId);
       const busy = target && sessionIsActive(target.status) && target.cancellable !== false;
       const ok = Boolean(target && !busy);
-      if (ok) mockSessions = mockSessions.filter((session) => session.id !== sessionId);
+      if (ok) {
+        mockSessions = mockSessions.filter((session) => session.id !== sessionId);
+        mockFilePolicies.delete(sessionId);
+      }
       callback(asJson({ ok, error: busy ? '会话仍在运行，请先停止后再删除。'
         : target ? '' : '未找到该会话记录', snapshot: JSON.parse(snapshotStr()) }));
       publish();
@@ -1348,6 +1490,7 @@ export function createMockBridge(): NativeBridge {
         stale: projectEvaluation({ ...s, _evaluations: [item] })?.stale ?? false,
       }));
       const detail: AgentSessionDetail = {
+        filePolicy: mockFilePolicy(sessionId),
         harnessSpec: { objective: s.topic || s.title, taskContract: _taskContract },
         session,
         cancellable: s.cancellable,
@@ -1494,6 +1637,14 @@ export function createMockBridge(): NativeBridge {
         snapshot: currentSnapshot(),
       };
       callback(asJson(response));
+    },
+    retrySession(sessionId, turnId, clientSubmitId, callback) {
+      const found = mockSessions.find(session => session.id === sessionId);
+      const latest = found?._turns[found._turns.length - 1];
+      if (!found || !latest || (turnId && latest.id !== turnId) || !['failed', 'interrupted', 'cancelled'].includes(latest.status)) {
+        callback(asJson({result: {ok:false,reason:'retry_turn_changed',sessionId},snapshot:currentSnapshot()})); return;
+      }
+      this.continueSession(sessionId, '继续处理上一轮未完成的要求', clientSubmitId, callback);
     },
     continueSession(sessionId, content, clientSubmitId, callback) {
       const found = mockSessions.find((session) => session.id === sessionId);
