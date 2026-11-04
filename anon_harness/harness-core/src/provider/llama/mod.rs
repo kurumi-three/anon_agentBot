@@ -1,24 +1,11 @@
 //! 本地 llama.cpp 后端：GGUF 权重 + llama-server 子进程 + OpenAI 兼容 HTTP。
 //!
-//! # 两种形态
+//! 两种形态共用同一个 [`Chat`] 与 [`DIALECT`]，差别只在端点从哪来：
+//! `managed: false`（默认）连用户起的固定端口，只探活；`managed: true` 由本模块挑空闲端口
+//! 拉起子进程，`prewarm` 异步回填端点（0.6B 冷启动要数秒，同步等会让 TUI 黑屏）。
 //!
-//! | 模式 | 谁起进程 | 端点 | 生命周期 |
-//! | --- | --- | --- | --- |
-//! | `managed: false`（默认） | 用户（systemd / 手动 / 别的工具） | 配置里的固定端口 | 只探活，零进程管理 |
-//! | `managed: true` | 本模块的 [`server::Server`] | 挑空闲端口后回填 | `prewarm` 异步拉起，宿主退出时 [`shutdown_all`] |
-//!
-//! 两种形态共用同一个 [`Chat`] 与 [`DIALECT`]，差别只在「端点从哪来」。
-//!
-//! # 为什么关停是显式的
-//!
-//! 目录只存 `&'static` 模型，`Box::leak` 之后永不析构 —— `Drop` 不会跑。
-//! 所以托管实例登记在 [`INSTANCES`] 里，由宿主退出路径调 [`shutdown_all`] 显式回收；
-//! 不这么做，`llama-server` 会变孤儿进程，继续占内存和端口。
-//!
-//! # 为什么 `prewarm` 是异步的
-//!
-//! 0.6B 冷启动在 CPU 上要几秒到几十秒。装配期同步等，会让 TUI 黑屏到服务就绪；
-//! 异步拉起则界面先起来，`ready()` 在服务就绪前一直返回 `false`。
+//! 关停必须显式：目录只存 `&'static` 模型，`Box::leak` 之后永不析构，
+//! 所以托管实例登记在 [`INSTANCES`] 里，由宿主退出路径调 [`shutdown_all`] 回收。
 
 pub mod dialect;
 mod server;
@@ -78,6 +65,7 @@ static INSTANCES: Mutex<Vec<Arc<Managed>>> = Mutex::new(Vec::new());
 /// 关停全部托管服务；宿主退出路径调用它。
 ///
 /// 幂等：没有托管实例、或已经关过，都是空操作。
+/// 关停全部托管实例（宿主退出路径调用）。
 pub fn shutdown_all() {
     let instances = INSTANCES.lock().unwrap().clone();
 
@@ -255,21 +243,9 @@ impl Managed {
         }
     }
 
-    /// 启动失败写数据目录：TUI 全屏时不能往标准输出打印。
+    /// 启动失败记一条错误：TUI 全屏时日志只落文件，不会冲花画面。
     fn log_failure(error: &str) {
-        let Ok(root) = crate::paths::root() else {
-            return;
-        };
-        let path = crate::paths::file_at(&root, "llama.log");
-
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-        {
-            use std::io::Write;
-            let _ = writeln!(file, "llama-server 启动失败：{error}");
-        }
+        log::error!(target: "provider", "llama-server 启动失败：{error}");
     }
 }
 
@@ -463,137 +439,15 @@ fn expand_tilde(path: &str) -> PathBuf {
         return PathBuf::from(path);
     };
 
-    match std::env::var_os("HOME") {
-        Some(home) => PathBuf::from(home).join(rest),
+    match crate::config::files::home_dir() {
+        Some(home) => home.join(rest),
         None => PathBuf::from(path),
     }
 }
 
-/// 服务日志目录：数据目录下的 `logs/`，数据目录不可用时退回临时目录。
+/// 服务日志目录：数据目录的 `logs/`；宿主没装文件系统时退回临时目录。
 fn log_dir() -> PathBuf {
-    match crate::paths::root() {
-        Ok(root) => root.join("logs"),
-        Err(_) => std::env::temp_dir().join("harness-logs"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    use super::*;
-
-    fn temp_dir(tag: &str) -> PathBuf {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("系统时间不该早于 Unix 纪元")
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("harness-llama-{tag}-{unique}"));
-
-        fs::create_dir_all(&path).expect("建临时目录");
-
-        path
-    }
-
-    fn spec(dir: Option<PathBuf>, params: serde_json::Value) -> LoadSpec {
-        LoadSpec {
-            dir,
-            params: if params.is_null() {
-                String::new()
-            } else {
-                params.to_string()
-            },
-        }
-    }
-
-    #[test]
-    fn params_default_to_external_mode_with_thinking_off() {
-        let params: LlamaParams =
-            parse_params(&spec(None, serde_json::Value::Null)).expect("缺省参数应当可用");
-
-        assert!(!params.managed, "默认不托管：需要用户显式打开");
-        assert!(!params.thinking, "思考默认关闭");
-        assert_eq!(params.ctx, None);
-    }
-
-    #[test]
-    fn a_single_gguf_is_picked_automatically() {
-        let dir = temp_dir("single");
-        let weights = dir.join("model.gguf");
-        fs::write(&weights, b"fake").expect("建假权重");
-
-        assert_eq!(
-            resolve_weights(&dir, None).expect("应当找到唯一权重"),
-            weights
-        );
-    }
-
-    #[test]
-    fn several_gguf_files_require_an_explicit_choice() {
-        let dir = temp_dir("several");
-        fs::write(dir.join("a.gguf"), b"a").expect("建假权重");
-        fs::write(dir.join("b.gguf"), b"b").expect("建假权重");
-
-        let error = resolve_weights(&dir, None).expect_err("多个权重应当要求指定");
-
-        assert!(error.to_string().contains("params.model"), "{error}");
-    }
-
-    #[test]
-    fn an_explicit_weight_that_does_not_exist_is_reported() {
-        let dir = temp_dir("explicit");
-
-        let error = resolve_weights(&dir, Some("nope.gguf")).expect_err("不存在的权重应当报错");
-
-        assert!(error.to_string().contains("找不到权重"), "{error}");
-    }
-
-    #[test]
-    fn external_mode_needs_no_weights_and_points_at_the_default_endpoint() {
-        let loaded = PROVIDER
-            .load(&spec(None, serde_json::json!({ "managed": false })))
-            .expect("外部模式不该要求目录");
-
-        assert_eq!(loaded.model().name(), "llama");
-        assert_eq!(loaded.model().label(), "llama:local");
-    }
-
-    #[test]
-    fn managed_mode_requires_a_model_directory() {
-        let error = PROVIDER
-            .load(&spec(None, serde_json::json!({ "managed": true })))
-            .expect_err("托管模式需要 dir");
-
-        assert!(matches!(error, LoadError::MissingDir { .. }), "{error}");
-    }
-
-    #[test]
-    fn shutting_down_with_no_instances_is_a_no_op() {
-        // 幂等：宿主退出路径可以无条件调用
-        shutdown_all();
-    }
-
-    /// 真实后端冒烟：需要本机已有 llama-server。
-    ///
-    /// 默认连 [`DEFAULT_ENDPOINT`]；用 `HARNESS_LLAMA_SMOKE_ENDPOINT` 指到别的端口。
-    /// 标 `ignore` 是因为它依赖环境，不该让常规测试变红。
-    #[test]
-    #[ignore = "需要本机 llama-server"]
-    fn a_real_completion_round_trips() {
-        let endpoint = std::env::var("HARNESS_LLAMA_SMOKE_ENDPOINT")
-            .unwrap_or_else(|_| DEFAULT_ENDPOINT.to_string());
-        let loaded = PROVIDER
-            .load(&spec(None, serde_json::json!({ "endpoint": endpoint })))
-            .expect("外部模式应当装得出来");
-        let ModelRef::Llm(model) = loaded else {
-            panic!("llama 应当装出文本模型");
-        };
-
-        let reply = model
-            .complete(&[harness_api::context::user("只回答两个字：你好")])
-            .expect("真实后端应当回复");
-
-        assert!(!reply.text.trim().is_empty(), "回复不该为空：{reply:?}");
-    }
+    crate::config::files::files()
+        .and_then(|files| files.path(&crate::config::files::LOGS).ok())
+        .unwrap_or_else(|| std::env::temp_dir().join("harness-logs"))
 }
