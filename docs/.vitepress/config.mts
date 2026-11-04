@@ -28,7 +28,9 @@ export default defineConfig({
         items: [
           { text: '模块总览与契约', link: '/harness' },
           { text: '对话循环与 TUI 代理（设计定稿）', link: '/harness-agent-loop' },
+          { text: '沙箱系统（P0–P2 已落地）', link: '/sandbox' },
           { text: '服务接口参考', link: '/service-api' },
+          { text: '本地决策模型（Laya）', link: '/laya-decision-model' },
           { text: '上游生态调研', link: '/harness-library-survey' }
         ]
       },

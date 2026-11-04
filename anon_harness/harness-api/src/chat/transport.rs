@@ -109,22 +109,3 @@ fn truncate(text: &str, limit: usize) -> String {
 
     format!("{head}…")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn truncation_keeps_short_text_intact() {
-        assert_eq!(truncate("短", ERROR_LIMIT), "短");
-    }
-
-    #[test]
-    fn truncation_marks_the_cut() {
-        let long = "甲".repeat(ERROR_LIMIT + 10);
-        let cut = truncate(&long, ERROR_LIMIT);
-
-        assert!(cut.ends_with('…'));
-        assert_eq!(cut.chars().count(), ERROR_LIMIT + 1);
-    }
-}

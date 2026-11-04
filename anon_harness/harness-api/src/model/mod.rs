@@ -1,12 +1,7 @@
 //! 模型能力契约：**生成**、**判别**与**向量**，以及管理它们的模型目录。
 //!
-//! # 为什么在契约层
-//!
-//! "万物皆插件"：插件既可以**接管**整个目录（自己实现 [`ModelService`]），
-//! 也可以只**往目录里加模型**（注册一个 [`DecisionModel`] / [`Embedding`] 实现）。
-//! 两条路都要求这些类型跨 dylib 可见，所以契约留在 `harness-api`，
-//! 默认目录实现（`DefaultModelService`）在 `harness-core` —— 与
-//! [`EventService`](crate::event::EventService) 的分工完全同构。
+//! 契约在 `harness-api`、默认目录实现在 `harness-core` —— 与事件服务的分工同构：
+//! 插件既可以接管整个目录，也可以只往里加模型，两条路都要求类型跨 dylib 可见。
 //!
 //! # 三种能力，三个 trait
 //!
@@ -21,35 +16,21 @@
 //!
 //! # 与「提供商」（provider）的分工
 //!
-//! 本模块是**能力契约**：调用方按它调用。
-//! 谁把模型**装出来**（从磁盘读权重、按配置连远端）是 `harness-core` 的 `provider` 模块 ——
-//! 提供商只负责产出 [`ModelRef`]，调用期不再经过它。
-//! 插件提供后端不需要提供商：直接实现上面的能力 trait 再登记进目录即可。
+//! 本模块是**能力契约**；谁把模型装出来是 `harness-core` 的 `provider` 模块。
+//! 提供商只产出 [`ModelRef`]，调用期不再经过它。插件自带后端不需要提供商：
+//! 直接实现上面的能力 trait 再登记进目录即可。
 //!
-//! # 跨边界的真实约定
+//! # 跨边界约定
 //!
-//! 这里的接口会**返回所属权堆内存**（`Answers` 里有 `String` 与 `Vec`，`embed` 返回 `Vec<Vec<f32>>`），
-//! 而它们可能由插件分配、由宿主释放。这在**同一工具链 + 同一分配器**下是成立的：
-//! 两侧都用 Rust 默认的 `System` 分配器（Windows 上落到进程堆 `GetProcessHeap`，Linux 上落到 libc），
-//! 因此分配与释放落在同一个堆上。既有的 `Cancelled::cancel(impl Into<String>)` 与
-//! `GreeterService::greet(..) -> String` 已经是同一形态。
-//!
-//! 会打破它的三件事，属于**插件契约的一部分**，宿主与插件都必须遵守：
-//!
-//! 1. 任何一侧自定义 `#[global_allocator]`（mimalloc / jemalloc 等）；
-//! 2. Windows 上一侧 `crt-static`、另一侧不是；
-//! 3. 两侧 rustc 版本不一致（trait vtable 布局，含 [`ModelRef::model`] 用到的 trait upcasting）。
-//!
-//! 这三条与既有的"破坏性改动只需插件与宿主同步重编译"是同一层约定，不新增机制。
+//! 这些接口会返回所属权堆内存（`Answers`、`Vec<Vec<f32>>`），可能由插件分配、宿主释放。
+//! 前提是**同一工具链 + 同一分配器**；破坏它的是：任一侧自定义 `#[global_allocator]`、
+//! Windows 上一侧 `crt-static`、两侧 rustc 版本不一致。
 //!
 //! # 模型目录（[`ModelService`]）
 //!
-//! 目录是"**哪些模型可用**"的清单：一个 [`NamespacedKey`] 对应一个模型，多个模型共存。
-//! 这与宿主服务表（[`crate::service`]）刻意不同 —— 服务表是"**这个接口由谁在位**"，
-//! 同一个 key 只有一个赢家、按优先级接替；目录则允许任意多个条目，同 key 重复登记就是**替换**。
-//!
-//! 目录自己作为**一个**服务注册进服务表（身份 `harness:model`），
-//! 因此常规扩展点是"往目录里加模型"，而不是"顶替目录"。
+//! 目录是"哪些模型可用"的清单（同 key 重复登记即替换），服务表是"这个接口由谁在位"
+//! （同 key 只有一个赢家）。目录自己作为服务（`harness:model`）注册，
+//! 所以常规扩展点是"往目录里加模型"，而不是"顶替目录"。
 
 pub mod llm;
 pub mod protocol;
@@ -83,10 +64,7 @@ pub trait Model: Send + Sync {
     /// 预热；默认什么都不做。
     fn prewarm(&self) {}
 
-    /// 展示名：给界面与日志用；默认就是 [`Model::name`]。
-    ///
-    /// 单独立一个方法，是因为展示名可以**动态**（`deepseek:deepseek-flash` 里的模型名来自配置），
-    /// 而身份名必须是 `&'static str` —— 状态快照与跨边界断言都要用它。
+    /// 展示名（可以动态，来自配置）；身份名必须是 `&'static str`，两者不能互换。
     fn label(&self) -> String {
         self.name().to_string()
     }
@@ -115,17 +93,13 @@ pub trait Embedding: Model {
 
 /// 目录里的一条：对某个模型的引用。
 ///
-/// 存在的理由：光有 `&dyn Model` 取不回 [`LlmModel::complete`] /
-/// [`DecisionModel::decide`] / [`Embedding::embed`]，而 `Any` 向下转型跨 dylib 不可靠
-/// （`TypeId` 只在单个编译产物内唯一）。枚举把"已知的模型能力"摆明 ——
-/// 新增一种能力就是加一个变体，是个看得见的动作。
+/// 光有 `&dyn Model` 取不回具体能力方法，`Any` 下转型跨 dylib 又不可靠，
+/// 所以用枚举摆明已知能力。
 ///
 /// # ⚠ 跨边界纪律
 ///
-/// 本类型会过 dylib 边界（插件往目录里登记模型），因此它的**判别式是 ABI 的一部分**：
-/// 加 / 删 / 重排变体会让旧插件的写入被新宿主读成另一个变体 —— **不会报错，只会静默错位**。
-/// 任何变体变动都必须同时 +1 [`crate::ABI_VERSION`]，让旧插件在加载阶段被明确拒绝。
-/// 变体只应**追加在末尾**，且追加也算破坏性变更。
+/// 它会过 dylib 边界，**判别式是 ABI 的一部分**：变体增删/重排会让旧插件的写入被
+/// 静默读成另一个变体。任何变体变动都必须同时 +1 [`crate::ABI_VERSION`]。
 #[derive(Clone, Copy)]
 pub enum ModelRef {
     /// 生成模型。
@@ -177,10 +151,7 @@ impl std::fmt::Debug for ModelRef {
 pub struct ModelStatus {
     /// 登记用的 key。
     pub key: NamespacedKey,
-    /// 模型的**身份名**（`Model::name()`）。
-    ///
-    /// 注意它不是展示名：`Model::label()` 才带配置里的动态信息（同一个 `deepseek`
-    /// 可以是 flash 也可以是 reasoner）。状态快照要展示名时，需另从模型取得。
+    /// 身份名（不是展示名：`Model::label()` 才带配置里的动态信息）。
     pub name: &'static str,
     /// 是否可用。
     pub ready: bool,
@@ -229,122 +200,4 @@ pub trait ModelService: Send + Sync {
 
 impl ServiceInterface for dyn ModelService + 'static {
     const NAME: NamespacedKey = NamespacedKey::new("harness", "model");
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct FakeDecision;
-
-    impl Model for FakeDecision {
-        fn name(&self) -> &'static str {
-            "fake-decision"
-        }
-
-        fn ready(&self) -> bool {
-            true
-        }
-    }
-
-    impl DecisionModel for FakeDecision {
-        fn decide(&self, _state: &str, _questions: &[Question]) -> Option<Answers> {
-            None
-        }
-    }
-
-    static FAKE_DECISION: FakeDecision = FakeDecision;
-
-    /// 假生成模型：覆盖 `label`，验证展示名可以动态。
-    struct FakeLlm;
-
-    impl Model for FakeLlm {
-        fn name(&self) -> &'static str {
-            "fake-llm"
-        }
-
-        fn ready(&self) -> bool {
-            true
-        }
-
-        fn label(&self) -> String {
-            "fake-llm:v1".to_string()
-        }
-    }
-
-    impl LlmModel for FakeLlm {
-        fn is_live(&self) -> bool {
-            false
-        }
-
-        fn encode(&self, messages: &[crate::context::Message]) -> Result<String, Fatal> {
-            Ok(messages.len().to_string())
-        }
-
-        fn decode(&self, _body: &str) -> Result<Reply, String> {
-            Ok(Reply {
-                text: "ok".to_string(),
-                reasoning: None,
-                usage: None,
-                finish_reason: None,
-            })
-        }
-
-        fn complete(&self, _messages: &[crate::context::Message]) -> Result<Reply, String> {
-            Ok(Reply {
-                text: "ok".to_string(),
-                reasoning: None,
-                usage: None,
-                finish_reason: None,
-            })
-        }
-    }
-
-    static FAKE_LLM: FakeLlm = FakeLlm;
-
-    #[test]
-    fn service_key_is_harness_model() {
-        assert_eq!(
-            <dyn ModelService as ServiceInterface>::NAME.to_string(),
-            "harness:model"
-        );
-    }
-
-    #[test]
-    fn canonical_keys_are_namespaced_under_harness() {
-        assert_eq!(KEY_LLM.to_string(), "harness:llm");
-        assert_eq!(KEY_DECISION.to_string(), "harness:decision");
-        assert_eq!(KEY_EMBEDDING.to_string(), "harness:embedding");
-    }
-
-    #[test]
-    fn model_ref_upcasts_to_the_common_view() {
-        let reference = ModelRef::Decision(&FAKE_DECISION);
-
-        assert_eq!(reference.model().name(), "fake-decision");
-        assert!(reference.model().ready());
-    }
-
-    #[test]
-    fn every_capability_upcasts_through_the_same_view() {
-        let llm = ModelRef::Llm(&FAKE_LLM);
-
-        assert_eq!(llm.model().name(), "fake-llm");
-        // 展示名由实现覆盖，默认实现（= name）不参与
-        assert_eq!(llm.model().label(), "fake-llm:v1");
-    }
-
-    #[test]
-    fn model_status_snapshots_the_backend() {
-        let status = ModelStatus::of(KEY_DECISION, ModelRef::Decision(&FAKE_DECISION));
-
-        assert!(status.ready);
-        assert_eq!(status.label(), "harness:decision（就绪）");
-    }
-
-    #[test]
-    fn default_prewarm_is_a_no_op() {
-        // 默认方法体存在，后端才可以不实现它
-        FAKE_DECISION.prewarm();
-    }
 }

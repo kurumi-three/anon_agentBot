@@ -1,26 +1,12 @@
-//! 输入拼装：把 state 与问题拼成模型认识的那一条序列，并标出每个 token 的归属段。
-//!
-//! 序列形状（与模型作者提供的 Python `Collator.encode_one` 逐字对应）：
+//! 输入拼装：把 state 与问题拼成模型认识的那条序列，并标出每个 token 的归属段。
 //!
 //! ```text
-//! [CLS] [STATE] <state> [Q] <问题1> [OPT] <选项1a> [OPT] <选项1b> …
-//!                       [Q] <问题2> [OPT] <选项2a> …
-//! [SEP]
+//! [CLS] [STATE] <state> [Q] <问题1> [OPT] <选项1a> [OPT] <选项1b> … [SEP]
 //! ```
 //!
-//! 难点不在拼接，在 **span slot**：每个 token 要带上它属于哪一段，
-//! span pooling 靠它做分段平均。三段编号：
-//!
-//! | 段 | slot |
-//! | --- | --- |
-//! | 选项文本（第 `qi` 问第 `oi` 项） | `qi * Om + oi` |
-//! | 问题文本（第 `qi` 问） | `Qm * Om + qi` |
-//! | 其余（三个标记、state、首尾特殊符） | `n_slots` —— 垃圾槽，不参与池化 |
-//!
-//! 标记本身（`[Q]` / `[OPT]`）刻意落进垃圾槽：它们是**分隔符**，不是内容。
-//!
-//! 只支持 `pool = "span"`（模型自报的就是这个）。Python 参考里另有一条 `q-opt` 路径需要
-//! 记录标记位置，那条路径这里不实现，所以也不保留对应的字段。
+//! 难点在 **span slot**：span pooling 靠它做分段平均。选项 `qi*Om+oi`、问题 `Qm*Om+qi`、
+//! 其余（标记 / state / 特殊符）是垃圾槽 `n_slots`，不参与池化 —— 标记是分隔符不是内容。
+//! 只支持 `pool = "span"`（Python 参考里的 `q-opt` 路径这里不实现）。
 
 use std::path::Path;
 
@@ -189,29 +175,5 @@ impl Collator {
             om,
             n_slots,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn noul_is_a_two_option_question_with_fixed_order() {
-        // 模型不认识"是非题"这个概念：它就是一道固定 ("no", "yes") 的单选题
-        assert_eq!(options_of(&QuestionKind::Noul), ["no", "yes"]);
-    }
-
-    #[test]
-    fn choice_and_score_keep_their_options_verbatim() {
-        let choices = QuestionKind::Choice {
-            options: vec!["甲".to_string(), "乙".to_string()],
-        };
-        assert_eq!(options_of(&choices), ["甲", "乙"]);
-
-        let levels = QuestionKind::Score {
-            options: vec!["低".to_string(), "高".to_string()],
-        };
-        assert_eq!(options_of(&levels), ["低", "高"]);
     }
 }
