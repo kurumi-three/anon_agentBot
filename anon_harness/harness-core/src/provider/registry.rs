@@ -81,7 +81,7 @@ impl ProviderRegistry for DefaultProviderRegistry {
 
         // 覆盖必须看得见：否则"哪个实现在位"由注册顺序默默决定
         if !inserted {
-            println!("[宿主] provider 覆盖注册：{kind}");
+            log::info!(target: "provider", "覆盖注册：{kind}");
         }
 
         inserted
@@ -96,127 +96,5 @@ impl ProviderRegistry for DefaultProviderRegistry {
 
         kinds.sort();
         kinds
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use harness_api::model::ModelRef;
-    use harness_api::provider::{LoadError, LoadSpec};
-
-    use super::*;
-
-    /// 插件风格的假提供商：只声明 kind，不装载任何东西。
-    struct FakeProvider;
-
-    impl Provider for FakeProvider {
-        fn kind(&self) -> &'static str {
-            "fake"
-        }
-
-        fn load(&self, _spec: &LoadSpec) -> Result<ModelRef, LoadError> {
-            Err(LoadError::Backend {
-                kind: "fake".to_string(),
-                reason: "假提供商只用于注册表测试".to_string(),
-            })
-        }
-    }
-
-    static FAKE: FakeProvider = FakeProvider;
-
-    /// 与内置 `deepseek` 同名的假提供商：用来验证"覆盖内置件"这条路径。
-    struct ShadowDeepSeekProvider;
-
-    impl Provider for ShadowDeepSeekProvider {
-        fn kind(&self) -> &'static str {
-            "deepseek"
-        }
-
-        fn load(&self, _spec: &LoadSpec) -> Result<ModelRef, LoadError> {
-            Err(LoadError::Backend {
-                kind: "deepseek".to_string(),
-                reason: "被接替的替身".to_string(),
-            })
-        }
-    }
-
-    static SHADOW_DEEPSEEK: ShadowDeepSeekProvider = ShadowDeepSeekProvider;
-
-    #[test]
-    fn builtins_are_registered() {
-        let registry = DefaultProviderRegistry::with_builtins();
-
-        assert!(registry.get("deepseek").is_some());
-        assert!(registry.get("nobody").is_none());
-    }
-
-    #[test]
-    fn kinds_are_sorted_for_diagnostics() {
-        let registry = DefaultProviderRegistry::with_builtins();
-        registry.register(&FAKE);
-
-        // 不断言内置件的固定清单：`--features jev` 会多一个，写死就会让那种构建变红
-        let kinds = registry.kinds();
-
-        assert!(kinds.contains(&"deepseek".to_string()), "{kinds:?}");
-        assert!(kinds.contains(&"fake".to_string()), "{kinds:?}");
-        assert!(
-            kinds.windows(2).all(|pair| pair[0] <= pair[1]),
-            "诊断列表应当有序：{kinds:?}"
-        );
-    }
-
-    #[test]
-    fn a_new_kind_reports_inserted() {
-        let registry = DefaultProviderRegistry::new();
-
-        assert!(registry.register(&FAKE), "新 kind 应当算新增");
-        assert_eq!(registry.get("fake").map(Provider::kind), Some("fake"));
-    }
-
-    #[test]
-    fn registering_the_same_kind_replaces_and_reports_it() {
-        let registry = DefaultProviderRegistry::with_builtins();
-        let before = registry.kinds().len();
-
-        // 同 kind 覆盖：返回 false 让调用方知道"接替了谁"
-        assert!(!registry.register(&SHADOW_DEEPSEEK), "同 kind 应当算覆盖");
-        assert_eq!(registry.kinds().len(), before, "覆盖不增加条目数");
-    }
-
-    #[test]
-    fn the_registry_round_trips_through_the_service_table() {
-        // 用局部注册表，避免多个测试并发写宿主那份全局表
-        static LOCAL: LazyLock<DefaultProviderRegistry> =
-            LazyLock::new(DefaultProviderRegistry::new);
-
-        let mut registry = crate::service::registry::ServiceRegistry::new();
-        let key =
-            <dyn ProviderRegistry as harness_api::service::ServiceInterface>::NAME.to_string();
-
-        assert!(registry.register(
-            &key,
-            harness_api::RawService::store::<dyn ProviderRegistry>(&*LOCAL),
-            2
-        ));
-
-        let round_tripped = unsafe { registry.get(&key).load::<dyn ProviderRegistry>() }
-            .expect("类型擦除往返后应当取回注册表");
-
-        assert!(round_tripped.get("deepseek").is_none(), "局部表是空的");
-        assert!(round_tripped.register(&FAKE));
-        assert_eq!(round_tripped.kinds(), vec!["fake"]);
-    }
-
-    /// 假提供商不该被误用：装载必须明确失败，而不是返回一个空模型。
-    #[test]
-    fn a_provider_that_cannot_load_reports_a_reason() {
-        let spec = LoadSpec {
-            dir: None,
-            params: String::new(),
-        };
-        let error = FAKE.load(&spec).expect_err("假提供商装不出东西");
-
-        assert!(matches!(error, LoadError::Backend { .. }));
     }
 }

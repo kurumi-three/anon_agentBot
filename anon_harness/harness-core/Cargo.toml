@@ -9,6 +9,10 @@ libloading = "0.9.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# 日志门面：只提供宏与全局 logger 钩子，不含任何后端实现。
+# 已在 Cargo.lock 里（ureq → rustls/mio 的传递依赖），加为直接依赖不新增包。
+log = "0.4"
+
 # 内置 tui 代理：全屏终端界面（crossterm 0.28 与 ratatui 0.29 是配套版本，不要单独升）
 crossterm = "0.28"
 ratatui = "0.29"
@@ -17,6 +21,12 @@ unicode-width = "0.2"
 
 # 模型调用走 `harness-api` 的 `chat` 基座（它内部用 ureq）：宿主不直接依赖 HTTP 客户端，
 # 这样"换一个基座实现"只需要替换 api crate，不必改宿主依赖。
+
+# 程序执行后端（harness:exec）：
+# - libc 只在 Linux 上用（Landlock 系统调用 + 杀进程组）；Windows 走 std + 后续 Win32；
+# - bwrap 是外部程序，不需要链接库。
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 
 # jev 判别模型后端：进程内加载 DeBERTa-v3 权重做推理。
 #
