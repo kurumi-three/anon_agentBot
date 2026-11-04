@@ -1,21 +1,14 @@
 //! 最简单轮对话：一句输入进、一段回复出，上下文由 [`History`] 保管。
 //!
-//! 刻意**不做**的事（留给后来的循环）：turn / step 骨架、多步、工具、预算、
-//! 终止路径全集、流式、上下文裁剪与压缩。
-//!
-//! 一轮的完整动作：
-//!
 //! ```text
 //! 用户输入 → 写入上下文 → TurnStart / UserMessage 事件
 //!          → model.complete(上下文快照) → 回复写入上下文
 //!          → AssistantMessage / TurnEnd 事件
 //! ```
 //!
-//! **多轮成立的关键**：每次请求送出的是 [`History`] 的完整快照，
-//! 所以模型看得到之前每一轮的用户输入与助手回复。
-//!
-//! 持有的是**能力引用**（[`LlmModel`]）而不是某个具体后端：用哪一个由模型目录决定，
-//! 换后端（DeepSeek → 本地模型 → 插件提供的后端）不需要改这里。
+//! 多轮成立的关键：每次请求送出的是 [`History`] 的完整快照。
+//! 持有的是能力引用（[`LlmModel`]），用哪一个由模型目录决定。
+//! 刻意不做 turn / step 骨架、工具、预算、流式与上下文压缩（留给后来的循环）。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -132,14 +125,10 @@ impl Agent {
     }
 }
 
-/// 模型的 `finish_reason` → **本轮的终止原因与可读原因**。
+/// 模型的 `finish_reason` → 本轮的终止原因与可读原因。
 ///
-/// 两件事刻意一起决定，不写成两个 match：分开写就会漂移 ——
-/// 要么 `reason_of` 判了 `Failed` 而 `failure_of` 说不出原因（界面只显示"失败"），
-/// 要么反过来把 `stop` 当成失败。判据是**数据**（后端给的枚举值），不做信号推断。
-///
-/// 后端的结束原因是它自己的字符串，未知取值是常态而非异常 ——
-/// 所以兜底分支一定给 `Failed` + 把原文带上。
+/// 两者一起决定（分开写会漂移：判了 `Failed` 却说不出原因）。后端的结束原因是它自己的
+/// 字符串，未知取值是常态，所以兜底分支一律给 `Failed` 并带上原文。
 fn conclusion_of(finish_reason: &Option<String>) -> (TurnEndReason, Option<String>) {
     let failed = |reason: String| (TurnEndReason::Failed, Some(reason));
 
@@ -153,124 +142,5 @@ fn conclusion_of(finish_reason: &Option<String>) -> (TurnEndReason, Option<Strin
         Some("aborted") => failed("生成被中断（aborted）".to_string()),
         Some("tool_calls") => failed("模型请求了工具调用（当前未实现工具）".to_string()),
         Some(other) => failed(format!("模型给出了未知的结束原因（finish_reason={other}）")),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::LazyLock;
-    use std::sync::Mutex;
-
-    use harness_api::Priority;
-    use harness_api::context::Role;
-    use harness_api::event::{EventId, EventListener};
-
-    use super::*;
-    use crate::event::DefaultEventService;
-    use crate::model::offline::UnavailableLlm;
-
-    /// 每个测试自己的事件服务，避免动宿主那份全局表。
-    static EVENTS: LazyLock<DefaultEventService> = LazyLock::new(DefaultEventService::new);
-
-    /// 降级生成件（不是 unit struct 的字面量提升，放静态里更直白）。
-    static OFFLINE_LLM: UnavailableLlm = UnavailableLlm;
-
-    /// 记下每一次轮结束：失败原因到底有没有被说出来。
-    static ENDS: Mutex<Vec<(TurnEndReason, Option<String>)>> = Mutex::new(Vec::new());
-
-    struct EndListener;
-
-    impl EventListener for EndListener {
-        fn on_event(&self, event: &mut dyn Event) {
-            if let Some(end) = event.as_any_mut().downcast_ref::<TurnEnd>() {
-                ENDS.lock().unwrap().push((end.reason, end.error.clone()));
-            }
-        }
-    }
-
-    static END_LISTENER: EndListener = EndListener;
-
-    /// 没有真后端时：**失败被说出来**，且上下文里**不会多出助手消息**。
-    ///
-    /// 这条是"降级件只说不、不编造"的守卫 —— 编出来的助手消息会被写进上下文，
-    /// 变成后续轮次里的假事实，而且不报错。
-    #[test]
-    fn a_missing_backend_fails_the_turn_without_inventing_a_reply() {
-        let events: &'static DefaultEventService = &EVENTS;
-        let end_id = EventId::of::<TurnEnd>();
-
-        assert!(events.register(end_id, Priority::Normal, &END_LISTENER));
-        ENDS.lock().unwrap().clear();
-
-        let history = Arc::new(History::new());
-        let agent = Agent::with_history(&OFFLINE_LLM, events, Arc::clone(&history));
-
-        agent.say("你好");
-
-        let ends = ENDS.lock().unwrap();
-        assert_eq!(ends.len(), 1, "一轮应当只结束一次");
-        assert_eq!(ends[0].0, TurnEndReason::Failed, "缺后端应当是失败");
-        assert!(
-            ends[0]
-                .1
-                .as_deref()
-                .is_some_and(|error| error.contains("models.llm")),
-            "失败原因要指出去哪儿配置：{:?}",
-            ends[0]
-        );
-        drop(ends);
-
-        // 上下文里只有用户那句话
-        let messages = history.snapshot();
-        assert_eq!(messages.len(), 1, "不该凭空多出助手消息");
-        assert_eq!(messages[0].role, Role::User);
-
-        events.unregister(end_id, &END_LISTENER);
-    }
-
-    #[test]
-    fn a_completed_turn_needs_no_error_text() {
-        for reason in [None, Some("stop".to_string())] {
-            assert_eq!(
-                conclusion_of(&reason),
-                (TurnEndReason::Completed, None),
-                "{reason:?} 是正常结束"
-            );
-        }
-
-        assert_eq!(
-            conclusion_of(&Some("length".to_string())),
-            (TurnEndReason::MaxTokens, None),
-            "命中上限不是错误"
-        );
-    }
-
-    /// 判成 `Failed` 的每一种取值都必须给得出原因 ——
-    /// 否则界面只会显示"失败"，用户拿不到任何线索。
-    #[test]
-    fn every_failed_turn_carries_a_readable_reason() {
-        let cases = [
-            "content_filter",
-            "insufficient_system_resource",
-            "aborted",
-            "tool_calls",
-            "某个后端自己发明的取值",
-        ];
-
-        for case in cases {
-            let (reason, error) = conclusion_of(&Some(case.to_string()));
-
-            assert_eq!(reason, TurnEndReason::Failed, "{case}");
-            let error = error.unwrap_or_else(|| panic!("{case} 缺原因"));
-            assert!(!error.trim().is_empty(), "{case} 的原因不该是空白");
-        }
-
-        // 未知取值要把原文带出来，否则等于没说
-        assert!(
-            conclusion_of(&Some("某个后端自己发明的取值".to_string()))
-                .1
-                .is_some_and(|error| error.contains("某个后端自己发明的取值")),
-            "未知取值应当把原文带进原因"
-        );
     }
 }

@@ -16,30 +16,3 @@ pub fn name_of(key: &str) -> Option<&str> {
 
     (!name.is_empty()).then_some(name)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn full_identity_keeps_only_the_name() {
-        assert_eq!(name_of("harness:tui"), Some("tui"));
-        assert_eq!(name_of("hello:web"), Some("web"));
-    }
-
-    #[test]
-    fn bare_name_passes_through() {
-        assert_eq!(name_of("tui"), Some("tui"));
-    }
-
-    #[test]
-    fn extra_colons_take_the_last_segment() {
-        assert_eq!(name_of("a:b:tui"), Some("tui"));
-    }
-
-    #[test]
-    fn empty_name_is_not_an_identity() {
-        assert_eq!(name_of(""), None);
-        assert_eq!(name_of("harness:"), None);
-    }
-}

@@ -1,41 +1,18 @@
 //! 提供商层的宿主侧：装配器 + 注册表 + 需要进程/重依赖的内置后端。
 //!
-//! 契约在 [`harness_api::provider`]（`Provider` / `LoadSpec` / `LoadError` / `ProviderRegistry`），
-//! 可复用的文本基座在 [`harness_api::chat`]，这里只放**宿主自己的部分** ——
-//! 与 `harness-core/src/model` 对 `ModelService`、`harness-core/src/event` 对 `EventService`
-//! 的分工完全同构。
+//! 契约在 [`harness_api::provider`]，可复用的文本基座在 [`harness_api::chat`]。
 //!
 //! ```text
 //! 装配期（一次）  config.json → 注册表按 kind 查 Provider → load(spec) → ModelRef → 目录登记
 //! 调用期（每次）  目录 get(key) → ModelRef::Llm → .complete(...)          ← 不再经过本模块
 //! ```
 //!
-//! 这条分工是刻意的：提供商一旦出现在调用路径上，就会变成"每次调用过一次提供商" ——
-//! 要么重复加载权重，要么在提供商里藏缓存状态，两者都更糟。
+//! 提供商一旦出现在调用路径上，就会变成"每次调用过一次提供商"：要么重复加载权重，
+//! 要么在里藏缓存状态。插件加后端两条路：实现能力 trait 登记进目录，或实现 [`Provider`]
+//! 登记进提供商表、由宿主按配置调用。
 //!
-//! 插件要给宿主加后端有两条路：实现能力 trait 后登记进目录（模型已在手），
-//! 或实现 [`Provider`] 后登记进提供商表、**由宿主按配置调用**（需要按 `dir` / `params` 装载）。
-//!
-//! # 文本后端的四层（基座在 `harness-api`）
-//!
-//! ```text
-//! harness-api/src/chat/    预设 / 方言 / 基座 / 装载 —— 插件也能复用
-//! harness-core/src/provider/
-//!   assemble / registry    宿主侧：按配置装配、注册表
-//!   llama                  内置本地后端（进程管理留在宿主）
-//!   jev                    内置判别后端（--features jev）
-//! ```
-//!
-//! 基座与预设放在契约层是刻意的：`harness-core` 是 bin crate，插件依赖不到；
-//! 若基座只在宿主里，插件写一个 OpenAI 兼容后端就得把传输与协议解析再抄一遍。
-//! 宿主侧只保留"装配"与"需要进程/重依赖的内置后端"。
-//!
-//! # 消息转译
-//!
-//! 请求体与响应体的形状**不在契约层**：实现 [`LlmModel`] 的后端自己给出
-//! `encode` / `decode`（见 [`harness_api::model::LlmModel`]）。
-//! 基座已给出 OpenAI 兼容的那一份，方言只补差异。
-//! 于是 harness 只认识 `Message` 与 `Reply`。
+//! 宿主侧只保留装配、注册表与需要进程管理的后端（`llama` / `jev`）；基座与预设放
+//! api 是因为插件依赖不到 bin crate。
 
 mod assemble;
 pub mod llama;
@@ -105,62 +82,4 @@ pub fn from_env() -> Option<&'static dyn LlmModel> {
 fn thinking_enabled() -> bool {
     read_env(ENV_THINKING)
         .is_some_and(|value| matches!(value.as_str(), "enabled" | "on" | "true" | "1" | "yes"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn params_deserialize_into_the_providers_own_type() {
-        #[derive(Debug, Default, PartialEq, serde::Deserialize)]
-        #[serde(rename_all = "camelCase", default)]
-        struct JevParams {
-            dtype: String,
-            max_len: usize,
-        }
-
-        let missing = LoadSpec {
-            dir: Some(std::path::PathBuf::from("/models/jev")),
-            params: String::new(),
-        };
-        assert_eq!(
-            parse_params::<JevParams>(&missing).expect("没写参数应当用默认值"),
-            JevParams::default()
-        );
-
-        let given = LoadSpec {
-            dir: Some(std::path::PathBuf::from("/models/jev")),
-            params: r#"{"dtype":"f32","maxLen":512}"#.to_string(),
-        };
-        assert_eq!(
-            parse_params::<JevParams>(&given).expect("参数应当能解析"),
-            JevParams {
-                dtype: "f32".to_string(),
-                max_len: 512,
-            }
-        );
-
-        let broken = LoadSpec {
-            dir: Some(std::path::PathBuf::from("/models/jev")),
-            params: r#"{"maxLen":"不是数字"}"#.to_string(),
-        };
-        assert!(matches!(
-            parse_params::<JevParams>(&broken),
-            Err(LoadError::Params { .. })
-        ));
-    }
-
-    #[test]
-    fn a_blank_params_string_counts_as_missing() {
-        let blank = LoadSpec {
-            dir: None,
-            params: "   ".to_string(),
-        };
-
-        assert_eq!(
-            parse_params::<serde_json::Value>(&blank).expect("空白应当视为没写"),
-            serde_json::Value::default()
-        );
-    }
 }

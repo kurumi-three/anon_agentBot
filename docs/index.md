@@ -30,6 +30,8 @@ features:
 | harness 插件的契约、生命周期、ABI 版本 | [harness 模块](/harness) |
 | 怎么写一个服务接口、怎么注册与取用 | [服务接口参考](/service-api) |
 | 对话循环（turn / step）怎么设计、TUI 界面怎么落地 | [对话循环与 TUI 代理](/harness-agent-loop) |
+| 文件读写与命令执行怎么收口到沙箱、Linux/Windows 怎么适配 | [沙箱系统](/sandbox) |
+| 本地决策模型怎么接、上下文能到多大 | [本地决策模型（Laya）](/laya-decision-model) |
 | 逐项签名、参数与可运行示例 | 仓库里执行 `cargo doc --manifest-path anon_harness/Cargo.toml --open`（rustdoc） |
 | 主模块各项能力怎么配 | 左侧「主模块：能力与配置」 |
 | 下一步做什么 | [路线图](/roadmap) |

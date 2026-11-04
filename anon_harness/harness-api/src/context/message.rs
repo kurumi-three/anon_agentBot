@@ -1,16 +1,8 @@
-//! 对话消息：harness 的**中立**消息格式。
+//! 对话消息：harness 的中立格式（字段与 OpenAI 兼容协议对齐）。
 //!
-//! 字段与 OpenAI 兼容的 chat 协议对齐（DeepSeek 即兼容该协议），四种角色
-//! （system / user / assistant / tool）共用一套字段，只是有些字段只对特定角色有意义
-//! （`tool_calls` 只出现在 assistant，`tool_call_id` 只在 tool）。
-//!
-//! **这里不是某个后端的 wire 结构**：把它翻成自己协议的形状是各生成后端
-//! （`LlmModel` 实现）的责任 —— 例如 DeepSeek 客户端只取 `role` + `content` 两项外发。
-//!
-//! 两条约定（来自实测）：
-//!
-//! 1. `tool_calls[].function.arguments` 保持**原始 JSON 字符串**，流出期间不解析；
-//! 2. thinking 模式下 `reasoning_content` 随助手回合一起保留，**带工具时必须回传**。
+//! 不是任何后端的 wire 结构：翻成自家协议形状是各 `LlmModel` 实现的责任。
+//! 两条约定：`tool_calls[].function.arguments` 保持原始 JSON 字符串、流出期间不解析；
+//! thinking 模式下 `reasoning_content` 随助手回合保留，带工具时必须回传。
 
 /// 消息角色。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

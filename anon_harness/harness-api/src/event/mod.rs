@@ -1,27 +1,13 @@
 //! 事件模块：agent 关键点的**分发与拦截**。
 //!
-//! 与 [`service`](crate::service) 的关系：事件服务本身**就是一个服务**
-//! （接口即 key，身份 `harness:event`，由宿主内置提供，与内置 `tui` 代理同理）；
-//! 监听器挂在服务内部，按事件标识**累积** —— 这与服务表「后注册者接替」的语义
-//! 刻意相反：**服务是唯一的，监听器是多个的**。
+//! 事件服务本身就是一个服务（身份 `harness:event`，宿主内置），但监听器按标识**累积**，
+//! 与服务表「后注册者接替」刻意相反：服务是唯一的，监听器是多个的。
 //!
-//! # 事件标识
+//! 标识由类型全路径派生（[`EventId::of`]），跨 dylib 稳定。加一个事件 = 加一个类型 +
+//! 实现 [`Event`]（可取消的再实现 [`Cancellable`]），总线不用改，样板走 [`impl_event!`](crate::impl_event)。
 //!
-//! 标识由**类型全路径**派生（[`EventId::of`]），作者不用手写：
-//! `type_name` 是编译期常量字符串，跨 dylib 稳定，因此插件自定义事件天然不会撞车。
-//!
-//! # 扩展方式
-//!
-//! 加一个事件 = 加一个类型 + 实现 [`Event`]（可取消的再实现 [`Cancellable`]），
-//! 总线一行都不用改。样板用 [`impl_event!`](crate::impl_event) 宏收掉。
-//!
-//! 现有事件集见 [`agent`]：agent 对话的轮 / 步边界、消息流转、工具门禁与输入投递。
-//!
-//! # 与其他机制的边界
-//!
-//! - **不带历史**：事件是一次性的分发对象，不落盘、不做重放（会话日志是另一回事）；
-//! - **不管后果**：取消只是把状态标在事件上，「取消之后怎么办」由**触发方**负责；
-//! - **不是数据流**：流式增量这类高频数据走 channel，不进这里。
+//! 边界：不带历史（不落盘、不重放）、不管后果（取消只是标状态，后果由触发方负责）、
+//! 不是数据流（流式增量走 channel）。
 
 pub mod agent;
 
@@ -92,11 +78,7 @@ impl Cancelled {
     }
 }
 
-/// 所有事件的基础 trait。
-///
-/// 除了 [`Event::as_any_mut`]，其余方法都有默认实现 ——
-/// 一个事件类型的必要样板就是「一行 `as_any_mut`」，用
-/// [`impl_event!`](crate::impl_event) 写。
+/// 所有事件的基础 trait；除 [`Event::as_any_mut`] 外都有默认实现。
 pub trait Event: 'static {
     /// 事件标识：默认由类型全路径派生。
     fn id(&self) -> EventId {
@@ -108,18 +90,13 @@ pub trait Event: 'static {
         EventOrigin::Builtin
     }
 
-    /// 取消位：可取消事件覆写成 `Some(&mut self.cancelled)`，其余保持默认 `None`。
-    ///
-    /// 它存在的原因只有一个：trait object 一侧（[`EventListener`]、[`EventService::emit`]）
-    /// 拿不到具体类型，取消必须能在不知道类型的情况下完成。
+    /// 取消位：可取消事件覆写成 `Some(&mut self.cancelled)`。
+    /// trait object 一侧拿不到具体类型，取消必须能在不知道类型时完成。
     fn cancel_slot(&mut self) -> Option<&mut Cancelled> {
         None
     }
 
-    /// 向下转换入口：进程内监听器借此读到具体字段。
-    ///
-    /// 跨 dylib 的方向不保证类型身份一致（`TypeId` 只在单个编译产物内唯一），
-    /// 所以插件一侧不要依赖它。
+    /// 向下转换入口；`TypeId` 只在单个编译产物内唯一，插件一侧不要依赖它。
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }
 
@@ -170,16 +147,10 @@ pub struct EmitReport {
 /// 要求 `Send + Sync`：事件会从多个线程发出（对话线程发、界面线程收），
 /// 服务句柄本身也要能跨线程传递。
 pub trait EventService: Send + Sync {
-    /// 挂一个监听器；返回 `false` 表示这个实现**拒绝注册**（此时监听未生效）。
+    /// 挂一个监听器；返回 `false` 表示这个实现拒绝注册。
     ///
-    /// 两个语义要点：
-    ///
-    /// 1. **`priority` 是派发顺序，不是接替权** —— 升序调用，同值按注册先后。
-    ///    这与服务表「高优先级接替低优先级」相反，别把 `Priority::High` 当成"先执行"；
-    /// 2. 监听器是**累积**的：同一标识上可以有多个，互不顶替（与服务表也不同）。
-    ///
-    /// 重入：默认实现会在派发期间先取快照再回调，因此监听器内可以安全地调用本服务的
-    /// register / unregister / emit；代价是派发看不到本轮中途新增的监听器。
+    /// `priority` 是**派发顺序**（升序，同值按注册先后），不是接替权 —— 与服务表相反。
+    /// 监听器是累积的，同一标识上可以多个。派发期间监听器内可以安全地再调本服务。
     fn register(
         &self,
         id: EventId,
@@ -198,19 +169,16 @@ impl ServiceInterface for dyn EventService + 'static {
     const NAME: NamespacedKey = NamespacedKey::new("harness", "event");
 }
 
-/// 为一个事件类型生成 [`Event`]（以及可取消时的 [`Cancellable`]）实现。
+/// 为一个事件类型生成 [`Event`]（可取消时再生成 [`Cancellable`]）实现。
 ///
-/// ```ignore
+/// ```text
 /// pub struct MyEvent {
 ///     pub payload: String,
-///     cancelled: Cancelled,      // 可取消事件内嵌取消位，字段名固定为 cancelled
+///     cancelled: Cancelled,      // 可取消事件的字段名固定为 cancelled
 /// }
 ///
 /// harness_api::impl_event!(MyEvent, cancellable);
 /// ```
-///
-/// 真实用例见 [`agent::TurnStart`](crate::event::agent::TurnStart)（可取消）与
-/// [`agent::StepEnd`](crate::event::agent::StepEnd)（观察型）。
 #[macro_export]
 macro_rules! impl_event {
     ($ty:ty) => {

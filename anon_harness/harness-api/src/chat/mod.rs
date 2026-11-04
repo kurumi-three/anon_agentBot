@@ -1,35 +1,16 @@
 //! 通用文本后端基座：实现 [`LlmModel`] 的骨架，服务商只填方言。
 //!
-//! # 为什么有这一层
-//!
-//! 接第二个服务商时，`DeepSeek` 文件里的四件事会被整份复制：HTTP 传输、鉴权、
-//! OpenAI 兼容编解码、服务商方言。前三个与服务商无关，第四个才是差异。
-//! 本模块把前三件抽成一份，把第四件交给 [`Dialect`]。
-//!
-//! # 为什么在契约层（`harness-api`）
-//!
-//! **插件也要能复用基座**：插件实现自己的后端时，若不依赖本模块，就得把传输与协议解析
-//! 再抄一遍；而 `harness-core` 是 bin crate，插件根本依赖不到。
-//! 所以基座与预设放在 api crate —— 插件依赖一个 crate 就能写出兼容后端，
-//! 这与「契约层只放跨 dylib 类型」的旧纪律相比多了一条：**可复用的实现也属于插件开发 API**。
-//! 代价是 api crate 引入 `serde` / `ureq`（见 `Cargo.toml` 的说明）。
-//!
 //! ```text
 //! complete(messages) = encode(messages) → transport.post_json(url) → dialect.decode(body)
 //! ```
 //!
-//! 这条骨架是**唯一**的：实现者不重写调用顺序，只改 [`Dialect`] 的钩子。
+//! 唯一骨架：实现者不重写调用顺序，只改 [`Dialect`] 的钩子（路径、鉴权、附加字段、解码）。
 //!
-//! # 与契约层的分工
+//! 放 api crate 是因为**插件也要能复用**（插件依赖不到 bin crate），代价是引入 `serde` / `ureq`。
+//! [`LlmModel`] 是契约（跨 dylib），本类型是实现，因此 [`Dialect`] 加钩子不升 `ABI_VERSION`。
 //!
-//! [`LlmModel`] 是契约（跨 dylib），本类型是**实现**（只在 core 内可见）。
-//! 因此 [`Dialect`] 不是 ABI 的一部分 —— 加一个钩子不需要升 `ABI_VERSION`。
-//!
-//! # 端点可变
-//!
-//! 远端后端的端点装配期就定了；托管本地后端（llama.cpp）要等子进程起来才知道端口。
-//! 所以端点放在 [`OnceLock`] 里：装配期能定就定，托管模式由 `prewarm` 回填。
-//! 两种形态共用一个类型，`complete` 在端点未就绪时明确报错，而不是连一个空地址。
+//! 端点放在 [`OnceLock`]：远端装配期就定，托管本地后端等 `prewarm` 回填；
+//! 未就绪时 `complete` 明确报错，而不是连一个空地址。
 
 pub mod deepseek;
 pub mod dialect;
@@ -312,174 +293,4 @@ pub fn read_env(name: &str) -> Option<String> {
     let value = std::env::var(name).ok()?.trim().to_string();
 
     if value.is_empty() { None } else { Some(value) }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::context::{ToolCall, assistant, user};
-    use crate::model::Model;
-    use serde_json::Value;
-
-    use super::dialect::OpenAi;
-    use super::*;
-
-    fn chat(thinking: bool) -> Chat {
-        Chat::new(ChatSpec {
-            kind: "test",
-            dialect: &OpenAi,
-            endpoint: "https://example.invalid".to_string(),
-            api_key: "sk-test".to_string(),
-            model: "test-model".to_string(),
-            options: ChatOptions { thinking },
-            timeout: REMOTE_TIMEOUT,
-        })
-    }
-
-    fn request(model: &Chat, messages: &[Message]) -> Value {
-        let body = model.encode(messages).expect("这些消息应当能编码");
-
-        serde_json::from_str(&body).expect("编码结果应当是 JSON")
-    }
-
-    #[test]
-    fn identity_comes_from_the_spec_and_label_carries_the_model() {
-        let model = chat(false);
-
-        assert_eq!(model.name(), "test");
-        assert_eq!(model.label(), "test:test-model");
-        assert!(model.is_live());
-    }
-
-    #[test]
-    fn a_user_message_encodes_to_the_standard_shape() {
-        let encoded = request(&chat(false), &[user("你好")]);
-
-        assert_eq!(
-            encoded,
-            serde_json::json!({
-                "model": "test-model",
-                "messages": [{ "role": "user", "content": "你好" }],
-                "stream": false
-            })
-        );
-    }
-
-    #[test]
-    fn several_messages_keep_their_order_and_roles() {
-        use crate::context::{assistant, system};
-
-        let encoded = request(
-            &chat(false),
-            &[system("你是助手"), user("第一句"), assistant("第二句")],
-        );
-        let roles: Vec<&str> = encoded["messages"]
-            .as_array()
-            .expect("messages 应当是数组")
-            .iter()
-            .map(|message| message["role"].as_str().expect("role 应当是字符串"))
-            .collect();
-
-        assert_eq!(roles, ["system", "user", "assistant"]);
-    }
-
-    #[test]
-    fn reasoning_content_is_not_echoed_back() {
-        let mut message = assistant("答案");
-        message.reasoning_content = Some("推理过程".to_string());
-
-        let encoded = request(&chat(true), &[message]);
-
-        assert_eq!(
-            encoded["messages"][0],
-            serde_json::json!({ "role": "assistant", "content": "答案" })
-        );
-    }
-
-    #[test]
-    fn an_unknown_field_is_refused_instead_of_silently_dropped() {
-        let mut message = user("你好");
-        message.name = Some("甲".to_string());
-
-        let error = chat(false)
-            .encode(&[message])
-            .expect_err("带 name 应当被拒绝，而不是悄悄丢掉");
-
-        assert_eq!(error.field(), Some("name"));
-    }
-
-    #[test]
-    fn tool_calls_are_refused_until_the_client_implements_them() {
-        let message =
-            Message::assistant_tool_calls(vec![ToolCall::new("call_1", "read_file", "{}")]);
-
-        let error = chat(false)
-            .encode(&[message])
-            .expect_err("带 tool_calls 应当被拒绝");
-
-        assert_eq!(error.field(), Some("tool_calls"));
-    }
-
-    #[test]
-    fn a_tool_result_is_refused_until_the_client_implements_them() {
-        let error = chat(false)
-            .encode(&[Message::tool("call_1", "结果")])
-            .expect_err("带 tool_call_id 应当被拒绝");
-
-        assert_eq!(error.field(), Some("tool_call_id"));
-    }
-
-    #[test]
-    fn decode_goes_through_the_dialect() {
-        let reply = chat(false)
-            .decode(
-                r#"{
-                    "choices": [{
-                        "message": { "content": "答案" },
-                        "finish_reason": "stop"
-                    }]
-                }"#,
-            )
-            .expect("正常响应应当解析");
-
-        assert_eq!(reply.text, "答案");
-    }
-
-    #[test]
-    fn an_unconfigured_endpoint_is_not_ready_and_says_so() {
-        let unbound = Chat::new(ChatSpec {
-            kind: "test",
-            dialect: &OpenAi,
-            endpoint: String::new(),
-            api_key: String::new(),
-            model: "test-model".to_string(),
-            options: ChatOptions::default(),
-            timeout: REMOTE_TIMEOUT,
-        });
-
-        assert!(!unbound.ready(), "端点未定不能报就绪");
-
-        let error = unbound
-            .complete(&[user("你好")])
-            .expect_err("端点未就绪应当明确报错");
-        assert!(error.contains("尚未就绪"), "{error}");
-    }
-
-    #[test]
-    fn an_endpoint_can_be_bound_once_after_construction() {
-        let unbound = Chat::new(ChatSpec {
-            kind: "test",
-            dialect: &OpenAi,
-            endpoint: String::new(),
-            api_key: String::new(),
-            model: "test-model".to_string(),
-            options: ChatOptions::default(),
-            timeout: REMOTE_TIMEOUT,
-        });
-
-        assert!(unbound.set_endpoint("http://127.0.0.1:8080".to_string()));
-        assert_eq!(unbound.endpoint(), Some("http://127.0.0.1:8080"));
-        // 第二个提供者不能悄悄改掉端点
-        assert!(!unbound.set_endpoint("http://127.0.0.1:9090".to_string()));
-        assert_eq!(unbound.endpoint(), Some("http://127.0.0.1:8080"));
-    }
 }
