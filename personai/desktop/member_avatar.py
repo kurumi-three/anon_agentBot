@@ -4,7 +4,7 @@
   - placeholder  染色圆 + 首字/emoji（无图时的回退，永远可用）
   - image        静态图（png/webp/jpg…）→ QPixmap
   - gif          动图 → QMovie
-  - spritesheet  帧动作表 → 复用 PetSprite 的帧采样逻辑（默认 8×9，可在 avatar.grid 覆盖）
+  - spritesheet  帧动作表 → 按自定义网格采样首行动画（默认 8×9，可在 avatar.grid 覆盖）
 
 帮手形象统一走 Q 版（图片 / GIF / 动作表 / 占位）；Live2D 仅用于主桌宠，不在帮手侧。
 底座不带任何角色素材；形象 100% 来自用户在帮手编辑里配置的本地资源。
@@ -18,7 +18,7 @@ from PySide6.QtCore import Qt, QElapsedTimer, QRect, QTimer
 from PySide6.QtGui import QColor, QFont, QMovie, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import QLabel, QWidget
 
-# 默认 spritesheet 网格（与桌宠 Doro 一致，用户给同款表即可动）。
+# 默认动作表网格，保留已有自定义头像配置的兼容性。
 _DEFAULT_SHEET = {"columns": 8, "rows": 9}
 _MAX_SHEET_DIMENSION = 64
 

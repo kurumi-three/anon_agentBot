@@ -119,7 +119,7 @@ PaddleOCR。资源日志从 CPU 约 73%、599MB 上升至约 800%～1060%、1GB�
 
 ## 资源日志如何解读（当前口径）
 
-`personai/resource_monitor.py` 使用独立线程，每 5 秒采集当前 Python 进程的
+`personai/common/resource_monitor.py` 使用独立线程，每 5 秒采集当前 Python 进程的
 CPU、RSS 内存及线程数。它不采集屏幕、音频或聊天内容。
 
 | 项目 | 当前实现与限制 |
@@ -145,8 +145,8 @@ CPU、RSS 内存及线程数。它不采集屏幕、音频或聊天内容。
 
 ## 日志与测试清理
 
-- 删除了当时的 `personai.log.1`、`.2`、`.3` 三份旧轮转日志，共 2,999,931 字节；
-  保留当前 `personai.log`，没有删除会话、配置、模型或依赖。
+- 删除了当时的 `personai.common.log.1`、`.2`、`.3` 三份旧轮转日志，共 2,999,931 字节；
+  保留当前 `personai.common.log`，没有删除会话、配置、模型或依赖。
 - 正常 Live2D 动作续播从 INFO 改为 DEBUG，控制台不再显示，文件仍可记录。
 - 日志原有轮转上限保持 1,000,000 字节、3 份备份；运行中仍会生成新备份。
 - 档案柜支持勾选当前筛选结果后批量删除；删除前会确认，运行中的会话会被安全保留。
@@ -154,6 +154,8 @@ CPU、RSS 内存及线程数。它不采集屏幕、音频或聊天内容。
   这不是测试框架已全局自动隔离，手动执行其他测试仍需注意数据目录。
 
 ## 已验证与未验证
+
+以下独立测试与验证脚本仅留本地，全新克隆不含这些文件；执行前提见 [开发规范](development-standards.md#6-按影响范围验证)。
 
 2026-09-08 最后一轮相关回归测试共 97 项通过，修改文件编译及 `git diff --check`
 通过。覆盖语音输入、重连退避、文字输入隔离、OCR 降级、设置保存及性能保护。
@@ -166,7 +168,7 @@ CPU、RSS 内存及线程数。它不采集屏幕、音频或聊天内容。
 $oldDataDir = $env:PERSONAI_DATA_DIR
 try {
     $env:PERSONAI_DATA_DIR = Join-Path $env:TEMP ('personai-perf-test-' + [guid]::NewGuid().ToString('N'))
-    .\venv\Scripts\python.exe -m unittest personai.test_performance_guards personai.test_speech_input personai.test_speech_backoff personai.test_chat_input_privacy personai.test_vision_watcher_service personai.test_settings_store sidecar.vision_watcher.test_config -q
+    uv run --locked python -m unittest tests.test_performance_guards tests.test_speech_input tests.test_speech_backoff tests.test_chat_input_privacy tests.test_vision_watcher_service tests.test_settings_store tests.perception.vision_watcher.test_config -q
 } finally {
     $env:PERSONAI_DATA_DIR = $oldDataDir
 }
@@ -200,7 +202,7 @@ try {
 可复现当前版本的独立绘制测量（桌面会短暂出现测试立绘，不启动聊天/麦克风/模型服务）：
 
 ```powershell
-.\venv\Scripts\python.exe tools\benchmark_pet_render.py --seconds 8 --size 240
+uv run --locked python tools\benchmark_pet_render.py --seconds 8 --size 240
 ```
 
 脚本只读取已选 Live2D 模型位置，运行数据写临时目录。若 OpenGL 不可用或没有实际绘制，返回失败，不能把空白窗口低占用当作优化结果。
@@ -229,8 +231,8 @@ try {
 可在项目根目录顺序复现（不要并行运行，以免干扰 CPU 对照）：
 
 ```powershell
-.\venv\Scripts\python.exe tools\benchmark_speech_wake.py --threads 2
-.\venv\Scripts\python.exe tools\benchmark_speech_wake.py
+uv run --locked python tools\benchmark_speech_wake.py --threads 2
+uv run --locked python tools\benchmark_speech_wake.py
 ```
 
 相关语音、渲染、半身切换与性能回归共 78 项通过；后台与编码工作区回归 34 项、前端 129 项通过，生产构建及实际后台资源操作 smoke 通过。完整退出 PersonAI 后重新启动，才能载入语音修复与新的后台构建。

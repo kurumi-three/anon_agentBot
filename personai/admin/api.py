@@ -36,8 +36,11 @@ class ProviderEdit(Revision):
     name: str = Field(min_length=1, max_length=100)
     baseUrl: str = Field(min_length=1, max_length=2000)
     model: str = Field(min_length=1, max_length=200)
+    protocol: Literal["openai", "openai-responses", "anthropic"] = "openai"
+    thinkingMode: Literal["default", "disabled", "enabled"] = "default"
     temperature: float = Field(default=0.7, ge=0, le=2, allow_inf_nan=False)
     enabled: StrictBool = True
+    supportsImages: StrictBool = False
     credential: str | None = Field(default=None, max_length=8000, repr=False)
 
     @field_validator('name', 'model', 'baseUrl')
@@ -62,6 +65,8 @@ class ProviderCheck(Input):
     revision: str = Field(default='', max_length=64)
     baseUrl: str = Field(min_length=1, max_length=2000)
     model: str = Field(default='', max_length=200)
+    protocol: Literal["openai", "openai-responses", "anthropic"] = "openai"
+    thinkingMode: Literal["default", "disabled", "enabled"] = "default"
     temperature: float = Field(default=0.7, ge=0, le=2, allow_inf_nan=False)
     credential: str | None = Field(default=None, max_length=8000, repr=False)
 
@@ -85,7 +90,7 @@ class RecallPreview(Input):
 
 def register_admin_routes(app, *, require_auth, success, sanitizer, tasks):
     from personai.agent.api import ApiProblem
-    from personai import usage_stats
+    from personai.metrics import usage_stats
 
     router = APIRouter(prefix='/api/v1/admin', dependencies=[Depends(require_auth)])
 
@@ -188,5 +193,11 @@ def register_admin_routes(app, *, require_auth, success, sanitizer, tasks):
     register(router, success, operation, sanitizer)
     from personai.admin.backup import register as register_backup
     register_backup(router, success, operation)
+
+    from personai.admin.learning import register as register_learning
+    register_learning(router, success, sanitizer)
+
+    from personai.admin.deliveries import register as register_deliveries
+    register_deliveries(router, success, sanitizer)
 
     app.include_router(router)

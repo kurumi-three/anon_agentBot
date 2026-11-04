@@ -1,6 +1,6 @@
 """同进程版 vision_watcher。
 
-不再要用户手动 `python -m sidecar.vision_watcher` 跑一个独立进程，主进程直接
+感知代码位于 `personai.perception.vision_watcher`，主进程直接
 用一个后台 daemon 线程跑「截图 → 变化检测 → 调 vision API → 写 vision-context.json」
 循环。消费端（context_provider）按新鲜度门读这个文件注入提示词。
 
@@ -8,8 +8,8 @@
 最长 30s 的 HTTP 调用，绝不能压在 Qt 主线程上。所以这里自己起线程，用
 threading.Event 做可被立即打断的 sleep（停止/重启时不必干等一个间隔）。
 
-隐私 / 防封号：set_paused(True) 时跳过截图与分析（命中内核级反作弊游戏时由
-app 调用），文件不再更新，消费端自然过期不注入。
+隐私与免打扰：暂停时跳过截图与分析；每次截图、分析前重新检查规则。
+已发出的请求无法撤回，暂停期间到达的结果丢弃。
 """
 from __future__ import annotations
 
@@ -19,10 +19,10 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional
 
 from ..config import atomic_write_json, get_personai_dir
-from ..runtime_status import now_iso, update_runtime_status
-from ..vision_retry import VisionConfigurationError, classify_vision_error, vision_retry_delay
+from personai.common.runtime_status import now_iso, update_runtime_status
+from personai.perception.vision_retry import VisionConfigurationError, classify_vision_error, vision_retry_delay
 
-from ..log import get_logger
+from personai.common.log import get_logger
 
 _log = get_logger("vision_watcher_service")
 
@@ -63,7 +63,8 @@ class VisionWatcherService:
         # clear,阻塞中的旧线程醒来会看到「未停止」而复活,与新线程并行截图。
         # 换新后旧线程手里攥着的仍是那只已 set 的旧旗,醒来必然退出。
         self._stop_event = threading.Event()
-        self._paused = threading.Event()  # set = 暂停（反作弊时）
+        self._paused = threading.Event()
+        self._pause_revision = 0
 
     def _write_status(self, **values) -> None:
         values.setdefault("paused", self._paused.is_set())
@@ -78,7 +79,7 @@ class VisionWatcherService:
         """按 sidecar-config.json 的 vision_watcher.enabled 决定是否真的启动。"""
         # 延迟导入：未装 mss/pillow 时不影响主程序启动，只是这个功能不可用。
         try:
-            from sidecar.vision_watcher.config import load_config
+            from personai.perception.vision_watcher.config import load_config
         except Exception as e:  # noqa: BLE001
             _log.warning(f"配置模块加载失败，跳过屏幕感知: {e}")
             self._write_status(enabled=False, running=False, lastError=f"配置模块加载失败: {e}")
@@ -137,12 +138,18 @@ class VisionWatcherService:
         self.start()
 
     def set_paused(self, paused: bool) -> None:
-        """暂停/恢复截图分析（反作弊命中时暂停）。线程仍在，只是空转等待。"""
+        """暂停/恢复后台截图；独立于用户保存的感知开关。"""
+        if paused != self._paused.is_set():
+            self._pause_revision += 1
         if paused:
             self._paused.set()
         else:
             self._paused.clear()
         self._write_status(paused=paused)
+
+    def _capture_paused(self) -> bool:
+        from personai.perception.desktop_privacy import read_desktop_privacy
+        return self._paused.is_set() or read_desktop_privacy().pause_capture
 
     @staticmethod
     def _resolve_ocr():
@@ -157,13 +164,8 @@ class VisionWatcherService:
     # ---- 工作线程 ----
 
     def _run(self, cfg: dict, stop_event: threading.Event) -> None:
-        from sidecar.vision_watcher.capture import ScreenCapture
-        from sidecar.vision_watcher.summarize import (
-            find_vision_provider,
-            generate_summary,
-            load_model_providers,
-            provider_missing_fields,
-        )
+        from personai.perception.vision_watcher.capture import ScreenCapture
+        from personai.perception.vision_watcher.summarize import find_vision_provider, generate_summary, load_model_providers, provider_missing_fields
 
         interval = float(cfg.get("interval_seconds", 30))
         threshold = float(cfg.get("min_change_threshold", 0.05))
@@ -184,10 +186,12 @@ class VisionWatcherService:
         while not stop_event.is_set():
             delay = interval
             try:
-                if self._paused.is_set():
+                if self._capture_paused():
                     # 暂停期间不截图、不分析，轻量轮询直到恢复或停止。
                     stop_event.wait(1.0)
                     continue
+
+                capture_revision = self._pause_revision
 
                 # provider 每轮重新解析：用户改了模型设置后无需重启就能生效;
                 # 中途配好 apiKey 会自动从 OCR 降级切回 vision。
@@ -226,9 +230,11 @@ class VisionWatcherService:
 
                 if stop_event.is_set():
                     break
-                if self._paused.is_set():
+                if self._capture_paused():
                     continue
                 img = capturer.capture_primary_monitor()
+                if self._capture_paused():
+                    continue
                 changed = capturer.has_significant_change(img, threshold)
                 if not changed and not failures:
                     stop_event.wait(interval)
@@ -239,7 +245,7 @@ class VisionWatcherService:
                     base64_image = capturer.image_to_base64(small, format="JPEG")
                     if stop_event.is_set():
                         break
-                    if self._paused.is_set():
+                    if self._capture_paused():
                         continue
                     summary = generate_summary(base64_image, provider)
                     if not isinstance(summary, str) or not summary.strip():
@@ -248,6 +254,8 @@ class VisionWatcherService:
                 else:
                     # OCR 认小字,分辨率别压得像按像素计费的 API 那么狠
                     small = capturer.resize_for_api(img, max(max_size, 1600))
+                    if self._capture_paused():
+                        continue
                     results = ocr.extract_text(small, min_confidence=0.5)
                     summary = compose_ocr_summary(results)
                     confidence, source = 0.5, "ocr"
@@ -263,7 +271,7 @@ class VisionWatcherService:
                     # 停止指令在分析期间到达:丢弃本轮结果,
                     # 别和 restart 后的新线程抢写 context/status。
                     break
-                if self._paused.is_set():
+                if self._capture_paused() or capture_revision != self._pause_revision:
                     continue
                 self._write_context(summary, confidence=confidence)
                 if failures:

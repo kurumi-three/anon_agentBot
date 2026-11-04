@@ -32,6 +32,24 @@ export type TaskPlan = {
   workerActive?: boolean; sessionId?: string; history?: TaskPlan[];
 };
 export type ConfirmedTaskResponse = { result: { ok: boolean; taskId?: string; error?: string }; snapshot: Snapshot };
+export type FilePolicy = {
+  sessionId?: string; root: string; mode: 'read-only' | 'workspace-write' | 'danger-full-access';
+  approval: 'ask' | 'never'; preset?: string; revision: number;
+  enforcement: 'partial'; enforcementKind: 'application'; limitation: string;
+  fullAccessAvailable: boolean;
+};
+export type FilePolicyReply = { ok: boolean; policy?: FilePolicy; error?: string };
+
+/** 相对路径基准与写入工作区；读取其他本地目录可直接使用绝对路径。 */
+export type WorkspaceInfo = {
+  ok: boolean;
+  root?: string;
+  name?: string;
+  readScope?: string;
+  fullAccessAvailable?: boolean;
+  cancelled?: boolean;
+  error?: string;
+};
 
 export type Task = {
   planReview?: TaskPlan;
@@ -46,6 +64,9 @@ export type Task = {
   linkedCount?: number;
   linkedMembers?: LinkedMember[];
   running?: boolean;
+  runtimeKind?: string;
+  workspaceRoot?: string;
+  filePreset?: string;
 };
 
 export type AgentTargetCapabilities = {
@@ -183,11 +204,12 @@ export type ReworkResponse = {
 
 export type AgentSessionCard = AgentSessionRecord & {
   error?: string;
-  errorReason?: 'provider_error' | 'network_error' | 'agent_error' | 'execution_error' | null;
+  errorReason?: 'provider_error' | 'network_error' | 'agent_error' | 'execution_error' | 'tool_budget' | 'tool_protocol' | null;
   participants: AgentSessionParticipant[];
   participantCount: number;
   messageCount: number;
   latestVersion: number;
+  latestTurnId?: string;
   childCount: number;
   activeChildCount: number;
   handoffCount: number;
@@ -203,7 +225,13 @@ export type AgentSessionCard = AgentSessionRecord & {
   evaluation?: SessionEvaluation | null;
 };
 
+export type AttachmentRefJson = {
+  attachmentId: string; mediaType: string; bytes: number;
+  width: number; height: number; name?: string;
+};
+
 export type AgentSessionMessage = {
+  attachments?: AttachmentRefJson[];
   id: string;
   session_id: string;
   turn_id?: string | null;
@@ -217,6 +245,7 @@ export type AgentSessionMessage = {
 };
 
 export type AgentSessionTurn = {
+  retry_of_turn_id?: string;
   id: string;
   session_id: string;
   agent_id?: string;
@@ -356,6 +385,8 @@ export type ToolExecutionPage = {
 };
 
 export type AgentSessionDetail = {
+  filePolicy?: FilePolicy | null;
+  filePolicyError?: string;
   harnessSpec?: { objective?: string; taskContract?: TaskContract; approvedPlan?: ApprovedPlan } | null;
   toolExecutions?: ToolExecutionPage;
   session: AgentSessionRecord;
@@ -629,6 +660,9 @@ export type UsageBucket = {
   promptTokens: number;
   completionTokens: number;
   cachedTokens: number;
+  cacheReportedCalls?: number;
+  cacheInputTokens?: number;
+  cacheMissTokens?: number;
   reasoningTokens: number;
   cost: number | null;
 };

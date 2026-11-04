@@ -11,7 +11,7 @@ import threading
 from typing import Any, Optional
 
 from ..config import load_app_config
-from ..log import get_logger
+from personai.common.log import get_logger
 
 _log = get_logger("services.notification")
 

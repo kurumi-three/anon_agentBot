@@ -23,9 +23,9 @@ export function formatCost(value: number | null | undefined, currency = 'CNY'): 
   return `${symbol}${value.toFixed(2)}`;
 }
 
-/** 缓存命中率：缓存读 token 占输入的比例。没有输入时返回 null。 */
+/** 仅计算有缓存报告的请求；旧接口缺少覆盖字段时兼容原输入口径。 */
 export function cacheHitRate(bucket: UsageBucket | null | undefined): number | null {
-  const prompt = Number(bucket?.promptTokens ?? 0);
+  const prompt = Number(bucket?.cacheInputTokens ?? bucket?.promptTokens ?? 0);
   if (prompt <= 0) return null;
   const cached = Number(bucket?.cachedTokens ?? 0);
   return Math.max(0, Math.min(1, cached / prompt));
@@ -45,6 +45,7 @@ export function compactTokens(value: number): string {
 
 /** 调用来源的中文名。后端只存英文键，展示时在这里翻译。 */
 export const SOURCE_LABELS: Record<string, string> = {
+  chat: '聊天',
   desktop: '桌宠聊天',
   qq: 'QQ 消息',
   task: '空间委托',

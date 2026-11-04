@@ -67,13 +67,13 @@ export function stageActivityLabel(kind: string, stage: StageSync): string {
 
   if (stage.phase === 'idle') return '待命';
   if (stage.phase === 'warmup') return '理解任务中';
-  if (stage.phase === 'moderating') return '主桌宠调度中';
+  if (stage.phase === 'moderating') return '正在安排任务';
   if (stage.phase === 'speaking') {
     if (waitingForUser) return '等待确认';
-    if (stage.activeThinking) return '思考中';
+    if (stage.activeThinking) return '处理中';
     return kind === 'chat' ? '回复中' : singleAgent ? '执行中' : '讨论中';
   }
-  if (stage.phase === 'summarizing') return '主桌宠整理交付中';
+  if (stage.phase === 'summarizing') return '正在整理结果';
   if (stage.phase === 'pausing') return '正在暂停';
   if (stage.phase === 'paused') return '等待继续';
   if (stage.phase === 'done') return '已完成';

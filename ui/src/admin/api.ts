@@ -22,11 +22,13 @@ export class AdminClient {
     return payload.data as T;
   }
 }
-export type UsageBucket = { calls: number; promptTokens: number; completionTokens: number; cachedTokens: number; reasoningTokens?: number; cost: number | null };
+export type UsageBucket = { calls: number; promptTokens: number; completionTokens: number; cachedTokens: number; cacheReportedCalls?: number; cacheInputTokens?: number; cacheMissTokens?: number; reasoningTokens?: number; cost: number | null };
 export type Usage = { days: number; currency: string; totals: UsageBucket & { unpricedCalls: number; estimatedCalls: number }; series: (UsageBucket & { day: string })[]; byModel: (UsageBucket & { model: string; providerName: string; providerId: string })[]; bySource: (UsageBucket & { source: string })[] };
 export type MemoryCategory = 'facts' | 'habits' | 'conversations';
 export type MemoryRow = { locator: Record<string, string | number>; title: string; text: string; revision: string; label?: string; channel?: string; scope?: string; createdAt?: string; active?: boolean };
 export type MemoryPage = { items: MemoryRow[]; total: number; nextBefore?: number | null };
 export type LogPage = { items: { id: string; source: string; level: string; text: string }[]; total: number; truncated: boolean };
-export type Provider = { id: string; name: string; baseUrl: string; model: string; temperature: number; enabled: boolean; hasCredential: boolean };
+export type ModelProtocol = 'openai' | 'openai-responses' | 'anthropic';
+export type ThinkingMode = 'default' | 'disabled' | 'enabled';
+export type Provider = { protocol?: ModelProtocol; thinkingMode?: ThinkingMode; supportsImages?: boolean; id: string; name: string; baseUrl: string; model: string; temperature: number; enabled: boolean; hasCredential: boolean };
 export type Settings = { revision: string; providers: Provider[]; selectedProviderId: string; autoMemoryEnabled: boolean; conversationHabitsEnabled: boolean };

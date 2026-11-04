@@ -6,6 +6,8 @@ const attentionLabels: Record<string, string> = {
   provider_error: 'Provider 或模型请求失败',
   network_error: '网络连接失败',
   agent_error: 'Agent 运行失败',
+  tool_budget: '等待继续执行',
+  tool_protocol: '模型工具调用未完成',
   execution_error: '执行异常',
   pending_interaction: '等待你的确认',
   cancel_unavailable: '未找到运行连接',

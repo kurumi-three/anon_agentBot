@@ -14,7 +14,8 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Optional
 
 from personai.agent import sessions as agent_sessions
-from personai import event_bus, prompt_protocols
+from personai.common import event_bus
+from personai.prompts import protocols as prompt_protocols
 from personai.agent.runtime import (
     AgentTargetDisabled,
     AgentTargetNotFound,
@@ -63,9 +64,11 @@ class AgentHost:
         self._targets = target_catalog or get_agent_target_catalog()
         if runtime_registry is None:
             from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
+            from personai.agent.runtimes.codex_cli import CodexCliRuntimeAdapter
 
             runtime_registry = RuntimeAdapterRegistry()
             runtime_registry.register(ChatApiRuntimeAdapter())
+            runtime_registry.register(CodexCliRuntimeAdapter())
         self._runtime_registry = runtime_registry
         self._runtime_lock = threading.RLock()
         self._interaction_lock = threading.RLock()
@@ -135,17 +138,26 @@ class AgentHost:
     def get_session(self, session_id: str) -> Optional[dict]:
         return self._store.get_session(str(session_id or "").strip())
 
+    def get_harness_spec(self, session_id: str) -> Optional[dict]:
+        reader = getattr(self._store, "get_harness_spec", None)
+        return reader(session_id) if callable(reader) else None
+
+    def get_turn(self, turn_id: str) -> Optional[dict]:
+        return self._store.get_turn(str(turn_id or "").strip())
+
     def start_turn(
         self,
         session_id: str,
         agent_id: str = "",
         *,
         client_submit_id: str = "",
+        retry_of_turn_id: str = "",
     ) -> Optional[dict]:
         return self._store.start_turn(
             str(session_id or "").strip(),
             str(agent_id or "").strip(),
             client_submit_id=str(client_submit_id or "").strip(),
+            **({"retry_of_turn_id": retry_of_turn_id} if retry_of_turn_id else {}),
         )
 
     def append_message(
@@ -158,6 +170,7 @@ class AgentHost:
         agent_id: str = "",
         turn_id: Optional[str] = None,
         status: str = "completed",
+        attachments: Optional[list] = None,
     ) -> Optional[dict]:
         return self._store.append_message(
             str(session_id or "").strip(),
@@ -167,6 +180,7 @@ class AgentHost:
             agent_id=agent_id,
             turn_id=turn_id,
             status=status,
+            attachments=attachments,
         )
 
     def finish_turn(self, turn_id: str, status: str = "completed") -> bool:
@@ -573,15 +587,15 @@ class AgentHost:
             return None
         return getter(session_id, normalized_submit_id)
 
-    def _runtime_messages(self, session_id: str, conversation: Optional[dict] = None) -> list[dict[str, str]]:
+    def _runtime_messages(self, session_id: str, conversation: Optional[dict] = None, *, exclude_failed: bool = False) -> list[dict[str, str]]:
         messages: list[dict[str, str]] = []
         spec_reader = getattr(self._store, "get_harness_spec", None)
         spec = (spec_reader(session_id) or {}) if callable(spec_reader) else {}
         profile = conversation if conversation is not None else spec.get("conversation")
         recent_reader = getattr(self._store, "list_conversation_messages", None)
-        if profile and callable(recent_reader):
+        if (profile or exclude_failed) and callable(recent_reader):
             from personai.agent.conversation import history_limit
-            rows = recent_reader(session_id, limit=history_limit())
+            rows = recent_reader(session_id, limit=history_limit() if profile else 500)
         else:
             rows = self._store.list_messages(session_id, limit=500)
         for message in rows:
@@ -591,8 +605,14 @@ class AgentHost:
             if role not in {"system", "user", "assistant"}:
                 role = "assistant" if role == "moderator" else "user"
             content = str(message.get("content") or "")
-            if content:
-                messages.append({"role": role, "content": content})
+            refs = message.get("attachments") or []
+            if content or refs:
+                entry: dict[str, Any] = {"role": role, "content": content}
+                if refs:
+                    # Keep the reference beside the text; the runtime decides per
+                    # route whether to send bytes or a text placeholder.
+                    entry["_attachments"] = list(refs)
+                messages.append(entry)
         return messages
 
     @staticmethod
@@ -635,12 +655,20 @@ class AgentHost:
         timeout: float = 60.0,
         events: Optional[RuntimeEvents] = None,
         harness_spec: Optional[dict] = None,
+        attachments: Optional[list] = None,
     ) -> dict:
         target = self._require_target(target_id)
-        runtime_kind = str(target.get("runtimeKind") or "").strip()
+        launch_spec = harness_spec or {}
+        requested_runtime = str(launch_spec.get("runtimeKind") or "").strip()
+        if requested_runtime and requested_runtime not in {"chat_api", "codex_cli"}:
+            raise ValueError("unsupported runtime kind")
+        runtime_kind = requested_runtime or str(target.get("runtimeKind") or "").strip()
+        if runtime_kind != str(target.get("runtimeKind") or "").strip():
+            target = {**target, "runtimeKind": runtime_kind}
         adapter = self._runtime_registry.require(runtime_kind)
         prompt = str(content or "").strip()
-        if not prompt:
+        # 只发图片也是有效输入：正文为空但带附件时放行。
+        if not prompt and not attachments:
             raise ValueError("agent input must not be empty")
         normalized_parent_id = str(parent_session_id or "").strip()
         normalized_parent_turn_id = str(parent_turn_id or "").strip()
@@ -676,7 +704,7 @@ class AgentHost:
                             objective=prompt, contract=launch_spec.get('taskContract'))
         session = self.create_session(
             kind=str(kind or "agent").strip() or "agent",
-            title=str(title or "").strip() or prompt[:80],
+            title=str(title or "").strip() or prompt[:80] or "图片对话",
             topic=prompt,
             workspace_id=workspace_id,
             participants=[
@@ -706,6 +734,7 @@ class AgentHost:
             timeout=timeout,
             events=events,
             operation="create",
+            attachments=attachments,
         )
 
     def send_input(
@@ -719,6 +748,7 @@ class AgentHost:
         timeout: float = 60.0,
         events: Optional[RuntimeEvents] = None,
         conversation: Optional[dict] = None,
+        attachments: Optional[list] = None,
     ) -> dict:
         normalized_id = str(session_id or "").strip()
         session = self.get_session(normalized_id)
@@ -756,7 +786,36 @@ class AgentHost:
             events=events,
             operation="send_input",
             conversation=conversation,
+            attachments=attachments,
         )
+
+    def retry_turn(self, session_id: str, *, turn_id: str = "", client_submit_id: str,
+                   events: Optional[RuntimeEvents] = None) -> dict:
+        """Start a new attempt in the same session; keep prior attempts immutable."""
+        with self._submit_lock:
+            session = self.get_session(session_id)
+            if session is None:
+                raise ValueError("session_not_found")
+            target = self._target_for_session(session)
+            existing = self._existing_submit_turn(session_id, client_submit_id)
+            if existing is not None:
+                return self._execution_result(session, target, existing, duplicate=True, runtime_started=False)
+            if self.has_runtime(session_id) or session.get("status") in {"running", "pausing", "paused"}:
+                raise RuntimeBusyError("session_busy")
+            latest = self._store.latest_turn(session_id)
+            if not latest or (turn_id and turn_id != latest["id"]):
+                raise ValueError("retry_turn_changed")
+            if latest["status"] not in {"failed", "cancelled", "interrupted"}:
+                raise ValueError("retry_not_needed")
+            adapter = self._runtime_registry.require(str(session.get("runtime_kind") or target["runtimeKind"]))
+            from personai.agent.recovery import context_for_retry
+            context = context_for_retry(session_id, latest["id"])
+            return self._submit_runtime_turn(
+                session, target, adapter, content="继续处理上一轮未完成的要求",
+                client_submit_id=client_submit_id, mode="default", max_tokens=None,
+                timeout=60.0, events=events, operation="send_input",
+                retry_of_turn_id=latest["id"], recovery_context=context,
+            )
 
     def resume_session(
         self,
@@ -1219,11 +1278,14 @@ class AgentHost:
         events: Optional[RuntimeEvents],
         operation: str,
         conversation: Optional[dict] = None,
+        attachments: Optional[list] = None,
+        retry_of_turn_id: str = "",
+        recovery_context: Optional[list] = None,
     ) -> dict:
         with self._submit_lock:
             session_id = str(session.get("id") or "")
             prompt = str(content or "").strip()
-            if not prompt:
+            if not prompt and not attachments:
                 raise ValueError("agent input must not be empty")
             existing = self._existing_submit_turn(session_id, client_submit_id)
             if existing is not None:
@@ -1243,6 +1305,7 @@ class AgentHost:
                 session_id,
                 member_id,
                 client_submit_id=client_submit_id,
+                **({"retry_of_turn_id": retry_of_turn_id} if retry_of_turn_id else {}),
             )
             if turn is None:
                 raise ValueError(f"unable to create turn for session: {session_id}")
@@ -1258,17 +1321,21 @@ class AgentHost:
             self.append_message(
                 session_id,
                 role="user",
-                kind="prompt",
+                kind="retry" if retry_of_turn_id else "prompt",
                 content=prompt,
                 agent_id=member_id,
                 turn_id=str(turn.get("id") or "") or None,
+                attachments=attachments,
             )
+            messages = self._runtime_messages(session_id, conversation, exclude_failed=bool(recovery_context))
+            if recovery_context:
+                messages[-1:-1] = recovery_context
             return self._launch_runtime_turn(
                 session,
                 target,
                 turn,
                 adapter,
-                messages=self._runtime_messages(session_id, conversation),
+                messages=messages,
                 mode=mode,
                 max_tokens=max_tokens,
                 timeout=timeout,
@@ -1447,9 +1514,21 @@ class AgentHost:
             )
             safe_callback(downstream.on_error, value)
 
+        def on_provider_session_id(value: str) -> None:
+            if not is_current():
+                return
+            updater = getattr(self._store, "update_session_runtime", None)
+            if not callable(updater):
+                return
+            try:
+                updater(session_id, agent_target_id=target_id, runtime_kind=runtime_kind,
+                        provider_session_id=str(value or "").strip())
+            except Exception:
+                return
+
         def finalize(status: str) -> None:
             normalized = str(status or "failed").strip().lower()
-            if normalized not in {"completed", "failed", "cancelled"}:
+            if normalized not in {"completed", "failed", "cancelled", "interrupted"}:
                 normalized = "failed"
             missing_message = False
             with state_lock:
@@ -1520,10 +1599,22 @@ class AgentHost:
             on_tool_evidence=on_tool_evidence,
             on_error=on_error,
             on_finished=finalize,
+            on_provider_session_id=on_provider_session_id,
         )
         spec_reader = getattr(self._store, "get_harness_spec", None)
         launch_spec = (spec_reader(session_id) or {}) if callable(spec_reader) else {}
+        file_policy = None
+        try:
+            from personai.agent.file_permissions import get as get_file_policy
+            file_policy = get_file_policy(session_id)
+        except Exception:
+            file_policy = None
+        profile = conversation if conversation is not None else launch_spec.get("conversation")
         request = RuntimeRequest(
+            pause_on_tool_budget=(
+                launch_spec.get("pauseOnToolBudget") is True
+                or not profile and not parent_session_id
+            ),
             conversation=conversation if conversation is not None else launch_spec.get("conversation"),
             task_contract=launch_spec.get("taskContract"),
             approved_plan=launch_spec.get('approvedPlan'),
@@ -1535,6 +1626,8 @@ class AgentHost:
             max_tokens=max_tokens,
             timeout=float(timeout),
             provider_session_id=str(session.get("provider_session_id") or ""),
+            workspace_root=str((file_policy or {}).get("root") or ""),
+            file_policy=file_policy,
         )
 
         try:

@@ -16,8 +16,8 @@ from typing import Any, Callable, Optional
 from PySide6.QtCore import QObject
 
 from personai.agent import auto_evaluation as agent_auto_evaluation, sessions as agent_sessions
-from personai import event_bus
-from ..log import get_logger
+from personai.common import event_bus
+from personai.common.log import get_logger
 from . import notification_service
 
 _log = get_logger("services.auto_review")

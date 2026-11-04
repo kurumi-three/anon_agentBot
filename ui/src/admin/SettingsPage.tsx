@@ -1,6 +1,9 @@
 import { useState } from 'react';
-import type { AdminClient, Provider, Settings } from './api';
+import type { AdminClient, ModelProtocol, Provider, Settings, ThinkingMode } from './api';
 import { Modal, Notice, ResourceStatus, useResource, useToast } from './common';
+import { Icon } from './icons';
+
+const protocolLabel = (protocol?: ModelProtocol) => ({ openai: 'OpenAI 兼容', 'openai-responses': 'OpenAI Responses', anthropic: 'Anthropic Messages' }[protocol || 'openai']);
 
 export function SettingsPage({ client }: { client: AdminClient }) {
   const resource = useResource<Settings>(client, '/settings');
@@ -8,25 +11,38 @@ export function SettingsPage({ client }: { client: AdminClient }) {
   const { toast, show } = useToast();
   const [editing, setEditing] = useState<Provider | 'new' | null>(null);
   const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const selected = settings?.providers.find(provider => provider.id === settings.selectedProviderId);
   const selectProvider = async (id: string) => {
-    if (!settings || saving) return;
-    setSaving(true);
+    if (!settings || saving || resource.loading || id === settings.selectedProviderId) return;
+    setSaving(true); setFailed(false);
     try {
-      await client.request('/settings', 'PUT', { revision: settings.revision, selectedProviderId: id, autoMemoryEnabled: settings.autoMemoryEnabled, conversationHabitsEnabled: settings.conversationHabitsEnabled });
-      resource.reload(); show('已保存，下一次聊天调用使用新模型。');
-    } catch (e) { show(e instanceof Error ? e.message : '保存失败'); }
+      const saved = await client.request<Settings>('/settings', 'PUT', { revision: settings.revision, selectedProviderId: id, autoMemoryEnabled: settings.autoMemoryEnabled, conversationHabitsEnabled: settings.conversationHabitsEnabled });
+      resource.setData(saved); show('已保存，下一次聊天调用使用新模型。');
+    } catch (e) { setFailed(true); show(e instanceof Error ? e.message : '保存失败'); }
     finally { setSaving(false); }
   };
   return <>
-    <div className="panel-heading"><div><h1>模型配置</h1><p className="muted">添加模型服务，选择默认聊天模型。API Key 不会回显；保存后用于下一次调用。</p></div><button onClick={resource.reload}>刷新</button></div>
-    <ResourceStatus {...resource} />{toast && <Notice>{toast}</Notice>}
+    <div className="panel-heading"><div><h1>模型配置</h1><p className="muted">连接你喜欢的模型，为桌宠选择合适的思考方式。</p></div><button disabled={saving || resource.loading} onClick={resource.reload}><Icon name="refresh" size={15} />刷新</button></div>
+    <div className="settings-feedback"><ResourceStatus {...resource} />{!resource.loading && !resource.error && toast && <Notice error={failed}>{toast}</Notice>}</div>
     {settings && <>
-      <section className="panel"><h2>默认聊天模型</h2><label className="field-inline">默认模型服务<select disabled={saving} value={settings.selectedProviderId} onChange={e => void selectProvider(e.target.value)}><option value="">未选择</option>{settings.providers.filter(p => p.enabled).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label></section>
-      <section className="panel"><div className="panel-heading"><h2>模型服务</h2><button className="primary" onClick={() => setEditing('new')}>添加模型服务</button></div>
-        {settings.providers.length ? settings.providers.map(provider => <div className="provider-row" key={provider.id}><div><strong>{provider.name}</strong><small>{provider.model} · {provider.baseUrl}</small></div><span className={provider.enabled ? 'status-ok' : 'muted'}>{provider.enabled ? '已启用' : '已停用'} · {provider.hasCredential ? '已配置密钥' : '无密钥'}</span><div><button onClick={() => setEditing(provider)}>编辑 / 测试</button><button className="danger" onClick={async () => { if (!window.confirm('删除这个模型服务？')) return; try { await client.request('/providers/' + encodeURIComponent(provider.id), 'DELETE', { revision: settings.revision }); show('模型服务已删除'); resource.reload(); } catch (e) { show(e instanceof Error ? e.message : '删除失败'); } }}>删除</button></div></div>) : <p className="muted">还没有模型服务。</p>}
+      <section className="default-model" aria-label="默认聊天模型"><span className="model-mark"><Icon name="models" size={23} /></span><div className="default-model-copy"><h2><label htmlFor="default-provider">默认聊天模型</label></h2><p>{selected ? selected.model + (selected.enabled ? ' · 用于日常对话与任务' : ' · 此服务已停用，请重新选择') : '选择一个已启用的模型服务，开始与你的桌宠对话。'}</p></div><div className="default-model-select"><select id="default-provider" disabled={saving || resource.loading} value={settings.selectedProviderId} onChange={e => void selectProvider(e.target.value)}><option value="">未选择</option>{settings.providers.filter(p => p.enabled || p.id === settings.selectedProviderId).map(p => <option key={p.id} value={p.id} disabled={!p.enabled}>{p.name}{p.enabled ? '' : '（已停用）'}</option>)}</select></div></section>
+      <section aria-label="模型服务"><div className="settings-section-heading"><h2>模型服务<span className="count-badge">{settings.providers.length}</span></h2><button className="primary" disabled={saving || resource.loading} onClick={() => setEditing('new')}><Icon name="plus" size={16} />添加模型服务</button></div>
+        {settings.providers.length ? <div className="provider-list">{settings.providers.map(provider => <article className="model-provider" key={provider.id}>
+          <div className="model-provider-head"><span className="provider-avatar" aria-hidden="true">{provider.name.slice(0, 1).toUpperCase()}</span><div className="provider-title"><h3>{provider.name}{provider.id === settings.selectedProviderId && <span className="provider-default">默认</span>}</h3><small>{protocolLabel(provider.protocol)}{provider.supportsImages ? ' · 支持图片' : ''}</small></div><span className={'provider-status' + (provider.enabled ? ' enabled' : '')}>{provider.enabled ? '已启用' : '已停用'}</span></div>
+          <dl className="provider-detail"><div><dt>模型</dt><dd><code>{provider.model}</code></dd></div><div><dt>服务地址</dt><dd>{provider.baseUrl}</dd></div></dl>
+          <div className="provider-card-footer"><span className="provider-credential"><Icon name="key" size={14} />{provider.hasCredential ? '已配置密钥' : '未配置密钥'}</span><div className="row-actions"><button disabled={saving || resource.loading} onClick={() => setEditing(provider)}>编辑 / 测试</button><button disabled={saving || resource.loading} className="danger" aria-label={'删除 ' + provider.name} onClick={async () => {
+            if (!window.confirm('删除模型服务“' + provider.name + '”？')) return;
+            setSaving(true); setFailed(false);
+            try { await client.request('/providers/' + encodeURIComponent(provider.id), 'DELETE', { revision: settings.revision }); show('模型服务已删除'); resource.reload(); }
+            catch (e) { setFailed(true); show(e instanceof Error ? e.message : '删除失败'); }
+            finally { setSaving(false); }
+          }}>删除</button></div></div>
+        </article>)}</div> : <div className="provider-empty"><span className="model-mark"><Icon name="server" size={24} /></span><h3>连接第一个模型服务</h3><p>支持 OpenAI 兼容、Responses 和 Anthropic 协议。</p><button disabled={saving || resource.loading} onClick={() => setEditing('new')}><Icon name="plus" size={15} />添加模型服务</button></div>}
       </section>
+      <p className="settings-note"><Icon name="key" size={15} /><span>API Key 保存后不会回显。模型设置在下一次调用时生效。</span></p>
     </>}
-    {editing && settings && <ProviderEditor client={client} settings={settings} initial={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); resource.reload(); show('模型服务已保存，下一次调用生效。'); }} />}
+    {editing && settings && <ProviderEditor client={client} settings={settings} initial={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setFailed(false); setEditing(null); resource.reload(); show('模型服务已保存，下一次调用生效。'); }} />}
   </>;
 }
 
@@ -35,8 +51,12 @@ function ProviderEditor({ client, settings, initial, onClose, onSaved }: { clien
   const [name, setName] = useState(initial?.name || '');
   const [baseUrl, setBaseUrl] = useState(initial?.baseUrl || 'https://api.openai.com');
   const [model, setModel] = useState(initial?.model || '');
-  const [temperature, setTemperature] = useState(String(initial?.temperature ?? 0.7));
+  const [protocol, setProtocol] = useState<ModelProtocol>(initial?.protocol ?? 'openai');
+  const [thinkingMode, setThinkingMode] = useState<ThinkingMode>(initial?.thinkingMode ?? 'default');
+  const supportsThinking = protocol === 'openai' && /(^|\/)deepseek-(v4|flash)/i.test(model.trim());
+  const temperature = initial?.temperature ?? 0.7;
   const [enabled, setEnabled] = useState(initial?.enabled ?? true);
+  const [supportsImages, setSupportsImages] = useState(initial?.supportsImages ?? false);
   const [credential, setCredential] = useState('');
   const [models, setModels] = useState<string[]>([]);
   const [result, setResult] = useState<Check | null>(null);
@@ -46,7 +66,7 @@ function ProviderEditor({ client, settings, initial, onClose, onSaved }: { clien
     setBusy(operation); setResult(null);
     if (operation === 'models') setModels([]);
     try {
-      const value = await client.request<Check>('/providers/check', 'POST', { operation, id: initial?.id || '', revision: settings.revision, baseUrl, model, temperature: Number(temperature), credential: credential || null });
+      const value = await client.request<Check>('/providers/check', 'POST', { operation, id: initial?.id || '', revision: settings.revision, baseUrl, model, protocol, thinkingMode: supportsThinking ? thinkingMode : 'default', temperature, credential: credential || null });
       if (value.ok && value.models) setModels(value.models);
       setResult(value);
     } catch (e) { setResult({ ok: false, message: e instanceof Error ? e.message : '检查失败' }); }
@@ -55,19 +75,29 @@ function ProviderEditor({ client, settings, initial, onClose, onSaved }: { clien
   return <Modal title={initial ? '编辑模型服务' : '添加模型服务'} onClose={onClose}>
     <form className="form-stack" onSubmit={async e => {
       e.preventDefault(); if (busy) return; setBusy('save'); setResult(null);
-      try { await client.request('/providers', 'PUT', { revision: settings.revision, id: initial?.id || '', name, baseUrl, model, temperature: Number(temperature), enabled, credential: credential || null }); onSaved(); }
+      try { await client.request('/providers', 'PUT', { revision: settings.revision, id: initial?.id || '', name, baseUrl, model, protocol, thinkingMode: supportsThinking ? thinkingMode : 'default', temperature, enabled, supportsImages, credential: credential || null }); onSaved(); }
       catch (error) { setResult({ ok: false, message: error instanceof Error ? error.message : '保存失败' }); }
       finally { setBusy(''); }
     }}>
       <label>名称<input value={name} onChange={e => setName(e.target.value)} required disabled={!!busy} /></label>
+      <label>模型协议<select value={protocol} onChange={e => { setProtocol(e.target.value as ModelProtocol); setModels([]); setResult(null); }} disabled={!!busy}>
+        <option value="openai">OpenAI 兼容（Chat Completions）</option>
+        <option value="openai-responses">OpenAI Responses</option>
+        <option value="anthropic">Anthropic（Messages）</option>
+      </select></label>
+      <p className="muted">按服务商文档选择协议，并核对对应的 Base URL；不同协议可能需要不同地址。</p>
       <label>服务地址（Base URL）<input value={baseUrl} onChange={e => { setBaseUrl(e.target.value); setModels([]); setResult(null); }} required disabled={!!busy} /></label>
       <label>API Key（留空保留原密钥）<input type="password" value={credential} onChange={e => { setCredential(e.target.value); setModels([]); setResult(null); }} autoComplete="new-password" disabled={!!busy} /></label>
       <button type="button" disabled={!!busy || !baseUrl.trim()} onClick={() => void check('models')}>{busy === 'models' ? '正在读取…' : '读取模型列表'}</button>
       {!!models.length && <label>从列表选择<select value={models.includes(model) ? model : ''} onChange={e => { if (e.target.value) { setModel(e.target.value); setResult(null); } }} disabled={!!busy}><option value="">选择模型，或在下方手动填写</option>{models.map(id => <option key={id} value={id}>{id}</option>)}</select></label>}
       <label>模型名称<input value={model} onChange={e => { setModel(e.target.value); setResult(null); }} required disabled={!!busy} /></label>
-      <label>Temperature<input type="number" min="0" max="2" step="0.1" value={temperature} onChange={e => { setTemperature(e.target.value); setResult(null); }} disabled={!!busy} /></label>
+      {supportsThinking && <><label>思考模式<select value={thinkingMode} onChange={e => { setThinkingMode(e.target.value as ThinkingMode); setResult(null); }} disabled={!!busy}>
+        <option value="default">服务商默认</option><option value="disabled">快速回复（关闭深度思考）</option><option value="enabled">深度思考</option>
+      </select></label><p className="muted">日常聊天建议快速回复；复杂推理可开启深度思考，等待时间通常更长。需要服务商支持此模型的思考模式切换。</p></>}
+      <label className="switch"><input type="checkbox" checked={supportsImages} onChange={e => setSupportsImages(e.target.checked)} disabled={!!busy} />支持图片</label>
+      <p className="muted">按服务商提供的模型能力设置。勾选后，作为主模型时直接处理图片，不切换到备用视觉模型；连接测试只验证文字请求。</p>
       <label className="switch"><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} disabled={!!busy} />启用</label>
-      <p className="muted">测试使用当前表单，不会保存配置。连接测试会发送一条固定短消息，可能产生少量费用；不会发送聊天记录。</p>
+      <p className="muted">测试使用当前表单，不会保存配置。连接测试最多等待 60 秒，会发送一条固定短消息，可能产生少量费用；不会发送聊天记录。</p>
       {result && <Notice error={!result.ok}>{result.message}</Notice>}
       <div className="form-actions"><button type="button" onClick={onClose}>取消</button><button type="button" disabled={!!busy || !model.trim() || !baseUrl.trim()} onClick={() => void check('test')}>{busy === 'test' ? '正在测试…' : '测试连接'}</button><button className="primary" disabled={!!busy}>{busy === 'save' ? '正在保存…' : '保存'}</button></div>
     </form>

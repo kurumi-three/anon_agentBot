@@ -129,7 +129,7 @@ def episode_rows(query, before, limit):
 
 def edit_episode(locator, expected, *, text=None, title=None, delete=False):
     from personai.memory import store as store
-    from personai.study_index import tokenize
+    from personai.learning.study_index import tokenize
     from personai.agent.tool_evidence import redact_text
     with store.connection(write=True) as conn:
         row = conn.execute('SELECT * FROM episodes WHERE turn_id=?', (locator['turnId'],)).fetchone()
@@ -155,7 +155,7 @@ def logs(query, level, offset, limit, sanitize):
     truncated = False
     needle = query.strip().casefold()
     for suffix in ('', '.1', '.2', '.3'):
-        path = get_personai_dir() / 'logs' / ('personai.log' + suffix)
+        path = get_personai_dir() / 'logs' / ('personai.common.log' + suffix)
         try:
             with path.open('rb') as stream:
                 size = stream.seek(0, 2)
@@ -182,12 +182,12 @@ def logs(query, level, offset, limit, sanitize):
 
 
 def settings_snapshot():
-    from personai.settings_store import load_provider_settings
+    from personai.common.settings_store import load_provider_settings
     settings = load_provider_settings()
     cfg = settings.app_config
     providers = [{key: p.get(key, default) for key, default in
                   (('id', ''), ('name', ''), ('baseUrl', ''), ('model', ''),
-                   ('temperature', 0.7), ('enabled', True))} |
+                   ('temperature', 0.7), ('enabled', True), ('protocol', 'openai'), ('thinkingMode', 'default'), ('supportsImages', False))} |
                  {'hasCredential': bool(p.get('apiKey') or p.get('apiKeyStored'))}
                  for p in settings.providers]
     return {'revision': revision([cfg, settings.providers]), 'providers': providers,
@@ -197,7 +197,7 @@ def settings_snapshot():
 
 
 def save_settings(body):
-    from personai import settings_store as store
+    from personai.common import settings_store as store
     with store._settings_lock:
         settings = store.load_provider_settings()
         check_revision([settings.app_config, settings.providers], body.revision)
@@ -212,7 +212,7 @@ def save_settings(body):
 
 
 def save_provider(body):
-    from personai import settings_store as store
+    from personai.common import settings_store as store
     with store._settings_lock:
         settings = store.load_provider_settings()
         check_revision([settings.app_config, settings.providers], body.revision)
@@ -224,7 +224,10 @@ def save_provider(body):
             provider = {'id': store.new_provider_id()}
             settings.providers.append(provider)
         provider.update(name=body.name, baseUrl=store.normalize_base_url(body.baseUrl),
-                        model=body.model, temperature=body.temperature, enabled=body.enabled)
+                        model=body.model, temperature=body.temperature, enabled=body.enabled, protocol=body.protocol, thinkingMode=body.thinkingMode)
+        # Older clients omit capabilities; keep an existing declaration on edit.
+        if 'supportsImages' in body.model_fields_set or 'supportsImages' not in provider:
+            provider['supportsImages'] = body.supportsImages
         if body.credential is not None:
             provider['apiKey'] = body.credential
             provider['apiKeyStored'] = bool(body.credential)
@@ -233,7 +236,7 @@ def save_provider(body):
 
 
 def delete_provider(provider_id, expected):
-    from personai import settings_store as store
+    from personai.common import settings_store as store
     with store._settings_lock:
         settings = store.load_provider_settings()
         check_revision([settings.app_config, settings.providers], expected)

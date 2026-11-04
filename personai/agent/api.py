@@ -27,8 +27,8 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from personai.agent import session_service as default_session_service
-from personai import event_bus as default_event_bus
-from personai import task_service as default_task_service
+from personai.common import event_bus as default_event_bus
+from personai.workspace import task_service as default_task_service
 from personai.agent.host import get_agent_host
 from personai.agent.runtime import (
     AgentTargetDisabled,
@@ -135,7 +135,7 @@ def _request_id(request: Request) -> str:
 def _known_redact_values(api_token: str) -> tuple[str, ...]:
     values = {str(api_token or "")}
     try:
-        from personai import provider_client
+        from personai.providers import provider_client
 
         for provider in provider_client.load_providers():
             values.add(str(getattr(provider, "api_key", "") or ""))

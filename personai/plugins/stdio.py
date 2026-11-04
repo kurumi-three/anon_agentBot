@@ -99,6 +99,12 @@ class MCPProcess:
                         process.kill()
                     except OSError:
                         pass
+                # kill() 只发终止信号，不等句柄释放；Windows 上测试进程
+                # 随后 rmtree 数据目录会撞 WinError 32（子进程 cwd 在其中）。
+                try:
+                    process.wait(timeout=5)
+                except Exception:  # noqa: BLE001
+                    pass
 
     def run(self, python: str, entry: Path, data_dir: Path, action: Callable,
             *, timeout: float, should_stop: Callable[[], bool] = lambda: False):

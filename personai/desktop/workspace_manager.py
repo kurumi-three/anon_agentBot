@@ -10,15 +10,15 @@ from typing import Callable, Iterable, Optional
 
 from PySide6.QtCore import QObject, Signal
 
-from personai import member_profiles
-from personai import members as members_store
-from personai import prompt_protocols
-from personai import task_service
+from personai.workspace import member_profiles
+from personai.workspace import members as members_store
+from personai.prompts import protocols as prompt_protocols
+from personai.workspace import task_service
 from personai.agent.harness import HarnessController, HarnessRuntime, HarnessSpec
 from personai.agent.host import get_agent_host
 from personai.agent.runtime import RuntimeEvents, RuntimeLaunchError
 from personai.agent.collaboration_events import DiscussionEvents
-from personai.assistant_identity import ASSISTANT_ID, assistant_identity
+from personai.prompts.assistant_identity import ASSISTANT_ID, assistant_identity
 
 
 def _member_ids(values: Optional[Iterable[object]]) -> list[str]:
@@ -143,7 +143,10 @@ class _TaskRunBridge(QObject):
                     HarnessSpec(objective=content or "未命名任务", title=title,
                                 workspace_id=str(task.get("id") or ""),
                                 task_contract=task.get("taskContract"),
-                                approved_plan=task_planning.approved_snapshot(task) if plan else None),
+                                approved_plan=task_planning.approved_snapshot(task) if plan else None,
+                                runtime_kind=str(task.get("runtimeKind") or "chat_api"),
+                                file_policy={"root": str(task.get("workspaceRoot") or ""),
+                                             "preset": str(task.get("filePreset") or "read-only")}),
                     runtime_events=RuntimeEvents(
                         on_message=self.sig_done.emit, on_error=self.sig_error.emit,
                         on_finished=self.sig_finished.emit,
@@ -250,8 +253,11 @@ class WorkspaceManager(QObject):
             if str(task.get("id") or "")
         }
 
-    def create_canvas_task(self, title: str = "", desc: str = "", *, task_contract: Optional[dict] = None, plan_first: bool = False) -> dict:
-        task = task_service.create_task(title, desc, source="desktop", task_contract=task_contract, plan_first=plan_first)
+    def create_canvas_task(self, title: str = "", desc: str = "", *, task_contract: Optional[dict] = None,
+                           plan_first: bool = False, runtime_kind: str = "chat_api", workspace_root: str = "",
+                           file_preset: str = "read-only") -> dict:
+        task = task_service.create_task(title, desc, source="desktop", task_contract=task_contract, plan_first=plan_first,
+            runtime_kind=runtime_kind, workspace_root=workspace_root, file_preset=file_preset)
         self._task_links[task["id"]] = []
         return task
 
@@ -416,12 +422,6 @@ class WorkspaceManager(QObject):
             reason="user_requested",
             source="desktop",
         )
-
-    def hide_all(self) -> None:
-        """兼容反作弊调用；能力协作层已没有独立桌面窗口。"""
-
-    def show_all(self) -> None:
-        """兼容反作弊调用；能力协作层已没有独立桌面窗口。"""
 
     def shutdown(self) -> None:
         for bridge in list(self._bridges):

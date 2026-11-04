@@ -1,7 +1,7 @@
 # 安装 MinerU 到独立环境 venv-mineru（PDF 公式/版面解析引擎）
 #
 # 为什么独立：MinerU 在 Windows 上只支持 Python 3.10-3.12（依赖 ray），
-# 主 venv 是 3.13，装不进去。这里用 uv 单独建一个 3.11 环境，
+# 主 .venv 是 3.13，装不进去。这里用 uv 单独建一个 3.11 环境，
 # 桌宠会自动在 <项目根>/venv-mineru/Scripts/mineru.exe 找到它。
 #
 # 用法（项目根目录）：
@@ -21,7 +21,7 @@ $Py = Join-Path (Join-Path $Venv "Scripts") "python.exe"
 
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
     Write-Host "缺少 uv，先安装：" -ForegroundColor Yellow
-    Write-Host "  pip install uv"
+    Write-Host "  https://docs.astral.sh/uv/getting-started/installation/"
     exit 1
 }
 

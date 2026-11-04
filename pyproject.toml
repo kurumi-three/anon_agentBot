@@ -1,46 +1,65 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
-name = "personai-assistant-py"
-version = "0.1.0"
-description = "Add your description here"
+name = "personai-assistant"
+version = "0.3.0"
+description = "本地优先的 Harness 桌面 AI 助手 / 桌宠（PySide6）"
 readme = "README.md"
-authors = [
-    { name = "hanhan2000", email = "730521870@qq.com" }
-]
-requires-python = ">=3.12"
+requires-python = ">=3.10,<3.15"
 dependencies = [
-    "ddgs>=9.0",
-    "edge-tts>=6.1",
-    "faiss-cpu>=1.13,<2",
-    "fastapi>=0.115",
-    "httpx>=0.27",
-    "live2d-py>=0.7",
-    "mss>=9.0",
-    "numpy>=2.0",
-    "onnxruntime>=1.17",
-    "pillow>=10.0",
-    "psutil>=5.9",
-    "pyopengl>=3.1",
-    "pypinyin>=0.53",
-    "pyside6>=6.6",
-    "pyside6-fluent-widgets>=1.11",
-    "pywin32>=306 ; sys_platform == 'win32'",
-    "rapidocr>=3.9",
-    "sherpa-onnx>=1.13",
-    "trafilatura>=2.0",
-    "uvicorn>=0.30",
+    "PySide6>=6.6,<7",
+    "PySide6-Fluent-Widgets>=1.11",
+    "httpx>=0.27,<1",
     "watchdog>=4.0",
+    "psutil>=5.9",
+    "pywin32>=306; sys_platform == 'win32'",
+    "fastapi>=0.115,<1",
+    "uvicorn>=0.30",
     "websockets>=15,<17",
 ]
 
 [project.scripts]
+personai = "personai.app:run"
 personai-assistant-py = "personai.app:run"
 
-[build-system]
-requires = ["uv_build>=0.12.17,<0.13.0"]
-build-backend = "uv_build"
+[project.optional-dependencies]
+# The local API is required by the Web management console and is in core.
+api = []
+qq = ["websockets>=15,<17"]
+web = ["ddgs>=9.0", "trafilatura>=2.0"]
+live2d = ["live2d-py>=0.7", "PyOpenGL>=3.1", "numpy>=2.0"]
+# Keep the wrapper and native core together; wrapper index metadata omits the core.
+speech = ["numpy>=2.0", "sherpa-onnx==1.13.4", "sherpa-onnx-core==1.13.4", "pypinyin>=0.53", "edge-tts>=6.1"]
+vision = ["mss>=9.0", "pillow>=10.0"]
+automation = ["mss>=9.0", "pillow>=10.0", "rapidocr>=3.9", "onnxruntime>=1.17"]
+memory = ["faiss-cpu>=1.13,<2"]
+security = ["keyring>=25.0"]
+study = ["pypdf>=5.0"]
+# Optional local model interface; checkpoints are downloaded only on explicit use.
+decision = ["torch>=2.6", "laya>=0.3.4"]
+# Normal desktop/development features. The large decision engine is opt-in.
+full = ["personai-assistant[qq,web,live2d,speech,vision,automation,memory,security,study]"]
 
-# 主模块采用平铺布局（仓库根下的 personai/），不是 uv_build 默认的 src/ 布局
-[tool.uv.build-backend]
-module-name = "personai"
-module-root = ""
+[dependency-groups]
+build = ["pyinstaller>=6.12"]
 
+[tool.uv]
+required-version = ">=0.9"
+default-groups = []
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'win32' or sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.setuptools.packages.find]
+include = ["personai*"]
+
+[tool.setuptools.package-data]
+"personai" = ["skills/*/SKILL.md", "skills/*/workflow.json", "skills/*/references/*.md"]
+"personai.prompts.protocols" = ["*.md"]

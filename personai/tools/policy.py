@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from ..config import get_app_root, load_app_config
-from ..log import get_logger
+from personai.common.log import get_logger
 
 _log = get_logger("tools.policy")
 
@@ -28,7 +28,6 @@ _DEFAULT_ALLOWED = [
     "knowledge/",
     "tools/",
     "roles/",
-    "sidecar/",
     "study/",
 ]
 
@@ -37,6 +36,7 @@ _DEFAULT_DENIED = [
     ".personai/provider-secrets.json",
     ".personai/agent-api-token",
     "venv/",
+    ".venv/",
     "**/node_modules/**",
     "**/.git/**",
     "**/__pycache__/**",
@@ -46,12 +46,22 @@ _DEFAULT_DENIED = [
 @dataclass(frozen=True)
 class ToolsConfig:
     enabled: bool = True
-    max_rounds: int = 4
+    # 4 步对「先看目录再读几个文件」这类请求根本不够：轮数用尽后模型只会
+    # 说「还没读完」，用户看到的是一堆工具调用加一句道歉。8 步能走完
+    # 「列目录 → 读 2-3 个关键文件 → 汇总」这条最短路径。
+    max_rounds: int = 8
     # 工具环那一跳的读超时。默认 30s 对推理模型太短:它要先想清楚该不该
     # 调工具再回,首字节常在 40s 之后。超时会退化成无工具请求,模型就开始
     # 在正文里编造工具调用(见 tools/loop.py 的 strip_fake_tool_calls)。
     tool_timeout_seconds: float = 90.0
     workspace_root: Path = field(default_factory=get_app_root)
+    # 读取范围：workspace=只在工作区内（默认）；anywhere=允许任意本地绝对路径。
+    # anywhere 仍拒绝硬 denylist（密钥文件）与 deniedPaths，只是不再要求落在某个根内。
+    read_scope: str = "workspace"
+    # 用户确认后额外开放的目录（tools.extraWorkspaceRoots）。只能用绝对路径访问，
+    # 不受 allowed_paths 前缀限制，但 denied_paths 与硬 denylist 照常生效。
+    extra_roots: tuple[Path, ...] = ()
+    danger_full_access: bool = False
     allowed_paths: list[str] = field(default_factory=lambda: list(_DEFAULT_ALLOWED))
     denied_paths: list[str] = field(default_factory=lambda: list(_DEFAULT_DENIED))
     max_file_bytes: int = 100_000
@@ -67,18 +77,43 @@ def load_tools_config(cfg: Optional[dict[str, Any]] = None) -> ToolsConfig:
         section = {}
 
     enabled = bool(section.get("enabled", True))
-    max_rounds = int(section.get("maxRounds") or 4)
+    max_rounds = int(section.get("maxRounds") or 8)
     max_rounds = max(1, min(max_rounds, 12))
 
     workspace = str(section.get("workspaceRoot") or "").strip()
     workspace_root = Path(workspace).expanduser().resolve() if workspace else get_app_root()
 
     allowed = section.get("allowedPaths")
-    if not isinstance(allowed, list) or not allowed:
-        allowed = list(_DEFAULT_ALLOWED)
+    if not isinstance(allowed, list):
+        # 显式配置了工作区根目录时，默认放开整个根目录：默认允许列表里的
+        # personai/、ui/src/ 等都是应用自身目录下的前缀，换了根之后全都不存在，
+        # 继续套用会让 read_file / list_files 对所有文件都报 outside allowedPaths。
+        # 未配置根目录时沿用默认允许列表。deniedPaths 与硬 denylist 仍然生效。
+        allowed = [] if workspace else list(_DEFAULT_ALLOWED)
+    elif workspace and allowed:
+        # 显式列表可能是上一个根目录留下的：一个都命中不了说明已经失效，
+        # 继续套用会让新根下的所有文件都被拒。命中不了就忽略并留日志。
+        prefixes = [str(p) for p in allowed
+                    if isinstance(p, str) and p.strip()
+                    and not any(ch in p for ch in "*?")]
+        if prefixes and not any((workspace_root / p.rstrip("/")).exists() for p in prefixes):
+            _log.info("allowedPaths 在新工作区 %s 下全部不存在，已忽略", workspace_root)
+            allowed = []
     denied = section.get("deniedPaths")
     if not isinstance(denied, list) or not denied:
         denied = list(_DEFAULT_DENIED)
+
+    read_scope = str(section.get("readScope") or "workspace").strip().lower()
+    if read_scope not in ("workspace", "anywhere"):
+        read_scope = "workspace"
+
+    extra_roots: list[Path] = []
+    raw_extra = section.get("extraWorkspaceRoots")
+    if isinstance(raw_extra, list):
+        for item in raw_extra:
+            resolved_extra, _reason = validate_workspace_root(str(item or ""))
+            if resolved_extra is not None and resolved_extra not in extra_roots:
+                extra_roots.append(resolved_extra)
 
     max_file_bytes = int(section.get("maxFileBytes") or 100_000)
     max_file_bytes = max(1024, min(max_file_bytes, 2_000_000))
@@ -92,11 +127,13 @@ def load_tools_config(cfg: Optional[dict[str, Any]] = None) -> ToolsConfig:
         tool_timeout = 90.0
     tool_timeout = max(10.0, min(tool_timeout, 300.0))
 
-    return ToolsConfig(
+    result = ToolsConfig(
         enabled=enabled,
         max_rounds=max_rounds,
         tool_timeout_seconds=tool_timeout,
         workspace_root=workspace_root,
+        read_scope=read_scope,
+        extra_roots=tuple(extra_roots),
         allowed_paths=[str(p) for p in allowed],
         denied_paths=[str(p) for p in denied],
         max_file_bytes=max_file_bytes,
@@ -104,12 +141,10 @@ def load_tools_config(cfg: Optional[dict[str, Any]] = None) -> ToolsConfig:
         max_list_entries=max_list_entries,
     )
 
-
-def _as_posix_rel(path: Path, root: Path) -> str:
-    try:
-        return path.resolve().relative_to(root.resolve()).as_posix()
-    except ValueError:
-        return path.resolve().as_posix()
+    if cfg is None:
+        from .file_sandbox import apply
+        result = apply(result)
+    return result
 
 
 def _match_any(rel_posix: str, patterns: list[str]) -> bool:
@@ -133,6 +168,9 @@ def _match_any(rel_posix: str, patterns: list[str]) -> bool:
         # fnmatch on with-leading pattern variants
         if fnmatch.fnmatch(rel, pat.lstrip("/")):
             return True
+        if pat.startswith("**/") and fnmatch.fnmatch(rel, pat[3:]):
+            # `**/` 按惯例应匹配 0 层目录；根部的 node_modules 也要算命中。
+            return True
         if not pat.startswith("**/") and fnmatch.fnmatch(rel, "**/" + pat):
             return True
     return False
@@ -140,6 +178,189 @@ def _match_any(rel_posix: str, patterns: list[str]) -> bool:
 
 class PathSandboxError(ValueError):
     """Raised when a tool path escapes the workspace or hits a denylist."""
+
+
+# 沙箱拒绝的三种性质，回给模型的下一步完全不同。混为一谈的代价很具体：
+# 只回 `path escapes workspace root` 时，模型把它当成「读不了」，直接向用户
+# 复述 —— 而 request_workspace_access 就在工具表里，批准一次就能读。
+_DENIED_MARK = "denied"
+_NOT_FOUND_MARK = "does not exist"
+_SCOPE_MARKS = ("escapes workspace root", "outside allowedPaths")
+
+
+def sandbox_error_text(exc: Exception) -> str:
+    """把沙箱拒绝翻译成模型能直接执行（或直接放弃）的下一步。
+
+    分三类而不是一律加长：
+    - 越界：可以申请授权，说清两条合法出路，并劝阻换写法重试；
+    - 硬拒绝（凭据/密钥/依赖目录）：申请也不会过，明确要求不要重试；
+    - 路径不存在/无法解析：是输入问题，与权限无关，别让模型去申请授权。
+    """
+    text = str(exc)
+    if _DENIED_MARK in text:
+        return (
+            f"{text}\n"
+            "这是硬性拒绝（凭据、密钥或依赖目录），申请授权也不会通过。"
+            "不要重试，也不要换写法绕过，直接告诉用户这个路径读不了。"
+        )
+    if any(mark in text for mark in _SCOPE_MARKS):
+        return (
+            f"{text}\n"
+            "这是读取范围的限制，不是文件不存在，换一种写法重试也不会成功。"
+            "请按工具返回的 sandbox_permissions 升格指引原样重试一次；没有升格指引时，"
+            "请选择目标目录创建新会话。已有会话工作区固定，不能通过修改全局目录扩大范围。"
+        )
+    if _NOT_FOUND_MARK in text:
+        return f"{text}\n路径不存在。先用 list_files 看上级目录，不要凭空猜文件名。"
+    return text
+
+
+# 额外目录（用户确认后开放）不能整块开放这些位置：凭据库、系统目录与用户主目录。
+# venv/node_modules 等也拒绝：把被依赖目录本身设成根，会让相对根的 deniedPaths
+# 失效（子文件的相对路径里不再包含该目录名），属于沙箱旁路。
+_EXTRA_ROOT_DENIED_PARTS = {
+    ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".personai",
+    "venv", ".venv", "node_modules", ".git", "__pycache__",
+}
+_EXTRA_ROOT_DENIED_NAMES = {
+    "windows",
+    "program files",
+    "program files (x86)",
+    "programdata",
+    "system volume information",
+    "$recycle.bin",
+}
+
+# 任意路径读取模式下仍然拒绝的凭据/应用数据目录（出现在路径任意一段即拒绝）。
+# 这些目录里几乎全是密钥与令牌，正常项目读取用不到。
+_ANYWHERE_DENIED_PARTS = {
+    ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".personai",
+}
+
+
+def validate_workspace_root(raw: str) -> tuple[Optional[Path], str]:
+    """校验一个「额外可读目录」。返回 (解析后的路径, 失败原因)。
+
+    只接受已存在的本地文件夹；磁盘根、用户主目录与凭据/系统目录一律拒绝。
+    用户仍要逐次确认，这里挡的是「同意的对象本身就是雷区」的情况。
+    """
+    text = str(raw or "").strip().strip('"').strip("'")
+    if not text:
+        return None, "路径不能为空"
+    candidate = Path(text).expanduser()
+    if not candidate.is_absolute():
+        return None, "请提供绝对路径（例如 D:\\myproject）"
+    if str(candidate).startswith(("\\\\", "//")):
+        return None, "不支持网络路径，请指定本地磁盘上的项目文件夹"
+    try:
+        resolved = candidate.resolve()
+    except OSError as exc:
+        return None, f"路径无法解析：{exc}"
+    if not resolved.is_dir():
+        return None, f"目录不存在或不是文件夹：{resolved}"
+    if resolved.parent == resolved:
+        return None, "不能把磁盘根目录设为可读范围，请指定具体项目文件夹"
+    try:
+        home = Path.home().resolve()
+    except (OSError, RuntimeError):
+        home = None
+    if home is not None and resolved == home:
+        return None, "不能把整个用户主目录设为可读范围，请指定具体项目文件夹"
+    parts = {part.casefold() for part in resolved.parts}
+    blocked = parts & _EXTRA_ROOT_DENIED_PARTS
+    if blocked:
+        return None, f"不能开放含凭据或应用数据的目录：{sorted(blocked)[0]}"
+    if any(part.casefold() in _EXTRA_ROOT_DENIED_NAMES for part in resolved.parts):
+        return None, "不能开放 Windows 系统目录"
+    return resolved, ""
+
+
+def workspace_roots(config: ToolsConfig) -> list[Path]:
+    """主工作区 + 已确认的额外目录，顺序固定。"""
+    roots = [config.workspace_root.resolve()]
+    for extra in tuple(config.extra_roots or ()):
+        try:
+            resolved = Path(extra).resolve()
+        except OSError:
+            continue
+        if resolved not in roots:
+            roots.append(resolved)
+    return roots
+
+
+def locate_workspace_path(
+    path: str | Path,
+    config: ToolsConfig,
+    *,
+    must_exist: bool = False,
+) -> tuple[Path, str, Path]:
+    """把路径落到主工作区或某个额外目录上。
+
+    返回 (命中的根, 相对该根的 posix 路径, 解析后的绝对路径)。
+    allowedPaths 只有主工作区适用；额外目录本身就是用户确认过的授权范围，
+    deniedPaths 与硬 denylist 对所有根源都生效。
+    """
+    raw = str(path or "").strip()
+    if not raw:
+        raise PathSandboxError("path is empty")
+
+    primary = config.workspace_root.resolve()
+    candidate = Path(raw)
+    if config.read_scope == "anywhere" and not config.danger_full_access and str(candidate).startswith(("\\\\", "//")):
+        raise PathSandboxError("path is denied: only local paths are supported")
+    if not candidate.is_absolute():
+        candidate = primary / candidate
+    try:
+        resolved = candidate.resolve()
+    except OSError as exc:
+        raise PathSandboxError(f"cannot resolve path: {exc}") from exc
+
+    # 多个根同时包含该路径时取最具体（最深）的那个：额外目录可能嵌套在主工作区
+    # 里，用户显式授权它的意图应当优先于主工作区的 allowedPaths 前缀限制。
+    matches: list[tuple[int, Path, str]] = []
+    for root in workspace_roots(config):
+        try:
+            matches.append((len(root.parts), root, resolved.relative_to(root).as_posix()))
+        except ValueError:
+            continue
+    anywhere = config.read_scope == "anywhere"
+    if anywhere and not config.danger_full_access and str(resolved).startswith(("\\\\", "//")):
+        raise PathSandboxError("path is denied: only local paths are supported")
+    if matches:
+        _depth, root, rel = max(matches, key=lambda item: item[0])
+    elif anywhere:
+        # 任意本地路径模式：不要求落在某个根内，用绝对路径参与 denylist 匹配。
+        # deniedPaths 里的 **/node_modules/** 之类照样能命中绝对路径。
+        root, rel = Path(resolved.anchor), resolved.as_posix()
+    else:
+        raise PathSandboxError("path escapes workspace root")
+
+    name = resolved.name.lower()
+    if not config.danger_full_access and (name in _HARD_DENIED_NAMES or name.endswith(".pem") or name.endswith(".key")):
+        raise PathSandboxError(f"path is denied: {rel}")
+    if anywhere and not config.danger_full_access and (parts := {part.casefold() for part in resolved.parts}) & _ANYWHERE_DENIED_PARTS:
+        raise PathSandboxError(f"path is denied: {rel}")
+    if not config.danger_full_access and (_match_any(rel, config.denied_paths) or _match_any(resolved.as_posix(), config.denied_paths)):
+        raise PathSandboxError(f"path is denied: {rel}")
+
+    # If allowed_paths is non-empty, require a match (except root listing of allowed trees).
+    if (not anywhere and root == primary and config.allowed_paths
+            and not _match_any(rel, config.allowed_paths)):
+        # allow the workspace root itself only for list of allowed dirs, not for reads of random files
+        if rel not in ("", "."):
+            raise PathSandboxError(f"path is outside allowedPaths: {rel}")
+
+    if must_exist and not resolved.exists():
+        raise PathSandboxError(f"path does not exist: {rel}")
+    return root, rel, resolved
+
+
+def match_workspace_path(path: str | Path, config: ToolsConfig) -> Optional[tuple[Path, str, Path]]:
+    """同 locate_workspace_path，但被拒绝时返回 None（用于遍历时逐项过滤）。"""
+    try:
+        return locate_workspace_path(path, config)
+    except PathSandboxError:
+        return None
 
 
 def resolve_in_workspace(
@@ -152,39 +373,9 @@ def resolve_in_workspace(
 
     Raises PathSandboxError on traversal / denylist / not-allowed.
     """
-    raw = str(relative_or_absolute or "").strip()
-    if not raw:
-        raise PathSandboxError("path is empty")
-
-    root = config.workspace_root.resolve()
-    candidate = Path(raw)
-    if not candidate.is_absolute():
-        candidate = root / candidate
-    try:
-        resolved = candidate.resolve()
-    except OSError as exc:
-        raise PathSandboxError(f"cannot resolve path: {exc}") from exc
-
-    try:
-        resolved.relative_to(root)
-    except ValueError as exc:
-        raise PathSandboxError("path escapes workspace root") from exc
-
-    rel = _as_posix_rel(resolved, root)
-    name = resolved.name.lower()
-    if name in _HARD_DENIED_NAMES or name.endswith(".pem") or name.endswith(".key"):
-        raise PathSandboxError(f"path is denied: {rel}")
-    if _match_any(rel, config.denied_paths):
-        raise PathSandboxError(f"path is denied: {rel}")
-
-    # If allowed_paths is non-empty, require a match (except root listing of allowed trees).
-    if config.allowed_paths and not _match_any(rel, config.allowed_paths):
-        # allow the workspace root itself only for list of allowed dirs, not for reads of random files
-        if rel not in ("", "."):
-            raise PathSandboxError(f"path is outside allowedPaths: {rel}")
-
-    if must_exist and not resolved.exists():
-        raise PathSandboxError(f"path does not exist: {rel}")
+    _root, _rel, resolved = locate_workspace_path(
+        relative_or_absolute, config, must_exist=must_exist
+    )
     return resolved
 
 
@@ -209,14 +400,19 @@ def is_tools_enabled_for_target(target: Optional[dict], config: Optional[ToolsCo
 
 # ── UI 自动化(uiAutomation):默认关闭；开启后模型才看得到点击/按键工具 ──
 
+UI_AUTOMATION_ALLOWLIST_REQUIRED = (
+    "UI 自动化未配置进程白名单；请先在设置里填写允许操作的进程名"
+    "（系统 → 工具权限；tools.uiAutomation.allowedProcesses）。"
+)
+
+
 @dataclass(frozen=True)
 class UIAutomationConfig:
     """写操作权限。enabled 默认 False —— 关着时连工具 schema 都不注册。"""
 
     enabled: bool = False
-    # 空列表 = 不限制进程；非空则进程名必须命中其一（支持 "game*" 前缀、忽略 .exe）
+    # 空列表拒绝所有操作；非空则进程名必须命中其一（支持 "game*" 前缀、忽略 .exe）
     allowed_processes: list[str] = field(default_factory=list)
-    deny_anti_cheat: bool = False
     require_foreground: bool = False
     max_consecutive_failures: int = 3
 
@@ -232,17 +428,15 @@ def load_uiautomation_config(cfg: Optional[dict[str, Any]] = None) -> UIAutomati
     enabled = bool(section.get("enabled", False))
     raw_allow = section.get("allowedProcesses")
     if isinstance(raw_allow, list):
-        allowed = [str(x).strip() for x in raw_allow if str(x).strip()]
+        allowed = [x.strip() for x in raw_allow if isinstance(x, str) and x.strip()]
     else:
         allowed = []
-    deny_ac = bool(section.get("denyAntiCheat", False))
     require_fg = bool(section.get("requireForeground", False))
     max_fail = int(section.get("maxConsecutiveFailures") or 3)
     max_fail = max(1, min(max_fail, 20))
     return UIAutomationConfig(
         enabled=enabled,
         allowed_processes=allowed,
-        deny_anti_cheat=deny_ac,
         require_foreground=require_fg,
         max_consecutive_failures=max_fail,
     )

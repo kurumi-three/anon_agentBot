@@ -8,11 +8,13 @@
 """
 from __future__ import annotations
 
+import html
 import re
 import threading
 import time
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, Qt, Signal, QObject, QTimer
+from PySide6.QtCore import QBuffer, QEasingCurve, QEvent, QIODevice, QPropertyAnimation, Qt, Signal, QObject, QTimer
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QGraphicsOpacityEffect,
@@ -20,20 +22,20 @@ from PySide6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QPushButton,
+    QListWidget,
+    QListWidgetItem,
+    QDialog,
     QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
-from personai.memory import facts as memory
-from personai import emotion as emotion_mod
-from personai.desktop.conversation import DesktopConversation
-from personai.provider_client import load_providers
-from personai.settings_store import load_provider_settings
+from personai.desktop import emotion as emotion_mod
+from personai.channels.conversation_bridge import ConversationBridge
 from personai.config import load_app_config
 
-from personai.log import get_logger
+from personai.common.log import get_logger
 
 _log = get_logger("chat_panel")
 
@@ -84,6 +86,8 @@ MERGE_MAX_HOLD_SECONDS = 12.0
 # 每条气泡独立停留一段时间，过期后淡出；历史数据和滚动位置仍保留。
 CHAT_BUBBLE_TIMEOUT_MS = 120_000
 CHAT_BUBBLE_FADE_MS = 900
+# 自适应高度时参考最近几条气泡（旧气泡淡出后就不再占可视预算）
+_AUTO_GROW_BUBBLES = 2
 
 # 气泡显示前剥 markdown 记号用的正则。刻意**保留换行**:分条和段落是模型的
 # 表达结构,压成一行就全毁了(朗读才需要压行,见 voice.tts_text)。
@@ -141,6 +145,7 @@ class _Composer(QPlainTextEdit):
     send_requested = Signal()
     escape_pressed = Signal()  # 输入框里按 Esc:交给面板去收起聊天
     files_dropped = Signal(list)  # 拖进来的 PDF/MD 路径,交给面板预填导入话术
+    image_pasted = Signal(object)  # 粘贴进来的图片(QImage),交给面板落盘并挂到待发消息
 
     _MIN_H = 30
     _MAX_H = 84
@@ -176,6 +181,31 @@ class _Composer(QPlainTextEdit):
             return
         super().dropEvent(event)
 
+    # 剪贴板里的图片不能当文本插入:默认行为会插入一串空字符,用户以为没粘上。
+    # 这里截下来交给面板落盘,输入框只显示一个占位提示。
+    @staticmethod
+    def _clipboard_image(mime) -> object:
+        if mime is None or not mime.hasImage():
+            return None
+        image = mime.imageData()
+        if isinstance(image, QImage) and not image.isNull():
+            return image
+        if isinstance(image, QPixmap) and not image.isNull():
+            return image.toImage()
+        return None
+
+    def canInsertFromMimeData(self, source) -> bool:  # noqa: N802
+        if self._clipboard_image(source) is not None:
+            return True
+        return super().canInsertFromMimeData(source)
+
+    def insertFromMimeData(self, source) -> None:  # noqa: N802
+        image = self._clipboard_image(source)
+        if image is not None:
+            self.image_pasted.emit(image)
+            return
+        super().insertFromMimeData(source)
+
     def _auto_grow(self) -> None:
         # QPlainTextDocumentLayout 的 documentSize().height() 是**行数**,不是像素
         lines = max(1, int(self.document().size().height()))
@@ -209,6 +239,7 @@ class _Bubble(QLabel):
         # 而 super().__init__(text) 会在它赋值前就触发一次 setText。
         super().__init__("")
         self._role = role
+        self._raw = ""
         self.setWordWrap(True)
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
@@ -229,16 +260,40 @@ class _Bubble(QLabel):
         self.setText(text)
 
     def setText(self, text: str) -> None:  # noqa: N802
-        """助手气泡在显示前剥掉 markdown 记号。
+        """流式/默认路径：显示**纯文本**，只剥掉 markdown 记号。
 
-        QLabel 只认 HTML 不认 markdown,所以 `**粗体**` 之类本来就会原样显示;
-        而 TextFormat 又必须锁死在 PlainText —— 模型偶尔会吐出 `<div>` 这类
-        尖括号内容,一旦按富文本解析就会吞内容。两相叠加的结果是满屏星号和
-        反引号,所以这里直接把记号去掉。
+        流式时每 45ms 就会调一次 setText(全文)，这条路径必须便宜，所以不走
+        富文本。完成时由 set_rich() 升级为受控 HTML。
 
-        只处理助手:用户自己打的字原样保留,剥掉等于改了他的输入。
+        强制回到 PlainText 是必须的：同一气泡可能在 set_rich 之后被重新用于
+        下一段流式（要求修正时复用气泡），富文本格式会残留。
         """
-        super().setText(clean_markdown_for_display(text) if self._role == "assistant" else text)
+        self._raw = str(text or "")
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        if self._role == "assistant":
+            super().setText(clean_markdown_for_display(self._raw))
+        else:
+            # 用户自己打的字原样保留，剥掉等于改了他的输入
+            super().setText(self._raw)
+
+    def set_rich(self, text: str) -> None:  # noqa: N802
+        """完成态：按受控富文本渲染（粗体/列表/标题/代码块）。
+
+        安全边界：markdown_to_html 先转义再拼标签，所以模型吐出的 <div> 这类
+        内容仍以字面文本显示。
+        """
+        self._raw = str(text or "")
+        if self._role != "assistant":
+            self.setText(self._raw)
+            return
+        self.setTextFormat(Qt.TextFormat.RichText)
+        super().setText(markdown_to_html(self._raw))
+
+    def plain_text(self) -> str:
+        """气泡内容的纯文本投影（供测试/复制，与显示无关）。"""
+        if self._role == "assistant":
+            return clean_markdown_for_display(self._raw)
+        return self._raw
 
 
 def clean_markdown_for_display(text: str) -> str:
@@ -277,6 +332,131 @@ def _clean_markdown_prose(text: str) -> str:
     return t
 
 
+# —— 富文本渲染 ——
+# 先转义、再拼自己认识的标签。“先转义”是硬约束：模型吐出的 <div>/<img> 必须
+# 作为字面文本显示，否则等于把未清洗的 HTML 直接塞进渲染器（旧实现为此把
+# TextFormat 锁死在 PlainText，代价是满屏星号反引号）。
+_CODE_BLOCK_RE = re.compile(r"(```.*?```)", re.S)
+# 行内代码先换成哨兵，免得其中内容被后面的粗体/斜体规则二次处理
+_CODE_SENTINEL = "\x00code\x00{i}\x00"
+_HEADING_LINE_RE = re.compile(r"^(\s{0,3})(#{1,6})\s+(.*)$")
+_QUOTE_LINE_RE = re.compile(r"^\s{0,3}>\s?(.*)$")
+_BULLET_LINE_RE = re.compile(r"^(\s*)[-*+]\s+(.*)$")
+_INLINE_CODE_STYLE = (
+    'font-family:Consolas,Menlo,monospace; color:#c9d7ff;'
+)
+
+
+def _inline_html(raw: str) -> str:
+    """行内 markdown → 受控 HTML。调用前**必须已转义**。"""
+    codes: list[str] = []
+
+    def _stash(match: re.Match) -> str:
+        codes.append(match.group(1))
+        return _CODE_SENTINEL.format(i=len(codes) - 1)
+
+    s = _MD_INLINE_CODE_RE.sub(_stash, raw)
+    # 链接/图片只留文字，和纯文本路径保持一致（桌宠不提供点击跳转）
+    s = _MD_IMAGE_RE.sub(r"\1", s)
+    s = _MD_LINK_RE.sub(r"\1", s)
+    s = _MD_BOLD_RE.sub(r"<b>\1</b>", s)
+    s = _MD_STRIKE_RE.sub(r"<s>\1</s>", s)
+    s = _MD_ITALIC_STAR_RE.sub(r"<i>\1</i>", s)
+    s = _MD_ITALIC_UNDER_RE.sub(r"<i>\1</i>", s)
+    for index, code in enumerate(codes):
+        s = s.replace(
+            _CODE_SENTINEL.format(i=index),
+            f'<span style="{_INLINE_CODE_STYLE}">{code}</span>',
+        )
+    return s
+
+
+def _inline_line(raw_line: str) -> str:
+    """一行正文：先转义再走行内规则。转义必须在识别结构之后。"""
+    return _inline_html(html.escape(raw_line, quote=False))
+
+
+def _code_block_html(body: str) -> str:
+    """代码块：逐行 <div>，保留缩进但允许折行。
+
+    不用 <pre>：QTextDocument 里 white-space:pre 不折行，长行会被直接裁掉，
+    而气泡只有 300px 宽。这里把行首空格换成 &nbsp; 保住缩进，其余照常折。
+    """
+    lines: list[str] = []
+    for line in body.split("\n"):
+        escaped = html.escape(line, quote=False)
+        stripped = escaped.lstrip(" ")
+        indent = len(escaped) - len(stripped)
+        lines.append("&nbsp;" * indent + stripped if stripped else "&nbsp;")
+    inner = "<br>".join(lines)
+    return (
+        '<div style="margin:6px 0; font-family:Consolas,Menlo,monospace;'
+        f' color:#c9d7ff; background-color:#2b2b36;">{inner}</div>'
+    )
+
+
+def _prose_html(text: str) -> str:
+    """正文：逐行识别标题/引用/列表，其余走行内规则，行间用 <br> 保持分段。
+
+    传进来的必须是**未转义**原文：`>` 是引用标记，转义成 `&gt;` 之后就认不
+    出来了。转义在每一行内部做。
+    """
+    out: list[str] = []
+    for line in text.split("\n"):
+        if not line.strip():
+            out.append("<br>")
+            continue
+        heading = _HEADING_LINE_RE.match(line)
+        if heading:
+            level = len(heading.group(2))
+            size = "15.5px" if level <= 2 else "14px"
+            out.append(
+                f'<span style="font-size:{size}; font-weight:600;'
+                f' color:#dfe4ff">{_inline_line(heading.group(3))}</span>'
+            )
+            continue
+        quote = _QUOTE_LINE_RE.match(line)
+        if quote:
+            out.append(
+                '<span style="color:#aeb4c8">▎'
+                f"{_inline_line(quote.group(1))}</span>"
+            )
+            continue
+        bullet = _BULLET_LINE_RE.match(line)
+        if bullet:
+            indent = "&nbsp;" * len(bullet.group(1).expandtabs(2))
+            out.append(f"{indent}• {_inline_line(bullet.group(2))}")
+            continue
+        out.append(_inline_line(line))
+    return "<br>".join(out)
+
+
+def markdown_to_html(text: str) -> str:
+    """把模型回复渲染成**受控** HTML：先转义，再套自己认识的少量标签。
+
+    只在回复完成时调一次。流式过程中仍走纯文本（见 _Bubble.setText），因为
+    每 45ms 重排一篇完整 HTML 比纯文本贵得多，长回复会把主线程占满。
+    """
+    source = str(text or "")
+    if not source:
+        return ""
+    parts = _CODE_BLOCK_RE.split(source)
+    blocks: list[str] = []
+    for part in parts:
+        if part.startswith("```"):
+            inner = part[3:].rsplit("```", 1)[0]
+            # 去掉 ```python 这类语言标注行，代码本身一字不动
+            if "\n" in inner:
+                _lang, _sep, inner = inner.partition("\n")
+            blocks.append(_code_block_html(inner.rstrip("\n")))
+        else:
+            part = part.strip("\n")
+            rendered = _prose_html(part) if part else ""
+            if rendered:
+                blocks.append(rendered)
+    return "<br>".join(blocks)
+
+
 class ChatPanel(QWidget):
     """内嵌聊天面板。可被 PetWindow 在展开时加入布局。"""
 
@@ -286,12 +466,18 @@ class ChatPanel(QWidget):
     voice_recording_started = Signal()  # 通知外层停止 TTS，避免录到桌宠自己的声音
     confirm_speech_requested = Signal(str)  # 桌宠用语音把确认问题念出来(window_pet 接 TTS)
     collapse_requested = Signal()  # 用户点「收起」:window_pet 据此收起聊天、回全身立绘
+    settings_requested = Signal()  # 用户点「⚙」:打开 Web 管理后台(与托盘同一入口)
+    # 内容变化后建议的可视高度(未封顶)。window_pet 据此自动长高，
+    # 让长回复尽量一屏装下，不用上下翻。
+    preferred_height_changed = Signal(int)
 
     def __init__(self, mode: str = "default") -> None:
         super().__init__()
         self._mode = "default"
         self._messages: list[dict] = []
-        self._conversation = DesktopConversation()
+        self._inflight_images: list = []
+        self._last_failed_images: list = []
+        self._conversation = ConversationBridge(channel='pet')
         self._busy = False
         self._cur_bubble: _Bubble | None = None
         self._cur_text = ""
@@ -337,6 +523,11 @@ class ChatPanel(QWidget):
         self._stream_paint_timer = QTimer(self)
         self._stream_paint_timer.setInterval(45)
         self._stream_paint_timer.timeout.connect(self._flush_stream_paint)
+        # 自适应高度：延迟到布局跑完后算，避免报出未布局的虚高值
+        self._height_dirty = False
+        self._height_timer = QTimer(self)
+        self._height_timer.setInterval(16)
+        self._height_timer.timeout.connect(self._flush_preferred_height)
         # 气泡是临时展示层：旧气泡和超时气泡淡出，但消息本身仍留在滚动历史中。
         self._bubble_effects: dict[QWidget, QGraphicsOpacityEffect] = {}
         self._bubble_fade_timers: dict[QWidget, QTimer] = {}
@@ -443,8 +634,17 @@ class ChatPanel(QWidget):
             "QPushButton:hover{background:rgba(54,59,75,235);}"
         )
         status_row.addWidget(self.retry_btn)
+        self.history_btn = QPushButton("历史")
+        self.history_btn.setToolTip("查看并继续桌宠闲聊；这些记录与工作台分开保存")
+        self.history_btn.clicked.connect(self._open_chat_history)
+        self.history_btn.setStyleSheet(
+            "QPushButton{background:rgba(37,41,54,215); color:#aeb5c8;"
+            "border:none; border-radius:9px; padding:3px 10px; font-size:11px;}"
+            "QPushButton:hover{background:rgba(48,54,70,235); color:#f2f3f8;}"
+        )
+        status_row.addWidget(self.history_btn)
         self.clear_btn = QPushButton("清空")
-        self.clear_btn.setToolTip("清空当前气泡并开始新对话；历史记录可在桌宠空间查看或删除")
+        self.clear_btn.setToolTip("清空当前聊天显示并开始新对话；闲聊历史可在「历史」中回看")
         self.clear_btn.clicked.connect(self._clear_messages)
         self.clear_btn.setVisible(False)
         self.clear_btn.setStyleSheet(
@@ -465,6 +665,19 @@ class ChatPanel(QWidget):
             "QPushButton:hover{background:rgba(48,54,70,235); color:#f2f3f8;}"
         )
         status_row.addWidget(self.collapse_btn)
+        # 「⚙」常驻:设置以前只有托盘右键有,而 Win11 默认把托盘图标折进溢出区,
+        # 用户要改配置常常找不到入口。聊天开着时桌面上就有现成的按钮。
+        self.settings_btn = QPushButton("⚙")
+        self.settings_btn.setToolTip("打开设置（Web 管理后台）")
+        self.settings_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.settings_btn.setFixedSize(26, 22)
+        self.settings_btn.clicked.connect(self.settings_requested.emit)
+        self.settings_btn.setStyleSheet(
+            "QPushButton{background:rgba(37,41,54,215); color:#aeb5c8;"
+            "border:none; border-radius:9px; padding:3px 0; font-size:12px;}"
+            "QPushButton:hover{background:rgba(48,54,70,235); color:#f2f3f8;}"
+        )
+        status_row.addWidget(self.settings_btn)
         footer_layout.addLayout(status_row)
 
         # —— 输入栏：一根胶囊条，输入框和按钮都装在里面 ——
@@ -483,6 +696,7 @@ class ChatPanel(QWidget):
         self.input.send_requested.connect(self._send)
         self.input.escape_pressed.connect(self.collapse_requested.emit)
         self.input.files_dropped.connect(self.handle_dropped_files)
+        self.input.image_pasted.connect(self._on_image_pasted)
         self.input.textChanged.connect(self._sync_send_enabled)
         self.input.setStyleSheet(
             "QPlainTextEdit{background:transparent; color:#f4f4f8;"
@@ -516,6 +730,28 @@ class ChatPanel(QWidget):
         )
         bar.addWidget(self.send_btn)
         footer_layout.addWidget(self.input_bar)
+        # 粘贴图片后的待发提示条：没有它用户不知道自己到底粘上了没有。
+        self._pending_images: list = []
+        self.image_chip = QWidget()
+        chip_row = QHBoxLayout(self.image_chip)
+        chip_row.setContentsMargins(4, 0, 4, 2)
+        chip_row.setSpacing(6)
+        self.image_chip_label = QLabel("")
+        self.image_chip_label.setStyleSheet(
+            "color:#c8cede; font-size:11px; background:transparent;"
+        )
+        self.image_chip_clear = QPushButton("移除")
+        self.image_chip_clear.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.image_chip_clear.setStyleSheet(
+            "QPushButton{background:rgba(37,41,54,215); color:#aeb5c8;"
+            "border:none; border-radius:8px; padding:2px 8px; font-size:11px;}"
+            "QPushButton:hover{background:rgba(48,54,70,235); color:#f2f3f8;}"
+        )
+        self.image_chip_clear.clicked.connect(self._clear_pending_images)
+        chip_row.addWidget(self.image_chip_label, 1)
+        chip_row.addWidget(self.image_chip_clear)
+        self.image_chip.setVisible(False)
+        footer_layout.addWidget(self.image_chip)
         layout.addWidget(self.footer)
         self._set_status("就绪")
         self._sync_send_enabled()
@@ -529,7 +765,7 @@ class ChatPanel(QWidget):
         """供麦克风等外部输入直接发送。忙碌/空文本时返回 False。"""
         value = (text or "").strip()
         # 有待语音确认的工具调用时，这句话是「可以/不行」的回答，不是新消息
-        if value and self._try_resolve_confirm(value):
+        if value and self._try_resolve_confirm(value, voice=True):
             return True
         blocking_recording = self._speech_recording and not self._speech_always_cycle
         if self._busy or blocking_recording or self._speech_recognizing or not value:
@@ -547,12 +783,16 @@ class ChatPanel(QWidget):
             box["expired"] = True
             evt.set()
             return
-        from personai.tools.voice_confirm import build_confirm_question
-
-        question = build_confirm_question(
+        question = self._conversation.confirmation_question(interaction)
+        strong = self._conversation.confirmation_requires_passphrase(
             interaction if isinstance(interaction, dict) else {}
         )
-        self._pending_confirm = {"box": box, "evt": evt, "reprompted": False}
+        self._pending_confirm = {
+            "box": box,
+            "evt": evt,
+            "reprompted": False,
+            "interaction": interaction if isinstance(interaction, dict) else {},
+        }
         self._add_bubble(question, "assistant")
         # 回复占位气泡「▍」在发消息时就建好了,排在问题上面;工具跑完最终回复
         # 会填进那个占位——用户看到的顺序就成了「结果 → 可以吗? → 可以」,
@@ -566,7 +806,10 @@ class ChatPanel(QWidget):
             self._text_input_active,
         )
         if self._last_input_via_voice:
-            self._set_status("等待你回答：可以 / 不行（说出来或打字都行）")
+            if strong:
+                self._set_status("等待你念出那三个数字（或打字回答）")
+            else:
+                self._set_status("等待你回答：可以 / 不行（说出来或打字都行）")
         else:
             self._set_status("等待你回答：在输入框打 可以 / 不行 后回车")
         self._sync_input_enabled()
@@ -625,24 +868,32 @@ class ChatPanel(QWidget):
         _log.info("工具确认开麦(听「可以/不行」)")
         speech.start_recording()
 
-    def _try_resolve_confirm(self, text: str) -> bool:
-        """把一句回答交给待确认项。返回 True 表示这句话已被确认流程消费。"""
+    def _try_resolve_confirm(self, text: str, *, voice: bool = False) -> bool:
+        """把一句回答交给待确认项。返回 True 表示这句话已被确认流程消费。
+
+        voice=True 是语音识别的结果；强确认（开能力/控界面/注入升格）时
+        要跟念数字，打字回答不做口令校验（打字本身就证明人在场）。
+        """
         pending = self._pending_confirm
         if pending is None:
             return False
-        from personai.tools.voice_confirm import approval_from_reply
-
         if pending["box"].get("expired"):
             self._clear_pending_confirm()
             self._set_status("刚才的确认已超时，这句话没有生效")
             return True
-        approval = approval_from_reply(text)
+        interaction = pending.get("interaction")
+        approval = self._conversation.confirmation_reply(text, interaction, voice=voice)
         if approval is None:
             # 听不清/反问：安全默认不放行；只补问一次，之后继续听直到超时
             if not pending["reprompted"]:
                 pending["reprompted"] = True
-                self.confirm_speech_requested.emit("没听清，回答可以，或者不行，就好。")
-            self._set_status("没听清…请回答 可以 / 不行")
+                self.confirm_speech_requested.emit(
+                    self._conversation.confirmation_reprompt(interaction)
+                )
+            if self._conversation.confirmation_requires_passphrase(interaction):
+                self._set_status("没听清…请念出那三个数字")
+            else:
+                self._set_status("没听清…请回答 可以 / 不行")
             return True
         pending["box"]["approval"] = approval
         pending["evt"].set()
@@ -668,7 +919,7 @@ class ChatPanel(QWidget):
         if self._speech_input is not None:
             return self._speech_input
         try:
-            from personai.speech_input import SpeechInput
+            from personai.speech.speech_input import SpeechInput
 
             speech = SpeechInput(self)
             speech.recording_changed.connect(self._on_speech_recording_changed)
@@ -795,7 +1046,7 @@ class ChatPanel(QWidget):
         if not bool(cfg.get("speechWakeWordRequired", True)):
             return False
         try:
-            from personai.speech_input import resolve_kws_model_dir
+            from personai.speech.speech_input import resolve_kws_model_dir
 
             return resolve_kws_model_dir() is not None
         except Exception:  # noqa: BLE001
@@ -961,7 +1212,7 @@ class ChatPanel(QWidget):
         self._speech_fail_streak = 0
         _log.info("语音识别完成（%d 字，常驻=%s）", len(text), was_always)
         if was_always:
-            from personai.speech_input import extract_wake_command
+            from personai.speech.speech_input import extract_wake_command
 
             cfg = load_app_config()
             words = cfg.get("speechWakeWords") or ["小喵", "悠小喵"]
@@ -1078,6 +1329,7 @@ class ChatPanel(QWidget):
         self._fade_excess_bubbles()
         self.clear_btn.setVisible(True)
         self._scroll_to_bottom()
+        self._emit_preferred_height()
         return bubble
 
     def _register_bubble(self, bubble: _Bubble) -> None:
@@ -1183,8 +1435,141 @@ class ChatPanel(QWidget):
         bar.setValue(bar.maximum())
         QTimer.singleShot(0, lambda: bar.setValue(bar.maximum()))
 
+    # —— 自适应高度 ——
+    # 默认只开一屏（CHAT_DEFAULT_H 约 170px），一条中等长度的回复就得上下翻。
+    # 这里把“最近几条气泡真正占多高”报给 window_pet，由它夹在
+    # [CHAT_MIN_H, 屏高×0.55] 里自动长高，让最后一条回复尽量完整落在可视区。
+    def _preferred_view_height(self) -> int:
+        viewport_w = self.scroll.viewport().width()
+        if viewport_w <= 0:
+            viewport_w = 356  # 还没显示过，用栏宽估
+        heights: list[int] = []
+        for index in range(self.msg_layout.count() - 1, -1, -1):
+            item = self.msg_layout.itemAt(index)
+            wrapper = item.widget() if item is not None else None
+            if wrapper is None:
+                continue
+            bubble = wrapper.findChild(_Bubble)
+            if bubble is None:
+                continue
+            # 用 heightForWidth 而不是 height()：后者要等下一次布局才更新，
+            # 流式/富文本刚设完就会报出上一版的旧高度（少一截，长回复装不下）。
+            width = min(bubble.maximumWidth(), max(120, viewport_w - 4))
+            heights.append(max(0, int(bubble.heightForWidth(width))))
+            if len(heights) >= _AUTO_GROW_BUBBLES:
+                break
+        if not heights:
+            return 0
+        margins = self.msg_layout.contentsMargins()
+        return (
+            sum(heights)
+            + self.msg_layout.spacing() * (len(heights) - 1)
+            + margins.top()
+            + margins.bottom()
+        )
+
+    def _emit_preferred_height(self) -> None:
+        """请求重算可视高度。
+
+        不在调用点当场算：刚 addWidget 时控件还没走过布局，height() 是旧值、
+        sizeHint() 可能是容器高度，两者都会报出一个荒唐的大数。推到下一轮
+        事件循环里算，才能拿到真实高度。
+        """
+        self._height_dirty = True
+        if not self._height_timer.isActive():
+            self._height_timer.start()
+
+    def _flush_preferred_height(self) -> None:
+        if not self._height_dirty:
+            return
+        self._height_dirty = False
+        if getattr(self, "_shutting_down", False):
+            return
+        self.preferred_height_changed.emit(self._preferred_view_height())
+
     def _scroll_range_changed(self, minimum: int, maximum: int) -> None:
         self.scroll.verticalScrollBar().setValue(maximum)
+
+    def _open_chat_history(self) -> None:
+        """Keep ordinary pet conversation history available outside the workspace."""
+        if self._busy:
+            self._set_status("本轮对话结束后再打开历史记录")
+            return
+        try:
+            history = self._conversation.history(limit=200)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("读取桌宠闲聊历史失败", exc_info=True)
+            self._set_status("读取闲聊历史失败，请稍后重试")
+            return
+
+        dialog = QDialog(self.window())
+        dialog.setWindowTitle("桌宠闲聊历史")
+        dialog.setMinimumSize(420, 340)
+        layout = QVBoxLayout(dialog)
+        title = QLabel("这里仅显示桌宠日常对话，不会出现在工作台记录中。")
+        title.setWordWrap(True)
+        layout.addWidget(title)
+        listing = QListWidget(dialog)
+        listing.setAlternatingRowColors(True)
+        for row in history:
+            label = str(row.get("title") or "桌宠闲聊")
+            updated = str(row.get("updatedAt") or row.get("createdAt") or "")
+            updated = updated[:16].replace("T", " ")
+            count = int(row.get("messageCount") or 0)
+            item = QListWidgetItem(f"{label}\n{updated} · {count} 条消息", listing)
+            item.setData(Qt.ItemDataRole.UserRole, str(row.get("id") or ""))
+        if not history:
+            empty = QListWidgetItem("还没有保存的闲聊记录", listing)
+            empty.setFlags(Qt.ItemFlag.NoItemFlags)
+        layout.addWidget(listing, 1)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        open_button = QPushButton("打开并继续", dialog)
+        open_button.setEnabled(bool(history))
+        close_button = QPushButton("关闭", dialog)
+        buttons.addWidget(open_button)
+        buttons.addWidget(close_button)
+        layout.addLayout(buttons)
+
+        def open_selected(_item=None):
+            item = listing.currentItem()
+            session_id = str(item.data(Qt.ItemDataRole.UserRole) or "") if item else ""
+            if session_id and self._load_chat_history(session_id):
+                dialog.accept()
+
+        open_button.clicked.connect(open_selected)
+        listing.itemDoubleClicked.connect(open_selected)
+        close_button.clicked.connect(dialog.reject)
+        dialog.exec()
+
+    def _load_chat_history(self, session_id: str) -> bool:
+        if self._busy:
+            self._set_status("本轮对话结束后再打开历史记录")
+            return False
+        try:
+            messages = self._conversation.history_messages(session_id, limit=500)
+            session = self._conversation.get_session(session_id)
+            if session is None:
+                self._set_status("这条闲聊记录已不存在")
+                return False
+            title = str(session.get("title") or "桌宠闲聊")
+            self._clear_messages()
+            self._conversation.attach(session_id)
+            for message in messages:
+                role = str(message.get("role") or "")
+                content = str(message.get("content") or "")
+                if role not in {"user", "assistant"} or not content:
+                    continue
+                self._messages.append({"role": role, "content": content})
+                bubble = self._add_bubble(content, role)
+                if role == "assistant":
+                    bubble.set_rich(content)
+            self._set_status(f"已打开闲聊历史 · {title}")
+            return True
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("打开桌宠闲聊历史失败", exc_info=True)
+            self._set_status("打开闲聊历史失败，请稍后重试")
+            return False
 
     def _clear_messages(self) -> None:
         if self._busy:
@@ -1213,6 +1598,7 @@ class ChatPanel(QWidget):
             if w is not None:
                 w.deleteLater()
         self.clear_btn.setVisible(False)
+        self._emit_preferred_height()  # 清空后自动收回到最小高度
         self._set_status("就绪")
 
     def _select_text_input(self) -> None:
@@ -1273,13 +1659,62 @@ class ChatPanel(QWidget):
         if self._busy:
             self._stop_current()
             return
-        if not text:
+        if not text and not self._pending_images:
             return
         self._last_input_via_voice = False
         self._followup_until = 0.0
         self._send_text(text, render_user=True)
 
-    def _send_text(self, text: str, *, render_user: bool) -> None:
+    # —— 粘贴图片（剪贴板里的位图，走附件存储，不进对话日志）——
+
+    def _on_image_pasted(self, image: object) -> None:
+        """UI 线程：把粘贴进来的图片落盘成一个不可变引用。"""
+        if getattr(self, "_shutting_down", False) or self._busy:
+            return
+        if not isinstance(image, QImage) or image.isNull():
+            return
+        try:
+            from personai.attachments import store as attachment_store
+
+            buffer = QBuffer()
+            buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+            image.save(buffer, "PNG")
+            payload = bytes(buffer.data())
+            buffer.close()
+            ref = attachment_store.admit(
+                payload, declared_media_type="image/png", name="粘贴的图片.png",
+            )
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("粘贴图片失败: %s", exc)
+            self._set_status(f"这张图片没法用：{exc}")
+            return
+        limit = 8
+        if len(self._pending_images) >= limit:
+            self._set_status(f"一条消息最多带 {limit} 张图片")
+            return
+        self._pending_images.append(ref)
+        self._sync_image_chip()
+        self._set_status(f"已附加 {len(self._pending_images)} 张图片，回车发送")
+
+    def _clear_pending_images(self) -> None:
+        self._pending_images = []
+        self._sync_image_chip()
+
+    def _sync_image_chip(self) -> None:
+        count = len(self._pending_images)
+        if count <= 0:
+            self.image_chip.setVisible(False)
+            return
+        names = "、".join(
+            (ref.name or ref.media_type.rsplit("/", 1)[-1])
+            + f" {ref.width}×{ref.height}"
+            for ref in self._pending_images[:3]
+        )
+        more = f" 等 {count} 张" if count > 3 else ""
+        self.image_chip_label.setText(f"🖼 {names}{more}")
+        self.image_chip.setVisible(True)
+
+    def _send_text(self, text: str, *, render_user: bool, attachments: list | None = None) -> None:
         # 已经在发了,攒住的语音片段作废(_flush_merge 走到这里时缓冲已清空)
         self._cancel_merge()
         # 用户手动输入时停掉后台监听，避免思考期间仍占用麦克风。
@@ -1291,12 +1726,22 @@ class ChatPanel(QWidget):
         self.retry_btn.setVisible(False)
         self._last_failed_user = None
         self._cancel_event = threading.Event()
+        # 图片在发送时才从待发区取走：发送失败重试要能带上同一批图。
+        images = list(attachments if attachments is not None
+                      else (getattr(self, "_pending_images", []) or []))
+        self._clear_pending_images()
+        self._inflight_images = images
+        self._last_failed_images = images
         self._messages.append({"role": "user", "content": text})
         if render_user:
-            self._add_bubble(text, "user")
+            shown = text
+            if images:
+                marker = f"🖼 {len(images)} 张图片"
+                shown = f"{text}\n{marker}" if text else marker
+            self._add_bubble(shown, "user")
 
         self._cur_text = ""
-        self._emo_pending = self._emotion_enabled
+        self._emo_pending = True
         self._emo_buf = ""
         self._cur_bubble = self._add_bubble("▍", "assistant")
         self._set_busy(True)
@@ -1307,7 +1752,10 @@ class ChatPanel(QWidget):
     def _retry_last(self) -> None:
         if self._busy or not self._last_failed_user:
             return
-        self._send_text(self._last_failed_user, render_user=False)
+        self._send_text(
+            self._last_failed_user, render_user=False,
+            attachments=list(getattr(self, "_last_failed_images", []) or []),
+        )
 
     def _stop_current(self) -> None:
         if not self._busy or self._cancel_event is None:
@@ -1372,6 +1820,7 @@ class ChatPanel(QWidget):
                 emotion_enabled=self._emotion_enabled,
                 via_voice=self._last_input_via_voice,
                 on_reset=self._signals.reset.emit,
+                attachments=list(getattr(self, "_inflight_images", []) or []) or None,
             )
             self._signals.done.emit(full, cancelled)
         except Exception as exc:
@@ -1383,7 +1832,7 @@ class ChatPanel(QWidget):
             return
         self._cur_text = ""
         self._emo_buf = ""
-        self._emo_pending = self._emotion_enabled
+        self._emo_pending = True
         self._stream_dirty = True
         self._stream_paint_timer.start()
 
@@ -1392,30 +1841,16 @@ class ChatPanel(QWidget):
     def _append_delta(self, delta: str) -> None:
         if getattr(self, "_shutting_down", False):
             return
-        # 情绪标记在最前几个 delta 里:缓冲到出现闭括号/换行或攒够 24 字再判定,
-        # 判定前气泡只显示光标,避免 "[开" 这种半截标记闪现。
+        # Legacy labels stay hidden even when the avatar has no expression support.
         if self._emo_pending:
             self._emo_buf += delta
-            head = self._emo_buf.lstrip()
-            # 不以 [ 开头就不可能是情绪标记,立即放行,不让首字延迟
-            not_a_tag = bool(head) and head[0] not in "[【"
-            done_buffering = (
-                not_a_tag
-                or "]" in self._emo_buf
-                or "】" in self._emo_buf
-                or "\n" in self._emo_buf
-                or len(self._emo_buf) > 24
-            )
-            if not done_buffering:
+            if emotion_mod.emotion_prefix_pending(self._emo_buf):
                 return
             emotion, cleaned = emotion_mod.parse_leading_emotion(self._emo_buf)
             self._emo_pending = False
             self._emo_buf = ""
-            if emotion:
-                _log.info(f"情绪标记: {emotion}")
+            if emotion and self._emotion_enabled:
                 self.emotion_detected.emit(emotion)
-            else:
-                _log.info("回复未带情绪标记(模型未遵循格式或已剥未知词)")
             delta = cleaned
             if not delta:
                 return
@@ -1436,6 +1871,7 @@ class ChatPanel(QWidget):
         if self._cur_bubble:
             self._cur_bubble.setText(self._cur_text + "▍")
         self._scroll_to_bottom()
+        self._emit_preferred_height()
 
     def _on_done(self, full: str, canceled: bool = False) -> None:
         if getattr(self, "_shutting_down", False):
@@ -1447,19 +1883,24 @@ class ChatPanel(QWidget):
         # 短回复可能整条都停在缓冲里;完成时统一兜底剥一次标记
         if text:
             emotion, cleaned = emotion_mod.parse_leading_emotion(text)
-            if emotion and self._emo_pending:
+            if emotion and self._emotion_enabled and self._emo_pending:
                 self.emotion_detected.emit(emotion)
             text = cleaned
         self._emo_pending = False
         self._emo_buf = ""
         if self._cur_bubble:
             self._cur_bubble.setText(text if text else "已停止")
+            if text:
+                # 完成时升为富文本:粗体/列表/标题/代码块恢复结构。
+                # 流式期间不走这里——每 45ms 重排一篇 HTML 太贵。
+                self._cur_bubble.set_rich(text)
         if text:
             self._messages.append({"role": "assistant", "content": text})
         self._cur_bubble = None
         self._cancel_event = None
         self._set_busy(False)
         self._scroll_to_bottom()
+        self._emit_preferred_height()
         if canceled:
             self._set_status("已停止")
         else:
@@ -1472,39 +1913,6 @@ class ChatPanel(QWidget):
         self.animation_requested.emit("serious" if canceled else "cheerful")
         if text and not canceled:
             self.reply_finished.emit(text)
-            self._extract_memory_async(text)
-
-    def _extract_memory_async(self, assistant_response: str) -> None:
-        """对话完成后，后台抽取长期记忆与对话习惯。失败静默，绝不影响对话。"""
-        last_user = next(
-            (m["content"] for m in reversed(self._messages) if m["role"] == "user"),
-            "",
-        )
-        if not last_user:
-            return
-        via_voice = bool(self._last_input_via_voice)
-
-        def work() -> None:
-            # 规则层先行:消息里的网址机械入库,不依赖 LLM,provider 挂了也照记
-            try:
-                memory.capture_urls_from_message(last_user)
-            except Exception as e:  # noqa: BLE001
-                _log.warning(f"网址捕获失败: {e}")
-            try:
-                memory.extract_from_conversation(last_user, assistant_response, self._mode)
-            except Exception as e:  # noqa: BLE001
-                _log.warning(f"记忆抽取线程异常: {e}")
-            # 对话习惯(procedural):怎么跟用户说话,与上面的事实记忆分开存
-            try:
-                from personai.memory import habits as conversation_habits
-
-                conversation_habits.observe_turn(
-                    last_user, assistant_response, via_voice=via_voice
-                )
-            except Exception as e:  # noqa: BLE001
-                _log.warning(f"对话习惯学习异常: {e}")
-
-        threading.Thread(target=work, daemon=True).start()
 
     def _on_failed(self, err: str) -> None:
         if getattr(self, "_shutting_down", False):
@@ -1587,33 +1995,12 @@ class ChatPanel(QWidget):
 
     def _model_status_label(self) -> str:
         try:
-            settings = load_provider_settings()
-            selected_id = settings.selected_provider_id
-            providers = load_providers()
-            active = None
-            if selected_id:
-                active = next(
-                    (p for p in providers if p.id == selected_id and p.enabled),
-                    None,
-                )
-            if active is None:
-                active = next((p for p in providers if p.enabled), None)
-            if active is not None:
-                name = active.name or active.id or "模型"
-                model = active.model or "未填写模型"
-                return self._compact_label(f"{name} / {model}", 34)
-
-            env_model = self._env_model_name()
-            if env_model:
-                return self._compact_label(f"环境变量 / {env_model}", 34)
+            info = self._conversation.model_info()
+            if info is not None:
+                return self._compact_label(f"{info['name']} / {info['model']}", 34)
             return "未配置模型"
-        except Exception as e:  # noqa: BLE001
-            return self._compact_label(f"模型状态未知：{e}", 34)
-
-    def _env_model_name(self) -> str:
-        from os import environ
-
-        return environ.get("AI_MODEL", "")
+        except Exception:
+            return "模型状态未知"
 
     def _compact_label(self, text: str, limit: int) -> str:
         value = " ".join((text or "").split())

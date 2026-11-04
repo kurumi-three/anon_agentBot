@@ -21,10 +21,10 @@ from typing import Any, Optional
 
 from PySide6.QtCore import QObject, QTimer
 
-from .. import task_service
-from .. import members as members_store
+from personai.workspace import task_service
+from personai.workspace import members as members_store
 from ..config import atomic_write_json, get_personai_dir, load_app_config
-from ..log import get_logger
+from personai.common.log import get_logger
 
 _log = get_logger("services.pet_chat")
 
@@ -130,7 +130,7 @@ def build_casual_topic() -> str:
     except Exception:  # noqa: BLE001
         pass
     try:
-        from .. import decision_cards
+        from personai.memory import decision_cards
 
         for card in decision_cards.list_cards(limit=5):
             title = str(card.get("title") or "").strip()

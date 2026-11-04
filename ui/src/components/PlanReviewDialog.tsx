@@ -33,10 +33,10 @@ export function PlanReviewDialog(props: {
         <button className="row-action" onClick={onClose}>关闭</button></div>
       <strong>{planStatusLabel(p.status)} · 第 {p.revision} 版</strong>
       <small>这里只规划，不执行工具。批准后才启动委托，需要授权的操作仍会单独询问。</small>
-      {generating && <p role="status">桌宠正在拟定计划，可以关闭窗口稍后从委托箱查看。</p>}
+      {generating && <p role="status">桌宠正在拟定计划，可以关闭窗口稍后从任务计划查看。</p>}
       {p.status === 'interrupted' && <p>上次生成被进程退出打断，没有开始执行。请重新生成。</p>}
       {p.status === 'stale' && <p>任务要求已变化，请重新生成后审核，旧计划不能批准。</p>}
-      {claimed && <p>该批准已交给执行入口，不能重复批准。请在工作动态或档案柜核实结果；若启动时退出了程序，也不会自动重放任务。</p>}
+      {claimed && <p>该批准已交给执行入口，不能重复批准。请在工作台或全部记录核实结果；若启动时退出了程序，也不会自动重放任务。</p>}
       {p.feedback && <details><summary>本版修改意见</summary><p>{p.feedback}</p></details>}
       {p.content && <pre className="plan-content" tabIndex={0}>{p.content}</pre>}
       {!!p.history?.length && <details><summary>历史计划（{p.history.length}）</summary>

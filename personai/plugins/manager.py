@@ -385,7 +385,7 @@ class PluginManager:
                     name=_tool_name(record["id"], tool["name"]),
                     description=f"[本地插件 {record['manifest']['name']}] {tool['description']}",
                     parameters=tool["inputSchema"], handler=invoke, cancellable_handler=invoke,
-                    requires_confirmation=True, risk="high",
+                    requires_confirmation=True, risk="high", strong_confirmation=True,
                 ))
 
     def shutdown(self):

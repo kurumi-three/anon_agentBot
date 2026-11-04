@@ -1,11 +1,11 @@
 """把 PDF / Markdown 资料转成桌宠能按需读取的笔记（命令行入口）。
 
-核心逻辑在 personai/study_ingest.py，桌宠里的 import_study_material 工具和
+核心逻辑在 personai/learning/study_ingest.py，桌宠里的 import_study_material 工具和
 拖拽导入也走同一套。这里只做参数解析和打印。
 
 用法:
     python tools/study_ingest.py <文件或目录> --subject 数学
-    python tools/study_ingest.py <目录> --subject 英语 --out study/专升本/英语四级
+    python tools/study_ingest.py <目录> --subject 英语 --out study/学习
     python tools/study_ingest.py --dry-run <目录> --subject 计算机基础
 """
 from __future__ import annotations
@@ -18,21 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from personai.study_ingest import (  # noqa: E402
-    DEFAULT_COLLECTION,
-    DEFAULT_MAX_CHARS,
-    ENGINE_AUTO,
-    ENGINES,
-    _chunk_pages,
-    _collect,
-    _ingest_markdown,
-    _ingest_pdf,
-    _pdf_pages,
-    _safe_stem,
-    _write_note,
-    find_mineru_command,
-    ingest_paths,
-)
+from personai.learning.study_ingest import DEFAULT_COLLECTION, DEFAULT_MAX_CHARS, ENGINE_AUTO, ENGINES, _chunk_pages, _collect, _ingest_markdown, _ingest_pdf, _pdf_pages, _safe_stem, _write_note, find_mineru_command, ingest_paths
 
 DEFAULT_OUT = ROOT / "study" / DEFAULT_COLLECTION
 
@@ -74,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"没找到可转换的文件：{target}")
         return 1
 
-    # --out 指定的是集合目录(如 study/专升本),科目子目录由 --subject 决定
+    # --out 指定的是集合目录(如 study/学习),科目子目录由 --subject 决定
     if args.out:
         out_root = Path(args.out).expanduser().parent
         collection = Path(args.out).expanduser().name

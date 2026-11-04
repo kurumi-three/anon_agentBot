@@ -12,12 +12,14 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 
 if (-not $Python) {
-    $VenvPython = Join-Path (Join-Path (Join-Path $Root "venv") "Scripts") "python.exe"
-    $Python = if (Test-Path -LiteralPath $VenvPython) {
-        $VenvPython
-    } else {
-        "python"
+    if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
+        throw "uv is required. See docs/python-environment.md."
     }
+    $SyncArgs = @("sync", "--locked", "--group", "build", "--inexact", "--project", $Root)
+    foreach ($Feature in $Features) { $SyncArgs += @("--extra", $Feature) }
+    & uv @SyncArgs
+    if ($LASTEXITCODE -ne 0) { throw "uv sync failed with exit code $LASTEXITCODE" }
+    $Python = Join-Path (Join-Path (Join-Path $Root ".venv") "Scripts") "python.exe"
 }
 
 if (-not $SkipFrontend) {
@@ -34,7 +36,7 @@ if (-not $SkipFrontend) {
 
 & $Python -c "import PyInstaller"
 if ($LASTEXITCODE -ne 0) {
-    throw "PyInstaller is missing. Install requirements-build.txt first."
+    throw "PyInstaller is missing. Run uv sync --locked --group build first."
 }
 
 $env:PERSONAI_BUILD_CONSOLE = if ($Console) { "1" } else { "0" }

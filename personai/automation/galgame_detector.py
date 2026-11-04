@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from ..log import get_logger
+from personai.common.log import get_logger
 from .types import ClickTarget, GameState, OCRResult
 
 _log = get_logger("automation.galgame_detector")

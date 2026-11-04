@@ -11,7 +11,8 @@ import threading
 from copy import deepcopy
 from typing import Callable
 
-from personai import event_bus, workspace_tasks as store
+from personai.common import event_bus
+from personai.workspace import workspace_tasks as store
 
 _active: dict[tuple[str, str], int] = {}
 
@@ -62,15 +63,15 @@ def view(task: dict) -> dict | None:
 
 
 def _complete(messages: list[dict]) -> str:
-    from personai.provider_client import complete_chat
-    from personai.usage import usage_source
+    from personai.providers.provider_client import complete_chat
+    from personai.metrics.usage import usage_source
     # No tools/loop. A plan cannot edit files or execute commands.
     with usage_source("task"):
         return complete_chat(messages, mode='default', max_tokens=1800, timeout=45.0)
 
 
 def _messages(task: dict) -> list[dict]:
-    from personai.assistant_identity import build_task_prompt
+    from personai.prompts.assistant_identity import build_task_prompt
     from personai.agent.contract import contract_prompt
     plan = task['planReview']
     history = plan.get('history') or []
