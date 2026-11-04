@@ -210,8 +210,13 @@ Web 管理后台 → **系统 → 备份**：手动下载配置、记忆和运�
 仓库由两个独立构建的模块组成：**主模块**（仓库根，Python + uv）负责桌宠助手本体，
 **harness 模块**（`anon_harness/`，Rust cargo workspace）是一套自研的 agent harness，
 两者不互相导入源码，交互契约尚未定型，详见 [harness 模块](docs/harness.md)。
-harness 当前是**原生动态库插件宿主**：宿主只负责加载插件、维护服务注册表与转发查找，
-能力全部由插件以服务形式提供，插件之间互相取用（模型层代码暂存于 `harness-backup/`）。
+harness 当前是**原生动态库插件宿主**：宿主负责加载插件、维护服务注册表与转发查找，
+并内置事件、模型目录、提供商、文件、执行五个默认件；业务能力由插件以服务形式提供，
+插件之间互相取用，插件注册同名身份即可接替默认件。
+文件读写与命令执行已经收口到两个服务：`harness:fs`（宿主内的文件围栏 + 原子写 + 审计）
+与 `harness:exec`（宿主内置：Linux 走 bwrap → Landlock，无后端时 fail-closed），
+详见 [沙箱系统](docs/sandbox.md)。主流平台开箱即用；插件用于扩展或接替
+（非主流 OS、容器、远程执行器）。
 宿主自带一个**全屏 TUI 启动代理**（`cargo run -p harness-core` 即进入）：两栏界面 ——
 左栏上为对话记录、下为输入框，右栏为信息栏（占位）；对话层尚未接线，`Enter` 提交只回占位响应。
 
@@ -241,9 +246,9 @@ knowledge/、study/        知识和教材资料
 tools/                   构建、诊断与冒烟脚本
 anon_harness/                 harness 模块（Rust workspace，独立构建）
   harness-api/           契约层：跨 dylib 边界类型、插件契约、服务与启动代理 API（零第三方依赖）
-  harness-core/          宿主：服务表 + 启动代理表、HostApi 能力表、插件加载器、数据目录与入口
+  harness-core/          宿主：服务表 + 启动代理表、插件上下文与管理器、插件加载器、数据目录与入口
     src/proxy/tui/       内置全屏 TUI 代理（两栏布局：对话 + 输入 / 信息栏）
-  harness-example-plugin/  示例插件（cdylib，测试用）
+  harness-example-plugin/  示例插件（cdylib，测试用；也可注册同名服务接替宿主默认件）
 ```
 
 模块职责、依赖方向和旧路径对应关系见 [代码结构与开发入口](docs/project-structure.md)；

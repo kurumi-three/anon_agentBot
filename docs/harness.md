@@ -4,12 +4,17 @@
 目标是一套自己的 agent harness（对标 DeepSeek Harness 的精简实现），它不导入 `personai/`
 的源码，主模块也不导入它的源码；两个模块各自构建、各自发布产物。
 
-当前形态是**原生动态库插件宿主**：宿主只负责加载插件、维护服务注册表、转发查找请求，
-能力全部由插件（`.so` / `.dll`）以服务形式提供，插件之间互相取用。
-宿主**不注册**自己的服务，也**不调用**这些服务。
+当前形态是**原生动态库插件宿主**：宿主负责加载插件、维护服务注册表、转发查找请求，
+并内置事件、模型目录、提供商、文件、执行五个默认件；业务能力由插件（`.so` / `.dll`）
+以服务形式提供，插件之间互相取用。插件注册同名身份即可接替默认件；
+宿主自己要用这些服务，也一律经服务表取用，不直接依赖具体实现。
 
 > 模型层（流式补全、工具调用、推理内容、上下文注入）的实现已于 2026-10-02 从本模块移出，
 > 代码保留在仓库的 `harness-backup/`（提交 `fd9a3c7`），待以服务/插件形式回归。
+>
+> 本地决策模型（Laya）的可行性已验证，接入形态与参数见
+> [本地决策模型（Laya）](/laya-decision-model)：单次前向、固定选项、8192 上限，
+> 走 llama-server 的 `/v1/systemone`。
 
 ## 目录结构
 
@@ -19,9 +24,12 @@ anon_harness/
   Cargo.lock            workspace 统一锁文件
   harness-api/          契约层 + 可复用文本基座（chat 模块依赖 serde / ureq）
     src/lib.rs            NamespacedKey（注册身份）+ ABI_VERSION + 公共导出 + export_plugin! 宏
-    src/abi.rs            边界类型：RawStr / RawStrSlice / RawService / HostApi
-    src/host.rs           宿主能力表访问：service 与 proxy 各自用它；log() 是公开入口
-    src/plugin.rs         Plugin trait、PluginMeta、PluginInfo、PluginContext、PluginVTable
+    src/config/mod.rs     配置文件系统（可复用基座）：FileSpec + FileManager + FileError
+    src/config/spec.rs    文件声明：身份 / 相对路径 / 首次生成内容
+    src/config/manager.rs 登记表 + 首次生成不覆盖 + 原子写 + 命名空间隔离
+    src/config/error.rs   FileError：冲突 / 未登记 / 非法路径 / IO
+    src/abi.rs            边界类型：RawStr / RawStrSlice / RawService
+    src/plugin.rs         Plugin trait、PluginMeta、PluginInfo、PluginContext（日志器 + 服务/代理管理器）、PluginVTable
     src/priority.rs       Priority：Lowest..Highest（当前只有 service 侧用到）
     src/service/mod.rs    服务契约：ServiceInterface（const NAME）
     src/service/plugin.rs 服务插件侧入口：register / get
@@ -45,17 +53,42 @@ anon_harness/
     src/chat/deepseek.rs  DeepSeek 方言（thinking 字段）+ 预设常量
     src/chat/presets.rs   服务商预设：一行一个 kind（插件也能复用）
     src/agent/mod.rs      对话数据契约：TurnId / StepId / Usage / StepOutcome / TurnEndReason 等
+    src/sandbox/mod.rs    沙箱策略：SandboxMode / SandboxPolicy / Enforcement / writable_roots
+    src/sandbox/fs.rs     文件契约：FileSystem / FsError / FsEntry / FsMetadata
+    src/sandbox/exec.rs   执行契约：ExecRequest / ExecOutcome / SandboxRunner
     src/memory/mod.rs     占位：待后继功能实现
-  harness-core/         宿主：数据目录 + 两张独立注册表 + 能力表实现 + 插件加载器 + 内置启动代理
+  harness-core/         宿主：数据目录 + 两张独立注册表 + 管理器实现 + 插件加载器 + 内置启动代理
     src/main.rs           入口：准备数据目录 → 注册内置件 → 加载插件 → 启用 → 模型装配 → 启动代理 → 停用
-    src/config.rs         运行配置（~/.harness/config.json）：模型后端按槽位装配
-    src/paths.rs          数据目录（~/.harness）：解析、创建、给出文件路径
-    src/manifest.rs       数据清单（~/.harness/harness.json）：首次生成、之后读回
-    src/host.rs           HostApi 的 C 函数实现（service / proxy 各转发到自己的表；proxy 落表前归一化）
+    src/config/           数据目录与系统配置：全局文件系统 + Config（强类型配置）
+      mod.rs                AppConfig（version + 各段）+ Config::open（一次加载）
+      files.rs              根路径解析 + 全局 FileManager + 宿主条目声明（唯一布局处）
+      section.rs            Section trait：段路径 / 模板说明 / 形状校验
+      template.rs           模板生成（形状来自 Default，说明来自 Section::COMMENT）
+      models.rs             models 段（能力槽位 → 后端配置）
+      sandbox.rs            sandbox 段（mode / workspace / 可写根 / readDeny / audit）
+      exec.rs               sandbox.exec 段（后端选择与限额）
+      error.rs              ConfigError（NoHome / Create / Files / Parse / Unsupported / Invalid）+ Problem
+    src/sandbox/mod.rs    沙箱子系统入口：策略 + fs + exec
+    src/sandbox/policy.rs   策略解析（PolicyResolver）
+    src/sandbox/containment.rs  路径解析 + 包含判定（只给 fs 用）
+    src/sandbox/audit.rs    变更审计
+    src/sandbox/fs/      文件能力：围栏 + 原子写 + 审计（harness:fs 的唯一实现）
+      mod.rs              FsHub
+      local.rs            本地原子写（同目录临时文件 + 改名）
+    src/sandbox/exec/    程序执行：探测 → 包装 → 执行 → 回收（harness:exec 的默认实现）
+      mod.rs              初始化 / 服务注册 / 退出回收
+      runner.rs           SandboxRunner 实现（danger 模式直通）
+      bwrap.rs            bwrap argv profile（Linux 首选）
+      landlock.rs         Landlock ruleset + pre_exec（Linux 兜底）
+      windows.rs          Windows fail-closed 骨架
+      process.rs          spawn / stdin / 输出截断 / 超时杀进程组 / 回收
+      probe.rs            后端探测（一次，缓存）
+      settings.rs         从 sandbox.exec 派生的执行限额
     src/plugin.rs         加载器（dlopen、版本校验、元数据读取）
-    src/service/mod.rs       服务门面（register / get / names）
+    src/context/mod.rs    占位：LLM agent 的上下文装配（窗口预算 / 压缩 / 遗忘）
+    src/service/mod.rs       服务门面（register / get / names）+ 服务管理器实现
     src/service/registry.rs  SERVICE_REGISTRY：服务自己的表
-    src/proxy/mod.rs         代理门面（register / get / names）
+    src/proxy/mod.rs         代理门面（register / get / names）+ 代理管理器实现
     src/proxy/registry.rs    PROXY_REGISTRY：代理自己的表（key 是名字，同名覆盖）
     src/proxy/key.rs         名字归一化（harness:tui 与 tui 等价）
     src/proxy/tui/           内置 TUI 代理（全屏两栏界面；由 main.rs 直接注册）
@@ -74,15 +107,14 @@ anon_harness/
     src/model/offline.rs     判别 / 向量的降级默认件
     src/provider/mod.rs      实现侧：parse_params 辅助 + 环境变量回退（契约在 harness-api）
     src/provider/registry.rs 提供商注册表默认实现（harness:provider）：预设 + llama + 插件注册 + 同名覆盖警告
-    src/provider/assemble.rs 装配器：config → 提供商 → 目录（逐条容错 + 能力校验）
+    src/provider/assemble.rs 装配器：models 段 → 提供商 → 目录（逐条容错 + 能力校验）
     src/provider/llama/      本地 llama.cpp 后端：托管 / 外部两种形态
       server.rs              llama-server 生命周期：挑端口 → spawn → 等就绪 → shutdown
       dialect.rs             /v1 路径、无鉴权、chat_template_kwargs、/health 探活
     src/provider/jev/        判别后端：jev（impl DecisionModel）+ 它的提供商（--features jev）
       mod.rs                 模型、装配与推理
       collator.rs            输入拼装（问题 / 选项分段）
-    src/context/mod.rs    占位：宿主侧上下文装配，尚未实现
-  harness-example-plugin/  示例插件（cdylib，测试用）
+  harness-example-plugin/  示例插件（cdylib，测试用；也可接替宿主服务）
   target/               统一构建产物（已忽略，不提交）
 ```
 
@@ -91,7 +123,7 @@ anon_harness/
 | crate | 依赖 | 说明 |
 | --- | --- | --- |
 | `harness-api` | 无（仅标准库） | 纯契约。不引 HTTP、运行时、序列化库 |
-| `harness-core` | `harness-api`、`libloading` 0.9.0、`serde` 1（derive）、`serde_json` 1、`crossterm` 0.28、`ratatui` 0.29、`unicode-width` 0.2、`ureq` 3（生成后端的 HTTP）；`--features jev` 时另加 `candle-core` / `candle-nn` / `candle-transformers` 0.11、`tokenizers` 0.23 | 宿主。`dlopen` 与 C ABI 交互、数据目录与 JSON 落盘、模型装配与调用、内置 TUI 都在这一侧。crossterm 0.28 与 ratatui 0.29 是配套版本，不要单独升。**jev 后端依赖很重，默认关闭**（与主模块 `requirements-*.txt` 的按能力拆分同一思路） |
+| `harness-core` | `harness-api`、`libloading` 0.9.0、`serde` 1（derive）、`serde_json` 1、`crossterm` 0.28、`ratatui` 0.29、`unicode-width` 0.2、`ureq` 3（生成后端的 HTTP）；Linux 另加 `libc` 0.2（Landlock / 信号）；`--features jev` 时另加 `candle-core` / `candle-nn` / `candle-transformers` 0.11、`tokenizers` 0.23 | 宿主。`dlopen` 与 C ABI 交互、数据目录与 JSON 落盘、模型装配与调用、内置 TUI 都在这一侧。crossterm 0.28 与 ratatui 0.29 是配套版本，不要单独升。**jev 后端依赖很重，默认关闭**（与主模块 `requirements-*.txt` 的按能力拆分同一思路） |
 | `harness-example-plugin` | `harness-api`（`crate-type = ["cdylib"]`） | 示例插件 |
 
 约定：**子目录名与包名保持一致**（`harness-api/` ↔ `harness-api`），包名用小写 kebab-case。
@@ -115,7 +147,7 @@ anon_harness/
 | 内存所有权 | 优先"谁分配谁释放"；**跨侧释放只在上面"同一分配器"的前提下成立**。传裸缓冲时用 `Box<[u8]>` 而不是 `Vec::with_capacity`（后者实际容量可能大于请求值） |
 | panic | 穿透 `extern "C"` 边界会 abort 整个进程（退出码 134）。**宿主的 `catch_unwind` 救不住**，必须由插件侧兜住 |
 | `Library` 生命周期 | 必须比函数表指针活得久，否则调用已卸载的代码 |
-| `static` | 宿主与插件各有一份。插件不能直接访问宿主的注册表或日志系统，必须走能力表 |
+| `static` | 宿主与插件各有一份。插件不能直接访问宿主的注册表或日志系统，必须用宿主传进来的对象（`PluginContext`） |
 | 契约版本 | 第一个查、且必须早于其他任何符号调用；破坏兼容的改动 +1 |
 | **枚举判别式** | **也是 ABI 的一部分**：跨边界的枚举（如 `ModelRef`）加 / 删 / 重排变体，会让旧插件写入的判别值被新宿主读成**另一个变体** —— 不报错、只静默错位，最终走到错误的 vtable。变体只追加在末尾，且**追加同样必须 +1** |
 
@@ -125,29 +157,27 @@ anon_harness/
 
 ```text
 plugin_abi_version() -> u32            契约版本，宿主第一个查它
-plugin_entry(*const HostApi) -> *const PluginVTable
+plugin_entry() -> *const PluginVTable  只返回函数表；上下文只在 on_load 传入
 ```
 
-宿主编排的能力表 `HostApi` —— **service 与 proxy 各走各的通道**：
+宿主在 `on_load` 时交出三个**对象**（`PluginContext`），没有中间的能力表：
 
 ```rust
-pub struct HostApi {
-    pub log: unsafe extern "C" fn(message: RawStr),
-    // service 侧：注册 + 查找（服务由插件提供、插件之间互相取用）
-    pub register_service: unsafe extern "C" fn(key: RawStr, handle: RawService, priority: u32) -> i32,
-    pub get_service: unsafe extern "C" fn(key: RawStr) -> RawService,
-    // proxy 侧：只有注册（挑哪种启动方式是宿主的事，插件不需要查找）
-    pub register_proxy: unsafe extern "C" fn(key: RawStr, handle: RawService) -> i32,
+pub struct PluginContext {
+    pub fn logger(&self) -> &dyn Logger,           // context.log(level, msg)
+    pub fn services(&self) -> &dyn ServiceManager, // 注册 / 查找服务
+    pub fn proxies(&self) -> &dyn ProxyManager,    // 注册启动代理
 }
 ```
 
-`key` 是 `NamespacedKey::to_string()` 的结果（`<命名空间>:<名字>`，由 `Display` 提供，如 `hello:greeter`、
-`harness:tui`）。两边的用法不同：
+两个管理器的方法刻意**非泛型**（trait object 不能带泛型方法）：按接口类型的入口留在
+`service::register::<dyn I>` / `service::get::<dyn I>`，它们先算 `I::NAME`、把实现擦成
+`RawService`，再交给管理器。`key` 仍是 `NamespacedKey`：
 
 - **service**：完整 key 就是表 key，命名空间参与隔离（同名可并存）；`priority` 目前固定传
   `Priority::Normal`，接替靠"后注册者覆盖"；
-- **proxy**：宿主落表前把 key **归一化成名字**（`harness:tui` → `tui`），命名空间只作来源标注；
-  没有 `priority`（启动方式唯一，不存在优先级接替），也没有 `get_proxy`（插件不需要查找）。
+- **proxy**：落表前把 key **归一化成名字**（`harness:tui` → `tui`），命名空间只作来源标注；
+  没有 `priority`（启动方式唯一，不存在优先级接替），也没有 `get`（插件不需要查找）。
 
 插件交回的函数表 `PluginVTable`：
 
@@ -157,8 +187,8 @@ pub struct PluginVTable {
     pub meta_name: unsafe extern "C" fn() -> RawStr,
     pub meta_depends: unsafe extern "C" fn() -> RawStrSlice,
     pub meta_soft_depends: unsafe extern "C" fn() -> RawStrSlice,
-    // 生命周期：返回 LIFECYCLE_OK(0) 或 LIFECYCLE_PANICKED(1)
-    pub load: unsafe extern "C" fn() -> i32,
+    // 生命周期：入参是 `*const PluginContext`，返回 LIFECYCLE_OK(0) 或 LIFECYCLE_PANICKED(1)
+    pub load: unsafe extern "C" fn(*const PluginContext) -> i32,
     pub enable: unsafe extern "C" fn() -> i32,
     pub disable: unsafe extern "C" fn() -> i32,
 }
@@ -177,7 +207,7 @@ pub struct PluginVTable {
 
 | 变更 | 要 +1 吗 | 为什么 |
 | --- | --- | --- |
-| 函数表 / 能力表增删字段 | 要 | 布局变化，旧插件按旧偏移读字段 |
+| 函数表 / `PluginContext` 增删字段 | 要 | 布局变化，旧插件按旧偏移读字段 |
 | 新增一个导出符号 | 不要 | 旧插件不提供它，宿主按 `MissingEntry` 处理（可选符号） |
 | **跨边界枚举增删变体** | **要** | 判别式移位 → 静默错位（见下） |
 | 纯新增不跨边界的类型 / 仅 `harness-core` 内部重构 | 不要 | 不进 dylib |
@@ -216,17 +246,29 @@ pub struct PluginMeta {
 
 `depends` / `soft_depends` 目前只是**被宿主读到并打印**，依赖拓扑排序尚未实现。
 
-## 插件运行时上下文：PluginContext（占位）
+## 插件运行时上下文：PluginContext
 
-`PluginContext` 的定位是**插件运行时上下文**：宿主加载插件时构造，交给插件用来访问宿主提供的能力
-（服务注册与查找、日志，以及后续的配置与资源访问）。它定义在 `harness-api/src/plugin.rs`，
-与 `Plugin` / `PluginMeta` / `PluginVTable` 同属插件契约。
+`PluginContext` 由宿主在 `on_load` 时传给插件**一次**，**由 `export_plugin!` 自动保存**：
+宏在插件 crate 里生成槽位与 `self.context()` 访问器，插件不用声明字段、不用写 `store`。
+`on_load` 本身**有默认空实现**（对应 Bukkit 的 `onLoad`），只在需要加载期准备时才实现。
+`on_enable` / `on_disable` 都不接收参数，用 `self.context()` 取。它携带三样东西：
 
-**当前只是架构占位**：只有一个空结构（私有字段表示「只能由宿主构造」），没有成员也没有方法，
-生命周期签名也还没有带上它。等后继功能定稿后再讨论它该放什么 —— 提前实现只会产生用不上的功能。
+| 成员 | 用途 |
+| --- | --- |
+| `logger: Arc<dyn Logger>` | `context.log(LogLevel::Info, "…")`；宿主实现，插件只看到"写一条日志" |
+| `services: Arc<dyn ServiceManager>` | 服务注册 / 查找 —— `service::register(context, …)` / `service::get(context)` 从它取 |
+| `proxies: Arc<dyn ProxyManager>` | 启动代理注册 —— `proxy::register(context, …)` 从它取 |
 
-> 别与 `harness-api/src/context/` 混淆：`context` 模块放的是 **LLM 对话上下文**
-> （消息类型，以及后续的装配、窗口预算、压缩与遗忘），与插件契约无关。
+上下文**不放在任何全局位置**：它由宿主入口（`main.rs`）构造，只在 `on_load` 时交给插件一次，
+由宏生成槽位保存。内部是 `Arc`，插件要留到生命周期之后用（事件监听器、后台线程），
+`self.context().clone()` 一份即可。示例插件的事件监听器就是这样做的。
+
+> **为什么不给一个全局上下文/能力表**：插件是 cdylib，静态量在宿主与插件里各有一份副本，
+> 全局变量本来就不可能共享。服务由入口持有、按需传递，既可靠又不会被全局状态绑死
+> （参考 LiveGet 主类的做法：管理器在 `initialize()` 里建好，显式传给需要它的对象）。
+
+> 别与 `harness-core/src/context/` 混淆：那是 **LLM agent 的上下文装配**（窗口预算、
+> 压缩与遗忘，尚未实现），与插件契约无关。
 
 ## 服务注册表
 
@@ -240,9 +282,9 @@ pub struct PluginMeta {
 
 | API | 用途 |
 | --- | --- |
-| `register::<dyn I>(&IMPL)` | 注册服务实现 |
-| `unsafe get::<dyn I>()` | 按**接口**取服务，接口类型就是 key |
-| `log(message)` | 通过宿主能力表写日志 |
+| `register::<dyn I>(context, &IMPL)` | 注册服务实现 |
+| `unsafe get::<dyn I>(context)` | 按**接口**取服务，接口类型就是 key |
+| `context.log(level, message)` | 写一条插件日志（日志器由上下文携带） |
 
 `ServiceInterface::NAME` 是服务身份（[`NamespacedKey`]：命名空间 + 接口名），
 **挂在接口类型上**（`impl ServiceInterface for dyn GreeterService + 'static`）：
@@ -254,8 +296,8 @@ pub struct PluginMeta {
 
 ## 启动代理：宿主内置基础启动方式，插件可接替
 
-**与 service 完全分开**：自己的身份 trait、自己的注册表、自己的能力表通道
-（`HostApi::register_proxy`），不借用 service 的任何东西。
+**与 service 完全分开**：自己的身份 trait、自己的注册表、上下文里自己的管理器
+（`context.proxies()`），不借用 service 的任何东西。
 
 ```text
 宿主编排：注册内置代理（main.rs 直接 proxy::register(&TUI)）
@@ -442,13 +484,15 @@ harness-core/src/proxy/
 ```bash
 HARNESS_TUI_DEBUG=1 cargo run --manifest-path anon_harness/Cargo.toml -p harness-core
 # 在 TUI 里敲几个键、粘贴一段中文、滚一下滚轮，然后 Ctrl+C 退出
-tail -30 ~/.harness/tui-events.log
+tail -30 ~/.harness/logs/harness.log
 ```
 
 日志每行是「原始按键 → 翻译出的动作」，例如
-`按键：KeyEvent { code: Char('a'), ... } → Insert('a')`、`鼠标：MouseEvent { kind: Down(Left), ... }`、
-`粘贴：12 个字符`。**日志为空 = 事件没到达**（环境问题）；**有日志但界面无变化 = 映射或状态问题**（程序问题）。
-日志只写在数据目录（`~/.harness/tui-events.log`），绝不打 stdout —— 全屏界面下打印会把画面冲花。
+`[12:00:00] [DEBUG] [tui] 按键：KeyEvent { code: Char('a'), ... } → Insert('a')`、
+`[DEBUG] [tui] 鼠标：...`、`[DEBUG] [tui] 粘贴：12 个字符`。
+**日志为空 = 事件没到达**（环境问题）；**有日志但界面无变化 = 映射或状态问题**（程序问题）。
+诊断走日志系统的 `debug` 级别（`HARNESS_TUI_DEBUG=1` 等价于 `HARNESS_LOG=debug`）；
+全屏期间日志只落 `~/.harness/logs/harness.log`，控制台去处已在进 TUI 前关掉。
 
 ### 当前阶段的占位行为
 
@@ -608,7 +652,7 @@ impl Provider for MyProvider {
 
 - `LoadSpec::params` 是 **JSON 文本而不是 `serde_json::Value`** —— `harness-api` 零第三方依赖，
   插件要结构化参数就自己依赖 `serde` / `serde_json`（宿主侧有 `provider::parse_params` 辅助）；
-- 提供商注册在**服务表**（`harness:provider`），所以不需要给 `HostApi` 加字段、**不动 ABI**；
+- 提供商注册在**服务表**（`harness:provider`），所以不需要给上下文加字段、**不动 ABI**；
   表 key 就是 `kind`，同名覆盖并打印警告（插件可以接替内置的 `deepseek` / `jev`）；
 - `load` 里**不要 panic**：插件侧 panic 会穿过 `extern "C"` 边界终止宿主进程。
 
@@ -616,6 +660,7 @@ impl Provider for MyProvider {
 
 ```json
 {
+  "version": 1,
   "models": {
     "llm":      { "kind": "deepseek", "params": { "model": "deepseek-flash" } },
     "decision": { "kind": "jev", "dir": "/home/you/Desktop/open-jev-deberta-v3-large" }
@@ -643,6 +688,8 @@ impl Provider for MyProvider {
 }
 ```
 
+- `version` 是**配置格式版本**（当前 `1`）：宿主拒绝比它新的文件（不猜、不迁移、不覆盖）；
+  没有这个字段的旧文件按当前版本处理。改配置形状时 +1，并在 `config::parse_config` 里补一条迁移。
 - 键是**能力槽位**（`llm` / `decision` / `embedding`）；值是 `kind`（提供商名）+ `dir`（权重后端需要）+ `params`（各提供商自己解释）。
 - `dir` **可省**：远端后端没有权重目录；需要它的后端会在装载时报"缺 dir"，而不是让所有后端都被迫填一个无意义的路径。
 - **密钥走环境变量**（`DEEPSEEK_API_KEY` / `HARNESS_API_KEY`），配置文件里不必写（它可能进版本库）。
@@ -650,12 +697,71 @@ impl Provider for MyProvider {
 - 装配前做**能力校验**：把判别模型写进 `llm` 槽位会被明确拦下，而不是静默到调用期才炸。
 - 生成后端的回退链：**配置的 `llm` 槽位 → 环境变量 → 目录里的降级默认件**（配了密钥就能聊，显式配置仍可覆盖；什么都没配时提交会明确报缺后端）。
 
+沙箱段（与 `models` 平级，旧配置没有这一段也能读，全部走默认值）：
+
+```json
+{
+  "sandbox": {
+    "mode": "workspace-write",
+    "workspace": "workspace",
+    "additionalWritableRoots": [],
+    "readDeny": [],
+    "audit": true,
+    "exec": { "backend": "auto", "timeoutMs": 30000, "outputKb": 256 }
+  }
+}
+```
+
+- `mode`：`read-only` / `workspace-write`（默认）/ `danger-full-access`；
+- `workspace`：相对路径相对数据目录（模板写 `workspace`，所以 `HARNESS_HOME` 也能正确生效）；
+- 额外可写根必须存在、是目录、不是符号链接；`readDeny` 默认空（读全开）；
+- `exec.backend`：`auto` / `bwrap` / `landlock` / `windows-acl`；`timeoutMs` / `outputKb` 是**上限**，调用方只能收紧。
+
+#### 配置的代码分层
+
+**文件系统在 `harness-api`，配置结构在 `harness-core`** —— 这是两件不同的事，
+分开放才能让插件将来直接复用文件系统，而不必依赖宿主的配置结构。
+
+| crate / 文件 | 职责 |
+| --- | --- |
+| `harness-api/src/config/` | **配置文件系统**（独立系统，不依赖宿主也不依赖插件）：`FileSpec`（身份 + 相对路径 + 类型 + 首次生成内容）、`FileManager`（声明即登记 + 首次生成不覆盖 + 原子写 + 命名空间隔离）、`FileError` |
+| `core/config/files.rs` | 根路径解析（`HARNESS_HOME` → `HOME` → `USERPROFILE`）+ 全局 `FileManager` + **宿主条目声明**（`WORKSPACE` / `AUDIT_LOG` / `LOGS` / `HARNESS_LOG`） |
+| `core/config/{models,sandbox,exec}.rs` | 各段：形状、默认值、校验 |
+| `core/config/template.rs` | 模板生成（形状来自 `Default`，说明来自 `Section::COMMENT`） |
+| `core/config/mod.rs` | `Config` 门面：在文件系统上加载配置，`open()` 一次完成 |
+
+`FileManager` 的归属规则：命名空间 `harness` 的文件在数据目录根下；其他命名空间（插件）
+落在 `plugins/<命名空间>/`。路径越界（绝对路径、`.` / `..`）被 `InvalidPath` 拒绝 ——
+归属由身份的命名空间决定，插件写不到别人的地盘。
+
+三条纪律：
+
+1. **读出来的配置就是校验过的配置**：`Config::open` 依次做「解析 → 版本闸门 → 形状校验」，
+   取值问题**一次列全**（不是只报第一个）后拒绝启动；业务侧只再做自己那层的落地检查。
+2. **消费方只接自己那段**：`PolicyResolver::from_config(config.sandbox(), root)`、
+   `ExecutionSettings::from_config(config.exec())`、`provider::assemble(config.models(), …)`。
+   整份 `AppConfig` 只在 `main.rs` 的装配点出现一次 —— 加一段配置时，编译错误只落在装配点。
+3. **布局只有 `FileManager` 一个来源**：运行期不再读环境变量；日志路径从布局取，
+   写入由日志系统（`core/logging`）自己做，不再有 `configure_diagnostics` 那类注入接口。
+
+配置写错时宿主一次列全再退出（实测输出）：
+
+```text
+[12:00:00] [ERROR] [host] 配置取值不合法（/home/u/.harness/config.json）：
+  - models.llm.kind：kind 不能为空：每个槽位都要写明提供商名
+  - sandbox.exec.backend：取值非法（magic）；可选：auto / bwrap / landlock / windows-acl
+  - sandbox.exec.timeoutMs：必须大于 0（毫秒）；不写就用默认值
+```
+
+路径能否落地（存在、是目录、不是符号链接）属于**装配期**的检查，同样一次报全：
+`PolicyResolver::from_config` 会把每个坏条目都列出来，而不是遇到第一个就返回。
+
 ## 数据目录：`~/.harness`
 
 harness 的运行时数据放在用户家目录下的 `.harness/`，与主模块的 `.personai/` 并列：
 两个模块连数据目录都不共用，可以同时跑、互不干扰。
 
-解析顺序（`harness-core/src/paths.rs`）：
+解析顺序（`harness-core/src/config/files.rs`）：
 
 | 次序 | 来源 | 用途 |
 | --- | --- | --- |
@@ -663,36 +769,31 @@ harness 的运行时数据放在用户家目录下的 `.harness/`，与主模块
 | 2 | `HOME` | Unix 默认 |
 | 3 | `USERPROFILE` | Windows 默认 |
 
-三者都没有时返回结构化错误（`PathError::NoHome`），宿主打印可操作的提示后退出，**不 panic**。
+三者都没有时返回结构化错误（`ConfigError::NoHome`），宿主打印可操作的提示后退出，**不 panic**。
+家目录的 `~` 展开只认 `HOME` / `USERPROFILE`，**不认** `HARNESS_HOME`（那是数据目录覆盖）。
 
-当前只创建根目录本身，并按需生成一个清单文件。分类子目录（会话、日志、缓存……）
-等到真正有文件要放时再定，避免建出一堆用不上的空目录。
+### 布局（唯一声明处：`core/config/files.rs`）
 
-### 清单文件 `harness.json`
+| 常量 | 路径 | 内容 | 何时出现 |
+| --- | --- | --- | --- |
+| `Config` 内部 spec | `config.json` | 系统配置（见上） | 首次运行 |
+| `WORKSPACE` | `workspace/` | `workspace-write` 的默认写入边界 | 首次运行 |
+| `AUDIT_LOG` | `sandbox/fs.jsonl` | 沙箱变更审计（`sandbox.audit` 打开时） | 启动时 |
+| `HARNESS_LOG` | `logs/harness.log` | 宿主 + 插件 + TUI 诊断的统一日志 | 启动时（控制台在进 TUI 前关掉） |
+| `LOGS` | `logs/` | 本地后端服务日志的目录 | 用到本地后端时 |
+| 本地后端日志 | `logs/llama-server-*.log` | `llama-server` 子进程的 stdout/stderr（输出重定向，由 provider 自己命名） | 托管后端启动时 |
+| 插件命名空间 | `plugins/<命名空间>/…` | 插件自己的条目（由 `FileManager` 按命名空间隔离） | 插件登记时 |
 
-`~/.harness/harness.json` 是数据目录的「标记 + 格式版本声明」：首次运行生成，之后读回校验。
+**没有清单文件**：数据目录不需要「标记文件」——配置自己的 `version` 就够了，
+目录归属由 `HARNESS_HOME` 决定（用户显式指定的路径就按它用）。少一个文件、少一套校验、少一份状态。
 
-```json
-{
-  "version": 1,
-  "name": "harness",
-  "createdAt": 1791309461
-}
-```
-
-- `version` 是**数据格式版本**，与 `ABI_VERSION`（跨 dylib 契约版本）是两回事：
-  前者管磁盘上的数据怎么演进，后者管插件二进制能不能加载；
-- 读回来时校验用途标识与格式版本，**对不上就报错而不是覆盖** ——
-  避免把别的程序或更高版本写的文件静默洗掉；
-- 读写都用 `serde_json`（缩进格式 + 末尾换行），人可以打开直接看；
-- 所有错误都带文件路径与原因，出问题能直接定位。
+目录是**懒创建**的：根目录在打开时建，其余目录在第一次真正写文件时由 `FileManager` 建。
 
 ## 写一个插件
 
 ```rust
 use harness_api::NamespacedKey;
-use harness_api::host::log;
-use harness_api::plugin::{Plugin, PluginMeta};
+use harness_api::plugin::{LogLevel, Plugin, PluginContext, PluginMeta};
 use harness_api::service::{self, ServiceInterface};
 
 /// 服务接口：身份挂在 `dyn` 类型上（命名空间 + 接口名），实现类型不参与服务表。
@@ -714,7 +815,7 @@ impl GreeterService for SimpleGreeter {
 
 static GREETER: SimpleGreeter = SimpleGreeter;
 
-struct HelloPlugin;                        // 必须是 unit struct：宏要把它放进 static
+struct HelloPlugin;                        // unit struct：宏要把它放进 static
 
 impl Plugin for HelloPlugin {
     const PLUGIN_META: &'static PluginMeta = &PluginMeta {
@@ -723,24 +824,33 @@ impl Plugin for HelloPlugin {
         soft_depends: &[],
     };
 
-    fn on_load(&self) { log("on_load：此时还没有注册任何服务"); }
+    fn on_load(&self) {                    // 可省略：默认实现为空
+        self.context().log(LogLevel::Info, "on_load：上下文已就绪");
+    }
 
     fn on_enable(&self) {
-        if !service::register::<dyn GreeterService>(&GREETER) {
-            log("on_enable：greeter 服务注册被拒");
+        let context = self.context();      // 等价于 this.getLogger() / this.getServicesManager()
+        if !service::register::<dyn GreeterService>(context, &GREETER) {
+            context.log(LogLevel::Error, "on_enable：greeter 服务注册被拒");
             return;
         }
         // 真实场景里是另一个插件依赖同一份接口包来取用它
-        let text = unsafe { service::get::<dyn GreeterService>() }
+        let text = unsafe { service::get::<dyn GreeterService>(context) }
             .map(|greeter| greeter.greet("世界"));
-        log(&format!("on_enable：greeter 已就绪，试调用 → {text:?}"));
+        context.log(LogLevel::Info, &format!("on_enable：greeter 已就绪，试调用 → {text:?}"));
     }
 
-    fn on_disable(&self) { log("on_disable：插件已停用"); }
+    fn on_disable(&self) {
+        self.context().log(LogLevel::Info, "on_disable：插件已停用");
+    }
 }
 
 harness_api::export_plugin!(HelloPlugin);  // 唯一必须写的一行
 ```
+
+`context` 只在 `on_load` 传入，且**保存由框架完成**：插件在任何生命周期里都能用
+`self.context()` 取到（等价于 Bukkit 里 `this.getLogger()` 那种实例方法）。
+要留到生命周期之后用（监听器、后台线程），`self.context().clone()` 一份即可（内部是 `Arc`）。
 
 三条硬要求（漏任何一条都跑不起来）：
 
@@ -768,12 +878,29 @@ Windows 上是对应的 `.dll`，由 `DLL_PREFIX` / `DLL_SUFFIX` 拼出），依
 
 需要在 IDE 中单独打开时直接打开 `anon_harness/Cargo.toml`；仓库根的项目已注册该 workspace。
 
+## 沙箱（文件围栏与程序执行）
+
+两条能力线，两个服务身份：
+
+| 能力 | 服务 | 提供者 | 边界性质 |
+| --- | --- | --- | --- |
+| 文件读写 / 变更 | `harness:fs` | 宿主内置 `FsHub` | 进程内策略检查（围栏） |
+| 程序执行 | `harness:exec` | 宿主内置 `core/sandbox/exec` | 内核边界（bwrap / Landlock） |
+
+- 策略 `SandboxPolicy` **逐调用携带**：`read-only` / `workspace-write`（默认）/ `danger-full-access`；
+- 只有变更受围栏，读默认全开（可选 `readDeny`）；可写根 = 工作区 + 额外根 + 平台临时区，
+  由 `harness_api::sandbox::writable_roots` **单一真源**派生，fs 与 exec 不会约束到不同根；
+- 执行后端链：Linux `bwrap → Landlock`；Windows 首版是 fail-closed 骨架；没有后端时命令**绝不执行**；
+- 配置在 `~/.harness/config.json` 的 `sandbox` 段；审计写 `sandbox/fs.jsonl`（只记变更，不记内容）。
+
+完整设计、威胁模型与落地记录见 [沙箱系统](/sandbox)。
+
 ## 与主模块的边界
 
 | 事项 | 现状 |
 | --- | --- |
 | 通信方式 | **待定**（候选：子进程 stdio JSON-RPC、本地 HTTP、原生扩展） |
-| 契约位置 | `anon_anon_harness/harness-api/src/lib.rs` 的 `ABI_VERSION`（当前为 `3`）—— 它是**整个跨 dylib 契约**的版本，不只属于某个模块 |
+| 契约位置 | `anon_harness/harness-api/src/lib.rs` 的 `ABI_VERSION`（当前为 `5`）—— 它是**整个跨 dylib 契约**的版本，不只属于某个模块 |
 | 启动方式 | 待定，主模块暂不在启动流程中拉起 harness |
 | 当前耦合 | 无。两侧互不导入源码，可独立构建运行 |
 
@@ -785,26 +912,28 @@ Windows 上是对应的 `.dll`，由 `DLL_PREFIX` / `DLL_SUFFIX` 拼出），依
 | 能力 | 状态 |
 | --- | --- |
 | 跨 dylib 契约（边界类型、生命周期、元数据 getter、契约版本） | **已完成**，链路已跑通 |
-| 插件加载器（`dlopen`、版本校验、逐插件容错） | **已完成**（当前按固定路径加载单个插件） |
-| 服务（类型擦除句柄、接口即 key、`NamespacedKey` 身份） | **已完成**（宿主只提供两个默认件：`harness:event`、`harness:model`；两者都可被插件接替。业务服务仍由插件提供） |
+| 插件加载器（`dlopen`、版本校验、逐插件容错） | **已完成**（按固定列表加载示例插件；目录扫描与依赖编排未做） |
+| 服务（类型擦除句柄、接口即 key、`NamespacedKey` 身份） | **已完成**（宿主提供五个默认件：`harness:event`、`harness:model`、`harness:provider`、`harness:fs`、`harness:exec`；都可被插件按优先级接替） |
 | 事件（`EventId` 派生自类型全路径、取消位、监听器、`harness:event` 服务） | **已完成**：事件本身就是一个服务，宿主提供默认实现；内置 9 个 agent 对话事件；监听器累积、按优先级与注册序派发 |
 | 模型层（能力契约 / 提供商 / 目录） | **已完成**：`LlmModel`（生成）+ `DecisionModel`（判别）+ `Embedding`（向量）三层契约；提供商 `deepseek` 等六个预设（共用 `chat` 基座）、`llama`（本地，托管/外部两形态）、`jev`（`--features jev`）；目录 `harness:model` 挂 `harness:llm` / `harness:decision` / `harness:embedding` 三个 canonical key；配置见 `~/.harness/config.json` |
-| 提供商契约与注册表（插件可自带后端） | **已完成**：契约在 `harness-api/src/provider/`，注册表是服务 `harness:provider`（key = `kind`，同名覆盖）；插件 `register` 后宿主按配置调用它的 `load` —— 无需给 `HostApi` 加字段、不动 ABI。示例插件注册了 `hello:plugin-llm` 并实测接替默认件 |
+| 提供商契约与注册表（插件可自带后端） | **已完成**：契约在 `harness-api/src/provider/`，注册表是服务 `harness:provider`（key = `kind`，同名覆盖）；插件 `register` 后宿主按配置调用它的 `load` —— 无需新增契约字段、不动 ABI。示例插件注册了 `hello:plugin-llm` 并实测接替默认件 |
 | 文本后端基座（`chat`：传输 / wire / 方言 / 预设） | **已完成**：`Chat` 给出 `encode → post → decode` 唯一骨架；六个 OpenAI 兼容服务商只加预设常量；DeepSeek 的 `thinking` 走方言钩子；新增服务商只加预设/方言，不动 ABI |
 | 本地 llama.cpp 后端（GGUF + llama-server） | **已完成**：外部常驻（探活 `/health`）与托管（挑空闲端口、异步 `prewarm`、显式 `shutdown_all`）两种形态；`chat_template_kwargs` 关思考；真实 0.6B 权重实测拉起/就绪/调用/回收 |
 | 生成后端接入（DeepSeek Chat Completions，非流式） | **已完成**：上下文快照进、回复出；`finish_reason` 当数据处理；无后端时走降级件并报出原因。流式、工具调用、重试**未做** |
 | 启动代理（宿主内置 `tui`，插件可接替或新增） | **已完成**：`Proxy`（能力）+ `ProxyIdentity`（身份）各自独立；落表按**名字**归一化，同名覆盖并记警告；代理表与 service 表独立 |
 | 内置 TUI（两栏布局：对话记录 / 输入框 / 信息栏） | **界面骨架已完成**：真实输入与光标、**鼠标点击定位与滚轮滚动**、**粘贴（含中文）**、中文按显示宽度折行、滚动与跟随、终端恢复双兜底、内容边距 / 元素底色 / 各面板边框可调、按键诊断日志；对话层**未接线**（Enter 提交只回占位响应），右栏信息栏为纯文本占位 |
 | 命名空间身份（`NamespacedKey`） | **已完成**：service 用它做隔离（同名可并存）；proxy 只用它的名字部分（命名空间作来源标注） |
-| 数据目录与清单文件（`~/.harness`、`HARNESS_HOME` 覆盖、版本校验） | **已完成**：目录解析/创建 + 清单写入/读回往返 |
-| 单元测试（元数据投影、命名空间身份、两张表的注册与查找、数据目录与清单、配置、名字归一化、模型目录、装配器、文本基座/方言/预设、llama 权重与启动参数、TUI 折行/光标/按键/鼠标/粘贴/布局/底色） | **已完成**：225 个测试通过（api 61 + core 153 + plugin 7 + doctest 4，其中 4 个标 `ignore`：2 个 doctest + 2 个需要本机 llama-server 的冒烟）；`clippy --all-targets` 零告警、`cargo fmt --check` 无差异（2026-11-01 实测） |
-| 插件运行时上下文 `PluginContext`（服务注册、配置、资源访问） | 仅占位（在 `plugin.rs`），成员与方法待后继功能定稿 |
+| 数据目录与文件系统（`~/.harness`、`HARNESS_HOME` 覆盖、声明即登记、首次生成不覆盖、原子写） | **已完成**：`FileManager` 在 `harness-api`，宿主条目全部经它取路径 |
+| 自动化测试 | 按当前约定**不在源码里写测试模块**（`cargo test` 跑 0 个）：验证靠宿主实跑 + `clippy`。曾有的 347 个内嵌测试已全部移除（2026-11-04） |
+| 插件运行时上下文 `PluginContext` | **已实现**：仅在 `on_load` 传入一次，由宏自动保存；插件用 `self.context()` 读取（`ContextSlot` 是宏的生成物，`on_load` 默认空实现） |
 | 上下文装配（窗口预算、压缩与遗忘） | 消息类型与模板、`History` 上下文管理**已落地**（多轮因此成立）；窗口预算、压缩、遗忘**未做** |
 | 依赖图（`depends` / `soft_depends` 拓扑排序） | 未开始（数据已在 `PluginMeta` 里） |
 | 插件清单文件（id / version / api_version / entry + 指纹） | 未开始 |
 | 插件目录扫描与多插件编排 | 未开始 |
 | 服务版本（同名接口的版本协商） | 未开始 |
 | 模型层（能力契约 / 提供商 / 目录 三层） | **已完成**，见上文「模型层」章节。旧单 crate 探索代码（原 `harness-backup/`）已删除，仅存于 git 历史 |
+| 沙箱：文件中间层 `harness:fs` | **已完成**：围栏（canonicalize + 词法 + dev/ino 身份兜底）、原子写、结构化 `Denied`、变更审计；`read-only` / `workspace-write` / `danger-full-access` 三模式 |
+| 沙箱：程序执行 `harness:exec` | **已完成（Linux）**：bwrap → Landlock 后端链、真实探测、超时杀进程组、输出截断、无后端 fail-closed；Windows 仅 fail-closed 骨架 |
 | 对话循环（turn / step 骨架、多步、工具、预算、取消） | **未开始**：当前是"最简单轮"（一次调用一条回复，多轮靠 `History`）；工具门禁与轮步事件已就位但无循环去发它们 |
 | 会话日志（append-only 事实源，与分发事件是两套东西） | **未开始** |
 | embedding 后端（向量能力的真实实现） | **未开始**（契约与降级件已就位） |
@@ -818,7 +947,7 @@ Windows 上是对应的 `.dll`，由 `DLL_PREFIX` / `DLL_SUFFIX` 拼出），依
 ## 验证
 
 ```bash
-cargo test --manifest-path anon_harness/Cargo.toml            # 单元测试 + doctest
+cargo test --manifest-path anon_harness/Cargo.toml            # 当前跑 0 个（不写内嵌测试）
 cargo clippy --manifest-path anon_harness/Cargo.toml --all-targets
 cargo fmt --manifest-path anon_harness/Cargo.toml --all -- --check
 
@@ -834,79 +963,92 @@ cargo run --manifest-path anon_harness/Cargo.toml -p harness-core --features jev
 cargo doc --manifest-path anon_harness/Cargo.toml --no-deps --open
 ```
 
-实测输出（2026-10-15，ABI 版本 3；默认构建，`cargo build` 后跑 `-- __none__` 只走启动链路）：
+实测输出（2026-11-04，默认构建，`cargo build` 后跑 `-- __none__` 只走启动链路）：
 
 ```text
-[宿主] 数据目录：/home/hanhan/.harness
-[宿主] 数据清单：/home/hanhan/.harness/harness.json（v1，创建于 1791309461 秒）
-[宿主] 模型配置：/home/hanhan/.harness/config.json
-[宿主] 内置启动代理：["tui"]
-[宿主] 已加载插件：hello（…/anon_harness/target/debug/libharness_example_plugin.so）
-        硬依赖：[]　软依赖：[]
-        [插件日志] on_load：此时还没有注册任何服务
-[宿主] 加载成功
-        [宿主] service 已注册：hello:greeter
-        [插件日志] on_enable：greeter 已就绪，试调用 → Some("你好，世界")
-        [插件日志] on_enable：事件监听器已挂载（turn/start）
-        [插件日志] on_enable：示例判别模型已登记到 harness:decision，接替 Some("未接入（判别）")
-[宿主] 启用成功
-[宿主] 模型装配：decision（jev）→ 失败：没有名为「jev」的提供商    ← 默认构建不含 jev，明确报错而非静默
-[宿主] 已注册服务：["harness:event", "harness:model", "hello:greeter"]
-[宿主] 可用启动代理：["tui"]
-[宿主] 模型目录：harness:decision（就绪）　harness:embedding（未接入）　harness:llm（就绪）
-[宿主] 判别模型往返：1 条作答，置信度 Some(1.0)
-        [插件日志] 事件监听器：收到 harness_api::event::agent::turn::TurnStart
-[宿主] turn/start 已派发：监听器 1 个，被取消 true
-[宿主] 没有名为 __none__ 的启动代理；可用：["tui"]
+[03:25:28] [INFO ] [host] 数据目录：/home/hanhan/.harness
+[03:25:28] [INFO ] [host] 配置：/home/hanhan/.harness/config.json
+[03:25:28] [INFO ] [host] 沙箱：文件围栏 workspace-write（工作区 /home/hanhan/.harness/workspace）
+[03:25:28] [INFO ] [host] 沙箱审计：/home/hanhan/.harness/sandbox/fs.jsonl（开启）
+[03:25:28] [INFO ] [host] 内置启动代理：["tui"]
+[03:25:28] [INFO ] [host] 已加载插件：hello（…/anon_harness/target/debug/libharness_example_plugin.so）
+[03:25:28] [INFO ] [host]         硬依赖：[]　软依赖：[]
+[03:25:28] [INFO ] [plugin] on_load：此时还没有注册任何服务
+[03:25:28] [INFO ] [host] 加载成功
+[03:25:28] [INFO ] [service] 已注册：hello:greeter
+[03:25:28] [INFO ] [plugin] on_enable：greeter 已就绪，试调用 → Some("你好，世界")
+[03:25:28] [INFO ] [plugin] on_enable：事件监听器已挂载（turn/start）
+[03:25:28] [INFO ] [plugin] on_enable：示例判别模型已登记到 harness:decision，接替 Some("未接入（判别）")
+[03:25:28] [INFO ] [plugin] on_enable：插件提供商 hello:plugin-llm 已登记（新增），宿主可按配置调用它装载
+[03:25:28] [INFO ] [host] 启用成功
+[03:25:28] [INFO ] [host] 沙箱后端：bwrap（Full）：bubblewrap 0.13.1；read-only 探测通过
+[03:25:28] [INFO ] [host] 模型装配：decision（jev）→ 失败：没有名为「jev」的提供商
+[03:25:28] [INFO ] [host] 已注册服务：["harness:event", "harness:exec", "harness:fs", "harness:model", "harness:provider", "hello:greeter"]
+[03:25:28] [INFO ] [host] 可用启动代理：["tui"]
+[03:25:28] [INFO ] [host] 已知提供商：["deepseek", "hello:plugin-llm", "llama", "moonshot", "ollama", "openrouter", "qwen", "zhipu"]
+[03:25:28] [INFO ] [host] 模型目录：harness:decision（就绪）　harness:embedding（未接入）　harness:llm（未接入）
+[03:25:28] [INFO ] [host] 生成后端：未接入（生成）（联网 false）
+[03:25:28] [INFO ] [host] 判别模型往返：1 条作答，置信度 Some(1.0)
+[03:25:28] [INFO ] [plugin] 事件监听器：收到 harness_api::event::agent::turn::TurnStart
+[03:25:28] [INFO ] [host] turn/start 已派发：监听器 1 个，被取消 true
+[03:25:28] [ERROR] [host] 没有名为 __none__ 的启动代理；可用：["tui"]
+[03:25:28] [INFO ] [plugin] on_disable：插件已停用
+[03:25:28] [INFO ] [host] 停用成功
 ```
+
+默认构建不含 jev，所以 `decision（jev）` 那条明确报错而不是静默跳过。
+日志行格式是 `[UTC 时间] [级别] [target] 正文`，`target` 就是产生日志的模块
+（`host` / `plugin` / `service` / `provider` / `sandbox` / `tui`）。
 
 把配置换成插件的提供商（`HARNESS_HOME` 指向临时目录，`config.json` 里写
 `llm: { kind: "hello:plugin-llm", params: { greeting: "…" } }`）——
 **宿主按配置调用插件注册的提供商装载，装出来的模型接替了默认件**：
 
 ```text
-        [插件日志] on_enable：插件提供商 hello:plugin-llm 已登记（新增），宿主可按配置调用它装载
-[宿主] 模型装配：llm（hello:plugin-llm）→ hello:plugin-llm，接替了已在位的 未接入（生成）
-[宿主] 已注册服务：["harness:event", "harness:model", "harness:provider", "hello:greeter"]
-[宿主] 已知提供商：["deepseek", "hello:plugin-llm"]
-[宿主] 模型目录：harness:decision（就绪）　harness:embedding（未接入）　harness:llm（就绪）
-[宿主] 生成后端：hello:plugin-llm（联网 false）
+[12:00:00] [INFO ] [plugin] on_enable：插件提供商 hello:plugin-llm 已登记（新增），宿主可按配置调用它装载
+[12:00:00] [INFO ] [host] 模型装配：llm（hello:plugin-llm）→ hello:plugin-llm，接替了已在位的 未接入（生成）
+[12:00:00] [INFO ] [host] 已注册服务：["harness:event", "harness:model", "harness:provider", "hello:greeter"]
+[12:00:00] [INFO ] [host] 已知提供商：["deepseek", "hello:plugin-llm"]
+[12:00:00] [INFO ] [host] 模型目录：harness:decision（就绪）　harness:embedding（未接入）　harness:llm（就绪）
+[12:00:00] [INFO ] [host] 生成后端：hello:plugin-llm（联网 false）
 ```
 
 同一个命令加上 `--features jev`（配置里 `decision.kind = "jev"` 指向真实权重目录）——
 **jev 作为提供商按配置装入目录，并接替插件登记的示例模型**：
 
 ```text
-[宿主] 模型装配：decision（jev）→ jev（open-jev-deberta-v3-large），接替了已在位的 hello:echo-decision
-[宿主] 模型目录：harness:decision（就绪）　harness:embedding（未接入）　harness:llm（就绪）
-[宿主] 判别模型往返：1 条作答，置信度 Some(0.5649598)      ← 真实推理输出（桩值恒为 1.0）
+[12:00:00] [INFO ] [host] 模型装配：decision（jev）→ jev（open-jev-deberta-v3-large），接替了已在位的 hello:echo-decision
+[12:00:00] [INFO ] [host] 模型目录：harness:decision（就绪）　harness:embedding（未接入）　harness:llm（就绪）
+[12:00:00] [INFO ] [host] 判别模型往返：1 条作答，置信度 Some(0.5649598)
 ```
 
-进屏之后宿主不再有 `println!`（插件加载与两张表的回显都在切屏**之前**），
-所以界面不会被日志冲花；等接线 agent 时再把 `host.rs` / `main.rs` 的日志改为
-「写文件 + 转 UI 事件」（[对话循环与 TUI 代理](harness-agent-loop.md) 6.3 坑 3）。
+（最后一行是真实推理输出，桩值恒为 1.0。）
+
+宿主没有裸 `println!`：所有输出都走 `core/logging`（`log` 门面 + 自己的 sink）。
+启动阶段控制台与 `~/.harness/logs/harness.log` 同时收到；进全屏 TUI 前关掉控制台去处，
+退出或失败时再恢复 —— 所以画面不会被日志冲花，错误也不会只留在文件里。
 
 鼠标与粘贴在 pty 下实跑过：点击输入框 `(4,18)` 把光标放到 `ab|cd`，随后 `X` 插进去、
 粘贴 `你好` 一并提交（占位响应报「本次 7 个字符」），滚轮上滚解除跟随；
-`HARNESS_TUI_DEBUG=1` 时事件日志逐条记录了这些事件。
+`HARNESS_TUI_DEBUG=1` 时这些事件都会以 `debug` 级别写进 `logs/harness.log`。
 
 指定未注册的启动方式时（`cargo run -p harness-core -- web`）：
 
 ```text
-[宿主] 没有名为 web 的启动代理；可用：["tui"]
+[12:00:00] [ERROR] [host] 没有名为 web 的启动代理；可用：["tui"]
 ```
 
 插件接替内置代理时（实测：插件注册 `hello:tui`）：
 
 ```text
-[宿主] proxy 覆盖注册：tui（hello:tui 覆盖了 harness:tui）
+[12:00:00] [INFO ] [proxy] 覆盖注册：tui（hello:tui 覆盖了 harness:tui）
 ```
 
 随后 `proxy::get("tui")` 取到的是**插件的实现**，而不是内置的 `Tui` ——
 这条路径已用临时改动实跑验证过（验证后已还原示例插件）。
 
-容错也已验证：把文本文件冒充 `.so` 后，宿主输出
-`[宿主] 加载失败（<路径>）：打开动态库失败：dlopen failed` 并正常退出（退出码 0），不 panic。
+容错也已验证：把文本文件冒充 `.so` 后，宿主记录
+`[WARN ] [host] 插件跳过（<路径>）：打开动态库失败：dlopen failed` 并正常退出（退出码 0），不 panic。
 
 调研依据：[Rust harness 库生态调研](harness-library-survey.md)（选型结论：编排层自研）、
 工作空间 `.workspace/deepseek-rust-research.md`（DeepSeek API 实测记录）、

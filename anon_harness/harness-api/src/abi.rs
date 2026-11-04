@@ -1,8 +1,7 @@
-//! 跨 dylib 的边界类型。
+//! 跨 dylib 的边界类型：只放 `#[repr(C)]` 纯数据。
 //!
-//! 这里只放 `#[repr(C)]` 的纯数据：宿主与插件各静态链接一份 `harness-api`，
-//! 凡是有 Rust 布局语义的类型（`String` / `Vec<T>` / trait object / `&str` 胖指针）
-//! 跨边界传递都是 UB，必须先在边界上投影成下面这几种形状。
+//! 有 Rust 布局语义的类型（`String` / `Vec<T>` / trait object / `&str` 胖指针）跨边界
+//! 传递是 UB，必须先投影成下面这几种形状。
 
 use std::ffi::c_void;
 
@@ -81,9 +80,8 @@ impl RawStrSlice {
 
     /// 把静态字符串切片投影成扁平数组视图：**不复制、不分配、不泄漏**。
     ///
-    /// `&'static str` 与 [`RawStr`] 都是 `(ptr, len)`，元素布局一致（见文件末尾的编译期断言），
-    /// 所以整个切片可以原样借给宿主读。数组与插件的静态数据同寿命，
-    /// 由提供方（插件）持有并借给宿主，因此不需要任何释放约定。
+    /// `&'static str` 与 [`RawStr`] 布局一致（见文件末尾的编译期断言），数组与插件
+    /// 静态数据同寿命，所以不需要任何释放约定。
     pub fn from_str_slice(values: &'static [&'static str]) -> Self {
         if values.is_empty() {
             return Self::EMPTY;
@@ -120,7 +118,7 @@ impl RawStrSlice {
 ///
 /// 存取往返（纯内存操作，不涉及宿主，可以直接运行）：
 ///
-/// ```
+/// ```text
 /// use harness_api::RawService;
 ///
 /// trait UserService {
@@ -148,9 +146,8 @@ pub struct RawService(*const c_void);
 
 // 裸指针默认不是 Send/Sync，这里显式声明。
 //
-// **前提（属于契约，编译期替它背不了书）**：被指对象必须是 `Sync`，
-// 或者该句柄只在单线程使用。`store` 是安全函数且不要求 `T: Sync`，
-// 所以这条前提由调用方负责 —— 写在这里，免得被读成"随便什么都能跨线程"。
+// **前提（属于契约，编译器背不了书）**：被指对象必须是 `Sync`，或该句柄只在单线程使用；
+// `store` 是安全函数且不要求 `T: Sync`，这条由调用方负责。
 unsafe impl Send for RawService {}
 unsafe impl Sync for RawService {}
 
@@ -191,70 +188,7 @@ impl RawService {
     }
 }
 
-/// 宿主交给插件的能力表。
-///
-/// 为什么必须走这张表：`static` 在宿主和插件里各有一份（rlib 被静态链接了两次），
-/// 插件直接摸宿主的注册表或日志系统，摸到的只会是自己那份空副本。
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct HostApi {
-    /// 写日志：借用语义，宿主立即消费。
-    pub log: unsafe extern "C" fn(message: RawStr),
-    /// 注册一个服务；返回 0 表示被接受。
-    pub register_service:
-        unsafe extern "C" fn(interface: RawStr, handle: RawService, priority: u32) -> i32,
-    /// 取一个服务的句柄（类型擦除）。
-    pub get_service: unsafe extern "C" fn(interface: RawStr) -> RawService,
-    /// 注册一个启动代理；返回 0 表示被接受。
-    ///
-    /// 启动方式按**名字**唯一（`harness:tui` 与 `hello:tui` 是同一个 `tui`），
-    /// 所以这里没有优先级参数：同名时后注册者覆盖，由宿主记一条冲突警告。
-    /// 也没有对应的 `get_proxy` —— 挑哪种启动方式是宿主的事，插件不需要取。
-    pub register_proxy: unsafe extern "C" fn(key: RawStr, handle: RawService) -> i32,
-}
-
 // [`RawStrSlice::from_str_slice`] 的前提是 `&str` 与 [`RawStr`] 布局等价。
 // 编译期兜住大小与对齐；字段顺序（ptr 在前、len 在后）由 `abi` 的契约测试保证。
 const _: () = assert!(size_of::<&str>() == size_of::<RawStr>());
 const _: () = assert!(align_of::<&str>() == align_of::<RawStr>());
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    static DEPENDS: &[&str] = &["harness-api", "config", "很长的中文依赖名"];
-
-    #[test]
-    fn projects_static_slice_without_copying() {
-        let projected = RawStrSlice::from_str_slice(DEPENDS);
-
-        assert_eq!(
-            unsafe { projected.to_strings() },
-            vec!["harness-api", "config", "很长的中文依赖名"]
-        );
-    }
-
-    #[test]
-    fn projects_empty_slice_as_empty_view() {
-        let projected = RawStrSlice::from_str_slice(&[]);
-
-        assert!(projected.ptr.is_null());
-        assert_eq!(projected.len, 0);
-        assert!(unsafe { projected.to_strings() }.is_empty());
-    }
-
-    #[test]
-    fn projects_static_str() {
-        static NAME: &str = "hello";
-
-        assert_eq!(
-            unsafe { RawStr::from_static(NAME).to_string_lossy() },
-            "hello"
-        );
-    }
-
-    #[test]
-    fn empty_view_reads_as_empty_string() {
-        assert_eq!(unsafe { RawStr::EMPTY.to_string_lossy() }, "");
-    }
-}

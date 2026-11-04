@@ -5,17 +5,18 @@
 > 只在第 8 节一句话带过。
 >
 > 实现位置：`anon_harness/harness-api/src/service/`；跨 dylib 的底层类型在 `anon_harness/harness-api/src/abi.rs`。
-> 契约版本 `ABI_VERSION = 4`（定义在 `harness-api/src/lib.rs`，约束整个宿主 ⇄ 插件契约）。
+> 契约版本 `ABI_VERSION = 5`（定义在 `harness-api/src/lib.rs`，约束整个宿主 ⇄ 插件契约）。
 > 逐项签名与 rustdoc 示例见
 > `cargo doc --manifest-path anon_harness/Cargo.toml --open`。
 
 ## 1. 这套机制解决什么
 
-宿主只做三件事：加载插件、维护服务注册表、转发查找请求。**能力全部由插件以服务形式提供**，
-插件之间通过接口互相取用 —— 宿主既不提供业务服务，也不参与插件间的调用。
+宿主做三件事：加载插件、维护服务注册表、转发查找请求；同时为事件、模型目录、提供商、
+文件、执行提供默认件。**业务能力由插件以服务形式提供**，插件之间通过接口互相取用 ——
+插件注册同名身份即可接替默认件，宿主自己要用服务也经服务表取。
 
 ```
-插件 A ──register::<dyn UserService>(&IMPL)──▶ 宿主注册表 ──get::<dyn UserService>()──▶ 插件 B
+插件 A ──register::<dyn UserService>(context, &IMPL)──▶ 宿主注册表 ──get::<dyn UserService>(context)──▶ 插件 B
                                                    ▲
                                         接口名 = "example:user"
 ```
@@ -52,9 +53,9 @@ impl ServiceInterface for dyn UserService + 'static {
 ### 第 2 步：实现接口并注册
 
 ```rust
-use harness_api::host::log;
-use harness_api::plugin::{Plugin, PluginMeta};
-use harness_api::service;
+use harness_api::NamespacedKey;
+use harness_api::plugin::{LogLevel, Plugin, PluginMeta};
+use harness_api::service::{self, ServiceInterface};
 
 struct SimpleUserService;
 
@@ -67,6 +68,8 @@ impl UserService for SimpleUserService {
 /// 必须是 `'static`：句柄会跨 dylib 长期存活。
 static USERS: SimpleUserService = SimpleUserService;
 
+struct MyPlugin;                       // unit struct；上下文由宏自动保存
+
 impl Plugin for MyPlugin {
     const PLUGIN_META: &'static PluginMeta = &PluginMeta {
         name: "my-plugin",
@@ -74,16 +77,20 @@ impl Plugin for MyPlugin {
         soft_depends: &[],
     };
 
-    fn on_load(&self) {}
+    // on_load 可省略（默认空实现）；需要加载期准备时才实现，不用管保存
+
     fn on_disable(&self) {}
 
     fn on_enable(&self) {
-        if !service::register::<dyn UserService>(&USERS) {
-            log("注册失败：宿主未就绪");
+        let context = self.context();  // 宏生成的访问器
+        if !service::register::<dyn UserService>(context, &USERS) {
+            context.log(LogLevel::Error, "注册失败：宿主未就绪");
             return;
         }
     }
 }
+
+harness_api::export_plugin!(MyPlugin);
 ```
 
 ### 第 3 步：按接口取用
@@ -91,8 +98,8 @@ impl Plugin for MyPlugin {
 ```rust
 use harness_api::service;
 
-// 另一个插件（或同一插件的其他时机）
-let users = unsafe { service::get::<dyn UserService>() }
+// 另一个插件（或同一插件的其他时机）；`context` 用 self.context() 取
+let users = unsafe { service::get::<dyn UserService>(context) }
     .expect("接口未注册");
 println!("{}", users.display_name("42"));   // 不管注册的是哪个实现，都会分发过去
 ```
@@ -105,14 +112,15 @@ println!("{}", users.display_name("42"));   // 不管注册的是哪个实现，
 | --- | --- | --- |
 | `ServiceInterface` | `trait { const NAME: NamespacedKey }` | 由 `dyn 接口类型` 实现；身份 = 命名空间（通常是插件名）+ 接口名 |
 | `NamespacedKey` | `const fn new(key, name)` / `key()` / `name()` | 注册身份；`to_string()`（由 `Display` 提供）得到 `hello:greeter` 形式，也能直接放进 `{}` |
-| `register` | `fn register<I: ?Sized + ServiceInterface>(service: &'static I) -> bool` | 注册服务实现；`true` = 被接受 |
-| `get` | `unsafe fn get<I: ?Sized + ServiceInterface>() -> Option<&'static I>` | 按接口取回引用；未注册返回 `None` |
-| `log` | `fn log(message: &str)` | 经宿主能力表写日志（宿主侧带 `[插件日志]` 前缀） |
+| `register` | `fn register<I: ?Sized + ServiceInterface>(context: &PluginContext, service: &'static I) -> bool` | 注册服务实现；`true` = 被接受 |
+| `get` | `unsafe fn get<I: ?Sized + ServiceInterface>(context: &PluginContext) -> Option<&'static I>` | 按接口取回引用；未注册返回 `None` |
+| `context.log` | `fn log(&self, level: LogLevel, message: &str)`（`PluginContext` 的方法） | 写一条插件日志；格式与去处由宿主日志系统决定 |
 
-配套公开类型：`harness_api::RawService`（类型擦除句柄，见第 7 节）。
+配套公开类型：`harness_api::RawService`（类型擦除句柄，见第 7 节）、
+`harness_api::plugin::Logger` / `LogLevel`（日志器契约）。
 
-**注册时机**：`export_plugin!` 生成的 `plugin_entry` 会先把宿主能力表交给插件，
-因此 `on_load` 与 `on_enable` 里都可以注册与查找。惯例是在 `on_enable` 里注册
+**注册时机**：上下文只在 `on_load` 传入一次，由 `export_plugin!` 自动保存；之后
+`on_enable` / `on_disable` 用 `self.context()` 取。惯例是在 `on_enable` 里注册
 （对应「启用才提供服务」）。
 
 **返回值语义**：宿主返回码 `0` 视为接受、其他值视为拒绝。注册被拒不会 panic。
@@ -187,7 +195,7 @@ static USERS: SimpleUsers = SimpleUsers;
 
 impl Plugin for UserPlugin {
     fn on_enable(&self) {
-        service::register::<dyn UserService>(&USERS);
+        service::register::<dyn UserService>(self.context(), &USERS);
     }
     // …
 }
@@ -199,8 +207,8 @@ impl Plugin for UserPlugin {
 use harness_api::service;
 use user_api::UserService;
 
-fn show(id: &str) -> String {
-    unsafe { service::get::<dyn UserService>() }
+fn show(context: &PluginContext, id: &str) -> String {
+    unsafe { service::get::<dyn UserService>(context) }
         .map(|users| users.display_name(id))
         .unwrap_or_else(|| "（用户服务不可用）".to_string())
 }
@@ -211,37 +219,37 @@ fn show(id: &str) -> String {
 ```rust
 use harness_api::service;
 
-// 先注册的实现被后来的顶掉：之后所有 get::<dyn UserService>() 都拿到 FANCY_USERS，
+// 先注册的实现被后来的顶掉：之后所有 get::<dyn UserService>(context) 都拿到 FANCY_USERS，
 // 消费方代码一个字都不用改
-service::register::<dyn UserService>(&FANCY_USERS);
+service::register::<dyn UserService>(context, &FANCY_USERS);
 ```
 
 ## 7. 底层公开类型（插件作者通常不直接用）
 
-这两个类型是公开的，但属于宏与宿主实现之间的通道；正常写插件不需要碰。
+这些类型是公开的，但属于宏与宿主实现之间的通道；正常写插件不需要碰。
 
-宿主能力表 `harness_api::HostApi`：
+上下文里携带的管理器（`PluginContext::services()` / `proxies()`）：
 
 ```rust
-pub struct HostApi {
-    pub log: unsafe extern "C" fn(message: RawStr),
-    // service 侧：注册 + 查找
-    pub register_service: unsafe extern "C" fn(key: RawStr, handle: RawService, priority: u32) -> i32,
-    pub get_service: unsafe extern "C" fn(key: RawStr) -> RawService,
-    // proxy 侧：只有注册（见第 8 节）
-    pub register_proxy: unsafe extern "C" fn(key: RawStr, handle: RawService) -> i32,
+pub trait ServiceManager: Send + Sync {
+    fn register(&self, key: NamespacedKey, service: RawService, priority: Priority) -> bool;
+    fn get(&self, key: NamespacedKey) -> RawService;
+}
+
+pub trait ProxyManager: Send + Sync {
+    fn register(&self, key: NamespacedKey, proxy: RawService) -> bool;
 }
 ```
 
-- `key` 是 `NamespacedKey::to_string()` 的结果（`hello:greeter` 这种形式），由 api 侧拼好；
-- `register_service` 返回 `0` 表示接受，非 0 表示被拒；
-- `get_service` 未命中返回 `RawService::NULL`。
+方法刻意**非泛型**（trait object 不能带泛型方法）：泛型入口在 `service::register::<dyn I>` /
+`service::get::<dyn I>` 里，它们先算 `I::NAME`、擦除句柄，再转调管理器。
+`get` 未命中返回 `RawService::NULL`；日志不在管理器里，用 `context.log(...)`。
 
-> **service 与 proxy 的通道是分开的**：`register_service` / `get_service` 落在 service 表，
-> `register_proxy` 落在代理表 —— 两张表互不可见。落表规则两边不同：
+> **service 与 proxy 的表是分开的**：`ServiceManager` 落 service 表、`ProxyManager` 落代理表 ——
+> 两张表互不可见。落表规则两边不同：
 > service 用**完整 key**（命名空间参与隔离，同名可并存）；proxy 先**归一化成名字**
 > （`harness:tui` → `tui`，同名即同一启动方式，后者覆盖）。因此 proxy 侧没有 `priority`，
-> 也没有 `get_proxy`（挑哪种启动方式是宿主的事，插件不需要查找）。
+> 也没有查找（挑哪种启动方式是宿主的事，插件不需要查找）。
 
 类型擦除句柄 `harness_api::RawService`：
 
@@ -300,11 +308,11 @@ proxy::register(&Web);
 | `register` 返回 `false` | 宿主未加载插件（`plugin_entry` 未执行）→ 检查 `export_plugin!` |
 | `get` 返回 `None` | 接口名不一致（`ServiceInterface::NAME` 写错/大小写不同）；提供方尚未 `on_enable` |
 | 取回的引用调用后崩溃 | 类型混淆：用不同类型查了同一接口名；或提供方已被 `dlclose` |
-| 日志里没有插件输出 | `harness_api::host::log` 在宿主未就绪时静默丢弃（正常流程不会发生，`plugin_entry` 已完成握手） |
+| 日志里没有插件输出 | 上下文缺日志器时 `context.log` 静默丢弃（正常流程不会发生，宿主总会传日志器）；或级别过滤掉了（`HARNESS_LOG=warn`） |
 
 ## 11. 变更纪律
 
 - 服务接口的**源码级**变更（`ServiceInterface`、`service::*` 的签名）影响所有插件源码；
-- `HostApi` / `RawService` / `PluginVTable` 的**布局级**变更属于 ABI 破坏 ——
+- `RawService` / `PluginContext` / `PluginVTable` 的**布局级**变更属于 ABI 破坏 ——
   跨边界结构体字段、枚举判别式、能力 trait 的 vtable 槽位一旦变化，必须 +1 `ABI_VERSION`（版本历史见 `lib.rs`）；所有插件必须同步重编译；
 - 服务实现本身可以随意替换 —— 这正是「接口即 key」要买到的东西。
