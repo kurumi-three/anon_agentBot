@@ -3,10 +3,9 @@
 # 分层：
 #   harness-api             契约层 + 可复用文本后端基座（chat 模块依赖 serde/ureq）
 #   harness-core            宿主（服务注册表 + HostApi 能力表 + 插件加载器 + 内置后端）
-#   harness-example-plugin  示例插件（cdylib，演示注册服务）
+#   harness-example-plugin  示例插件（cdylib，演示注册服务 / 接替服务）
 #
-# 服务接口包（api crate）由服务的提供方发布，供宿主与插件共同依赖；
-# 当前示例只演示"插件注册服务、宿主看到接口名"，所以还没有这类包。
+# 服务接口包（api crate）由服务的提供方发布，供宿主与插件共同依赖。
 [workspace]
 members = [
     "harness-api",

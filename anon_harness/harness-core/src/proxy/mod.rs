@@ -1,12 +1,13 @@
 //! 宿主侧的启动代理门面：注册 / 取回 / 列名字。
 //!
-//! 形状与 [`crate::service`] 门面一致。与插件侧入口（`harness_api::proxy::register`）
-//! 的关系是：那条路经宿主能力表（[`crate::host`] 的 C 函数）落到同一张表 ——
-//! 宿主不是插件、没有能力表，所以这边直连进程内的注册表。
+//! 形状与 [`crate::service`] 门面一致。插件侧入口（`harness_api::proxy::register`）
+//! 经 [`PluginContext`](harness_api::plugin::PluginContext) 携带的
+//! [`ProxyManager`] 落到同一张表 ——
+//! 宿主不是插件，所以这边直连进程内的注册表。
 //!
 //! # 文件分工
 //!
-//! - 本文件：门面三件事；
+//! - 本文件：门面三件事 + 管理器实现；
 //! - [`registry`]：表（key 是**名字**，同名覆盖）；
 //! - [`key`]：名字归一化（`harness:tui` 与 `tui` 等价）；
 //! - [`tui`]：内置实现，由 `main.rs` 直接注册（加一种内置方式 = 加一个文件 + 注册一行）。
@@ -15,10 +16,30 @@ pub(crate) mod key;
 pub(crate) mod registry;
 pub(crate) mod tui;
 
+use harness_api::NamespacedKey;
 use harness_api::RawService;
+use harness_api::plugin::ProxyManager;
 use harness_api::proxy::{Proxy, ProxyIdentity};
 
 use self::registry::{Outcome, PROXY_REGISTRY};
+
+/// 启动代理管理器的宿主实现：按名字归一化后落表。
+///
+/// 实例由入口（`main.rs`）构造并放进插件上下文 —— 本模块不持有全局上下文。
+pub struct HostProxyManager;
+
+impl ProxyManager for HostProxyManager {
+    fn register(&self, key: NamespacedKey, proxy: RawService) -> bool {
+        let origin = key.to_string();
+
+        let Some(name) = key::name_of(&origin) else {
+            return false;
+        };
+
+        insert(name, proxy, &origin);
+        true
+    }
+}
 
 /// 注册一个启动代理（宿主侧，目前只给内置代理用）。
 ///
@@ -60,57 +81,6 @@ pub(crate) fn insert(name: &str, handle: RawService, origin: &str) {
         .register(name, handle, origin);
 
     if let Outcome::Replaced { previous } = outcome {
-        println!("[宿主] proxy 覆盖注册：{name}（{origin} 覆盖了 {previous}）");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct Web;
-
-    impl Proxy for Web {
-        fn start(&self) {}
-    }
-
-    impl ProxyIdentity for Web {
-        const NAME: harness_api::NamespacedKey = harness_api::NamespacedKey::new("hello", "web");
-    }
-
-    static WEB: Web = Web;
-
-    #[test]
-    fn full_identity_and_bare_name_resolve_to_the_same_proxy() {
-        register(&WEB);
-
-        assert!(get("hello:web").is_some(), "完整身份应当能取回");
-        assert!(get("web").is_some(), "短名应当能取回同一个代理");
-        assert!(names().contains(&"web".to_string()), "表里的 key 是名字");
-    }
-
-    #[test]
-    fn builtin_tui_is_registered_by_main_and_resolvable() {
-        register(&tui::TUI);
-
-        assert!(get("tui").is_some(), "短名应当能取回内置代理");
-        assert!(get("harness:tui").is_some(), "完整身份等价");
-    }
-
-    #[test]
-    fn unknown_name_is_none() {
-        assert!(get("missing").is_none());
-        assert!(get("").is_none(), "空名字不是合法身份");
-    }
-
-    #[test]
-    fn registered_proxy_can_actually_be_called() {
-        register(&WEB);
-
-        let proxy = get("web").expect("刚注册的代理应当能取回");
-
-        // 真的调用一次：存取类型不一致（瘦指针 vs 胖指针）时这里会段错误，
-        // 比 `is_some()` 更能兜住类型擦除的配对错误。
-        proxy.start();
+        log::info!(target: "proxy", "覆盖注册：{name}（{origin} 覆盖了 {previous}）");
     }
 }

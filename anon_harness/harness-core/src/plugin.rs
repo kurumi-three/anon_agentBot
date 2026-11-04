@@ -2,15 +2,16 @@
 //!
 //! 这是宿主的基础设施（不走服务表）—— 谁都得用同一套 `dlopen` 逻辑。
 //! 如果哪天希望插件能接替它，再按服务接口包那种模式给它包一个接口包。
+//!
+//! 宿主不往 `plugin_entry` 里塞任何东西：上下文只在 `on_load` 时传入一次，
+//! 由插件自己保存（`ContextSlot`），之后的生命周期不再携带参数。
 
 use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use harness_api::{ABI_VERSION, HostApi, PluginInfo, PluginVTable};
+use harness_api::{ABI_VERSION, PluginContext, PluginInfo, PluginVTable};
 use libloading::{Library, Symbol};
-
-use crate::host::HOST_API;
 
 /// 加载失败的原因。逐插件容错：坏插件只让自己变成 `Failed`，不中断别的插件。
 #[derive(Debug)]
@@ -57,7 +58,7 @@ pub struct LoadedPlugin {
 }
 
 impl LoadedPlugin {
-    /// 打开动态库，把宿主能力表交给它，取回它的函数表与元数据。
+    /// 打开动态库，取回它的函数表与元数据（上下文在 `on_load` 时才交出去）。
     pub fn load(path: &Path) -> Result<Self, LoadError> {
         // 1. 打开动态库
         let library = unsafe { Library::new(path) }.map_err(|error| LoadError::Open {
@@ -80,12 +81,12 @@ impl LoadedPlugin {
             });
         }
 
-        // 3. 取入口符号：宿主能力表进去，插件函数表出来
-        let entry: Symbol<extern "C" fn(*const HostApi) -> *const PluginVTable> =
+        // 3. 取入口符号：插件返回自己的函数表（上下文只在 on_load 时传）
+        let entry: Symbol<extern "C" fn() -> *const PluginVTable> =
             unsafe { library.get(b"plugin_entry\0") }.map_err(|error| LoadError::MissingEntry {
                 reason: error.to_string(),
             })?;
-        let vtable = unsafe { *entry(&HOST_API) };
+        let vtable = unsafe { *entry() };
 
         // 4. 读元数据：函数表 getter 逐个投影，宿主这边拷成自有数据
         let info = LoadedPlugin::read_info(&vtable)?;
@@ -108,9 +109,9 @@ impl LoadedPlugin {
         &self.info
     }
 
-    /// 生命周期：加载。
-    pub fn on_load(&self) -> i32 {
-        unsafe { (self.vtable.load)() }
+    /// 生命周期：加载（唯一接收上下文的调用，插件在这里保存它）。
+    pub fn on_load(&self, context: &PluginContext) -> i32 {
+        unsafe { (self.vtable.load)(context) }
     }
 
     /// 生命周期：启用 —— 插件通常在这里注册自己实现的服务。
