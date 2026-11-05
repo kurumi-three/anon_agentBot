@@ -42,14 +42,14 @@ FIELDS = {
         field('autoReview.enabled', '自动验收', False, hint='委托完成后额外调用评审模型。'),
         field('autoReview.readArtifacts', '验收时读取交付文件', False, hint='文件正文节选会发送给评审模型。'),
         field('agentSessionRetentionDays', '终态会话保留天数', 60, minimum=0, maximum=3650, hint='0 表示不自动清理。'),
-        field('tools.allowFullAccess', '允许会话选择完全文件访问', False, hint='默认关闭。开启后，新建会话可选择 danger-full-access，允许受支持文件工具读写任意本地路径；这是应用层策略，不是 OS 沙箱。仅在你理解风险时启用。'),
-        field('tools.workspaceRoot', '工具工作区根目录', '', hint='新会话的默认目录，用于相对路径和工作区写入。留空时使用应用安装目录；已有会话保持原目录。读取其他本地目录可直接在对话里提供绝对路径，无需修改这里；写入由会话权限控制。'),
+        field('tools.allowFullAccess', '允许会话选择完全文件访问', False, hint='默认关闭。开启后，新建会话可选择 danger-full-access，放宽普通文件的工作区边界，仍过滤凭据；同时永久关闭该会话联网工具。这是应用层策略，不是 OS 沙箱。'),
+        field('tools.workspaceRoot', '工具工作区根目录', '', hint='新会话的默认目录，用于相对路径和工作区写入。留空时使用应用安装目录；已有会话保持原目录。普通文件读取限于所选工作区。访问其他项目请新建会话选择目录；写入由会话权限控制。'),
         field('tools.readScope', '旧版工具读取范围', 'workspace',
               choices=[{'id': 'workspace', 'label': '仅工作区内（默认）'},
                        {'id': 'anywhere', 'label': '允许读取任意本地路径（类似编码助手，仍拒绝密钥文件）'}],
-              hint='仅用于不绑定会话的旧版工具调用。当前会话可直接读取其他本地目录，不受此开关限制；密钥文件、凭据目录与 deniedPaths 仍受过滤，写入权限单独控制。'),
+              hint='仅用于不绑定会话的旧版工具调用。受管会话使用自己的工作区策略，不受此开关扩权；旧版整机读取与联网工具不能同时使用。凭据规则始终生效。'),
         field('tools.extraWorkspaceRoots', '旧版工具额外可读目录（每行一个绝对路径）', [], kind='lines',
-              hint='仅用于不绑定会话的旧版工具调用；当前会话不会继承此列表，也不会通过聊天修改它。每行填一个已有项目目录，凭据和系统目录仍被拒绝。当前会话读取其他目录可直接发送路径。'),
+              hint='仅用于不绑定会话的旧版工具调用；当前会话不会继承此列表，也不会通过聊天修改它。每行填一个已有项目目录，凭据和系统目录仍被拒绝。受管会话读取其他项目请新建会话选择目录。'),
         field('tools.maxRounds', '单轮最多工具步数', 8, minimum=1, maximum=12,
               hint='一次提问里模型最多能连续调用几轮工具。调太小会“读完就断”（轮数用尽，还没汇总）；调太大则会多花请求。默认 8。'),
         field('tools.codexRunner.enabled', '启用外部 Codex Runner', False,
@@ -204,12 +204,9 @@ def snapshot(section):
         # 好友工具勾选列表：枚举当前注册的全部工具；本地能力标记不可选
         try:
             from personai.tools.registry import get_default_registry
-            from personai.tools.file_sandbox import FILE_TOOLS
-            blocked = set(FILE_TOOLS) | {'external_command', 'external_file_change', 'external_tool',
-                                         'external_plan', 'get_screen_summary', 'save_document',
-                                         'click_game_window', 'send_game_key'}
+            from personai.tools.capabilities import remote_safe
             extra['toolChoices'] = sorted(
-                ({'id': spec.name, 'label': spec.name, 'disabled': True} if spec.name in blocked
+                ({'id': spec.name, 'label': spec.name, 'disabled': True} if not remote_safe(spec)
                  else {'id': spec.name, 'label': spec.name}
                  for spec in get_default_registry().list_specs()),
                 key=lambda c: (c.get('disabled', False), c['id']))

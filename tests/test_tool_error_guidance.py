@@ -12,6 +12,7 @@
   工具调用卡片加一句「还没读完」。
 """
 from __future__ import annotations
+from personai.tools.capabilities import ToolCapabilities, path_read, study_read, study_import, document_write
 
 import os
 import tempfile
@@ -101,7 +102,7 @@ class ListFilesErrorIsActionableTest(unittest.TestCase):
     def test_other_failures_keep_their_exception_type(self) -> None:
         registry = ToolRegistry()
         registry.register(
-            ToolSpec(
+            ToolSpec(capabilities=ToolCapabilities(),
                 name="boom", description="d",
                 parameters={"type": "object", "properties": {}},
                 handler=lambda _a: (_ for _ in ()).throw(RuntimeError("kaboom")),

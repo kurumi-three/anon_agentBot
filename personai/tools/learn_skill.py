@@ -13,6 +13,7 @@
 不能从网上学）。
 """
 from __future__ import annotations
+from personai.tools.capabilities import ToolCapabilities
 
 import json
 import re
@@ -209,7 +210,7 @@ def maybe_register_learn_skill_tool(registry: Any) -> None:
     except Exception:  # noqa: BLE001 — 配置损坏视同关闭
         return
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(data=('knowledge.write',), network=True),
             name="learn_skill",
             description=(
                 "学习一个新技能：把一份笔记/教程/方法论存进你的本地知识库，"

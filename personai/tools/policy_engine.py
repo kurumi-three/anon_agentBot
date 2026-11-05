@@ -1,0 +1,195 @@
+"""Host-owned tool decisions; execution backends still enforce resource access.
+
+Evaluation does not ask users, execute handlers, or grant permissions. Legacy
+file escalation records are written only when a denial is delivered. Registry
+execution evaluates again and checks the approval against the final operation.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from enum import Enum
+import hashlib
+import json
+
+from .capabilities import ToolCapabilities, file_tool
+from .types import ToolCall, ToolResult, ToolSpec
+
+
+class PermissionOutcome(str, Enum):
+    ALLOW = 'allow'
+    ASK = 'ask'
+    DENY = 'deny'
+
+
+@dataclass(frozen=True)
+class ResourceAccess:
+    path: str
+    access: str
+
+
+def operation_fingerprint(call: ToolCall) -> str:
+    """Include every argument, including legacy permission protocol fields."""
+    data = json.dumps({'name': call.name, 'arguments': call.arguments},
+                      sort_keys=True, ensure_ascii=False, allow_nan=False)
+    return hashlib.sha256(data.encode('utf-8')).hexdigest()
+
+
+@dataclass(frozen=True)
+class PermissionDecision:
+    outcome: PermissionOutcome
+    code: str
+    message: str = ''
+    call_id: str = ''
+    fingerprint: str = ''
+    scope: tuple[str, str] = ()
+    policy_revision: int | None = None
+    policy_root: str = ''
+    policy_mode: str = ''
+    approval_policy: str = 'ask'
+    resources: tuple[ResourceAccess, ...] = ()
+    required_mode: str = ''
+    strong_confirm: bool = False
+    tainted: bool = False
+
+    def rejection(self, call: ToolCall) -> ToolResult:
+        """Deliver a refusal; keep the existing exact-retry file protocol."""
+        from .file_sandbox import failure, record_denial
+        if self.required_mode:
+            record_denial(call, self.required_mode)
+        if self.outcome == PermissionOutcome.ASK:
+            return ToolResult(False, '', '此工具需要经过运行时确认，直接执行不可绕过审批',
+                              name=call.name, call_id=call.id)
+        return failure(call, self.message, self.code)
+
+    def authorization_key(self) -> tuple:
+        return (self.call_id, self.fingerprint, self.scope, self.policy_revision,
+                self.policy_root, self.policy_mode, self.approval_policy,
+                self.resources, self.outcome, self.code, self.strong_confirm, self.tainted)
+
+
+class PolicyEngine:
+    """Decide for an already-discovered tool; never widen a registry or channel."""
+
+    def evaluate(self, call: ToolCall, spec: ToolSpec | None) -> PermissionDecision:
+        from personai.agent.tool_context import optional_current, current
+        from .file_sandbox import current_policy, is_escalated
+        from .approval import availability, UNAVAILABLE
+        from personai.security.injection import should_escalate, escalation_reason
+
+        decision = PermissionDecision(PermissionOutcome.ALLOW, 'allowed', call_id=call.id)
+        if spec is None:
+            return replace(decision, outcome=PermissionOutcome.DENY,
+                           code='unknown-tool', message='unknown tool: ' + call.name)
+        if not isinstance(spec.capabilities, ToolCapabilities):
+            return replace(decision, outcome=PermissionOutcome.DENY,
+                           code='undeclared-capability', message='工具未声明能力，操作没有执行')
+        try:
+            decision = replace(decision, fingerprint=operation_fingerprint(call))
+            spec.capabilities.validate()
+            if optional_current() is not None:
+                decision = replace(decision, scope=current())
+            policy = None
+            needs_world = file_tool(spec) or spec.capabilities.network or spec.capabilities.process
+            if needs_world:
+                policy = current_policy()
+            else:
+                # Legacy sessions may still run pure/scoped-store tools. Their
+                # handlers own data-scope checks, independently of filesystem mode.
+                try:
+                    policy = current_policy()
+                except (ValueError, OSError):
+                    pass
+            if policy is not None:
+                decision = replace(decision, policy_revision=policy['revision'],
+                    policy_root=policy['root'], policy_mode=policy['mode'],
+                    approval_policy=policy['approval'])
+            decision = self._resources(call, spec, decision, policy)
+            if decision.outcome == PermissionOutcome.DENY:
+                return decision
+            caps = spec.capabilities
+            standing_file_permission = policy is not None and file_tool(spec) and not (
+                caps.data or caps.network or caps.desktop or caps.process)
+            tainted = should_escalate(call.name)
+            needs_approval = not is_escalated() and (
+                ((spec.requires_confirmation or spec.strong_confirmation) and not standing_file_permission)
+                or tainted)
+            if not needs_approval:
+                return decision
+            decision = replace(decision, strong_confirm=bool(spec.strong_confirmation or tainted),
+                               tainted=tainted)
+            if decision.approval_policy == 'never':
+                return replace(decision, outcome=PermissionOutcome.DENY, code='approval-disabled',
+                               message='本会话策略禁止请求授权；操作没有执行')
+            if availability() == 'unavailable':
+                return replace(decision, outcome=PermissionOutcome.DENY, code='approval-unavailable',
+                               message=UNAVAILABLE)
+            return replace(decision, outcome=PermissionOutcome.ASK,
+                           code='untrusted-content' if tainted else 'tool-confirmation',
+                           message=escalation_reason() if tainted else '此操作需要人工确认')
+        except Exception as exc:
+            message = (str(exc) if file_tool(spec) else
+                       '会话执行权限不可用，请在桌面检查会话工作区与配置；操作没有执行。')
+            return replace(decision, outcome=PermissionOutcome.DENY, code='runner-failure', message=message)
+
+    def _resources(self, call, spec, decision, policy):
+        from personai.security import execution
+        from .file_sandbox import apply
+        from .policy import load_tools_config, locate_workspace_path, PathSandboxError
+        from .approval import availability
+
+        caps = spec.capabilities
+        if caps.process:
+            try:
+                execution.backend().check_process(execution.current_world())
+            except PermissionError as exc:
+                return replace(decision, outcome=PermissionOutcome.DENY,
+                               code='uncontained-process', message=str(exc))
+        if caps.network:
+            try:
+                execution.require_network()
+            except PermissionError as exc:
+                return replace(decision, outcome=PermissionOutcome.DENY,
+                               code='network-denied', message=str(exc))
+        if not file_tool(spec) or policy is None:
+            return decision
+        if not callable(spec.file_targets):
+            return replace(decision, outcome=PermissionOutcome.DENY,
+                           code='undeclared-capability', message='文件能力缺少目标路径声明')
+        cfg = apply(load_tools_config())
+        required = ''
+        resources = []
+        try:
+            targets = spec.file_targets(call.arguments, cfg)
+            if not isinstance(targets, list) or not targets:
+                raise ValueError('文件工具未提供目标路径')
+            for path, access in targets:
+                if access not in ('read', 'write') or (caps.filesystem != 'read-write' and caps.filesystem != access):
+                    raise ValueError('文件访问类型与工具声明不符')
+                target_cfg = replace(cfg, read_scope='workspace', extra_roots=()) if access == 'write' and not cfg.danger_full_access else cfg
+                _, _, resolved = locate_workspace_path(path, target_cfg)
+                resources.append(ResourceAccess(str(resolved), access))
+                if access == 'write' and policy['mode'] == 'read-only':
+                    required = 'workspace-write'
+        except PathSandboxError as exc:
+            if 'escapes workspace root' not in str(exc):
+                return replace(decision, outcome=PermissionOutcome.DENY,
+                               code='hard-denial', message=str(exc))
+            required = 'danger-full-access'
+        decision = replace(decision, resources=tuple(resources))
+        if not required:
+            return decision
+        available = availability() != 'unavailable' and policy['approval'] == 'ask' and (
+            required != 'danger-full-access' or policy['fullAccessAvailable'])
+        guidance = (f' 同一轮次原样重试一次，附 sandbox_permissions="{required}" 和一句 justification；系统会发起审批。'
+                    if available else ' 当前运行环境或策略不能请求授权；修改参数不会解除限制。')
+        reason = ('当前工作区文件只读，本次操作需要写入权限。' if required == 'workspace-write'
+                  else '目标超出会话工作区；一次完全文件访问也会永久关闭该会话的联网工具。')
+        return replace(decision, outcome=PermissionOutcome.DENY, code='denial', required_mode=required,
+                       message=f'file access denied under {policy["mode"]} mode。' + reason + guidance)
+
+
+_engine = PolicyEngine()
+
+
+def get_policy_engine() -> PolicyEngine:
+    return _engine

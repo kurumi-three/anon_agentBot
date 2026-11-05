@@ -95,6 +95,7 @@ def _normalize(task) -> Optional[dict]:
             else {"status": "invalid", "revision": 0}} if "planReview" in task else {}),
         **({"taskContract": normalize_contract(task["taskContract"])} if task.get("taskContract") else {}),
         "runtimeKind": runtime_kind,
+        "approvalAvailable": task.get("approvalAvailable", True) is True,
         "workspaceRoot": str(task.get("workspaceRoot") or ""),
         "filePreset": file_preset,
         "status": status,
@@ -134,10 +135,12 @@ def list_tasks() -> list[dict]:
 
 
 def add_task(title: str = "", desc: str = "", pos: Optional[list] = None, *, task_contract: Optional[dict] = None, plan_first: bool = False,
-             runtime_kind: str = "chat_api", workspace_root: str = "", file_preset: str = "read-only") -> dict:
+             runtime_kind: str = "chat_api", workspace_root: str = "", file_preset: str = "read-only", approval_available: bool = True) -> dict:
     """新建任务,返回完整条目。标题可以为空(用户先摆卡后填内容)。"""
     now = _now_iso()
     contract = normalize_contract(task_contract)
+    if type(approval_available) is not bool:
+        raise ValueError("approval_available must be a boolean")
     if not isinstance(plan_first, bool):
         raise ValueError("plan_first must be a boolean")
     if runtime_kind not in _RUNNERS or file_preset not in _FILE_PRESETS:
@@ -151,6 +154,7 @@ def add_task(title: str = "", desc: str = "", pos: Optional[list] = None, *, tas
         "desc": (desc or "").strip(),
         **({"taskContract": contract} if contract else {}),
         "runtimeKind": runtime_kind,
+        "approvalAvailable": approval_available,
         "workspaceRoot": normalized_root,
         "filePreset": file_preset,
         **({"planReview": {"status": "pending", "revision": 0}} if plan_first else {}),

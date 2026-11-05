@@ -37,10 +37,12 @@ export type FilePolicy = {
   approval: 'ask' | 'never'; preset?: string; revision: number;
   enforcement: 'partial'; enforcementKind: 'application'; limitation: string;
   fullAccessAvailable: boolean;
+  readScope?: 'workspace' | 'anywhere';
+  networkTools?: 'configured' | 'blocked';
 };
 export type FilePolicyReply = { ok: boolean; policy?: FilePolicy; error?: string };
 
-/** 相对路径基准与写入工作区；读取其他本地目录可直接使用绝对路径。 */
+/** 当前会话普通文件的读取与写入边界。 */
 export type WorkspaceInfo = {
   ok: boolean;
   root?: string;

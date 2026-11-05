@@ -93,7 +93,7 @@ def workspace_info_payload() -> dict:
         'ok': True,
         'root': root,
         'name': Path(root).name or root,
-        'readScope': 'anywhere',
+        'readScope': 'workspace',
         'fullAccessAvailable': full_access_enabled(),
     }
 
@@ -870,12 +870,13 @@ class _TaskCanvasBridge(QObject):
         if not path:
             return self._json({'ok': False, 'cancelled': True})
         try:
-            selected = Path(path).expanduser().resolve(strict=True)
-            if not selected.is_dir():
-                raise ValueError('工作区必须是已存在的目录')
+            from personai.tools.policy import validate_workspace_root
+            selected, reason = validate_workspace_root(path)
+            if selected is None:
+                raise ValueError(reason)
             from personai.agent.file_permissions import full_access_enabled
             return self._json({'ok': True, 'root': str(selected), 'name': selected.name,
-                'readScope': 'anywhere', 'fullAccessAvailable': full_access_enabled()})
+                'readScope': 'workspace', 'fullAccessAvailable': full_access_enabled()})
         except Exception as exc:  # noqa: BLE001
             return self._json({'ok': False, 'error': str(exc)})
 

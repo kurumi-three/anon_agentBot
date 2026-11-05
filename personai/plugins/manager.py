@@ -4,6 +4,7 @@ Only trusted Python MCP packages are supported. Declarations are NOT an OS
 sandbox. All plugin tool invocations require confirmation in the host.
 """
 from __future__ import annotations
+from personai.tools.capabilities import ToolCapabilities
 
 import copy
 import hashlib
@@ -381,7 +382,7 @@ class PluginManager:
                 def invoke(args, should_stop=lambda: False, pid=record["id"],
                            name=tool["name"], generation=record["generation"]):
                     return self.call(pid, name, args, generation, should_stop)
-                registry.register(ToolSpec(
+                registry.register(ToolSpec(capabilities=ToolCapabilities(network=True, process=True),
                     name=_tool_name(record["id"], tool["name"]),
                     description=f"[本地插件 {record['manifest']['name']}] {tool['description']}",
                     parameters=tool["inputSchema"], handler=invoke, cancellable_handler=invoke,

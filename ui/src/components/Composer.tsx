@@ -44,14 +44,15 @@ export function Composer(props: {
   const submit = () => { if (!busy && canSend) send(); };
   return <footer className="composer">
     {props.filePolicy && <div className="session-file-policy">
-      <span className="session-workspace-root" title={`相对路径和工作区写入使用此目录：${props.filePolicy.root}；读取其他目录可直接发送路径。`}>工作区 · {props.filePolicy.root}</span>
+      <span className="session-workspace-root" title={`普通文件读取与工作区写入使用此目录：${props.filePolicy.root}`}>工作区 · {props.filePolicy.root}</span>
       {props.onFilePreset && <select aria-label="本会话文件权限" disabled={props.bridgeReady === false || props.policyBusy} value={props.filePolicy.preset || 'custom'}
         onChange={event => props.onFilePreset?.(event.target.value)}>
         <option value="custom" disabled>自定义（只可切换）</option>
-        <option value="read-only">只读</option><option value="workspace-write">工作区可写</option>
-        {(props.filePolicy.fullAccessAvailable || props.filePolicy.mode === 'danger-full-access') && <option value="danger-full-access" disabled={!props.filePolicy.fullAccessAvailable}>完全访问（管理员已启用）</option>}
+        <option value="read-only">工作区只读</option><option value="workspace-write">工作区可写</option>
+        {(props.filePolicy.fullAccessAvailable || props.filePolicy.mode === 'danger-full-access') && <option value="danger-full-access" disabled={!props.filePolicy.fullAccessAvailable}>完全文件访问（关闭联网）</option>}
       </select>}
-      <details className="file-policy-details"><summary>权限说明</summary><small>{props.filePolicy.limitation} 可直接发送本地路径来读取其他目录。普通权限下敏感文件仍受过滤；完全访问会绕过通用路径过滤，具体工具仍有自身限制。只读禁止写入；工作区可写只允许在本会话目录保存。更换写入工作区时请新建会话。</small></details>
+      <span className="composer-hint">读取：{props.filePolicy.readScope === 'anywhere' ? '本机文件（过滤凭据）' : '工作区'} · 联网工具：{props.filePolicy.networkTools === 'blocked' ? '已关闭（新会话可恢复）' : '按联网设置'}</span>
+      <details className="file-policy-details"><summary>权限说明</summary><small>{props.filePolicy.limitation} 只读禁止工作区文件写入；记忆和学习记录由各自能力控制。完全文件访问仍拒绝凭据文件，并永久关闭本会话联网工具。未隔离的插件进程不可执行。更换工作区或恢复联网请新建会话。</small></details>
     </div>}
     {props.policyError && <p className="composer-error" role="alert">{props.policyError}</p>}
     {props.policyLoading && <div className="composer-hint" role="status">正在读取会话文件权限…</div>}

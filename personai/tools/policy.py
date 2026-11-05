@@ -7,19 +7,10 @@ from pathlib import Path
 from typing import Any, Optional
 
 from ..config import get_app_root, load_app_config
+from personai.security.paths import sensitive_path, excluded_path, unsafe_local_path, SYSTEM_DIRECTORIES, EXCLUDED_DIRECTORIES
 from personai.common.log import get_logger
 
 _log = get_logger("tools.policy")
-
-# Hard denylist — always blocked even if config is empty/mis-set.
-_HARD_DENIED_NAMES = {
-    "model-providers.json",
-    "provider-secrets.json",
-    "agent-api-token",
-    ".env",
-    ".env.local",
-    "secrets.json",
-}
 
 _DEFAULT_ALLOWED = [
     "deliverables/",
@@ -31,16 +22,8 @@ _DEFAULT_ALLOWED = [
     "study/",
 ]
 
-_DEFAULT_DENIED = [
-    ".personai/model-providers.json",
-    ".personai/provider-secrets.json",
-    ".personai/agent-api-token",
-    "venv/",
-    ".venv/",
-    "**/node_modules/**",
-    "**/.git/**",
-    "**/__pycache__/**",
-]
+# Performance/dependency exclusions are separate from immutable credential rules.
+_DEFAULT_DENIED = [f"**/{part}/**" for part in sorted(EXCLUDED_DIRECTORIES)]
 
 
 @dataclass(frozen=True)
@@ -147,9 +130,11 @@ def load_tools_config(cfg: Optional[dict[str, Any]] = None) -> ToolsConfig:
     return result
 
 
-def _match_any(rel_posix: str, patterns: list[str]) -> bool:
+def _match_any(rel_posix: str, patterns: list[str], *, segments=False) -> bool:
     """Match rel path against glob-ish patterns (also prefix forms like 'personai/')."""
-    rel = rel_posix.replace("\\", "/").lstrip("./")
+    rel = rel_posix.replace("\\", "/")
+    while rel.startswith("./"):
+        rel = rel[2:]
     for raw in patterns:
         pat = str(raw or "").replace("\\", "/").strip()
         if not pat:
@@ -160,7 +145,7 @@ def _match_any(rel_posix: str, patterns: list[str]) -> bool:
             if rel == pat.rstrip("/") or rel.startswith(prefix):
                 return True
             # also allow matching against full-path style denied entries
-            if pat in rel or rel.endswith("/" + pat.lstrip("/")):
+            if segments and ("/" + pat.strip("/") + "/") in ("/" + rel.strip("/") + "/"):
                 return True
             continue
         if fnmatch.fnmatch(rel, pat):
@@ -171,7 +156,7 @@ def _match_any(rel_posix: str, patterns: list[str]) -> bool:
         if pat.startswith("**/") and fnmatch.fnmatch(rel, pat[3:]):
             # `**/` 按惯例应匹配 0 层目录；根部的 node_modules 也要算命中。
             return True
-        if not pat.startswith("**/") and fnmatch.fnmatch(rel, "**/" + pat):
+        if segments and not pat.startswith("**/") and fnmatch.fnmatch(rel, "**/" + pat):
             return True
     return False
 
@@ -218,26 +203,6 @@ def sandbox_error_text(exc: Exception) -> str:
 # 额外目录（用户确认后开放）不能整块开放这些位置：凭据库、系统目录与用户主目录。
 # venv/node_modules 等也拒绝：把被依赖目录本身设成根，会让相对根的 deniedPaths
 # 失效（子文件的相对路径里不再包含该目录名），属于沙箱旁路。
-_EXTRA_ROOT_DENIED_PARTS = {
-    ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".personai",
-    "venv", ".venv", "node_modules", ".git", "__pycache__",
-}
-_EXTRA_ROOT_DENIED_NAMES = {
-    "windows",
-    "program files",
-    "program files (x86)",
-    "programdata",
-    "system volume information",
-    "$recycle.bin",
-}
-
-# 任意路径读取模式下仍然拒绝的凭据/应用数据目录（出现在路径任意一段即拒绝）。
-# 这些目录里几乎全是密钥与令牌，正常项目读取用不到。
-_ANYWHERE_DENIED_PARTS = {
-    ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".personai",
-}
-
-
 def validate_workspace_root(raw: str) -> tuple[Optional[Path], str]:
     """校验一个「额外可读目录」。返回 (解析后的路径, 失败原因)。
 
@@ -248,6 +213,8 @@ def validate_workspace_root(raw: str) -> tuple[Optional[Path], str]:
     if not text:
         return None, "路径不能为空"
     candidate = Path(text).expanduser()
+    if unsafe_local_path(candidate):
+        return None, "不支持网络、设备或别名路径"
     if not candidate.is_absolute():
         return None, "请提供绝对路径（例如 D:\\myproject）"
     if str(candidate).startswith(("\\\\", "//")):
@@ -267,10 +234,9 @@ def validate_workspace_root(raw: str) -> tuple[Optional[Path], str]:
     if home is not None and resolved == home:
         return None, "不能把整个用户主目录设为可读范围，请指定具体项目文件夹"
     parts = {part.casefold() for part in resolved.parts}
-    blocked = parts & _EXTRA_ROOT_DENIED_PARTS
-    if blocked:
-        return None, f"不能开放含凭据或应用数据的目录：{sorted(blocked)[0]}"
-    if any(part.casefold() in _EXTRA_ROOT_DENIED_NAMES for part in resolved.parts):
+    if sensitive_path(candidate) or sensitive_path(resolved) or excluded_path(resolved):
+        return None, "不能开放含凭据、应用数据或依赖的目录"
+    if any(part.casefold() in SYSTEM_DIRECTORIES for part in resolved.parts):
         return None, "不能开放 Windows 系统目录"
     return resolved, ""
 
@@ -288,7 +254,7 @@ def workspace_roots(config: ToolsConfig) -> list[Path]:
     return roots
 
 
-def locate_workspace_path(
+def _locate_workspace_path(
     path: str | Path,
     config: ToolsConfig,
     *,
@@ -306,10 +272,12 @@ def locate_workspace_path(
 
     primary = config.workspace_root.resolve()
     candidate = Path(raw)
-    if config.read_scope == "anywhere" and not config.danger_full_access and str(candidate).startswith(("\\\\", "//")):
-        raise PathSandboxError("path is denied: only local paths are supported")
+    if unsafe_local_path(candidate) or sensitive_path(candidate):
+        raise PathSandboxError('path is denied: sensitive or non-local path')
     if not candidate.is_absolute():
         candidate = primary / candidate
+    if not config.danger_full_access and excluded_path(candidate):
+        raise PathSandboxError('path is denied: dependency directory')
     try:
         resolved = candidate.resolve()
     except OSError as exc:
@@ -335,12 +303,11 @@ def locate_workspace_path(
     else:
         raise PathSandboxError("path escapes workspace root")
 
-    name = resolved.name.lower()
-    if not config.danger_full_access and (name in _HARD_DENIED_NAMES or name.endswith(".pem") or name.endswith(".key")):
+    if unsafe_local_path(resolved) or sensitive_path(resolved):
         raise PathSandboxError(f"path is denied: {rel}")
-    if anywhere and not config.danger_full_access and (parts := {part.casefold() for part in resolved.parts}) & _ANYWHERE_DENIED_PARTS:
-        raise PathSandboxError(f"path is denied: {rel}")
-    if not config.danger_full_access and (_match_any(rel, config.denied_paths) or _match_any(resolved.as_posix(), config.denied_paths)):
+    if not config.danger_full_access and (excluded_path(resolved)
+            or _match_any(rel, config.denied_paths, segments=True)
+            or _match_any(resolved.as_posix(), config.denied_paths, segments=True)):
         raise PathSandboxError(f"path is denied: {rel}")
 
     # If allowed_paths is non-empty, require a match (except root listing of allowed trees).
@@ -353,6 +320,11 @@ def locate_workspace_path(
     if must_exist and not resolved.exists():
         raise PathSandboxError(f"path does not exist: {rel}")
     return root, rel, resolved
+
+
+def locate_workspace_path(path, config, *, must_exist=False):
+    from personai.security.execution import resolve_path
+    return resolve_path(path, config, must_exist=must_exist)
 
 
 def match_workspace_path(path: str | Path, config: ToolsConfig) -> Optional[tuple[Path, str, Path]]:
