@@ -33,9 +33,25 @@ uv run --locked --extra memory --extra speech main.py
 请在同步时保留需要的 extras，或使用 `--inexact` 保留额外包。`uv run` 默认不会移除额外包；
 显式写出 extras 能让同一命令在新电脑上安装出相同功能。
 
-`full` 不含 Laya/PyTorch，也不含打包工具。需要本地决策接口时，显式运行
+`full` 不含 Laya/PyTorch、本地向量模型依赖，也不含打包工具。需要本地决策接口时，显式运行
 `uv sync --locked --extra full --extra decision`。Windows/Linux 的 torch 从官方 CPU 索引安装，
 模型仍按原有开关和首次使用策略加载；不要用 `--all-extras` 代替日常安装命令。
+
+## 可选本地向量模型
+
+源码运行可增加 `local-memory`，使用 CPU 上的中文小模型生成记忆向量：
+
+```powershell
+uv sync --locked --extra full --extra local-memory
+uv run --locked --extra full --extra local-memory python -m personai.memory.local_embeddings download
+uv run --locked --extra full --extra local-memory main.py
+```
+
+`local-memory` 包含原有 `memory` 索引依赖和 FastEmbed；无需安装 PyTorch。
+模型权重单独下载，普通启动只读取本地文件，不自动联网下载。
+后续精确同步应保留 `--extra local-memory`，或添加 `--inexact`，避免移除这项依赖。
+接口、凭据和召回开关的设置见 [长期记忆](long-term-memory.md#本地中文小向量模型源码运行)。
+当前便携构建不提供本地向量工作进程入口，也不捆绑这些模型权重和推理依赖。
 
 ## 测试和打包
 

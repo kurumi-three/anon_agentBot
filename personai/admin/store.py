@@ -212,6 +212,10 @@ def save_settings(body):
         if body.selectedProviderId and not any(p['id'] == body.selectedProviderId and p.get('enabled', True)
                                               for p in settings.providers):
             raise ValueError('请选择已启用的模型。')
+        from personai.memory.local_embeddings import API_MODEL as LOCAL_EMBEDDING_MODEL
+        if any(p.get('id') == body.selectedProviderId and p.get('model') == LOCAL_EMBEDDING_MODEL
+               for p in settings.providers):
+            raise ValueError('这是本地向量模型，请在记忆设置中使用；默认聊天请选择聊天模型。')
         settings.selected_provider_id = body.selectedProviderId or None
         settings.app_config.update(autoMemoryEnabled=body.autoMemoryEnabled,
                                    conversationHabitsEnabled=body.conversationHabitsEnabled)

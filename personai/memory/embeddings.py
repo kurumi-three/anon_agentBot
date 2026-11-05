@@ -187,8 +187,12 @@ def embed(texts: list[str], config: EmbeddingConfig, *, query=False, session_id=
         headers = {'Content-Type': 'application/json'}
         if config.api_key:
             headers['Authorization'] = f'Bearer {config.api_key}'
+        from personai.memory.local_embeddings import uses_local_model
+        payload = {'model': config.model, 'input': [text[:8000] for text in texts[:16]], 'encoding_format': 'float'}
+        if uses_local_model(config):
+            payload['input_type'] = 'query' if query else 'passage'
         response = _post(config.base_url + '/embeddings', headers=headers,
-            json={'model': config.model, 'input': [text[:8000] for text in texts[:16]], 'encoding_format': 'float'},
+            json=payload,
             timeout=3.0 if query else 8.0, should_stop=should_stop)
         response.raise_for_status()
         body = response.json()

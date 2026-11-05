@@ -6,6 +6,7 @@ import re
 import threading
 import time
 from contextlib import contextmanager
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -51,6 +52,7 @@ def check_provider(body):
     from personai.providers.provider_protocols import ProviderResponseError
     with _check_slot():
         config = _model_config(body)
+        from personai.memory.local_embeddings import uses_local_model
         started = time.monotonic()
         try:
             if body.operation == 'models':
@@ -58,6 +60,13 @@ def check_provider(body):
                 return {'ok': True, 'models': models, 'message': f'已读取 {len(models)} 个模型；列表不代表所有模型都支持聊天。'}
             if not config.model:
                 raise ValueError('请先填写或选择要测试的模型。')
+            if uses_local_model(config):
+                local = memory_embeddings.EmbeddingConfig(body.id or 'local-model-check', '本地向量',
+                    config.base_url, config.api_key, config.model)
+                vectors = memory_embeddings.embed(['中文向量连接测试'], local, query=True)
+                if not vectors:
+                    return {'ok': False, 'message': '本地向量服务尚未就绪，请检查模型安装和服务状态。'}
+                return {'ok': True, 'message': f'本地向量连接成功，{len(vectors[0])} 维，耗时 {time.monotonic() - started:.2f} 秒。此模型用于记忆检索。'}
             # Uses fixed public text, records usage and never executes tools.
             answer = get_model_service().complete_chat([{'role': 'user', 'content': 'Reply with OK.'}],
                                    config=config, max_tokens=2048, timeout=60, retries=0)

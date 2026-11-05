@@ -35,6 +35,8 @@ speech = ["numpy>=2.0", "sherpa-onnx==1.13.4", "sherpa-onnx-core==1.13.4", "pypi
 vision = ["mss>=9.0", "pillow>=10.0"]
 automation = ["mss>=9.0", "pillow>=10.0", "rapidocr>=3.9", "onnxruntime>=1.17"]
 memory = ["faiss-cpu>=1.13,<2"]
+# Opt-in CPU embedding model; checkpoints are installed explicitly.
+local-memory = ["personai-assistant[memory]", "fastembed>=0.9.1,<0.10"]
 security = ["keyring>=25.0"]
 study = ["pypdf>=5.0"]
 # Optional local model interface; checkpoints are downloaded only on explicit use.
