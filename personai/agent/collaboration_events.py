@@ -59,10 +59,12 @@ def _finish_control_command(
 def _finish_command_ids(
     command_ids: list[str],
     *,
-    result: dict[str, Any],
+    result: Optional[dict[str, Any]] = None,
+    status: str = "completed",
+    error: str = "",
 ) -> None:
     """批量完成控制命令（清空列表）。"""
     pending = list(command_ids)
     command_ids.clear()
     for command_id in pending:
-        _finish_control_command(command_id, result=result)
+        _finish_control_command(command_id, status=status, result=result, error=error)
