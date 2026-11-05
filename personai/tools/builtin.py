@@ -645,6 +645,8 @@ _MEMORY_KIND_MAP = {
     "habit": "life_habit",
     "date": "important_date",
     "knowledge": "knowledge",
+    "project": "project_context",
+    "emotion": "emotion_state",
 }
 
 
@@ -665,12 +667,13 @@ def tool_save_memory(args: dict[str, Any]) -> ToolResult:
         note = str(args.get("note") or "").strip()
         payload = {"date": value, "note": note or None}
     try:
-        changed = memory.remember_fact(mem_type, key, payload)
+        changed = memory.remember_fact(mem_type, key, payload,
+                                       retention=args.get('retention'), recurrence=args.get('recurrence'))
     except Exception as exc:  # noqa: BLE001
         return _err(f"写入记忆失败：{exc}")
     if not changed:
         return _ok(f"「{key}」已有相同或更可信的记录，未覆盖。")
-    return _ok(f"已记住：{key} → {value}（下次对话自动带上，无需用户重复）")
+    return _ok(f"已记住：{key} → {value}（已保存，后续按相关性和时效使用）")
 
 
 def tool_recall_group_memory(args: dict[str, Any]) -> ToolResult:
@@ -717,19 +720,21 @@ def register_builtin_tools(
         ToolSpec(capabilities=ToolCapabilities(data=('memory.write',)),
             name="save_memory",
             description=(
-                "把用户希望长期记住的信息写进持久记忆（跨对话有效，后续自动注入）。"
+                "把用户希望长期记住的信息写进持久记忆（跨对话保留，按相关性和时效注入）。"
                 "用户说「记住…」、给出常用网站/链接、表达称呼或回答风格偏好、"
                 "提到生日纪念日等重要日子时立即调用。"
                 "kind：preference=偏好/称呼/风格，habit=生活习惯，"
-                "date=重要日期（value 填 YYYY-MM-DD 或口语日期，可加 note），"
-                "knowledge=事实/网站/结论（key 写清楚是什么，value 放内容或 URL）。"
+                "date=重要日期（一次性日期填 YYYY-MM-DD；每年重复可填 MM-DD，并指定 recurrence；不猜年份），"
+                "knowledge=事实/网站/结论；project=项目状态（默认30天，固定架构用stable）；emotion=情绪（7天）。"
+                "retention=stable只用于稳定偏好或用户明确要求长期保留的信息；临时事项用temporary，普通知识用normal。"
+                "只在用户真实陈述或确认时保存，不能把模型自行回忆作为新证据重复保存。"
             ),
             parameters={
                 "type": "object",
                 "properties": {
                     "kind": {
                         "type": "string",
-                        "enum": ["preference", "habit", "date", "knowledge"],
+                        "enum": ["preference", "habit", "date", "knowledge", "project", "emotion"],
                         "description": "记忆类别",
                     },
                     "key": {
@@ -744,6 +749,10 @@ def register_builtin_tools(
                         "type": "string",
                         "description": "仅 kind=date 时可选的备注",
                     },
+                    "retention": {"type": "string", "enum": ["stable", "temporary", "normal"],
+                                  "description": "稳定信息、临时状态或普通知识；不降低事实置信度"},
+                    "recurrence": {"type": "string", "enum": ["yearly", "once", "unknown"],
+                                   "description": "仅日期：每年重复、一次性或周期未确认"},
                 },
                 "required": ["kind", "key", "value"],
                 "additionalProperties": False,

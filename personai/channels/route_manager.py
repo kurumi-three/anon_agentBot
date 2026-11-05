@@ -77,12 +77,15 @@ class RouteRequest:
     # Image references already admitted to the attachment store. Immutable so a
     # frozen request cannot be mutated after routing.
     attachments: tuple = ()
+    via_voice: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.content, str) or (not self.content.strip() and not self.attachments):
             raise ValueError('Conversation content must be non-empty text')
         for name in ('channel', 'workspace_id', 'session_id', 'client_submit_id', 'workspace_root', 'permission_preset', 'sender_id'):
             object.__setattr__(self, name, _identifier(getattr(self, name), name))
+        if not isinstance(self.via_voice, bool):
+            raise ValueError('via_voice must be a boolean')
         if not isinstance(self.title, str):
             raise ValueError('title must be a string')
         if not isinstance(self.presentation, ConversationPresentation):

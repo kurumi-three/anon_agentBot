@@ -436,10 +436,10 @@ def learn_from_conversation(user_message: str, assistant_response: str, *, shoul
                         ),
                     },
                 ],
-                timeout=20.0,
+                timeout=20.0, retries=0, should_stop=should_stop,
             )
     except Exception as e:  # noqa: BLE001
-        _log.warning(f"习惯抽取失败，跳过: {e}")
+        _log.warning("习惯抽取失败，跳过（%s）", type(e).__name__)
         return 0
 
     candidates = _parse_habits(raw)

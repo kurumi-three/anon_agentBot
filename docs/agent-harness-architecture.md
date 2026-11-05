@@ -469,7 +469,7 @@ Harness Run 的 `completed` 只表示模型执行结束。`failed` 表示执行�
 Host 创建 RuntimeRequest 时提供 `SessionIdentity` 和 `ContextService.prepare`。
 准备工作在 Runtime 工作线程里执行，避免检索或摘要准备阻塞界面线程。
 聊天 API 使用准备好的消息列表，外部 Runner 使用同一稳定说明与本轮动态上下文，
-其原生历史仍由外部进程负责。会话成功结束后的情节保存仍由 Host 调度。
+其原生历史仍由外部进程负责。会话成功结束后的情节保存和候选事实归纳仍由 Host 调度。
 
 旧 `workspace_id` 存储列保留兼容；服务使用 `project_id`、`memory_scope`、`fact_scope`、
 `route_namespace`、`workspace_root` 的明确含义。详见 [架构对照与演进](architecture-reference.md)。

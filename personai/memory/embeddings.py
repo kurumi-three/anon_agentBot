@@ -25,7 +25,7 @@ _status: dict[str, str] = {}
 
 
 DEFAULTS = {
-    'enabled': True, 'summaryEnabled': True, 'embeddingEnabled': False,
+    'enabled': True, 'recordEnabled': True, 'summaryEnabled': True, 'embeddingEnabled': False,
     'providerId': '', 'model': '', 'vectorBackend': 'auto', 'similarityThreshold': .55,
     'summaryProviderId': '', 'summaryMinTurns': 6, 'summaryInputChars': 12000, 'summaryMaxChars': 2400,
 }
@@ -48,13 +48,30 @@ def load_settings(*, root=None) -> dict:
                 result[key] = int(value) if type(default) is int else value
         elif isinstance(value, str):
             result[key] = value
+    # Before recordEnabled existed, autoMemoryEnabled also gated episode
+    # capture. Preserve that behavior for old data until the user saves the
+    # new recall settings page, which writes an explicit recordEnabled value.
+    if 'recordEnabled' not in raw:
+        try:
+            legacy = load_json_guarded((root or get_personai_dir()) / 'app-config.json', {})
+            result['recordEnabled'] = isinstance(legacy, dict) and legacy.get('autoMemoryEnabled', True) is True
+        except Exception:
+            result['recordEnabled'] = True
     if result['vectorBackend'] not in {'auto', 'exact'}:
         result['vectorBackend'] = 'auto'
     return result
 
 
-def save_settings(*, enabled: bool, embedding_enabled: bool, provider_id: str, model: str, **options) -> None:
+def save_settings(*, enabled: bool | None = None, record_enabled: bool | None = None,
+                  embedding_enabled: bool | None = None, provider_id: str | None = None,
+                  model: str | None = None, **options) -> None:
     import math
+    current = load_settings()
+    enabled = current['enabled'] if enabled is None else enabled
+    record_enabled = current['recordEnabled'] if record_enabled is None else record_enabled
+    embedding_enabled = current['embeddingEnabled'] if embedding_enabled is None else embedding_enabled
+    provider_id = current['providerId'] if provider_id is None else provider_id
+    model = current['model'] if model is None else model
     if embedding_enabled and (not provider_id.strip() or not model.strip()):
         raise ValueError('请先选择向量接口，并填写 embedding 模型名')
     if set(options) - set(DEFAULTS):
@@ -70,8 +87,9 @@ def save_settings(*, enabled: bool, embedding_enabled: bool, provider_id: str, m
             raise ValueError('记忆配置类型错误')
     if options.get('vectorBackend', 'auto') not in {'auto', 'exact'}:
         raise ValueError('未知的向量检索方式')
-    updates = {'enabled': bool(enabled), 'embeddingEnabled': bool(embedding_enabled),
-               'providerId': provider_id.strip(), 'model': model.strip()[:200], **options}
+    updates = {'enabled': bool(enabled), 'recordEnabled': bool(record_enabled),
+               'embeddingEnabled': bool(embedding_enabled), 'providerId': provider_id.strip(),
+               'model': model.strip()[:200], **options}
     update_json(get_personai_dir() / 'memory' / 'recall-config.json', lambda cfg: cfg.update(updates))
     with _lock:
         _cooldowns.clear()
@@ -81,7 +99,7 @@ def save_settings(*, enabled: bool, embedding_enabled: bool, provider_id: str, m
 def diagnostics() -> dict:
     from . import store, vector_index
     settings = load_settings()
-    config = configured()
+    config = configured(settings=settings)
     result = store.statistics(config.key if config else '')
     result['faissAvailable'] = vector_index.available()
     result['backend'] = 'faiss-hnsw' if result['faissAvailable'] and settings['vectorBackend'] == 'auto' else 'exact'
@@ -104,8 +122,8 @@ class EmbeddingConfig:
         return f'EmbeddingConfig(provider_id={self.provider_id!r}, model={self.model!r})'
 
 
-def configured(*, root=None) -> EmbeddingConfig | None:
-    settings = load_settings(root=root)
+def configured(*, root=None, settings: dict | None = None) -> EmbeddingConfig | None:
+    settings = load_settings(root=root) if settings is None else settings
     if not settings['enabled'] or not settings['embeddingEnabled']:
         return None
 
@@ -126,11 +144,15 @@ def configured(*, root=None) -> EmbeddingConfig | None:
 
 def status_text() -> str:
     settings = load_settings()
+    if not settings['recordEnabled'] and not settings['enabled']:
+        return '过往对话的保存和召回已关闭。'
+    if not settings['recordEnabled']:
+        return '已停止保存新的过往对话；已有记忆仍可召回。'
     if not settings['enabled']:
-        return '过往对话的记录和召回已关闭。'
+        return '已停止召回过往对话；新的对话仍会保存。'
     if not settings['embeddingEnabled']:
         return '本地关键词检索已就绪；语义检索未开启。'
-    config = configured()
+    config = configured(settings=settings)
     if config is None:
         return '向量接口配置不可用，继续使用本地关键词检索。'
     with _lock:

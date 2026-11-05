@@ -56,7 +56,8 @@ def runtime_context(session_id: str, profile: dict | None, *, should_stop=lambda
 def capture_completed_turn(session_id: str, turn_id: str, profile: dict | None = None, *, index=True) -> bool:
     """Called only after Host durably finishes the turn. No LLM call here."""
     try:
-        if not memory_embeddings.load_settings()['recordEnabled']:
+        settings = memory_embeddings.load_settings()
+        if not settings['recordEnabled']:
             return False
         with agent_sessions.read_snapshot():
             turn = agent_sessions.get_turn(turn_id)
@@ -82,7 +83,7 @@ def capture_completed_turn(session_id: str, turn_id: str, profile: dict | None =
         inserted = memory_store.insert(session_id=session_id, turn_id=turn_id,
             channel=channel, scope=scope, created_at=turn['completed_at'] or turn['started_at'],
             user_text=user, assistant_text=answer)
-        if inserted and index and memory_embeddings.load_settings()['embeddingEnabled']:
+        if inserted and index and settings['embeddingEnabled']:
             schedule_index()
         return inserted
     except Exception as exc:
@@ -108,13 +109,16 @@ def _snippet(text: str, query: str, *, limit=1100) -> str:
 
 def recall(query: str, *, limit=4, exclude_turns=()) -> list[dict]:
     context = _context.get()
-    if context is None or context['should_stop']() or not query.strip() or not memory_embeddings.load_settings()['enabled']:
+    if context is None or context['should_stop']() or not query.strip():
+        return []
+    settings = memory_embeddings.load_settings()
+    if not settings['enabled']:
         return []
     try:
         lexical = memory_store.search(query, channel=context['channel'], scope=context['scope'], exclude_turns=exclude_turns)
         semantic = []
         try:
-            config = memory_embeddings.configured()
+            config = memory_embeddings.configured(settings=settings)
             # Queries are sent only when this scope has a matching vector index.
             if config and memory_store.has_vectors(config.key, channel=context['channel'], scope=context['scope']):
                 vectors = memory_embeddings.embed([redact_text(query, limit=2000)], config, query=True,

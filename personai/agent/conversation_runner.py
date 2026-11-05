@@ -128,7 +128,7 @@ class ConversationRunner:
                 self.session_id = ''  # The user deleted the finished archive.
             try:
                 submitted = channel.submit(content, session_id=self.session_id,
-                    emotion_enabled=emotion_enabled, events=events,
+                    emotion_enabled=emotion_enabled, via_voice=via_voice, events=events,
                     attachments=attachments,
                     client_submit_id=channel.channel + ':' + uuid.uuid4().hex)
                 self.session_id = submitted['sessionId']
@@ -170,16 +170,6 @@ class ConversationRunner:
             cancelled = cancel_event.is_set() or result['status'] == 'cancelled'
             if not cancelled and result['status'] != 'completed':
                 raise RuntimeError(result['error'] or '本轮对话未完成，请查看运行记录')
-            if not cancelled:
-                from personai.agent.conversation_learning import schedule_learning
-                try:
-                    session = channel.get_session(self.session_id)
-                    if session is not None:
-                        schedule_learning(content, result['text'], via_voice=via_voice,
-                                          workspace_id=str(session.get('workspace_id') or ''))
-                except Exception:
-                    from personai.common.log import get_logger
-                    get_logger('conversation').warning('无法安排对话学习', exc_info=True)
             return result['text'], cancelled
         except Exception:
             if owned_turn_id and not finished.is_set():

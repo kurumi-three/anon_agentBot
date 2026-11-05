@@ -71,7 +71,8 @@
 
 ### 三层学习
 
-都挂在 `chat_panel._extract_memory_async` 的后台线程里（已有"规则层先行"的先例
+统一由 `AgentHost` 在轮次成功落库后交给 `agent/conversation_learning.py` 的后台线程处理，
+覆盖桌面和主人 QQ 私聊，排除好友、群聊及子任务（已有"规则层先行"的先例
 `capture_urls_from_message`），统一入口 `observe_turn()`，每层各自 try/except 静默失败。
 
 **第一层 · 明确反馈（规则，+2 证据，一次即生效）**
