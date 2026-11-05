@@ -44,6 +44,23 @@ DEFAULT_WS_QUEUE_SIZE = 256
 DEFAULT_WS_TICKET_TTL = 30.0
 WS_HEARTBEAT_SECONDS = 20.0
 
+
+def _upload_limit(method: str, path: str) -> tuple[int, bool] | None:
+    """(byte limit, streamed) for authenticated routes that accept large bodies.
+
+    Streamed endpoints write to disk and enforce the same limit while reading,
+    so the guard checks Content-Length but does not buffer the body in memory.
+    """
+    if method != "POST":
+        return None
+    if path == API_PREFIX + "/admin/qq/emojis/import":
+        from personai.channels.qq_emoji import MAX_IMPORT_BYTES
+        return MAX_IMPORT_BYTES, False
+    if path == API_PREFIX + "/admin/restore/preview":
+        from personai.backups.archive import MAX_UPLOAD
+        return MAX_UPLOAD, True
+    return None
+
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _BEARER_VALUE_RE = re.compile(
     r"(?i)\bbearer\s+[A-Za-z0-9._~+\-/=]{8,}"
@@ -876,10 +893,8 @@ def create_agent_api_app(
                 response.headers["WWW-Authenticate"] = "Bearer"
                 response.headers["Connection"] = "close"
                 return response
-        body_limit = request_limit
-        if request.method == 'POST' and request.url.path == API_PREFIX + '/admin/qq/emojis/import':
-            from personai.channels.qq_emoji import MAX_IMPORT_BYTES
-            body_limit = MAX_IMPORT_BYTES
+        upload = _upload_limit(request.method, request.url.path)
+        body_limit, streamed = upload if upload else (request_limit, False)
         content_length = request.headers.get("content-length")
         if content_length:
             try:
@@ -896,6 +911,13 @@ def create_agent_api_app(
                 response.headers["X-Request-ID"] = _request_id(request)
                 response.headers["Connection"] = "close"
                 return response
+        if streamed:
+            # Authentication already passed; the endpoint streams the body to disk.
+            response = await call_next(request)
+            response.headers["X-Request-ID"] = _request_id(request)
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            return response
         chunks: list[bytes] = []
         received = 0
         async for chunk in request.stream():
