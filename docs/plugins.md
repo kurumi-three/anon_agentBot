@@ -19,10 +19,10 @@
 ## 第一版兼容范围
 
 - 本地文件夹或 ZIP，根目录必须直接包含 `plugin.json`。ZIP 外层多套一个目录时，请先解压并选择实际插件文件夹。
-- `schemaVersion=1`，运行类型 `python-stdio`，MCP 协商版本 `2024-11-05`。
+- `schemaVersion=1`，运行类型 `python-stdio` 或 `command-stdio`（外部命令型，见 [docs/command-plugins.md](command-plugins.md)），MCP 协商版本 `2024-11-05`。
 - 支持 `initialize`、`notifications/initialized`、`tools/list`（含分页）和 `tools/call`，结果只接收文本。
-- 无远程 HTTP MCP、Node/npx 启动、自动更新、界面注入、常驻订阅、prompts/resources 或 sampling。服务端反向请求宿主功能会收到“不支持”。
-- 不能把 AstrBot 插件、任意 GitHub 仓库或未经适配的 MCP 配置直接当作插件安装。Python MCP 服务需要上述清单包装，并满足协议、工具和依赖限制。
+- 无远程 HTTP MCP、自动更新、界面注入、常驻订阅、prompts/resources 或 sampling。服务端反向请求宿主功能会收到“不支持”。`command-stdio` 的子进程（如 `npx`）可能自行联网下载依赖。
+- 不能把 AstrBot 插件、任意 GitHub 仓库或未经适配的 MCP 配置直接当作插件安装。Python MCP 服务需要上述清单包装，并满足协议、工具和依赖限制；命令型需把启动命令写进清单。
 
 这是一个可安装的工具插件底座，不声称已兼容所有 MCP 服务。
 

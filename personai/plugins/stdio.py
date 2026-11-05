@@ -63,11 +63,17 @@ class _WindowsJob:
             self.handle = None
 
 
-def child_environment(data_dir: Path) -> dict[str, str]:
+def child_environment(data_dir: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
     # Do not inherit API keys, PERSONAI_DATA_DIR, PYTHONPATH or the whole config.
-    names = ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "LANG", "LC_ALL")
+    names = ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "LANG", "LC_ALL", "PATH", "PATHEXT",
+             "SYSTEMDRIVE", "COMSPEC", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+             "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "HOMEDRIVE", "HOMEPATH")
     env = {key: os.environ[key] for key in names if key in os.environ}
     env.update({"PYTHONIOENCODING": "utf-8", "PERSONAI_PLUGIN_DATA_DIR": str(data_dir)})
+    if extra:
+        # command-stdio 插件声明的固定环境变量（如 npm 缓存位置）。
+        # 只覆盖自己声明的键，不能借机注入宿主未暴露的变量。
+        env.update(extra)
     return env
 
 
@@ -107,25 +113,35 @@ class MCPProcess:
                     pass
 
     def run(self, python: str, entry: Path, data_dir: Path, action: Callable,
-            *, timeout: float, should_stop: Callable[[], bool] = lambda: False):
+            *, timeout: float, should_stop: Callable[[], bool] = lambda: False,
+            command: list[str] | None = None, command_env: dict[str, str] | None = None):
+        """启动一个 MCP stdio 子进程并执行 action(rpc)。
+
+        两种启动方式：
+        - python 入口（python + entry）：包内脚本，隔离解释器参数。
+        - command 启动（command=[argv...]）：外部命令型 MCP（npx/uvx 等），
+          command_env 是清单声明的固定环境变量。此时 python/entry 被忽略。
+        """
         if self._cancelled.is_set() or should_stop():
             raise PluginError("插件操作已取消，未启动。")
         deadline = time.monotonic() + timeout
         output = queue.Queue(maxsize=1)
         process = None
         worker = None
+        argv = command if command else [python, "-I", "-B", "-u", "-X", "utf8", str(entry)]
         try:
             with self._lock:
                 if self._cancelled.is_set() or should_stop():
                     raise PluginError("插件操作已取消，未启动。")
                 from personai.security.execution import prepare_process
                 try:
-                    launch = prepare_process([python, "-I", "-B", "-u", "-X", "utf8", str(entry)], data_dir)
+                    launch = prepare_process(argv, data_dir)
                 except (ValueError, PermissionError) as exc:
                     raise PluginError(str(exc)) from exc
                 process = subprocess.Popen(
                     launch.argv,
-                    cwd=str(launch.cwd), env=child_environment(data_dir),
+                    cwd=str(launch.cwd),
+                    env=child_environment(data_dir, command_env if command else None),
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     shell=False, close_fds=True,
                     creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
@@ -171,6 +187,8 @@ class MCPProcess:
                     raise PluginError(f"插件通信失败（{type(result).__name__}）。")
                 return result
         except OSError as exc:
+            if command:
+                raise PluginError(f"无法启动插件命令（{type(exc).__name__}）。请确认命令已安装并在 PATH 中。") from exc
             raise PluginError(f"无法启动插件 Python（{type(exc).__name__}）。") from exc
         finally:
             self._terminate()
