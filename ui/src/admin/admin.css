@@ -5,7 +5,7 @@
   --bg: #fff; --sidebar: #f5f6f8; --surface: #fff; --subtle: #f7f8fa;
   --hover: #eef0f3; --selected: #e9edf5; --ink: #252831; --secondary: #626873; --muted: #69717e;
   --border: #e6e8ed; --input-border: #dce0e6; --accent: #426cce; --accent-soft: #edf2fe; --focus-ring: #426cce1a;
-  --primary: #272c35; --primary-ink: #fff; --success: #267951; --success-bg: #eef8f2;
+  --primary: #272c35; --primary-hover: #454a52; --primary-ink: #fff; --success: #267951; --success-bg: #eef8f2;
   --danger: #b84642; --danger-bg: #fff1ef; --warning: #97671e; --warning-bg: #fff6e4;
   --shadow: 0 20px 70px #171c3029;
   color: var(--ink); background: var(--bg); color-scheme: light;
@@ -14,18 +14,19 @@
   --bg: #18191c; --sidebar: #202226; --surface: #1e2024; --subtle: #25272c;
   --hover: #2c2f35; --selected: #30343d; --ink: #e5e7ec; --secondary: #b1b6c1; --muted: #939ba9;
   --border: #32353c; --input-border: #41454f; --accent: #9ab7ff; --accent-soft: #293449; --focus-ring: #9ab7ff26;
-  --primary: #e1e5ef; --primary-ink: #202329; --success: #89d0aa; --success-bg: #20372d;
+  --primary: #e1e5ef; --primary-hover: #c6cad3; --primary-ink: #202329; --success: #89d0aa; --success-bg: #20372d;
   --danger: #f4a59e; --danger-bg: #402928; --warning: #e2be77; --warning-bg: #3c3423;
   --shadow: 0 20px 70px #0007; color-scheme: dark;
 }
 * { box-sizing: border-box; }
 body { margin: 0; }
 button, input, textarea, select { font: inherit; }
-button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 34px; padding: 6px 13px; color: var(--ink); background: var(--subtle); border: 1px solid var(--border); border-radius: 8px; cursor: pointer; transition: background .15s, border-color .15s; }
-button:hover:not(:disabled) { background: var(--hover); border-color: var(--input-border); }
+button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 34px; padding: 6px 13px; color: var(--ink); background: var(--subtle); border: 1px solid var(--border); border-radius: 8px; cursor: pointer; transition: background-color .12s ease-out, border-color .12s ease-out; }
+/* Ignore brief pointer flyovers; leaving cancels the delay immediately. */
+button:hover:not(:disabled) { background: var(--hover); border-color: var(--input-border); transition-delay: .075s; }
 button:disabled { opacity: .45; cursor: not-allowed; }
 button.primary { color: var(--primary-ink); background: var(--primary); border-color: transparent; font-weight: 500; }
-button.primary:hover:not(:disabled) { background: var(--primary); opacity: .86; }
+button.primary:hover:not(:disabled) { background: var(--primary-hover); }
 button.danger { color: var(--danger); background: transparent; border-color: transparent; }
 button.danger:hover:not(:disabled) { background: var(--danger-bg); border-color: transparent; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -35,7 +36,9 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 input[type="checkbox"] { width: 16px; height: 16px; min-height: 0; flex: 0 0 auto; accent-color: var(--accent); }
 textarea { resize: vertical; }
 select { cursor: pointer; }
-input:disabled, textarea:disabled, select:disabled { opacity: .55; }
+/* disabled 视觉弱化到刚可辨：操作进行中整页长表单闪明显暗/亮一次，
+   比完全满不透明更刺眼。保留可辨识度但去掉跳变感。 */
+input:disabled, textarea:disabled, select:disabled { opacity: .92; border-style: dashed; }
 h1, h2, h3, p { margin-top: 0; }
 h1 { margin-bottom: 8px; font-size: 25px; font-weight: 650; line-height: 1.4; letter-spacing: -.5px; }
 h2 { font-size: 16px; font-weight: 600; margin-bottom: 17px; }
@@ -100,6 +103,8 @@ legend { padding: 0 6px; }
 .topbar-caption { margin-left: auto; font-size: 9px; letter-spacing: 1.5px; color: var(--muted); white-space: nowrap; }
 .admin-main { min-width: 0; min-height: 0; flex: 1; overflow: auto; scrollbar-gutter: stable; outline: none; }
 .settings-feedback { min-height: 50px; margin-bottom: 18px; display: flex; align-items: center; }
+/* ConfigPage 的加载/错误条也固定占位：出现/消失不再推动下方表单（布局闪） */
+.config-feedback-slot { min-height: 34px; display: flex; align-items: center; }
 .settings-feedback > .notice { margin: 0; width: 100%; }
 .settings-feedback > .resource-loading { padding: 0; }
 .admin-content { width: 100%; max-width: 1160px; margin: 0 auto; padding: 40px clamp(24px, 4.5vw, 64px) 22px; }

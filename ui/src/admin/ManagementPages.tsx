@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { AdminClient } from './api';
 import { Notice, ResourceStatus, useResource, useToast } from './common';
 import { ActionStatus, useAdminAction } from './actions';
@@ -51,7 +51,19 @@ export function ConfigPage({ client, section, title, description = '调整配置
   const [draft, setDraft] = useState<Record<string, any>>({});
   const { toast, show } = useToast();
   const formId = useId();
-  useEffect(() => { if (resource.data) setDraft(resource.data.values); }, [resource.data]);
+  // 后台刷新（操作完成后的 reload）拿回新 values 时，只有本地没有未保存
+  // 修改才覆盖草稿。旧实现无条件覆盖：用户正在编辑、恰好一个后台 job 完成
+  // 触发 reload，表单值瞬间跳回服务器版本再被 dirty 判定刷成「已同步」，
+  // 看起来就是输入框闪了一下。
+  const draftRef = useRef<Record<string, any>>({});
+  draftRef.current = draft;
+  useEffect(() => {
+    if (!resource.data) return;
+    if (JSON.stringify(draftRef.current) === JSON.stringify(resource.data.values)
+        || !draftRef.current || Object.keys(draftRef.current).length === 0) {
+      setDraft(resource.data.values);
+    }
+  }, [resource.data]);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const dirty = !resource.data || JSON.stringify(draft) !== JSON.stringify(resource.data.values);
@@ -106,7 +118,7 @@ export function ConfigPage({ client, section, title, description = '调整配置
       <button disabled={busy} onClick={resource.reload}><Icon name="refresh" size={15} />刷新</button>
       <button type="submit" form={formId} className="primary" disabled={!resource.data || busy || !dirty}><Icon name="check" size={15} />{saving ? '保存中…' : '保存设置'}</button>
     </div></div>
-    <ResourceStatus {...resource} />
+    <div className="config-feedback-slot"><ResourceStatus {...resource} /></div>
     {resource.data?.applyHint && <p className="settings-note">{resource.data.applyHint}</p>}
     <ActionStatus action={operation} />{toast && <Notice error={failed}>{toast}</Notice>}
     {resource.data && <form id={formId} className="panel config-fields" onSubmit={event => { event.preventDefault(); void save(); }}>

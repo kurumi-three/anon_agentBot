@@ -5,7 +5,21 @@ export function useResource<T>(client: AdminClient, path: string) {
   const [version, setVersion] = useState(0);
   const reload = useCallback(() => setVersion(v => v + 1), []);
   const [state, setState] = useState<{ path: string; data?: T; error: string; loading: boolean }>({ path, error: '', loading: true });
-  useEffect(() => { let active = true; setState(old => ({ path, data: old.path === path ? old.data : undefined, error: '', loading: true })); client.request<T>(path).then(data => { if (active) setState({ path, data, error: '', loading: false }); }).catch(error => { if (active) setState(old => ({ ...old, error: error instanceof Error ? error.message : '读取失败', loading: false })); }); return () => { active = false; }; }, [client, path, version]);
+  useEffect(() => {
+    let active = true;
+    setState(old => {
+      if (old.path === path && old.data !== undefined) {
+        // 同路径刷新（手动刷新/操作完成后的 reload）：保留旧数据、不进
+        // loading 态。旧实现无条件清 data + loading=true，导致每次后台
+        // 刷新都出现「正在读取…」占位把整页顶一下——这就是设置页时不时
+        // 闪一下的主要来源。首载（data 未有）和切换路径仍显示加载态。
+        return { ...old, error: '' };
+      }
+      return { path, data: undefined, error: '', loading: true };
+    });
+    client.request<T>(path).then(data => { if (active) setState({ path, data, error: '', loading: false }); }).catch(error => { if (active) setState(old => ({ ...old, error: error instanceof Error ? error.message : '读取失败', loading: false })); });
+    return () => { active = false; };
+  }, [client, path, version]);
   const setData = useCallback((data: T) => setState({ path, data, error: '', loading: false }), [path]);
   return { data: state.path === path ? state.data : undefined, error: state.error, loading: state.loading, reload, setData };
 }
