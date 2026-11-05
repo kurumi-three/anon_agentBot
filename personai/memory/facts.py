@@ -28,6 +28,7 @@ from __future__ import annotations
 from personai.common.storage import serialized_app_config
 
 import json
+from personai.common.storage import read_json
 import re
 import threading
 from datetime import datetime, timezone
@@ -985,7 +986,7 @@ def _app_config_path() -> "Any":
 def is_auto_memory_enabled() -> bool:
     """自动抽取记忆是否开启。缺省/读不到都视为开启。"""
     try:
-        data = json.loads(_app_config_path().read_text("utf-8"))
+        data = read_json(_app_config_path())
         if isinstance(data, dict) and "autoMemoryEnabled" in data:
             return bool(data["autoMemoryEnabled"])
     except (FileNotFoundError, json.JSONDecodeError, OSError):
@@ -999,7 +1000,7 @@ def set_auto_memory_enabled(enabled: bool) -> None:
     path = _app_config_path()
     with _save_lock:
         try:
-            data = json.loads(path.read_text("utf-8"))
+            data = read_json(path)
             if not isinstance(data, dict):
                 data = {}
         except (FileNotFoundError, json.JSONDecodeError, OSError):

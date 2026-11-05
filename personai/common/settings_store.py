@@ -14,7 +14,7 @@ from personai.common.log import get_logger
 from personai.common.secret_store import ProviderSecretStore, SecretStoreError
 
 _log = get_logger("settings_store")
-from personai.common.storage import APP_CONFIG_LOCK, update_json
+from personai.common.storage import APP_CONFIG_LOCK, update_json, read_json
 
 _settings_lock = APP_CONFIG_LOCK
 
@@ -46,7 +46,7 @@ VISION_DEFAULTS = {
 def _read_json(name: str, default):
     path = ensure_personai_dir() / name
     try:
-        return json.loads(path.read_text("utf-8"))
+        return read_json(path)
     except (FileNotFoundError, json.JSONDecodeError):
         return default
 
