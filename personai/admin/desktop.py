@@ -178,7 +178,9 @@ class DesktopAdminBridge(QObject):
         try:
             if event['type'] == 'admin.settings_changed':
                 section = payload.get('section')
-                if section == 'vision' and callable(tray._on_vision_changed):
+                if section == 'models':
+                    tray._pet.chat.refresh_model_status()
+                elif section == 'vision' and callable(tray._on_vision_changed):
                     tray._on_vision_changed()
                 elif section == 'projects' and callable(tray._on_workspace_changed):
                     tray._on_workspace_changed()

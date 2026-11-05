@@ -123,6 +123,8 @@ class _TaskCanvasBridge(QObject):
     workspaceNavigation = Signal(str)
     settingsReady = Signal(str)
     settingsError = Signal(str)
+    chatModelsChanged = Signal(str)
+    _modelSettingsReceived = Signal()
     _sessionEventReceived = Signal(str)
     _taskEventReceived = Signal()
 
@@ -134,6 +136,11 @@ class _TaskCanvasBridge(QObject):
         self._settings_pending: tuple[str, str] | None = None
         self._settings_worker_running = False
         self._settings_closed = False
+        self._modelSettingsReceived.connect(self._publish_chat_models)
+        self._unsubscribe_models = event_bus.subscribe(
+            lambda event: self._modelSettingsReceived.emit() if event['payload'].get('section') == 'models' else None,
+            event_types={'admin.settings_changed'},
+        )
         self._harness = HarnessRuntime()
         self._snapshot_timer = QTimer(self)
         self._snapshot_timer.setSingleShot(True)
@@ -206,6 +213,33 @@ class _TaskCanvasBridge(QObject):
     @Slot(result=str)
     def snapshot(self) -> str:
         return self._json(self._snapshot())
+
+    @Slot(result=str)
+    def chatModels(self) -> str:
+        from personai.admin.store import chat_models_snapshot
+        try:
+            return self._json({'ok': True, 'selection': chat_models_snapshot()})
+        except Exception:
+            return self._json({'ok': False, 'error': '无法读取模型配置，请稍后重试。'})
+
+    @Slot(str, str, result=str)
+    def selectChatModel(self, provider_id: str, revision: str) -> str:
+        from personai.admin.store import EditConflict, select_chat_model
+        if self._settings_closed:
+            return self._json({'ok': False, 'error': '工作台已关闭，请重新打开。'})
+        try:
+            return self._json({'ok': True, 'selection': select_chat_model(provider_id, revision)})
+        except ValueError as exc:
+            payload = json.loads(self.chatModels())
+            payload.update(ok=False, error=str(exc), conflict=isinstance(exc, EditConflict))
+            return self._json(payload)
+        except Exception:
+            return self._json({'ok': False, 'error': '模型切换未完成，请重新读取配置后重试。'})
+
+    @Slot()
+    def _publish_chat_models(self) -> None:
+        if not self._settings_closed:
+            self.chatModelsChanged.emit(self.chatModels())
 
     @Slot(str, str, result=str)
     def openSettings(self, page_key: str, request_id: str) -> str:
@@ -398,7 +432,7 @@ class _TaskCanvasBridge(QObject):
         self._pending_deltas.clear()
         self._snapshot_active = False
         self._snapshot_pending = False
-        for attribute in ("_unsubscribe_sessions", "_unsubscribe_tasks", "_unsubscribe_knowledge"):
+        for attribute in ("_unsubscribe_sessions", "_unsubscribe_tasks", "_unsubscribe_knowledge", "_unsubscribe_models"):
             unsubscribe = getattr(self, attribute, None)
             if unsubscribe is not None:
                 setattr(self, attribute, None)

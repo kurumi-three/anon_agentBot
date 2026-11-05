@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QDialog,
+    QMenu,
     QScrollArea,
     QSizePolicy,
     QVBoxLayout,
@@ -307,6 +308,8 @@ class ChatPanel(QWidget):
         self._last_failed_images: list = []
         self._conversation = ConversationBridge(channel='pet')
         self._busy = False
+        self._status_text = ""
+        self._active_model_label: str | None = None
         self._cur_bubble: _Bubble | None = None
         self._cur_text = ""
         self._last_failed_user: str | None = None
@@ -457,6 +460,28 @@ class ChatPanel(QWidget):
         # 不给拉伸:让这条小黑药丸贴着文字宽度,而不是横贯整行变成一根条
         status_row.addWidget(self.status_label)
         status_row.addStretch(1)
+        self.model_btn = QPushButton("模型")
+        self.model_btn.setToolTip("切换默认聊天模型；新一轮对话生效")
+        self.model_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.model_btn.setStyleSheet(
+            "QPushButton{background:rgba(37,41,54,215); color:#aeb5c8;"
+            "border:none; border-radius:9px; padding:3px 8px; font-size:11px;}"
+            "QPushButton:hover{background:rgba(48,54,70,235); color:#f2f3f8;}"
+        )
+        self.model_menu = QMenu(self.model_btn)
+        # ChatPanel is transparent; popups need their own opaque surface.
+        self.model_menu.setStyleSheet(
+            "QMenu{background:#252936; color:#e4e8f4; border:1px solid #4a5060; padding:5px;}"
+            "QMenu::item{background:transparent; padding:6px 24px;}"
+            "QMenu::item:selected{background:#3d465a;}"
+            "QMenu::item:disabled{color:#9299ad;}"
+            "QMenu::separator{height:1px; background:#454c60; margin:4px 6px;}"
+            "QMenu::indicator{width:10px; height:10px; margin-left:6px;}"
+            "QMenu::indicator:checked{background:#829fff; border-radius:3px;}"
+        )
+        self.model_menu.aboutToShow.connect(self._populate_model_menu)
+        self.model_btn.setMenu(self.model_menu)
+        status_row.addWidget(self.model_btn)
         self.retry_btn = QPushButton("重试")
         self.retry_btn.clicked.connect(self._retry_last)
         self.retry_btn.setVisible(False)
@@ -1793,6 +1818,10 @@ class ChatPanel(QWidget):
         self.animation_requested.emit("serious")
 
     def _set_busy(self, busy: bool) -> None:
+        if busy and not self._busy:
+            self._active_model_label = self._model_status_label()
+        elif not busy:
+            self._active_model_label = None
         self._busy = busy
         for timer in self._bubble_fade_timers.values():
             timer.stop() if busy else timer.start()
@@ -1841,11 +1870,56 @@ class ChatPanel(QWidget):
         if not self._busy:
             self._set_status("就绪")
 
+    def _populate_model_menu(self) -> None:
+        from personai.admin.store import chat_models_snapshot
+        self.model_menu.clear()
+        try:
+            selection = chat_models_snapshot()
+            for provider in selection['choices']:
+                # Escape Qt mnemonic markers in user-supplied names.
+                label = f"{provider['name'] or provider['id']} / {provider['model']}".replace('&', '&&')
+                action = self.model_menu.addAction(label)
+                action.setCheckable(True)
+                action.setChecked(provider['id'] == selection['selectedProviderId'])
+                action.triggered.connect(
+                    lambda _checked=False, pid=provider['id'], rev=selection['revision']:
+                    self._select_chat_model(pid, rev)
+                )
+            if not selection['choices']:
+                self.model_menu.addAction("暂无可用聊天模型").setEnabled(False)
+        except Exception:
+            self.model_menu.addAction("读取模型失败，请重新打开").setEnabled(False)
+        self.model_menu.addSeparator()
+        settings = self.model_menu.addAction("模型设置…")
+        settings.triggered.connect(lambda _checked=False: self.settings_requested.emit())
+
+    def _select_chat_model(self, provider_id: str, revision: str) -> None:
+        from personai.admin.store import select_chat_model
+        if getattr(self, '_shutting_down', False):
+            return
+        try:
+            select_chat_model(provider_id, revision)
+        except ValueError:
+            self._set_status("配置已变化或模型不可用，请重新选择")
+        except Exception:
+            self._set_status("模型切换未完成，请重试")
+        else:
+            self._set_status("模型已切换，下轮生效" if self._busy else "模型已切换")
+
+    def refresh_model_status(self) -> None:
+        """Called on the GUI thread after model settings have been saved."""
+        if not getattr(self, "_shutting_down", False):
+            self._set_status(self._status_text)
+
     def _set_status(self, text: str) -> None:
-        model_label = self._model_status_label()
+        self._status_text = text
+        default_model_label = self._model_status_label()
+        model_label = self._active_model_label or default_model_label
         body = f"{text} · {model_label}" if text else ""
         self.status_label.setText(body)
         self.status_label.setToolTip(model_label)
+        if hasattr(self, 'model_btn'):
+            self.model_btn.setToolTip(f"默认聊天模型：{default_model_label}\n切换后新一轮对话生效；正在生成的回复继续使用原模型")
         # 空文本时整个藏起来:否则浮动形态下会在桌面上留一个空的小黑条
         self.status_label.setVisible(bool(body))
 

@@ -11,7 +11,7 @@ import type {
   FilePolicyReply,
 } from '../types';
 
-import type {NativeBridge, NativeCallback, TaskBridgeClient, UploadImageReply, MessageImageReply, SettingsReply} from './types';
+import type {NativeBridge, NativeCallback, TaskBridgeClient, UploadImageReply, MessageImageReply, SettingsReply, ChatModelsReply} from './types';
 import {parseSnapshot, parseJson, parseSessionDetail} from './parse';
 
 export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBridgeClient {
@@ -102,8 +102,32 @@ export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBri
     } catch { done({ ok: false, reason: 'check_unavailable' } as T); }
   });
 
+  const modelCall = (method: 'chatModels' | 'selectChatModel', ...args: string[]) =>
+    new Promise<ChatModelsReply>(resolve => {
+      let settled = false;
+      const done = (reply: ChatModelsReply) => {
+        if (settled) return;
+        settled = true; window.clearTimeout(timer); resolve(reply);
+      };
+      const timer = window.setTimeout(() => done({ ok: false, error: '模型配置响应超时，请重新读取后确认。' }), 10000);
+      try {
+        const fn = nativeBridge[method];
+        if (!fn) { done({ ok: false, error: '当前桌面端不支持快捷切换，请重启程序。' }); return; }
+        (fn as (...values: Array<string | NativeCallback>) => void).call(nativeBridge, ...args,
+          payload => done(parseJson<ChatModelsReply>(payload, { ok: false, error: '模型配置响应无效。' })));
+      } catch { done({ ok: false, error: '无法连接模型设置，请重试。' }); }
+    });
+
   return {
     native,
+    chatModels: () => modelCall('chatModels'),
+    selectChatModel: (providerId, revision) => modelCall('selectChatModel', providerId, revision),
+    subscribeChatModels: listener => {
+      const signal = nativeBridge.chatModelsChanged;
+      const handler: NativeCallback = payload => listener(parseJson<ChatModelsReply>(payload, { ok: false }));
+      signal?.connect(handler);
+      return () => signal?.disconnect?.(handler);
+    },
     openSettings: (page, signal) => new Promise<SettingsReply>(resolve => {
       const open = nativeBridge.openSettings;
       const ready = nativeBridge.settingsReady, failed = nativeBridge.settingsError;

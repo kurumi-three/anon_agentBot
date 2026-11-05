@@ -479,6 +479,15 @@ function mockUsage(days: number): UsageStats {
 export function createMockBridge(): NativeBridge {
   const signal = new MockSignal();
   const eventSignal = new MockSignal();
+  const modelSignal = new MockSignal();
+  let modelVersion = 1;
+  const modelChoices = [
+    { id: 'preview-default', name: '预览服务', model: 'chat-default' },
+    { id: 'preview-fast', name: '预览服务', model: 'chat-fast' },
+  ];
+  let selectedModel = modelChoices[0];
+  const modelReply = () => ({ ok: true, selection: { revision: String(modelVersion),
+    selectedProviderId: selectedModel.id, current: selectedModel, choices: modelChoices } });
   let simTimers: ReturnType<typeof setTimeout>[] = [];
   let eventSequence = 0;
   const mockTheme = { presetId: 'personai', mode: 'Auto' };
@@ -1174,6 +1183,17 @@ export function createMockBridge(): NativeBridge {
 
   return {
     snapshotChanged: signal,
+    chatModelsChanged: modelSignal,
+    chatModels(callback) { callback(JSON.stringify(modelReply())); },
+    selectChatModel(id, revision, callback) {
+      const chosen = modelChoices.find(p => p.id === id);
+      if (revision !== String(modelVersion) || !chosen) {
+        callback(JSON.stringify({ ...modelReply(), ok: false, error: '配置已变化，请重新选择。', conflict: true })); return;
+      }
+      selectedModel = chosen; ++modelVersion;
+      const raw = JSON.stringify(modelReply());
+      modelSignal.emit(raw); callback(raw);
+    },
     agentEvent: eventSignal,
     snapshot(callback) {
       callback(snapshotStr());

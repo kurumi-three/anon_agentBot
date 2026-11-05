@@ -16,6 +16,7 @@
 | `use-session-detail.ts` | 当前会话详情、增量消息、结构变化后的刷新 | 仅会话布局激活详情同步；切换范围时丢弃迟到结果并清理旧订阅 |
 | `use-session-view.ts` | 从会话、事件与快照派生展示数据 | 不发送桥接命令 |
 | `use-task-actions.ts` | 创建、启动、停止、删除任务及计划审批 | 统一处理忙碌状态、重复提交与结果未确认提示 |
+| `ModelSwitcher.tsx` | 默认聊天模型快捷选择 | 通过 `chatModels` / `selectChatModel` 与 `chatModelsChanged` 同步，丢弃迟到响应，卸载时退订 |
 | `use-settings.ts`、`SettingsOverlay.tsx` | 请求设置地址、显示加载状态与设置 iframe | 新请求或关闭操作取消旧请求的等待，旧结果不能重新打开设置 |
 | `ConversationLayout.tsx`、`WorkspaceHeader.tsx` | 会话主体、详情面板与顶栏布局 | 接收属性和回调，不创建独立业务生命周期 |
 | `tool-display.ts`、`builtin-tools.ts` | 工具活动的名称、分类与副标题 | 独立于页面注册表，只影响展示 |

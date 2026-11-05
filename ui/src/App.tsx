@@ -7,6 +7,7 @@ import { useSessionView } from './space/use-session-view';
 import { useTaskActions } from './space/use-task-actions';
 import { ConversationLayout } from './space/ConversationLayout';
 import { WorkspaceHeader } from './space/WorkspaceHeader';
+import { ModelSwitcher } from './space/ModelSwitcher';
 import { SettingsOverlay } from './space/SettingsOverlay';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
@@ -1102,6 +1103,7 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
       <WorkspaceHeader title={currentPage?.title ?? '桌宠空间'} description={currentPage?.description ?? ''}
         navCollapsed={navCollapsed} onToggleNav={() => setNavCollapsed(value => !value)}
         theme={snapshot.theme} ready={Boolean(bridge)} onThemeChange={onThemeChange} message={message}>
+        <ModelSwitcher bridge={bridge} onMessage={setMessage} onSettings={() => void openSettings('models')} />
         {!conversationVisible && awaitingAcceptance.length > 0 && (
           <button className="topbar-stat review" onClick={openAwaitingAcceptance}>
             ☑ {awaitingAcceptance.length} 场待验收

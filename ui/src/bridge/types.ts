@@ -39,6 +39,13 @@ export type UploadImageReply = {
   code?: string;
 };
 
+export type ChatModelChoice = { id: string; name: string; model: string };
+export type ChatModelSelection = {
+  revision: string; selectedProviderId: string;
+  current: ChatModelChoice | null; choices: ChatModelChoice[];
+};
+export type ChatModelsReply = { ok: boolean; selection?: ChatModelSelection; error?: string; conflict?: boolean };
+
 export type SettingsReply = { ok: boolean; url?: string; reason?: string };
 
 export type NativeCallback = (payload: string) => void;
@@ -51,6 +58,9 @@ export type NativeSignal = {
 
 
 export type NativeBridge = {
+  chatModels?(callback: NativeCallback): void;
+  selectChatModel?(providerId: string, revision: string, callback: NativeCallback): void;
+  chatModelsChanged?: NativeSignal;
   openSettings?(page: string, requestId: string, callback: NativeCallback): void;
   settingsReady?: NativeSignal;
   settingsError?: NativeSignal;
@@ -179,6 +189,9 @@ export type SessionDeleteResult = {
 };
 
 export type TaskBridgeClient = {
+  chatModels(): Promise<ChatModelsReply>;
+  selectChatModel(providerId: string, revision: string): Promise<ChatModelsReply>;
+  subscribeChatModels(listener: (reply: ChatModelsReply) => void): () => void;
   openSettings(page: string, signal?: AbortSignal): Promise<SettingsReply>;
   subscribeWorkspaceNavigation(listener: (page: string) => void): () => void;
   native: boolean;
