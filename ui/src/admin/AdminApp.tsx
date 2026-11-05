@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AdminClient } from './api';
 import { UsagePage, LogsPage } from './Reports';
-import { MemoryPage } from './MemoryPage';
+import { MemoryPage, PendingMemoryPanel } from './MemoryPage';
 import { LearningPage } from './LearningPage';
 import { SettingsPage } from './SettingsPage';
 import { DeliveryPage } from './DeliveryPage';
@@ -109,9 +109,11 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
   const config = configPages[page];
   const body = page === 'settings' ? <SettingsPage client={client} />
     : page === 'usage' ? <UsagePage client={client} />
-    : page === 'memories' ? <MemoryPage client={client} />
+    : page === 'memories' ? <><PendingMemoryPanel client={client} /><MemoryPage client={client} /></>
+    : page === 'memory-behavior' ? <ConfigPage client={client} section="memory" title="自动抽取" description="控制模型提出长期事实候选，以及桌宠是否学习对话习惯。" />
     : page === 'learning' ? <LearningPage client={client} />
-    : page === 'recall' ? <><ConfigPage client={client} section="memory" title="自动记忆" description="控制桌宠是否记住事实和学习对话习惯。" /><ConfigPage client={client} section="recall" title="召回与摘要" description="管理过往对话检索、长对话摘要和可选的向量服务。" /></>
+    : page === 'recall' ? <ConfigPage client={client} section="recall" title="过往对话召回" description="控制历史片段是否保存、召回，以及可选的语义检索。" />
+    : page === 'conversation-memory' ? <ConfigPage client={client} section="conversation-memory" title="会话压缩" description="整理当前会话较早内容，减少上下文压力；原始对话仍保留。" />
     : page === 'packs' ? <PacksPage client={client} />
     : page === 'plugins' ? <PluginsPage client={client} />
     : page === 'projects' ? <ProjectsPage client={client} />

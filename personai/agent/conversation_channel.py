@@ -61,7 +61,7 @@ class ConversationChannel:
         return session
 
     def submit(self, content, *, session_id='', emotion_enabled=False,
-               client_submit_id='', events=None, title='', attachments=None, sender_id=''):
+               client_submit_id='', events=None, title='', attachments=None, sender_id='', via_voice=False):
         callbacks = RuntimeEvents(**{
             name: getattr(events, name, None) for name in (
                 'on_started', 'on_delta', 'on_message', 'on_interaction', 'on_error', 'on_finished')
@@ -69,7 +69,7 @@ class ConversationChannel:
         request = RouteRequest(content, channel=self.channel, workspace_id=self.workspace_id,
             session_id=session_id, title=title, client_submit_id=client_submit_id,
             presentation=ConversationPresentation(emotion_enabled),
-            attachments=tuple(attachments or ()), sender_id=sender_id)
+            attachments=tuple(attachments or ()), sender_id=sender_id, via_voice=via_voice)
         return self._service.dispatch(request, events=callbacks)
 
     def is_busy(self, session_id):

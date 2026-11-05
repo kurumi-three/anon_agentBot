@@ -36,7 +36,7 @@ def fact_rows():
 
 
 def _fact_rows(mem):
-    from personai.memory import facts as memory
+    from personai.memory import facts as memory, fact_policy
     rows = []
     for bucket, label, kind in memory._BUCKET_META:
         data = mem.get(bucket, {})
@@ -55,7 +55,8 @@ def _fact_rows(mem):
                     text = str(item.get('date', ''))
                 locator = {'bucket': bucket, 'key': key, 'scope': scope}
                 rows.append({'locator': locator, 'label': label, 'title': title, 'text': text,
-                             'revision': revision([locator, raw])})
+                             'revision': revision([locator, raw]),
+                             'policyHint': fact_policy.assess(bucket, str(key), item, datetime.now(timezone.utc))['hint']})
     return rows
 
 
@@ -86,6 +87,13 @@ def edit_fact(locator, expected, *, text=None, title=None, delete=False):
                 item['date'] = text
             else:
                 item.update(value=text, confidence=1.0, source='user_stated', timestamp=_stamp())
+            from personai.memory import fact_policy
+            # An explicit edit is new evidence. Date meaning is recomputed if the date changes.
+            if bucket == 'importantDates' and isinstance(old, dict) and old.get('date') != text:
+                item.pop('recurrence', None)
+            item.update(source='user_stated', confidence=1.0)
+            fact_policy.stamp(item, kind=fact_policy.kind_for_bucket(bucket), key=str(key),
+                              timestamp=_stamp(), previous=old)
             target[key] = item
         atomic_write_json(memory._memory_path(), mem)
 
@@ -117,14 +125,14 @@ def edit_habit(locator, expected, *, text=None, delete=False):
 
 
 def episode_rows(query, before, limit):
-    from personai.memory import store as memory_store
+    from personai.memory import store as memory_store, consolidation
     rows = memory_store.list_entries(query, before=before, limit=limit + 1)
     return {'items': [{'locator': {'turnId': r['turn_id']}, 'title': r['user_text'],
                       'text': r['assistant_text'], 'channel': r['channel'], 'scope': r['scope'],
                       'createdAt': r['created_at'], 'revision': revision([r['user_text'], r['assistant_text']])}
                      for r in rows[:limit]],
             'nextBefore': rows[limit - 1]['id'] if len(rows) > limit else None,
-            'total': memory_store.count()}
+            'total': memory_store.count(), 'consolidation': consolidation.status()}
 
 
 def edit_episode(locator, expected, *, text=None, title=None, delete=False):

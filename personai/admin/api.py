@@ -124,6 +124,26 @@ def register_admin_routes(app, *, require_auth, success, sanitizer, tasks):
             rows = [r for r in rows if q[:200].casefold() in (r['title'] + ' ' + r['text']).casefold()]
         return success(request, {'items': rows[offset:offset + limit], 'total': len(rows)})
 
+    @router.get('/memories/pending')
+    def pending_memories(request: Request):
+        from personai.memory import facts
+        rows = facts.list_pending_memories()
+        return success(request, {'items': rows, 'total': len(rows)})
+
+    @router.post('/memories/pending/{identifier}/confirm')
+    def confirm_pending(identifier: str, request: Request):
+        from personai.memory import facts
+        if not operation(facts.confirm_pending_memory, identifier):
+            raise ApiProblem(404, 'not_found', '待确认记忆不存在或已处理。')
+        return success(request, {'confirmed': True})
+
+    @router.delete('/memories/pending/{identifier}')
+    def reject_pending(identifier: str, request: Request):
+        from personai.memory import facts
+        if not operation(facts.reject_pending_memory, identifier):
+            raise ApiProblem(404, 'not_found', '待确认记忆不存在或已处理。')
+        return success(request, {'rejected': True})
+
     def edit_memory(body, *, delete=False):
         if not delete and not body.text.strip():
             raise ApiProblem(422, 'invalid_request', '记忆内容不能为空。')

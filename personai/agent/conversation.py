@@ -73,17 +73,20 @@ class ConversationService:
             request = replace(request, workspace_id=str((workspaces.get_active() or {}).get('id') or ''))
         route = self.routes.resolve(request, session=session, harness_spec=spec)
         submit_id = request.client_submit_id or route.key.channel + ':' + uuid.uuid4().hex
+        profile = route.conversation_profile()
+        if request.via_voice and route.key.channel in {'desktop', 'pet'}:
+            profile['viaVoice'] = True
         if request.session_id:
             if request.workspace_root or request.permission_preset:
                 raise ValueError('续聊不能替换会话工作区或隐式修改权限')
             return self.host.send_input(request.session_id, request.content,
-                client_submit_id=submit_id, events=events, conversation=route.conversation_profile(),
+                client_submit_id=submit_id, events=events, conversation=profile,
                 attachments=list(request.attachments) or None)
         return self.host.start_agent(
             route.target_id, content=request.content, title=route.title, kind='chat',
             workspace_id=route.key.workspace_id, client_submit_id=submit_id, events=events,
             attachments=list(request.attachments) or None,
-            harness_spec={'schemaVersion': 1, 'conversation': route.conversation_profile(),
+            harness_spec={'schemaVersion': 1, 'conversation': profile,
                 **({'pauseOnToolBudget': True} if pause_on_tool_budget else {}),
                 **({'filePolicy': {'root': request.workspace_root, 'preset': request.permission_preset or 'read-only'}}
                    if request.workspace_root or request.permission_preset else {})},

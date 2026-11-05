@@ -553,6 +553,25 @@ def get_turn(turn_id: str) -> Optional[dict]:
     return _row(row)
 
 
+def completed_turn_exists(session_id: str, turn_id: str, *, root: Path) -> bool:
+    """Read-only cancellation probe: never initialize or recreate a deleted database."""
+    path = root / "agent-sessions.db"
+    if not path.is_file():
+        return False
+    try:
+        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=.1)
+        try:
+            return conn.execute(
+                "SELECT 1 FROM agent_turns t JOIN agent_sessions s ON s.id=t.session_id "
+                "WHERE t.id=? AND s.id=? AND t.status='completed'",
+                (turn_id, session_id),
+            ).fetchone() is not None
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return False
+
+
 def update_session_runtime(
     session_id: str,
     *,

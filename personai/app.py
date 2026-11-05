@@ -154,6 +154,10 @@ def run() -> int:
     agent_api = get_agent_api_service()
     from .services.plugin_host_service import get_application_plugins
     application_plugins = get_application_plugins()
+    from .memory import summary as memory_summary
+    from .agent import conversation_learning
+    memory_summary.start()
+    conversation_learning.start()
 
     # 托盘的「项目」窗切换活跃项目后，重启 watcher 去监听新项目；
     # 「模型设置」改了屏幕感知配置后，重启 vision_watcher 让其立即生效。
@@ -194,6 +198,8 @@ def run() -> int:
     lifecycle.add("Agent API", agent_api.stop)
     lifecycle.add("插件入站", application_plugins.stop_ingress)
     lifecycle.add("任务运行时", workspace_manager.shutdown)
+    lifecycle.add("后台对话摘要", memory_summary.shutdown)
+    lifecycle.add("对话学习", conversation_learning.shutdown)
     lifecycle.add("内置服务插件", application_plugins.shutdown)
     from .plugins.manager import shutdown_plugins
     lifecycle.add("插件进程", shutdown_plugins)

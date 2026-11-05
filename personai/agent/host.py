@@ -1583,6 +1583,9 @@ class AgentHost:
                 if normalized == "completed" and not persistence_error and self._store is agent_sessions:
                     from personai.memory.recall import capture_completed_turn
                     capture_completed_turn(session_id, turn_id, request.conversation)
+                    if request.conversation:
+                        from personai.agent.conversation_learning import schedule_completed_turn
+                        schedule_completed_turn(session_id, turn_id, request.conversation)
             except Exception as exc:  # noqa: BLE001
                 persistence_error = str(exc)
             finally:
@@ -1623,6 +1626,8 @@ class AgentHost:
         profile = conversation if conversation is not None else launch_spec.get("conversation")
         from personai.channels.route_manager import scoped_conversation_profile
         profile = scoped_conversation_profile(profile, str(session.get('workspace_id') or ''))
+        if profile and conversation is None and operation != 'create':
+            profile.pop('viaVoice', None)  # Input modality belongs only to its originating turn.
         approval_available = launch_spec.get('approvalAvailable', True) is True
         if parent_session_id and callable(spec_reader):
             approval_available = approval_available and (spec_reader(parent_session_id) or {}).get('approvalAvailable', True) is True

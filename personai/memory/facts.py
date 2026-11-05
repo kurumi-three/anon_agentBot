@@ -17,15 +17,15 @@
 抽取：每轮对话结束后用轻量 LLM（complete_chat 非流式）从「用户消息+助手回复」里
 抽结构化事实，静默失败、绝不阻塞对话。规则化抽取作为兜底并存。
 
-注入：统一渲染所有相关记忆桶成 system 提示词段，叠进 build_system_prompt。
+注入：按类型、相关性和时效选择记忆，形成有总长度预算的动态提示词段。
 项目上下文仍只展开全局与当前活跃项目，避免不同工作区互相串扰。
 
-移植并精简自原型 lib/memory-system.ts（去掉了重要性评分/时间衰减检索那套，
-先把「记 + 取 + 注入」跑通；后续要做自动遗忘再加）。
+时效规则由 fact_policy.py 负责；停止主动注入不删除原记录，主动回忆会标记过期状态。
 """
 from __future__ import annotations
 
 from personai.common.storage import serialized_app_config
+from personai.memory import fact_policy
 
 import json
 from contextlib import contextmanager
@@ -33,6 +33,7 @@ from contextvars import ContextVar
 from personai.common.storage import read_json
 import re
 import threading
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -53,15 +54,6 @@ MAX_INJECT_PER_BUCKET = 6
 # 文件线性膨胀、相似度去重逐条扫描线性变慢。淘汰低频旧条目即可,
 # 注入排序本来就偏向高频+新,被淘汰的都是再没提过的一次性内容。
 MAX_KB_ENTRIES = 200
-# knowledgeBase 注入策略:出现这么多次以上视为「常用」,无条件注入;
-# 低于此的只在与本轮问题相关时才注入。原先一律注入前 N 条,靠「一次性
-# 链接会被高频条目挤沉底」兜底——但条目总数少于 N 时根本没有底可沉,
-# 结果就是随口贴过一次的网址永远挂在提示词里。
-KB_ALWAYS_INJECT_OCCURRENCES = 3
-# 到处都出现、不携带任何区分度的段落,不参与相关性判定
-_RELEVANCE_STOPWORDS = frozenset(
-    {"http", "https", "www", "com", "cn", "net", "org", "html", "htm", "php", "index"}
-)
 
 _VALID_TYPES = {
     "user_preference",
@@ -191,8 +183,56 @@ def _normalize(data: Any) -> dict:
             v = data.get(k)
             if isinstance(v, type(base[k])):
                 base[k] = v
+        # Keep the new review queue only when it exists in stored data. This
+        # preserves the legacy empty-file shape expected by older callers.
+        if isinstance(data.get("extractionReceipts"), dict):
+            base["extractionReceipts"] = data["extractionReceipts"]
+        pending = data.get("pendingMemories")
+        if isinstance(pending, list):
+            base["pendingMemories"] = pending
     base["projectContext"] = _migrate_project_context(base.get("projectContext", {}))
     return base
+
+
+def list_pending_memories() -> list[dict]:
+    """Return model-extracted candidates that have not been approved yet."""
+    rows = load_memory().get("pendingMemories", [])
+    return [dict(row, policyHint=fact_policy.candidate_hint(row, datetime.now(timezone.utc)))
+            for row in rows if isinstance(row, dict) and row.get('id')]
+
+
+def _pending_id(row: dict) -> str:
+    return str(row.get("id") or "")
+
+
+def confirm_pending_memory(identifier: str) -> bool:
+    """Promote one candidate to long-term memory using the normal merge rules."""
+    with _save_lock:
+        memory = load_memory()
+        rows = memory.get("pendingMemories", [])
+        candidate = next((row for row in rows if _pending_id(row) == identifier), None)
+        if not candidate:
+            return False
+        changed = remember(memory, str(candidate.get("type") or ""), str(candidate.get("key") or ""),
+                           candidate.get("value"), confidence=float(candidate.get("confidence", .8)),
+                           source="user_stated", workspace_id=candidate.get("workspaceId"),
+                           retention=candidate.get('retention'), recurrence=candidate.get('recurrence'),
+                           observed_at=str(candidate.get('createdAt') or ''))
+        memory["pendingMemories"] = [row for row in rows if _pending_id(row) != identifier]
+        atomic_write_json(_memory_path(), memory)
+        return True
+
+
+def reject_pending_memory(identifier: str) -> bool:
+    with _save_lock:
+        memory = load_memory()
+        rows = memory.get("pendingMemories", [])
+        remaining = [row for row in rows if _pending_id(row) != identifier]
+        if len(remaining) == len(rows):
+            return False
+        memory["pendingMemories"] = remaining
+        atomic_write_json(_memory_path(), memory)
+        return True
 
 
 def load_memory() -> dict:
@@ -218,6 +258,8 @@ def remember_fact(
     *,
     confidence: float = 0.95,
     source: str = "user_stated",
+    retention: str | None = None,
+    recurrence: str | None = None,
 ) -> bool:
     """线程安全地写入单条记忆:整个 load→remember→save 都在锁内。
 
@@ -228,7 +270,8 @@ def remember_fact(
     with _save_lock:
         mem = load_memory()
         changed = remember(
-            mem, mem_type, key, value, confidence=confidence, source=source
+            mem, mem_type, key, value, confidence=confidence, source=source,
+            retention=retention, recurrence=recurrence,
         )
         if changed:
             atomic_write_json(_memory_path(), mem)
@@ -309,7 +352,9 @@ def capture_urls_from_message(text: str) -> int:
                 (i for i in kb if url in str(i.get("solution", ""))), None
             )
             if existing is not None:
-                existing["occurrences"] = int(existing.get("occurrences", 1)) + 1
+                existing["occurrences"] = fact_policy.occurrence_count(existing) + 1
+                fact_policy.stamp(existing, kind='knowledge', key=existing.get('question', ''),
+                                  timestamp=_now_iso(), previous=dict(existing))
                 saved += 1
                 continue
             host = urlparse(url).hostname or url
@@ -317,7 +362,9 @@ def capture_urls_from_message(text: str) -> int:
             label = f"用户提到的网站：{host}"
             if context:
                 label += f"（{context}）"
-            kb.append({"question": label, "solution": url, "occurrences": 1})
+            kb.append(fact_policy.stamp(
+                {"question": label, "solution": url, "occurrences": 1, 'source': 'user_stated'},
+                kind='knowledge', key=label, timestamp=_now_iso()))
             saved += 1
         if saved:
             _evict_knowledge(kb)
@@ -328,12 +375,12 @@ def capture_urls_from_message(text: str) -> int:
 # ---------- 写入 ----------
 
 def _evict_knowledge(kb: list) -> None:
-    """kb 超上限时就地淘汰:出现次数最少优先,同频更旧(索引小)优先。"""
+    """Apply the existing capacity limit without discarding explicitly stable knowledge."""
     while len(kb) > MAX_KB_ENTRIES:
-        victim = min(
-            range(len(kb)),
-            key=lambda i: (int(kb[i].get("occurrences", 1) or 1), i),
-        )
+        candidates = [i for i, item in enumerate(kb) if item.get('retention') != 'stable']
+        if not candidates:
+            break
+        victim = min(candidates, key=lambda i: (fact_policy.occurrence_count(kb[i]), i))
         kb.pop(victim)
 
 
@@ -346,6 +393,9 @@ def remember(
     confidence: float = 0.8,
     source: str = "extracted",
     workspace_id: str | None = None,
+    retention: str | None = None,
+    recurrence: str | None = None,
+    observed_at: str | None = None,
 ) -> bool:
     """把一条记忆并入 mem（就地修改）。返回是否真的写入/更新了。
 
@@ -355,68 +405,98 @@ def remember(
     if mem_type not in _VALID_TYPES or not key:
         return False
 
-    ts = _now_iso()
-    entry = {"value": value, "confidence": confidence, "source": source, "timestamp": ts}
+    fact_policy.policy_options(retention, recurrence)
+    if retention == 'normal' and mem_type != 'knowledge':
+        raise ValueError('normal 时效仅用于普通知识')
+    if recurrence is not None and mem_type != 'important_date':
+        raise ValueError('recurrence 仅用于重要日期')
+    ts = _now_iso() if observed_at is None else observed_at
+    entry = {"value": value, "confidence": confidence, "source": source}
 
-    if mem_type == "project_context":
-        scopes = _migrate_project_context(mem.get("projectContext", {}))
-        mem["projectContext"] = scopes
-        scope = _active_project_scope() if workspace_id is None else (workspace_id or "_global")
-        bucket = scopes.setdefault(scope, {})
+    def older_than(existing):
+        previous = fact_policy.evidence_time(existing)
+        incoming = fact_policy.parse_time(ts)
+        return previous is not None and (incoming is None or incoming < previous)
+
+    def stamped(item, previous=None):
+        protected = isinstance(previous, dict) and previous.get('source') == 'user_stated' and source != 'user_stated'
+        return fact_policy.stamp(item, kind=mem_type, key=key, timestamp=ts,
+                                 previous=previous, retention=None if protected else retention,
+                                 recurrence=None if protected else recurrence)
+
+    if mem_type in ('project_context', 'user_preference', 'life_habit'):
+        if mem_type == 'project_context':
+            scopes = _migrate_project_context(mem.get('projectContext', {}))
+            mem['projectContext'] = scopes
+            scope = _active_project_scope() if workspace_id is None else (workspace_id or '_global')
+            bucket = scopes.setdefault(scope, {})
+        else:
+            bucket = mem.setdefault({'user_preference': 'userPreferences', 'life_habit': 'lifeHabits'}[mem_type], {})
         existing = bucket.get(key)
-        if existing and not _should_overwrite(existing, entry):
-            return False
-        bucket[key] = entry
+        if existing:
+            if older_than(existing):
+                return False
+            if not _should_overwrite(existing, entry):
+                if existing.get('value') != value:
+                    return False
+                # Repeating the same fact refreshes evidence, not confidence/source.
+                entry = dict(existing)
+        bucket[key] = stamped(entry, existing)
         return True
 
-    if mem_type in ("user_preference", "life_habit"):
-        bucket_name = {
-            "user_preference": "userPreferences",
-            "life_habit": "lifeHabits",
-        }[mem_type]
-        bucket = mem.setdefault(bucket_name, {})
-        existing = bucket.get(key)
-        if existing and not _should_overwrite(existing, entry):
-            return False
-        bucket[key] = entry
-        return True
-
-    if mem_type == "knowledge":
-        kb = mem.setdefault("knowledgeBase", [])
+    if mem_type == 'knowledge':
+        kb = mem.setdefault('knowledgeBase', [])
         if isinstance(value, dict):
-            question = str(value.get("question", key))
-            solution = str(value.get("solution", ""))
+            question, solution = str(value.get('question', key)), str(value.get('solution', ''))
         else:
             question, solution = key, str(value)
         for item in kb:
-            if _similar_question(item.get("question", ""), question):
-                item["occurrences"] = item.get("occurrences", 1) + 1
-                if solution and solution not in item.get("solution", ""):
-                    item["solution"] = f"{item.get('solution', '')}; {solution}".strip("; ")
+            if _similar_question(item.get('question', ''), question):
+                if older_than(item):
+                    return False
+                if item.get('source') == 'user_stated' and source != 'user_stated' and solution not in item.get('solution', ''):
+                    return False
+                old = dict(item)
+                item['occurrences'] = fact_policy.occurrence_count(item) + 1
+                if solution and solution != item.get('solution', ''):
+                    if source == 'user_stated' and question == item.get('question', ''):
+                        item['solution'] = solution  # An explicit correction replaces the previous value.
+                    elif solution not in item.get('solution', ''):
+                        item['solution'] = f"{item.get('solution', '')}; {solution}".strip('; ')
+                if source == 'user_stated' or item.get('source') != 'user_stated':
+                    item.update(confidence=confidence, source=source)
+                stamped(item, old)
                 return True
-        kb.append({"question": question, "solution": solution, "occurrences": 1})
+        kb.append(stamped({'question': question, 'solution': solution, 'occurrences': 1,
+                           'confidence': confidence, 'source': source}))
         _evict_knowledge(kb)
         return True
 
-    if mem_type == "emotion_state":
-        states = mem.setdefault("emotionStates", [])
-        note = key if key and key != "state" else None
-        states.append({"state": str(value), "note": note, "timestamp": ts})
-        del states[:-30]  # 只留最近 30 条
+    if mem_type == 'emotion_state':
+        states = mem.setdefault('emotionStates', [])
+        states.append(stamped({'state': str(value), 'note': key if key != 'state' else None,
+                               'source': source, 'confidence': confidence}))
+        del states[:-30]
         return True
 
-    if mem_type == "important_date":
-        dates = mem.setdefault("importantDates", {})
+    if mem_type == 'important_date':
+        dates = mem.setdefault('importantDates', {})
         if isinstance(value, dict):
-            date = str(value.get("date", "")).strip()
-            note = value.get("note")
+            date_value, note = str(value.get('date', '')).strip(), value.get('note')
         else:
-            date, note = str(value).strip(), None
-        if not date:
+            date_value, note = str(value).strip(), None
+        if not date_value:
             return False
-        dates[key] = {"date": date, "note": note}
+        existing = dates.get(key)
+        if existing and (older_than(existing) or not _should_overwrite(existing, entry)):
+            return False
+        item = {'date': date_value, 'note': note, 'source': source, 'confidence': confidence}
+        if recurrence is None and isinstance(value, dict) and isinstance(value.get('recurrence'), str) and value['recurrence'] in fact_policy.RECURRENCES:
+            item['recurrence'] = value['recurrence']
+        elif recurrence is None and existing and existing.get('date') == date_value and existing.get('recurrence'):
+            item['recurrence'] = existing['recurrence']
+        dates[key] = stamped(item, existing)
         return True
-
     return False
 
 
@@ -465,9 +545,9 @@ def _extraction_system_prompt() -> str:
     examples = (
         "用户：我主要用 Unity 2022.3 开发\n"
         '→ { "type": "user_preference", "key": "primary_tool", "value": "Unity", "confidence": 0.9 }\n'
-        '→ { "type": "project_context", "key": "tool_version", "value": "Unity 2022.3", "confidence": 1.0 }\n\n'
+        '→ { "type": "project_context", "key": "tool_version", "value": "Unity 2022.3", "confidence": 1.0, "retention": "stable" }\n\n'
         "用户：我们项目用的是 ECS 架构\n"
-        '→ { "type": "project_context", "key": "architecture", "value": "ECS", "confidence": 0.9 }\n\n'
+        '→ { "type": "project_context", "key": "architecture", "value": "ECS", "confidence": 0.9, "retention": "stable" }\n\n'
         "用户：我喜欢 async/await 而不是回调\n"
         '→ { "type": "user_preference", "key": "coding_style", "value": "prefer async/await", "confidence": 0.9 }\n\n'
         "用户：查 Qt 文档我一般上 doc.qt.io\n"
@@ -475,9 +555,9 @@ def _extraction_system_prompt() -> str:
         "用户：我一般晚上 9 点到凌晨 2 点工作\n"
         '→ { "type": "life_habit", "key": "work_time", "value": "晚上 9 点到凌晨 2 点", "confidence": 0.9 }\n\n'
         "用户：我下周一要交项目\n"
-        '→ { "type": "important_date", "key": "project_deadline", "value": { "date": "MM-DD", "note": "项目交付" }, "confidence": 0.9 }\n\n'
-        "用户：最近一直很焦虑，压力好大\n"
-        '→ { "type": "emotion_state", "key": "recent_stress", "value": "焦虑、压力大", "confidence": 0.8 }'
+        '→ 根据记录日期换算为 YYYY-MM-DD，recurrence 填 once；无法确定时不猜。\n\n'
+        "用户：记一下，最近一直很焦虑，压力好大\n"
+        '→ { "type": "emotion_state", "key": "recent_stress", "value": "焦虑、压力大", "confidence": 0.8, "retention": "temporary" }'
     )
     knowledge_rule = (
         "- knowledge 用于记录技术问题和解决方案，value 必须是 "
@@ -490,12 +570,14 @@ def _extraction_system_prompt() -> str:
         "{\n"
         '  "memories": [\n'
         f'    {{ "type": {allowed}, "key": "<短英文 snake_case 键名>", '
-        '"value": <字符串或对象>, "confidence": <0-1 数字> }\n'
+        '"value": <字符串或对象>, "confidence": <0-1 数字>, '
+        '"retention"?: "stable" | "temporary" | "normal", '
+        '"recurrence"?: "yearly" | "once" | "unknown" }\n'
         "  ]\n"
         "}\n\n"
         "抽取规则（核心原则：**宁可漏记，不可错记**——拿不准的一律不要输出）：\n"
-        "- 只抽取用户主动陈述的、三个月后仍然成立的事实（\"我喜欢 X\"\"我每天 Y\"\"我下周 Z\"），"
-        "不要从助手回复里抽，不要抽临时/情绪化/寒暄内容。\n"
+        "- 只抽取用户主动陈述的稳定偏好/习惯、项目背景或明确的重要日期；"
+        "明确需要跨轮跟踪的项目状态标为 temporary。不要从助手回复里抽，不要抽寒暄；情绪仅在用户要求记录时抽取。\n"
         "- 记「用户是什么样的人」和「用户最近在关注什么主题」，粗颗粒即可；"
         "不要记某个主题下的具体子问题、具体方案、具体改法。\n"
         "- 禁止抽取本轮任务的执行细节：文件名、命令、报错、测试、提交、某次修改的内容。"
@@ -507,6 +589,10 @@ def _extraction_system_prompt() -> str:
         "正确：拆成两条，或只保留值得长期记住的那条。\n"
         "- 这是通用助手，不要假设任何特定领域；按用户实际说的领域记。\n"
         "- important_date 的 value 必须是 { date: \"YYYY-MM-DD\" 或 \"MM-DD\", note?: string }。\n"
+        "- retention：稳定偏好/生活习惯和项目架构用 stable；临时项目进度/状态用 temporary（30 天）；"
+        "普通知识用 normal，只有用户明确要求长期保留的知识才用 stable。情绪仅在明确要求记住时抽取，有效期 7 天。\n"
+        "- 日期 recurrence：每年重复的生日/纪念日用 yearly；一次性截止日用 once，必须带年份。"
+        "相对日期按给出的记录日期换算；不能确定年份或周期时用 unknown，不猜。\n"
         f"{knowledge_rule}"
         "- knowledge 只记可复用的通用结论，不记一次性排障过程；"
         "用户提到自己在用/常用的网站、工具、服务值得记。\n"
@@ -523,7 +609,7 @@ def _extraction_system_prompt() -> str:
     )
 
 
-def _parse_extraction(raw: str) -> list[dict]:
+def _parse_extraction(raw: str, *, strict=False) -> list[dict]:
     """解析 LLM 抽取结果。先校验合法条目，再截到 MAX_EXTRACT_PER_TURN。
 
     无效条目不占名额——避免低质量/坏字段条目把后面的合法记忆挤出窗口。
@@ -534,9 +620,13 @@ def _parse_extraction(raw: str) -> list[dict]:
     try:
         parsed = json.loads(trimmed)
     except json.JSONDecodeError:
+        if strict:
+            raise
         return []
     memories = parsed.get("memories") if isinstance(parsed, dict) else None
     if not isinstance(memories, list):
+        if strict:
+            raise ValueError("Invalid memory extraction schema")
         return []
 
     out: list[dict] = []
@@ -553,8 +643,17 @@ def _parse_extraction(raw: str) -> list[dict]:
             and isinstance(m.get("confidence"), (int, float))
             and m["confidence"] >= 0.7
         ):
+            try:
+                policy = fact_policy.policy_options(m.get('retention'), m.get('recurrence'))
+                if policy.get('retention') == 'normal' and m['type'] != 'knowledge':
+                    continue
+                if 'recurrence' in policy and m['type'] != 'important_date':
+                    continue
+            except ValueError:
+                continue
             out.append(
                 {
+                    **policy,
                     "type": m["type"],
                     "key": m["key"],
                     "value": m["value"],
@@ -571,8 +670,12 @@ def extract_from_conversation(
     *,
     workspace_id: str | None = None,
     should_stop=lambda: False,
+    pending: bool = False,
+    source: dict | None = None,
+    observed_at: str = '',
+    raise_on_error: bool = False,
 ) -> int:
-    """从一轮对话抽取记忆并持久化。返回写入条数。任何异常都吞掉返回 0。
+    """从一轮对话抽取记忆并持久化。返回写入条数；后台持久归纳通过 raise_on_error 区分失败与空结果。
 
     设计为在对话完成后的后台线程里调用——不阻塞 UI，失败也不影响对话。
     mode 仅为旧调用兼容保留，不改变抽取范围或模型选择。
@@ -583,9 +686,14 @@ def extract_from_conversation(
             return 0
         if len((user_message or "").strip()) < MIN_EXTRACT_LEN:
             return 0
+        source_key = str((source or {}).get('key') or '')
+        if source_key and source_key in load_memory().get('extractionReceipts', {}):
+            return 0
+        observed_at = observed_at or _now_iso()
+        observed_date = datetime.fromisoformat(observed_at.replace('Z', '+00:00')).astimezone().date().isoformat()
         system = _extraction_system_prompt()
         user = (
-            "用户最新消息：\n" + user_message + "\n\n"
+            "记录日期（当地时间）：" + observed_date + "\n用户最新消息：\n" + user_message + "\n\n"
             "助手回复：\n" + (assistant_response or "") + "\n\n"
             "请抽取本轮值得长期记住的事实，按 schema 返回。没有就返回空数组。"
         )
@@ -596,185 +704,98 @@ def extract_from_conversation(
         with usage_source("memory"):
             raw = get_model_service().complete_chat(
                 [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                timeout=20.0,
+                timeout=30.0, max_tokens=2048, retries=0, should_stop=should_stop,
             )
     except Exception as e:  # noqa: BLE001
-        _log.warning(f"LLM 抽取失败，跳过: {e}")
+        _log.warning("LLM 抽取失败，跳过（%s）", type(e).__name__)
+        if raise_on_error:
+            raise
         return 0
 
-    candidates = _parse_extraction(raw)
-    if not candidates:
+    candidates = _parse_extraction(raw, strict=True) if raise_on_error else _parse_extraction(raw)
+    if not candidates and not source_key:
         return 0
 
-    # Merge after inference under the same lock as explicit corrections.
+    # Model output is optionally staged for review. The production conversation
+    # learning path enables this; the default keeps the old direct-call API.
     with _save_lock:
-        if should_stop():
+        if should_stop() or not is_auto_memory_enabled():
             return 0
         mem = load_memory()
         written = 0
-        for c in candidates:
-            if remember(
-                mem, c["type"], c["key"], c["value"],
-                confidence=c["confidence"], source="extracted", workspace_id=workspace_id,
-            ):
+        if source_key and source_key in mem.get('extractionReceipts', {}):
+            return 0
+        if pending:
+            rows = mem.setdefault("pendingMemories", [])
+            if source_key and len(rows) + len(candidates) > 200:
+                raise ValueError('Pending memory review queue is full')
+            for c in candidates:
+                if source_key and any(row.get('type') == c['type'] and row.get('key') == c['key']
+                        and row.get('value') == c['value'] and row.get('workspaceId') == (workspace_id or GLOBAL_PROJECT_SCOPE)
+                        for row in rows if isinstance(row, dict)):
+                    continue
+                rows.append({
+                    "id": uuid.uuid4().hex,
+                    "type": c["type"], "key": c["key"], "value": c["value"],
+                    "confidence": c["confidence"], "source": "extracted",
+                    "workspaceId": workspace_id or GLOBAL_PROJECT_SCOPE,
+                    "createdAt": observed_at,
+                    **({"sourceEpisode": dict(source)} if source_key else {}),
+                    **fact_policy.policy_options(c.get("retention"), c.get("recurrence")),
+                })
                 written += 1
-        if written:
+        else:
+            for c in candidates:
+                if remember(
+                    mem, c["type"], c["key"], c["value"],
+                    confidence=c["confidence"], source="extracted", workspace_id=workspace_id,
+                    retention=c.get('retention'), recurrence=c.get('recurrence'), observed_at=observed_at,
+                ):
+                    written += 1
+        if source_key:
+            mem.setdefault('extractionReceipts', {})[source_key] = {'written': written, 'observedAt': observed_at}
+        if written or source_key:
             atomic_write_json(_memory_path(), mem)
     return written
 
 
 # ---------- 注入 ----------
 
-def _relevance_tokens(text: str) -> set[str]:
-    """相关性 token：ASCII 词/数字串 + 中文**二字组**。
-
-    中文按单字切会大量误命中——随便两句话都共用「的/是/我/这」,
-    所以这里用二字组。域名与 URL 里的字母数字段落照常按词切,
-    但 https/com 这类到处都有的段落要排除,否则任意一条带网址的记忆
-    都会被任意一个带网址的问题命中。
-    """
-    s = str(text or "").lower()
-    words = {
-        w
-        for w in re.findall(r"[a-z0-9]{2,}", s)
-        if w not in _RELEVANCE_STOPWORDS
-    }
-    grams: set[str] = set()
-    for run in re.findall(r"[一-龥]+", s):
-        if len(run) == 1:
-            grams.add(run)
-        else:
-            grams.update(run[i : i + 2] for i in range(len(run) - 1))
-    return words | grams
-
-
-def _kb_relevant(item: dict, query_tokens: set[str]) -> bool:
-    """这条沉淀跟本轮问题有没有关系。"""
-    if not query_tokens:
-        return False
-    text = f"{item.get('question', '')} {item.get('solution', '')}"
-    return bool(_relevance_tokens(text) & query_tokens)
-
-
-def build_memory_section(mode: str = "default", query: str = "") -> str:
-    """渲染长期记忆为 system 提示词段。无记忆时返回空串。
-
-    始终包含偏好、当前项目、生活习惯、最近情绪和重要日期——这些是
-    「关于用户是谁」,每轮都该在场。
-
-    技术沉淀(knowledgeBase)不同:它是「问到才该想起来」的资料。
-    低频条目只在与 query 相关时注入,否则用户随口贴过一次的网址会挂在
-    每一轮提示词里,模型看见就会去交代它——问 A 游戏却扯出上次那个数据库。
-    高频条目(出现 >= KB_ALWAYS_INJECT_OCCURRENCES 次)视为常用,无条件注入。
-
-    mode 仅为旧调用兼容保留，传入任何值都得到同一套长期关系背景。
-    """
+def build_memory_section(mode: str = 'default', query: str = '') -> str:
+    """Select relevant/current facts under a shared character budget, without deleting history."""
     _ = mode
     try:
         mem = load_memory()
-    except Exception as e:  # noqa: BLE001
-        _log.warning(f"读取失败，跳过注入: {e}")
-        return ""
-
-    parts: list[str] = []
-
-    pref_lines = _kv_lines(mem.get("userPreferences", {}))
-    if pref_lines:
-        parts.append("用户偏好：\n" + "\n".join(pref_lines))
-
-    proj_lines = _kv_lines(_project_facts_for_inject(mem))
-    if proj_lines:
-        scope = _active_project_scope()
-        scope_note = (
-            f"（当前项目：{_workspace_label(scope)}）"
-            if scope != GLOBAL_PROJECT_SCOPE
-            else "（无活跃项目时为全局）"
-        )
-        parts.append(f"项目上下文{scope_note}：\n" + "\n".join(proj_lines))
-
-    kb = mem.get("knowledgeBase", [])
-    # 高频优先、同频新沉淀优先——不能按 append 顺序取前 6 条,
-    # 否则条目一多,新记的内容永远排在注入窗口之外
-    kb_ranked = [
-        item
-        for _idx, item in sorted(
-            enumerate(kb),
-            key=lambda p: (-int(p[1].get("occurrences", 1) or 1), -p[0]),
-        )
-    ]
-    query_tokens = _relevance_tokens(query)
-    kb_lines: list[str] = []
-    for item in kb_ranked:
-        if len(kb_lines) >= MAX_INJECT_PER_BUCKET:
-            break
-        if not item.get("question"):
-            continue
-        try:
-            occurrences = int(item.get("occurrences", 1) or 1)
-        except (TypeError, ValueError):
-            occurrences = 1
-        # 常用的一直带着;偶发的只在问到时才想起来
-        if occurrences < KB_ALWAYS_INJECT_OCCURRENCES and not _kb_relevant(
-            item, query_tokens
-        ):
-            continue
-        kb_lines.append(f"- {item.get('question', '')}：{item.get('solution', '')}")
-    if kb_lines:
-        parts.append("过往技术沉淀：\n" + "\n".join(kb_lines))
-
-    habit_lines = _kv_lines(mem.get("lifeHabits", {}))
-    if habit_lines:
-        parts.append("生活习惯：\n" + "\n".join(habit_lines))
-
-    states = mem.get("emotionStates", [])
-    if states:
-        recent = states[-3:]
-        emo_lines = [
-            f"- {s.get('state', '')}（{str(s.get('timestamp', ''))[:10]}）"
-            for s in recent
-            if s.get("state")
-        ]
-        if emo_lines:
-            parts.append("最近情绪：\n" + "\n".join(emo_lines))
-
-    dates = mem.get("importantDates", {})
-    date_lines = []
-    # 取最近记录的若干条(dict 插入序,新在后)
-    for k, v in list(dates.items())[-MAX_INJECT_PER_BUCKET:]:
-        if isinstance(v, dict) and v.get("date"):
-            note = f"（{v['note']}）" if v.get("note") else ""
-            date_lines.append(f"- {k}：{v['date']}{note}")
-    if date_lines:
-        parts.append("重要日期：\n" + "\n".join(date_lines))
-
-    if not parts:
-        return ""
-
-    header = (
-        "[关于用户的长期记忆]（来自过往对话的自动沉淀，作为了解用户的背景；"
-        "如与用户当前所说冲突，以当前为准）"
-    )
-    return header + "\n\n" + "\n\n".join(parts)
-
-
-def _kv_lines(bucket: dict) -> list[str]:
-    """按更新时间取最近若干条渲染。
-
-    不能按插入序取前 6 条:dict 桶只增不删,新记的偏好会永远排在
-    注入窗口之外——「记住了却像没记住」。
-    """
-
-    def _ts(pair: tuple) -> str:
-        v = pair[1]
-        return str(v.get("timestamp", "")) if isinstance(v, dict) else ""
-
-    lines = []
-    for k, v in sorted(bucket.items(), key=_ts, reverse=True)[
-        :MAX_INJECT_PER_BUCKET
-    ]:
-        if isinstance(v, dict) and v.get("value") is not None:
-            lines.append(f"- {k}：{v['value']}")
-    return lines
+        candidates = []
+        for bucket, heading in (('userPreferences', '用户偏好'), ('projectContext', '项目上下文'),
+                                ('knowledgeBase', '过往技术沉淀'), ('lifeHabits', '生活习惯'),
+                                ('emotionStates', '最近情绪'), ('importantDates', '重要日期')):
+            if bucket == 'projectContext':
+                scope = _active_project_scope()
+                heading += f'（当前项目：{_workspace_label(scope)}）' if scope != GLOBAL_PROJECT_SCOPE else '（全局）'
+            data = _project_facts_for_inject(mem) if bucket == 'projectContext' else mem.get(bucket, {})
+            pairs = enumerate(data) if isinstance(data, list) else data.items()
+            for key, item in pairs:
+                if not isinstance(item, dict):
+                    continue
+                if bucket == 'knowledgeBase':
+                    key = item.get('question', '')
+                    text = f"{key}：{item.get('solution', '')}"
+                elif bucket == 'emotionStates':
+                    key = item.get('note', '') or ''
+                    text = f"{key}：{item.get('state', '')}"
+                elif bucket == 'importantDates':
+                    note = f"（{item['note']}）" if item.get('note') else ''
+                    text = f"{key}：{item.get('date', '')}{note}"
+                else:
+                    if item.get('value') is None:
+                        continue
+                    text = f"{key}：{item['value']}"
+                candidates.append((bucket, heading, str(key), item, text))
+        return fact_policy.render(candidates, query, datetime.now(timezone.utc), per_bucket=MAX_INJECT_PER_BUCKET)
+    except Exception as exc:
+        _log.warning('读取失败，跳过记忆注入（%s）', type(exc).__name__)
+        return ''
 
 
 # ---------- 管理 ----------
@@ -790,7 +811,16 @@ _BUCKET_META = [
 ]
 
 
-def _stringify_value(bucket: str, item: Any) -> str:
+def _stringify_value(bucket: str, item: Any, key: str = '') -> str:
+    value = _raw_stringify_value(bucket, item)
+    if isinstance(item, dict):
+        state = fact_policy.assess(bucket, key, item, datetime.now(timezone.utc))
+        if state['annotation']:
+            return f"[{state['annotation']}] {value}"
+    return value
+
+
+def _raw_stringify_value(bucket: str, item: Any) -> str:
     """把一条记忆的值渲染成给人看的一行文本。"""
     if bucket == "knowledgeBase" and isinstance(item, dict):
         q = item.get("question", "")
@@ -840,7 +870,7 @@ def list_entries() -> list[dict]:
                             "key": f"{scope_id}{_SCOPE_KEY_SEP}{fact_key}",
                             "index": None,
                             "title": f"[{scope_label}] {fact_key}",
-                            "detail": _stringify_value(bucket, item),
+                            "detail": _stringify_value(bucket, item, str(fact_key)),
                         }
                     )
             continue
@@ -854,7 +884,7 @@ def list_entries() -> list[dict]:
                         "key": key,
                         "index": None,
                         "title": key,
-                        "detail": _stringify_value(bucket, item),
+                        "detail": _stringify_value(bucket, item, str(key)),
                     }
                 )
         elif kind == "list" and isinstance(data, list):
