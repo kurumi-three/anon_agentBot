@@ -202,6 +202,7 @@ HTTPS/WSS 和证书指纹固定尚未实现，因此不要把端口开放到公�
 | `sidecar-config.json` | 感知模块配置(屏幕感知开关、间隔等) |
 | `code-context.json` / `vision-context.json` | 感知快照(消费端按新鲜度门读取) |
 | `packs/` | 领域 Pack |
+| `live2d-models/` | 在“桌宠 → 外观”导入的 Live2D 模型（备份默认不包含） |
 | `logs/personai.common.log` | 文件日志(DEBUG,轮转 1MB×3;控制台仅 INFO) |
 
 Web 管理后台 → **系统 → 备份**：手动下载配置、记忆和运行记录的 ZIP 备份

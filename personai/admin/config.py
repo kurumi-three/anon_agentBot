@@ -101,7 +101,9 @@ FIELDS = {
     'appearance': [
         field('uiTheme.presetId', '主题配色', 'rose'),
         field('uiTheme.mode', '明暗模式', 'Auto', choices=['Auto', 'Light', 'Dark']),
-        field('companionLive2D', 'Live2D model3.json 本机路径', '', hint='留空恢复默认形象；修改形象后重启桌宠。'),
+        field('companionLive2D', 'Live2D model3.json 本机路径', '',
+              hint='通常用下方“桌宠形象”导入和切换即可；这里可直接指定库外的模型。留空恢复默认形象；修改后重启桌宠。',
+              advanced=True),
         field('companionFps', '立绘帧率', 'smooth',
               choices=[{'id': 'ultra', 'label': '极致（全程 60 fps）'},
                        {'id': 'smooth', 'label': '流畅（空闲 30 / 动作 60 fps，默认）'},

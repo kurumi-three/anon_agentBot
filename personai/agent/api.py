@@ -59,6 +59,9 @@ def _upload_limit(method: str, path: str) -> tuple[int, bool] | None:
     if path == API_PREFIX + "/admin/restore/preview":
         from personai.backups.archive import MAX_UPLOAD
         return MAX_UPLOAD, True
+    if path == API_PREFIX + "/admin/appearance/live2d/import":
+        from personai.desktop.live2d_library import MAX_ARCHIVE_BYTES
+        return MAX_ARCHIVE_BYTES, True
     return None
 
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
