@@ -379,13 +379,22 @@ def _dynamic_sections(user_message: str, channel: str, sender_id: str) -> str:
     if restricted_qq:
         memory_section = ""
         context_section = ""
-    # 顺序：当前时间 → 记忆 → 当前上下文 → 本地 knowledge 笔记 → 命中 pack
-    # 优先级：时间(0) > 记忆(1) > 感知上下文(2) > 本地笔记(4) > Pack(5)
+    # 独立技能索引：只登记名字/描述/路径，正文由模型用 read_file 现读。
+    # 和 pack 不同，它不随关键词整包注入，几十个技能也不撑提示词。
+    try:
+        from personai.prompts import skill_loader
+        skills_section = skill_loader.build_skills_index_section(user_message)
+    except Exception as e:  # noqa: BLE001
+        _log.warning(f"技能索引注入失败，跳过: {e}")
+        skills_section = ""
+    # 顺序：当前时间 → 记忆 → 当前上下文 → 本地 knowledge 笔记 → 技能索引 → 命中 pack
+    # 优先级：时间(0) > 记忆(1) > 感知上下文(2) > 技能索引(3) > 本地笔记(4) > Pack(5)
     sections: list[tuple[int, str]] = [
         (0, current_time_section()),
         (1, memory_section),
         (2, context_section),
         (4, knowledge_section),
+        (3, skills_section),
         (5, packs_section),
     ]
     return budget_dynamic_sections(sections, max_chars=MAX_DYNAMIC_SECTIONS_CHARS)
