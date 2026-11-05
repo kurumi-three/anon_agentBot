@@ -100,15 +100,21 @@ def load_json_guarded(path: Path | str, fallback: Any) -> Any:
     可能是暂时性占用)不动文件,下次再试。
     """
     path = Path(path)
+    from personai.common.storage import read_json, json_transaction
     try:
-        raw = path.read_text("utf-8")
+        return read_json(path)
     except (FileNotFoundError, OSError):
         return fallback
-    try:
-        return json.loads(raw)
-    except json.JSONDecodeError as e:
-        quarantine_corrupt_file(path, reason=str(e))
-        return fallback
+    except json.JSONDecodeError:
+        # Recheck under the writer lock: a concurrent save may have repaired it.
+        with json_transaction(path):
+            try:
+                return read_json(path, cached=False)
+            except (FileNotFoundError, OSError):
+                return fallback
+            except json.JSONDecodeError as error:
+                quarantine_corrupt_file(path, reason=str(error))
+                return fallback
 
 
 def load_app_config() -> dict:
