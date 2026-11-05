@@ -3,9 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from dataclasses import replace
 
 from personai.common.log import get_logger
-from personai.channels.qq_channel import QQRouter, QQSettings, QQStore, load_qq_settings, parse_private_message, qq_id
+from personai.channels.qq_channel import (
+    QQRouter, QQSettings, QQStore, load_qq_settings, parse_group_message,
+    parse_private_message, qq_id, with_quoted_images,
+)
 from personai.channels.transports.onebot_v11 import OneBotV11Transport
 from personai.channels.transports.protocol import ChannelTransport
 
@@ -127,10 +131,16 @@ class QQChannelService:
                 pass  # Final reply stays in durable outbox until next enable.
         from personai.agent.harness import HarnessController, HarnessRuntime
         from personai.channels.conversation_bridge import ConversationBridge
-        bridge = ConversationBridge(channel='qq',
-            workspace_id=f'qq:{settings.bot_id}:{settings.owner_id}',
-            harness=HarnessRuntime(controller=HarnessController(host=self._host)))
-        router = QQRouter(settings, store, bridge=bridge, wake=wake)
+        def bridge_factory(peer: str):
+            if peer.startswith('group:'):
+                group_id = peer.split(':', 1)[1]
+                workspace_id = f'qq:group:{settings.bot_id}:{group_id}'
+            else:
+                workspace_id = f'qq:{settings.bot_id}:{peer}'
+            return ConversationBridge(channel='qq', workspace_id=workspace_id,
+                harness=HarnessRuntime(controller=HarnessController(host=self._host)))
+
+        router = QQRouter(settings, store, bridge=bridge_factory, wake=wake)
         runner = asyncio.create_task(self._reconnect(settings, store, router, outgoing, transport))
         stopper = asyncio.create_task(stop.wait())
         try:
@@ -161,16 +171,19 @@ class QQChannelService:
                         if qq_id(login.get('user_id')) != settings.bot_id:
                             self._status('failed', 'bot_mismatch')
                             return
-                        channel.enable_events()
-                        self._status('connected')
-                        outgoing.set()
-                        workers.extend([
-                            asyncio.create_task(self._consume(inbox, router, store, settings)),
-                            asyncio.create_task(self._send(channel, store, settings, outgoing)),
-                        ])
-                        done, _ = await asyncio.wait(workers, return_when=asyncio.FIRST_COMPLETED)
-                        for task in done:
-                            await task
+                        from personai.services.qq_group_members import GroupMemberDirectory, bind_directory
+                        directory = GroupMemberDirectory(channel, settings, asyncio.get_running_loop())
+                        with bind_directory(directory):
+                            channel.enable_events()
+                            self._status('connected')
+                            outgoing.set()
+                            workers.extend([
+                                asyncio.create_task(self._consume(inbox, router, store, settings, channel)),
+                                asyncio.create_task(self._send(channel, store, settings, outgoing)),
+                            ])
+                            done, _ = await asyncio.wait(workers, return_when=asyncio.FIRST_COMPLETED)
+                            for task in done:
+                                await task
                     finally:
                         for task in workers:
                             task.cancel()
@@ -191,21 +204,37 @@ class QQChannelService:
             await asyncio.sleep(delay)
             delay = min(30, delay * 2)
 
-    async def _consume(self, inbox, router, store, settings):
+    async def _consume(self, inbox, router, store, settings, channel=None):
         while True:
             event = await inbox.get()
-            message = parse_private_message(event, settings)
+            message = parse_private_message(event, settings) or parse_group_message(event, settings)
             if message is None:
+                # 群消息未被 @ 但带图：缓存图片供下一条被 @ 的消息附带。
+                # 发图→打字 @ 是最自然的用户行为，不能整条丢掉。
+                unaddressed = parse_group_message(event, settings, address_required=False)
+                if unaddressed is not None and unaddressed.image_urls:
+                    await _worker_call(router.cache_group_images, unaddressed)
                 continue
             # Avoid unbounded offline response accumulation. A stop remains usable.
             if (message.text != '/停止' and
-                    await _worker_call(store.queued_count, settings.bot_id, settings.owner_id) >= 200):
+                    await _worker_call(store.queued_count, settings.bot_id, message.peer_id) >= 200):
                 self._status('connected', 'reply_backlog')
                 continue
             try:
+                if message.reply_id and not message.image_urls and not message.text.startswith('/'):
+                    message = await self._resolve_reply_images(channel, message)
                 await _worker_call(router.handle, message)
             except Exception:
                 self._status('connected', 'storage_error')
+
+    @staticmethod
+    async def _resolve_reply_images(channel, message):
+        try:
+            quoted = await channel.call('get_msg', {'message_id': int(message.reply_id)}, timeout=5)
+        except Exception as exc:
+            _log.warning('QQ 引用消息读取失败：%s', type(exc).__name__)
+            return replace(message, image_error='未能读取你引用的消息，请将图片和问题一起重新发送。')
+        return with_quoted_images(message, quoted)
 
     async def _send(self, channel, store, settings, outgoing):
         while True:
@@ -222,12 +251,31 @@ class QQChannelService:
                     pass
                 continue
             peer_id = str(row['peer'])
+            allowed = (peer_id.split(':', 1)[1] in settings.group_ids if peer_id.startswith('group:')
+                       else peer_id in settings.allowed_peers)
+            if not allowed:
+                await _worker_call(store.delivery, row['seq'], 'revoked')
+                continue
+            kind = row.get('kind', 'text')
+            if kind == 'text':
+                segments = [{'type': 'text', 'data': {'text': row['content']}}]
+            else:
+                await _worker_call(store.delivery, row['seq'], 'revoked')
+                continue
             await _worker_call(store.delivery, row['seq'], 'sending')
             try:
                 # Message segments prevent model-generated CQ markup from being
                 # interpreted as images, mentions, files, or additional actions.
-                result = await channel.call('send_private_msg', {'user_id': int(peer_id),
-                    'message': [{'type': 'text', 'data': {'text': row['content']}}]})
+                if peer_id.startswith('group:'):
+                    if row.get('reply_to'):
+                        segments.insert(0, {'type': 'reply', 'data': {'id': str(row['reply_to'])}})
+                    params = {'group_id': int(peer_id.split(':', 1)[1]), 'message': segments}
+                    action = 'send_group_msg'
+                else:
+                    params = {'user_id': int(peer_id),
+                              'message': segments}
+                    action = 'send_private_msg'
+                result = await channel.call(action, params)
                 if 'message_id' not in result:
                     raise RuntimeError('missing_receipt')
             except BaseException:

@@ -1,33 +1,39 @@
-"""Private OneBot message routing into the existing desktop assistant.
+"""Private and group OneBot routing into the existing desktop assistant.
 
-No Qt, network calls or model implementation. The channel database stores only
+No Qt or model implementation. The channel database stores only
 bindings, deduplication receipts and delivery state; AgentHost owns chat history.
 """
 from __future__ import annotations
 
 import hashlib
 import ipaddress
+import json
 import os
 import re
 import sqlite3
 import threading
 import time
+from collections import defaultdict, deque
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from traceback import walk_tb
 from urllib.parse import urlsplit
 
 from personai.channels.conversation_bridge import ConversationBridge, ConversationEvents
 from personai.channels.qq_text import to_qq_text
+from personai.channels.qq_members import GroupMember
+from personai.channels.route_manager import SessionScopeMismatch
 from personai.attachments.store import LIMITS
 from personai.common.log import get_logger
 from personai.config import atomic_write_json, get_personai_dir, load_json_guarded
 from personai.common.secret_store import SecretStoreError, protect_secret, unprotect_secret
+from personai.common.storage import json_transaction
 
-
-from personai.common.log import get_logger
 
 _log = get_logger("qq_channel")
+GROUP_DEFAULT_TOOLS = ("web_search", "recall_memory", "get_group_members")
+GROUP_SAFE_TOOLS = frozenset(GROUP_DEFAULT_TOOLS)
 
 
 def qq_id(value: object) -> str:
@@ -48,6 +54,10 @@ class QQSettings:
     # 好友可用的安全工具白名单（按工具名）：联网检索/记忆等不碰本地
     # 文件系统的能力。文件/命令/自动化类工具无论何时都不对好友开放。
     friend_tools: tuple[str, ...] = ()
+    group_ids: tuple[str, ...] = ()
+    group_tools: tuple[str, ...] = GROUP_DEFAULT_TOOLS
+    group_at_only: bool = True
+    group_cooldown_seconds: int = 3
 
     @property
     def allowed_peers(self) -> tuple[str, ...]:
@@ -100,6 +110,13 @@ def _parse_name_list(raw: object) -> tuple[str, ...]:
     return tuple(seen)
 
 
+def _parse_cooldown(value: object) -> int:
+    try:
+        return max(0, min(30, int(value)))
+    except (TypeError, ValueError, OverflowError):
+        return 3
+
+
 def load_qq_settings(*, with_token: bool = True) -> QQSettings:
     raw = load_json_guarded(get_personai_dir() / "qq-channel.json", {})
     raw = raw if isinstance(raw, dict) else {}
@@ -111,10 +128,20 @@ def load_qq_settings(*, with_token: bool = True) -> QQSettings:
     return QQSettings(raw.get("enabled") is True, str(raw.get("url") or QQSettings.url),
                       str(raw.get("botId") or ""), str(raw.get("ownerId") or ""), token,
                       _parse_friend_ids(raw.get("friendIds")),
-                      _parse_name_list(raw.get("friendTools")))
+                      _parse_name_list(raw.get("friendTools")),
+                      _parse_friend_ids(raw.get("groupIds")),
+                      tuple(name for name in _parse_name_list(raw.get("groupTools"))
+                            if name in GROUP_SAFE_TOOLS) if "groupTools" in raw else GROUP_DEFAULT_TOOLS,
+                      raw.get("groupAtOnly") is not False,
+                      _parse_cooldown(raw.get("groupCooldownSeconds", 3)))
 
 
 def save_qq_settings(settings: QQSettings, *, new_token: str = "") -> None:
+    with json_transaction(get_personai_dir() / 'qq-channel.json'):
+        _save_qq_settings(settings, new_token=new_token)
+
+
+def _save_qq_settings(settings: QQSettings, *, new_token: str = "") -> None:
     path = get_personai_dir() / "qq-channel.json"
     raw = load_json_guarded(path, {})
     raw = raw if isinstance(raw, dict) else {}
@@ -122,7 +149,12 @@ def save_qq_settings(settings: QQSettings, *, new_token: str = "") -> None:
     token = new_token or (load_qq_settings().token if settings.enabled else "")
     effective = QQSettings(settings.enabled, settings.url.strip(), settings.bot_id.strip(),
                            settings.owner_id.strip(), token, _parse_friend_ids(settings.friend_ids),
-                           _parse_name_list(settings.friend_tools))
+                           _parse_name_list(settings.friend_tools),
+                           _parse_friend_ids(settings.group_ids),
+                           tuple(name for name in _parse_name_list(settings.group_tools)
+                                 if name in GROUP_SAFE_TOOLS),
+                           settings.group_at_only,
+                           _parse_cooldown(settings.group_cooldown_seconds))
     if settings.enabled:
         effective.validate()
     protected = str(raw.get("tokenProtected") or "")
@@ -130,10 +162,14 @@ def save_qq_settings(settings: QQSettings, *, new_token: str = "") -> None:
         if os.name != "nt":
             raise SecretStoreError("此平台请用 PERSONAI_QQ_ACCESS_TOKEN 环境变量提供口令，输入框留空。")
         protected = protect_secret(new_token)
-    atomic_write_json(path, {"schemaVersion": 1, "enabled": settings.enabled,
+    atomic_write_json(path, {**raw, "schemaVersion": 1, "enabled": settings.enabled,
         "url": effective.url, "botId": effective.bot_id, "ownerId": effective.owner_id,
         "friendIds": list(effective.friend_ids),
         "friendTools": list(effective.friend_tools),
+        "groupIds": list(effective.group_ids),
+        "groupTools": list(effective.group_tools),
+        "groupAtOnly": effective.group_at_only,
+        "groupCooldownSeconds": effective.group_cooldown_seconds,
         "tokenProtected": protected})
 
 
@@ -147,10 +183,30 @@ class PrivateMessage:
     # OneBot image 段的 url（有图消息才非空）；下载与入库在 handle 里做，
     # 解析层只负责把引用带出来，失败不影响文字部分。
     image_urls: tuple[str, ...] = ()
+    group_id: str = ""
+    sender_id: str = ""
+    reply_id: str = ""
+    image_error: str = ""
+    sender_info: GroupMember | None = None
 
     @property
     def key(self) -> str:
         return hashlib.sha256(f"{self.bot_id}:{self.peer_id}:{self.message_id}".encode()).hexdigest()
+
+    @property
+    def is_group(self) -> bool:
+        return bool(self.group_id)
+
+
+def _reply_id(body: object) -> str:
+    if isinstance(body, list):
+        for segment in body:
+            if (isinstance(segment, dict) and segment.get('type') == 'reply'
+                    and isinstance(segment.get('data'), dict)):
+                value = str(segment['data'].get('id', ''))
+                if re.fullmatch(r'-?[0-9]{1,30}', value):
+                    return value
+    return ''
 
 
 def parse_private_message(event: object, settings: QQSettings) -> PrivateMessage | None:
@@ -201,7 +257,114 @@ def parse_private_message(event: object, settings: QQSettings) -> PrivateMessage
     else:
         return None
     return PrivateMessage(bot, peer, message_id, text.strip(), unsupported,
-                          tuple(image_urls[:_MAX_IMAGES_PER_MESSAGE]))
+                          tuple(image_urls[:_MAX_IMAGES_PER_MESSAGE]), reply_id=_reply_id(body))
+
+
+def parse_group_message(event: object, settings: QQSettings, *, address_required: bool = True) -> PrivateMessage | None:
+    """Parse an explicitly addressed group message from an approved group.
+
+    address_required=False 时返回未 @ 机器人的消息（供路由器缓存图片用），
+    但白名单/发送方校验、时间窗、消息 ID 校验全部照常——缓存图片也不能
+    绕过「这个群允许接入」的门槛。
+    """
+    if (not isinstance(event, dict) or event.get("post_type") != "message"
+            or event.get("message_type") != "group"):
+        return None
+    bot = qq_id(event.get("self_id"))
+    group = qq_id(event.get("group_id"))
+    sender = qq_id(event.get("user_id"))
+    if bot != settings.bot_id or not group or group not in settings.group_ids or not sender or sender == bot:
+        return None
+    if 'time' in event:
+        stamp = event['time']
+        if not isinstance(stamp, (int, float)) or not time.time() - 86400 <= stamp <= time.time() + 300:
+            return None
+    message_id = str(event.get("message_id", ""))
+    if not re.fullmatch(r"-?[0-9]{1,30}", message_id):
+        return None
+
+    body = event.get("message")
+    mentioned = False
+    unsupported = False
+    image_urls: list[str] = []
+    if isinstance(body, str):
+        at_pattern = re.compile(r"\[CQ:at,qq=" + re.escape(bot) + r"(?:,name=[^\]]*)?\]")
+        mentioned = bool(at_pattern.search(body))
+        text = at_pattern.sub("", body)
+        if "[CQ:" in text:
+            unsupported = True
+    elif isinstance(body, list):
+        chunks = []
+        for segment in body:
+            if not isinstance(segment, dict):
+                unsupported = True
+                continue
+            kind = segment.get("type")
+            data = segment.get("data")
+            if kind == "text" and isinstance(data, dict) and isinstance(data.get("text"), str):
+                chunks.append(data["text"])
+            elif kind == "at" and isinstance(data, dict):
+                if qq_id(data.get("qq")) == bot:
+                    mentioned = True
+                elif qq_id(data.get('qq')):
+                    chunks.append('@' + qq_id(data['qq']) + ' ')
+                elif data.get('qq') == 'all':
+                    chunks.append('@全体成员 ')
+            elif kind == "image" and isinstance(data, dict):
+                url = data.get("url") or data.get("https")
+                if isinstance(url, str) and url.startswith(("http://", "https://")):
+                    image_urls.append(url)
+                else:
+                    unsupported = True
+            elif kind != "reply":
+                unsupported = True
+        text = "".join(chunks)
+    else:
+        return None
+    if address_required and settings.group_at_only and not mentioned:
+        return None
+    peer = f"group:{group}"
+    return PrivateMessage(bot, peer, message_id, text.strip(), unsupported,
+                          tuple(image_urls[:_MAX_IMAGES_PER_MESSAGE]), group, sender, _reply_id(body),
+                          sender_info=GroupMember.from_payload(event.get('sender'), user_id=sender))
+
+
+def with_quoted_images(message: PrivateMessage, quoted: object) -> PrivateMessage:
+    """Accept images only from a verified reply in the same QQ conversation."""
+    failure = '未能读取你引用的消息，请将图片和问题一起重新发送。'
+    if not message.reply_id or not isinstance(quoted, dict) or str(quoted.get('message_id', '')) != message.reply_id:
+        return replace(message, image_error=failure)
+    if 'self_id' in quoted and qq_id(quoted['self_id']) != message.bot_id:
+        return replace(message, image_error=failure)
+    body = quoted.get('message')
+    if not isinstance(body, list):
+        return replace(message, image_error=failure)
+    if not any(isinstance(segment, dict) and segment.get('type') == 'image' for segment in body):
+        # Ordinary replies (including the bot's own private text) keep their
+        # existing behavior: use only this message, copy no quoted content.
+        return message
+    if message.is_group:
+        matches = (quoted.get('message_type') == 'group'
+                   and qq_id(quoted.get('group_id')) == message.group_id)
+    else:
+        sender = quoted.get('sender')
+        sender = sender if isinstance(sender, dict) else {}
+        matches = (quoted.get('message_type') == 'private'
+                   and qq_id(quoted.get('user_id') or sender.get('user_id')) == message.peer_id)
+    if not matches:
+        return replace(message, image_error=failure)
+    urls = []
+    for segment in body:
+        if not isinstance(segment, dict) or segment.get('type') != 'image':
+            continue
+        data = segment.get('data')
+        url = (data.get('url') or data.get('https')) if isinstance(data, dict) else None
+        if not isinstance(url, str) or not url.startswith(('http://', 'https://')):
+            return replace(message, image_error='引用图片没有可用的下载地址，请重新发送原图。')
+        urls.append(url)
+    # Never carry another sender's text, commands, files or nested replies over.
+    # Downloads still use the existing QQ image URL and attachment policy.
+    return replace(message, image_urls=tuple(dict.fromkeys(urls))[:_MAX_IMAGES_PER_MESSAGE])
 
 
 class QQStore:
@@ -222,9 +385,22 @@ class QQStore:
                 CREATE TABLE IF NOT EXISTS outbox (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
                     bot TEXT NOT NULL, peer TEXT NOT NULL, content TEXT NOT NULL,
-                    state TEXT NOT NULL DEFAULT 'pending', created REAL NOT NULL);
+                    state TEXT NOT NULL DEFAULT 'pending', created REAL NOT NULL,
+                    reply_to TEXT NOT NULL DEFAULT '');
+                CREATE TABLE IF NOT EXISTS group_cooldowns (
+                    group_id TEXT PRIMARY KEY, last_at REAL NOT NULL);
                 CREATE INDEX IF NOT EXISTS qq_outbox_pending ON outbox(bot,peer,state,seq);
             """)
+            columns = {row[1] for row in conn.execute('PRAGMA table_info(outbox)')}
+            if 'reply_to' not in columns:
+                conn.execute("ALTER TABLE outbox ADD COLUMN reply_to TEXT NOT NULL DEFAULT ''")
+            for name, declaration in (('kind', "TEXT NOT NULL DEFAULT 'text'"),
+                                      ('payload', "TEXT NOT NULL DEFAULT '{}'"),
+                                      ('expires', 'REAL NOT NULL DEFAULT 0'),
+                                      ('delivery_detail', "TEXT NOT NULL DEFAULT ''"),
+                                      ('receipt_id', "TEXT NOT NULL DEFAULT ''")):
+                if name not in columns:
+                    conn.execute(f'ALTER TABLE outbox ADD COLUMN {name} {declaration}')
 
     @contextmanager
     def connect(self):
@@ -255,17 +431,28 @@ class QQStore:
         with self.connect() as conn:
             conn.execute("UPDATE inbox SET state=?, session=?, turn=? WHERE id=?", (state, session, turn, key))
 
-    def enqueue(self, bot: str, peer: str, key: str, text: str) -> None:
+    def enqueue(self, bot: str, peer: str, key: str, text: str, *, reply_to: str = '') -> None:
         # Bound an individual reply. Full output remains in the canonical history.
-        if len(text) > 28000:
-            text = text[:28000] + "\n（内容较长，完整结果请在桌宠空间查看。）"
+        max_chars = 2400 if peer.startswith('group:') else 28000
+        if len(text) > max_chars:
+            text = text[:max_chars] + "\n（内容较长，已截断。）"
         # QQ 渠道用纯文本模式，无需分段切分
         parts = [text]
         with self.connect() as conn:
             for index, part in enumerate(parts):
                 prefix = f"[{index + 1}/{len(parts)}] " if len(parts) > 1 else ""
-                conn.execute("INSERT OR IGNORE INTO outbox(id,bot,peer,content,created) VALUES(?,?,?,?,?)",
-                    (f"{key}:{index}", bot, peer, prefix + part, time.time()))
+                conn.execute("INSERT OR IGNORE INTO outbox(id,bot,peer,content,created,reply_to) VALUES(?,?,?,?,?,?)",
+                    (f"{key}:{index}", bot, peer, prefix + part, time.time(), reply_to))
+
+    def claim_group_cooldown(self, group_id: str, *, cooldown: int, bot_id: str = '', now: float | None = None) -> bool:
+        if cooldown <= 0:
+            return True
+        stamp = time.time() if now is None else now
+        with self.connect() as conn:
+            result = conn.execute('''INSERT INTO group_cooldowns(group_id,last_at) VALUES(?,?)
+                ON CONFLICT(group_id) DO UPDATE SET last_at=excluded.last_at
+                WHERE group_cooldowns.last_at <= ?''', (f'{bot_id}:{group_id}', stamp, stamp - cooldown))
+            return bool(result.rowcount)
 
     def pending(self, bot: str, peer: str = '') -> dict | None:
         """取一条待发消息；peer 为空时取任意发送方（发送循环用）。
@@ -286,17 +473,19 @@ class QQStore:
         with self.connect() as conn:
             return conn.execute("SELECT COUNT(*) FROM outbox WHERE bot=? AND peer=? AND state='pending'", (bot, peer)).fetchone()[0]
 
-    def delivery(self, seq: int, state: str) -> None:
+    def delivery(self, seq: int, state: str, detail: str = '', receipt: str = '') -> None:
         with self.connect() as conn:
-            conn.execute("UPDATE outbox SET state=?, content=CASE WHEN ?='sent' THEN '' ELSE content END WHERE seq=?",
-                         (state, state, seq))
+            conn.execute("UPDATE outbox SET state=?, delivery_detail=?, receipt_id=?, "
+                         "content=CASE WHEN ?='sent' THEN '' ELSE content END WHERE seq=?",
+                         (state, detail[:200], str(receipt)[:64], state, seq))
 
     def recover(self) -> None:
         with self.connect() as conn:
             # QQ provides no idempotency key for sending. Lost acknowledgements
             # must not cause repeated chat output on reconnect or restart.
-            conn.execute("UPDATE outbox SET state='uncertain' WHERE state='sending'")
+            conn.execute("UPDATE outbox SET state='uncertain', delivery_detail='连接中断，发送回执未确认。' WHERE state='sending'")
             conn.execute("UPDATE inbox SET state='interrupted' WHERE state IN ('received','running')")
+            conn.execute("UPDATE inbox SET state='interrupted' WHERE state='queued'")
             cutoff = time.time() - 30 * 86400
             conn.execute("DELETE FROM inbox WHERE created < ?", (cutoff,))
             conn.execute("DELETE FROM outbox WHERE created < ?", (cutoff,))
@@ -310,8 +499,12 @@ HELP = ("直接发文字即可与桌宠继续对话。\n/状态 查看当前进�
 # QQ 场景收紧到 4：私聊连发 8 张图的场景罕见，小上限能更早拦异常消息）。
 _MAX_IMAGES_PER_MESSAGE = 4
 
+GROUP_HELP = ('@机器人 后发送文字或图片即可聊天，全群共享当前对话。\n'
+              '/状态 查看进度\n/结果 查看最近回复\n/停止 取消当前执行并清空排队\n'
+              '/新对话 开始新的群对话\n可按配置搜索网页、回忆本群历史；不能读取私人记忆或操作电脑。')
 
-def _fetch_image(url: str) -> bytes | None:
+
+def _fetch_image(url: str, *, group: bool = False) -> bytes | None:
     """下载 OneBot 图片段指向的图片。失败返回 None（不阻断文字处理）并写日志。
 
     信任边界：URL 来自 NapCat（本机回环的接入端），不是模型输出，
@@ -322,18 +515,38 @@ def _fetch_image(url: str) -> bytes | None:
         import httpx
         # 同步客户端：这里运行在 router.handle 的工作线程里，不是事件循环。
         # NapCat 的图片 URL 多为 multimedia.nt.qq.com，走系统代理是合理的。
-        with httpx.Client(timeout=20.0, follow_redirects=True) as client:
-            response = client.get(url)
-        if response.status_code != 200:
-            _log.warning(f"QQ 图片下载失败 HTTP {response.status_code}: {url[:80]}")
-            return None
-        data = response.content
-        if not data or len(data) > LIMITS["maxImageBytes"]:
-            _log.warning(f"QQ 图片内容异常（{len(data or b'')} bytes）")
-            return None
-        return data
+        with httpx.Client(timeout=20.0, follow_redirects=False) as client:
+            for _ in range(5):
+                if group:
+                    parsed = urlsplit(url)
+                    host = (parsed.hostname or '').lower()
+                    if (parsed.scheme not in {'http', 'https'} or parsed.username or parsed.password
+                            or parsed.port not in {None, 80, 443}
+                            or not any(host == domain or host.endswith('.' + domain)
+                                       for domain in ('qq.com', 'qq.com.cn', 'qpic.cn', 'gtimg.cn'))):
+                        # 域名/形式不符必须留日志：这里静默丢图时用户只能看到
+                        # 「看不到图」，排查无从下手（实测踩过：白名单外域名
+                        # 被吞，无任何 WARNING）。.com.cn 变体与主域一致对待。
+                        _log.warning('QQ 群图片 URL 不在允许域名内，已丢弃：host=%s', host or '(空)')
+                        return None
+                with client.stream('GET', url) as response:
+                    if response.is_redirect:
+                        from urllib.parse import urljoin
+                        url = urljoin(url, response.headers.get('location', ''))
+                        continue
+                    if response.status_code != 200:
+                        _log.warning('QQ 图片下载失败 HTTP %s', response.status_code)
+                        return None
+                    data = bytearray()
+                    for chunk in response.iter_bytes():
+                        data.extend(chunk)
+                        if len(data) > LIMITS['maxImageBytes']:
+                            _log.warning('QQ 图片超过下载大小限制')
+                            return None
+                    return bytes(data) or None
+        return None
     except Exception as exc:
-        _log.warning(f"QQ 图片下载异常: {type(exc).__name__}: {exc}")
+        _log.warning('QQ 图片下载异常: %s', type(exc).__name__)
         return None
 
 # 忙碌提示：本地随机挑一条，不花模型调用（忙的时候更不该加延迟）。
@@ -368,10 +581,31 @@ class QQRouter:
             self._bridge_factory = lambda peer: bridge
         else:
             self._bridge_factory = bridge or (lambda peer: ConversationBridge(channel='qq',
-                workspace_id=f'qq:{settings.bot_id}:{peer}'))
+                workspace_id=self._namespace(peer)))
         self.wake = wake
         self._lock = threading.RLock()
         self._closed = False
+        self._peer_locks: dict[str, threading.RLock] = {}
+        self._group_queue: dict[str, deque[tuple[PrivateMessage, float]]] = defaultdict(deque)
+        self._group_timers: dict[str, threading.Timer] = {}
+        self._group_queue_limit = 8
+        self._group_queue_ttl = 120.0
+        # 群里未 @ 消息携带的图片缓存：发图再打字 @ 是最自然的用户行为，
+        # 但未 @ 的消息整条静默丢弃，图就永远丢了。这里按群缓存最近的图片
+        # URL（带时间戳），下一条被 @ 的消息自动带上——机器人像能看到
+        # 群里的图。只存 URL 不下载：没被用到就不花流量。
+        self._group_image_cache: dict[str, deque[tuple[tuple[str, ...], float]]] = defaultdict(deque)
+        self._group_image_cache_limit = 4  # 每群最多缓存 4 条带图消息
+        self._group_image_cache_ttl = 300.0  # 5 分钟内有效
+
+    def _peer_lock(self, peer: str):
+        with self._lock:
+            return self._peer_locks.setdefault(peer, threading.RLock())
+
+    def _namespace(self, peer: str) -> str:
+        if peer.startswith('group:'):
+            return f"qq:group:{self.settings.bot_id}:{peer.split(':', 1)[1]}"
+        return f"qq:{self.settings.bot_id}:{peer}"
 
     def _bridge(self, peer_id: str) -> ConversationBridge:
         bridge = self._bridges.get(peer_id)
@@ -387,14 +621,34 @@ class QQRouter:
 
     def reply(self, message: PrivateMessage, key: str, text: str) -> None:
         # Markdown/LaTeX → QQ 纯文本：提示词引导是软约束，出口转换是硬保证。
+        # 群里不用引用回复：引用会让每条消息都顶一段被引原文，群成员看着
+        # 像在「逐字批改」；直接发文本更像群友发言。
         self.store.enqueue(message.bot_id, message.peer_id, message.key + ':' + key, to_qq_text(text))
         self.wake()
 
-    def handle(self, message: PrivateMessage) -> None:
-        with self._lock:
-            if self._closed or message.bot_id != self.settings.bot_id or message.peer_id not in self.settings.allowed_peers:
+    def handle(self, message: PrivateMessage, *, _claimed=False) -> None:
+        with self._peer_lock(message.peer_id):
+            if self._closed or message.bot_id != self.settings.bot_id:
                 return
-            if not self.store.claim(message):
+            if message.is_group:
+                if (message.group_id not in self.settings.group_ids
+                        or message.peer_id != f'group:{message.group_id}'
+                        or not qq_id(message.sender_id) or message.sender_id == self.settings.bot_id):
+                    return
+            elif message.peer_id not in self.settings.allowed_peers:
+                return
+            if not _claimed and not self.store.claim(message):
+                return
+            if not _claimed and message.is_group and message.text != '/停止' and not self.store.claim_group_cooldown(
+                    message.group_id, cooldown=self.settings.group_cooldown_seconds, bot_id=message.bot_id):
+                # 冷却不再完全静默：被丢弃的消息留一行日志可查，图片仍进缓存
+                _log.info('群 %s 消息 %s 冷却期内被忽略', message.group_id, message.message_id)
+                self.store.record(message.key, 'cooldown')
+                self.cache_group_images(message)
+                return
+            if message.image_error:
+                self.reply(message, 'notice', message.image_error)
+                self.store.record(message.key, 'failed')
                 return
             if message.unsupported or (not message.text and not message.image_urls) or len(message.text) > 8000:
                 self.reply(message, 'notice', '这边目前只看得懂文字和图片哦，语音文件先转成文字再发给我吧 (｡•́︿•̀｡)')
@@ -402,59 +656,193 @@ class QQRouter:
                 return
             # QQ 图片 → 附件库：下载后走 admit（解码/尺寸/重编码校验），
             # 入库失败只丢弃该图不阻断文字。
-            attachments = self._admit_images(message)
             sid = self.store.binding(message.bot_id, message.peer_id)
-            bridge = self._bridge(message.peer_id)
             try:
-                session = bridge.get_session(sid) if sid else None
-                if not session:
+                bridge = self._bridge(message.peer_id)
+                try:
+                    session = bridge.get_session(sid) if sid else None
+                except SessionScopeMismatch:
+                    # A stale binding is only an address. Never weaken validation or
+                    # continue another user's session to recover a broken mapping.
+                    _log.warning('QQ 会话绑定范围不匹配，已解除旧绑定；本次消息使用当前渠道范围')
+                    session = None
+                if sid and session is None:
+                    self.store.bind(message, '')
                     sid = ''
                 if message.text.startswith('/'):
-                    if not attachments:  # 带图的消息不可能是纯命令
+                    if not message.image_urls:
                         self._command(message, sid, session)
                         self.store.record(message.key, 'done', sid)
                         return
-                if sid and bridge.is_busy(sid):
+                busy = bool(sid and bridge.is_busy(sid))
+                if busy or (message.is_group and not _claimed and self._group_queue.get(message.peer_id)):
+                    if message.is_group:
+                        pending = self._group_queue[message.peer_id]
+                        if len(pending) >= self._group_queue_limit:
+                            self.store.record(message.key, 'queue_full', sid)
+                            return
+                        pending.append((message, time.monotonic() + self._group_queue_ttl))
+                        self.store.record(message.key, 'queued', sid)
+                        self._schedule_group_drain(message.peer_id)
+                        return
                     self.reply(message, 'busy', _busy_reply())
                     self.store.record(message.key, 'done', sid)
                     return
-                # Final messages are durable before on_message.
-                # Callbacks may fire before submit returns; use message identity.
-                state = {'answered': False}
-                callback_lock = threading.RLock()
-                def on_message(text):
-                    with callback_lock:
-                        self.reply(message, 'final', text)
-                        state['answered'] = True
-                def on_finished(status):
-                    with callback_lock:
-                        if not state['answered']:
-                            self.reply(message, 'final', '这轮被取消啦。' if status == 'cancelled' else
-                                '这次没拿到完整回复，去电脑上的桌宠空间看看运行记录吧；不会自动重跑的。')
-                def on_interaction(interaction):
-                    if interaction.get('status') == 'waiting' and interaction.get('type') == 'confirmation':
-                        self.reply(message, 'approval:' + str(interaction.get('interactionId') or ''),
-                            '这一步需要你确认，请打开电脑上的桌宠空间查看具体操作并允许或拒绝。也可发 /停止 取消。')
-                events = ConversationEvents(on_message=on_message, on_finished=on_finished, on_interaction=on_interaction)
-                submit_id = 'qq:' + message.key
-                sender = '' if message.peer_id == self.settings.owner_id else message.peer_id
-                result = bridge.submit(message.text, session_id=sid,
-                    client_submit_id=submit_id, events=events, sender_id=sender,
-                    attachments=[ref.to_json() for ref in attachments] or None)
-                if not sid:
-                    sid = result['sessionId']
-                    self.store.bind(message, sid)
-                self.store.record(message.key, 'submitted', sid, result['turnId'])
-            except Exception:
-                # Don't expose provider errors/URLs/credentials to a chat gateway.
+                # Explicit pictures/replies take precedence over cached group
+                # images, so an unrelated recent picture is not mixed in.
+                urls = message.image_urls
+                if message.is_group and not urls and not message.reply_id:
+                    urls = self._take_cached_group_images(message.peer_id)
+                attachments = self._admit_urls(message, urls)
+                if urls:
+                    _log.info('QQ 图片处理：请求 %d 张，成功 %d 张', len(urls), len(attachments))
+                    if not attachments:
+                        self.reply(message, 'notice', '这次图片没能下载或读取，请将图片和问题一起重新发送。')
+                        self.store.record(message.key, 'failed', sid)
+                        return
+                    if len(attachments) < len(urls):
+                        message = replace(message, text=message.text +
+                            f'\n[附件状态：{len(urls)} 张图片中仅 {len(attachments)} 张读取成功，'
+                            '请明确告知缺图，只分析实际收到的图片。]')
+                if not message.text and not attachments:
+                    self.store.record(message.key, 'failed', sid)
+                    return
+                self._submit(message, sid, bridge, attachments)
+            except Exception as exc:
+                # Keep useful call sites, never exception text/source lines/locals:
+                # provider exceptions may contain URLs, credentials or chat text.
+                frames = ' -> '.join(
+                    f'{Path(frame.f_code.co_filename).name}:{line} ({frame.f_code.co_name})'
+                    for frame, line in walk_tb(exc.__traceback__))
+                _log.error('QQ 消息处理失败 [%s]: %s', type(exc).__name__, frames)
                 self.store.record(message.key, 'failed', sid)
-                self.reply(message, 'failure', '叝，这边出问题了，主人去电脑上看下模型配置和运行记录吧。不会自动重试的 (｡•́︿•̀｡)')
+                self.reply(message, 'failure', '这次处理失败了，请稍后再发。' if message.is_group else
+                           '这边出问题了，请去电脑上检查模型配置和运行记录。不会自动重试。')
+                if message.is_group:
+                    self._schedule_group_drain(message.peer_id)
 
-    def _admit_images(self, message: PrivateMessage) -> list:
-        """下载消息里的 QQ 图片并入库。全部失败/无图返回空列表。"""
+    def _submit(self, message: PrivateMessage, sid: str, bridge: ConversationBridge, attachments: list) -> None:
+        state = {'answered': False, 'finished': False, 'search_announced': False}
+        callback_lock = threading.RLock()
+
+        def on_message(text):
+            with callback_lock:
+                self.reply(message, 'final', text)
+                state['answered'] = True
+
+        def on_finished(status):
+            with callback_lock:
+                state['finished'] = True
+                if not state['answered']:
+                    self.reply(message, 'final', '这轮被取消啦。' if status == 'cancelled' else
+                        '这次没拿到完整回复，请稍后再发。' if message.is_group else
+                        '这次没拿到完整回复，去电脑上的桌宠空间看看运行记录吧；不会自动重跑的。')
+            if message.is_group:
+                self._schedule_group_drain(message.peer_id)
+
+        def on_interaction(interaction):
+            if message.is_group:
+                if (interaction.get('type') == 'tool_call' and interaction.get('name') == 'web_search'
+                        and interaction.get('status') == 'running'):
+                    with callback_lock:
+                        if (not self._closed and not state['answered'] and not state['finished']
+                                and not state['search_announced']):
+                            self.reply(message, 'search-progress', '正在查资料，整理好就回复你。')
+                            state['search_announced'] = True
+                return
+            if interaction.get('status') == 'waiting' and interaction.get('type') == 'confirmation':
+                self.reply(message, 'approval:' + str(interaction.get('interactionId') or ''),
+                    '这一步需要你确认，请打开电脑上的桌宠空间查看具体操作并允许或拒绝。也可发 /停止 取消。')
+
+        events = ConversationEvents(on_message=on_message, on_finished=on_finished,
+                                    on_interaction=on_interaction)
+        submit_id = 'qq:' + message.key
+        sender = (f'group:{message.group_id}:{message.sender_id}' if message.is_group
+                  else '' if message.peer_id == self.settings.owner_id else message.peer_id)
+        content = message.text
+        if message.is_group:
+            profile = (message.sender_info.context() + '\n' if message.sender_info
+                       and message.sender_info.user_id == message.sender_id else '')
+            content = f'[群成员 QQ {message.sender_id}]\n{profile}{message.text}'
+        result = bridge.submit(content, session_id=sid,
+            client_submit_id=submit_id, events=events, sender_id=sender,
+            attachments=[ref.to_json() for ref in attachments] or None)
+        if not sid:
+            sid = result['sessionId']
+            self.store.bind(message, sid)
+        self.store.record(message.key, 'submitted', sid, result['turnId'])
+
+    def _schedule_group_drain(self, peer: str) -> None:
+        with self._peer_lock(peer):
+            if self._closed or not self._group_queue.get(peer) or peer in self._group_timers:
+                return
+            timer = threading.Timer(.5, self._drain_group, args=(peer,))
+            timer.daemon = True
+            self._group_timers[peer] = timer
+            timer.start()
+
+    def cache_group_images(self, message: PrivateMessage) -> None:
+        """缓存未 @ 群消息里的图片，供下一条被 @ 的消息附带。"""
+        if not message.is_group or not message.image_urls:
+            return
+        with self._peer_lock(message.peer_id):
+            cache = self._group_image_cache[message.peer_id]
+            now = time.monotonic()
+            while cache and cache[0][1] <= now - self._group_image_cache_ttl:
+                cache.popleft()
+            if len(cache) >= self._group_image_cache_limit:
+                cache.popleft()
+            cache.append((message.image_urls, now))
+            _log.info('群 %s 缓存图片消息 %s（%d 张，未 @）',
+                      message.group_id, message.message_id, len(message.image_urls))
+
+    def _take_cached_group_images(self, peer: str) -> tuple[str, ...]:
+        """取走并清空该群缓存的图片 URL（时间窗口外的不给）。"""
+        with self._peer_lock(peer):
+            cache = self._group_image_cache.get(peer)
+            if not cache:
+                return ()
+            now = time.monotonic()
+            urls: list[str] = []
+            while cache:
+                batch, stamp = cache.popleft()
+                if stamp > now - self._group_image_cache_ttl:
+                    urls.extend(batch)
+            if not urls:
+                self._group_image_cache.pop(peer, None)
+            return tuple(urls[:_MAX_IMAGES_PER_MESSAGE])
+
+    def _drain_group(self, peer: str) -> None:
+        with self._peer_lock(peer):
+            self._group_timers.pop(peer, None)
+            if self._closed:
+                return
+            pending = self._group_queue.get(peer)
+            while pending and pending[0][1] <= time.monotonic():
+                expired, _ = pending.popleft()
+                self.store.record(expired.key, 'expired')
+            if not pending:
+                self._group_queue.pop(peer, None)
+                return
+            try:
+                bridge = self._bridge(peer)
+                sid = self.store.binding(self.settings.bot_id, peer)
+                if sid and bridge.is_busy(sid):
+                    return
+                message, _deadline = pending.popleft()
+                if not pending:
+                    self._group_queue.pop(peer, None)
+                self.handle(message, _claimed=True)
+            except Exception:
+                _log.warning('群消息队列处理失败', exc_info=True)
+            finally:
+                self._schedule_group_drain(peer)
+
+    def _admit_urls(self, message: PrivateMessage, urls: tuple[str, ...]) -> list:
+        """下载指定 URL 的 QQ 图片并入库（消息自带图和缓存图共用）。"""
         refs = []
-        for url in message.image_urls:
-            data = _fetch_image(url)
+        for url in urls:
+            data = _fetch_image(url, group=True) if message.is_group else _fetch_image(url)
             if data is None:
                 continue
             try:
@@ -463,27 +851,28 @@ class QQRouter:
             except Exception as exc:
                 from personai.attachments.store import AttachmentError
                 if isinstance(exc, AttachmentError):
-                    _log.warning(f"QQ 图片入库被拒（{exc.code}）：{exc.message}")
+                    _log.warning('QQ 图片入库被拒：%s', exc.code)
                 else:
                     _log.warning(f"QQ 图片入库异常: {type(exc).__name__}: {exc}")
                 continue  # 入库校验失败（非图/超大/损坏）只丢这张
-        if message.image_urls and not refs and not message.text:
-            # 纯图消息但一张都没进：告知而非静默吞掉
-            self.reply(message, 'notice', '这张图我没能接住，去电脑日志里看下原因吧 (・ω・)？')
         return refs
 
     def _command(self, message: PrivateMessage, sid: str, session: dict | None) -> None:
         command = message.text
         bridge = self._bridge(message.peer_id)
         if command == '/帮助':
-            text = HELP
+            text = GROUP_HELP if message.is_group else HELP
         elif command == '/新对话':
-            if sid and bridge.is_busy(sid):
+            if (sid and bridge.is_busy(sid)) or (message.is_group and self._group_queue.get(message.peer_id)):
                 text = '上一条还在处理中，等它完成或先发 /停止，再并新对话哦 (´･ω･`)'
             else:
                 self.store.bind(message, '')
-                text = '已切换到新对话，下一条文字会创建独立会话；旧记录仍在桌宠空间。'
+                text = ('已切换到新的群对话，之前的群历史仍可按配置回忆。' if message.is_group else
+                        '已切换到新对话，下一条文字会创建独立会话；旧记录仍在桌宠空间。')
         elif command == '/停止':
+            if message.is_group:
+                for queued, _deadline in self._group_queue.pop(message.peer_id, ()):
+                    self.store.record(queued.key, 'cancelled')
             result = bridge.cancel(sid) if sid else {}
             text = '好嘞，停下来啦。已经做过的部分不会撤回哦。' if result.get('ok') else '现在没有在跑的东西，不用停 (・ω・)？'
         elif command == '/状态':
@@ -495,11 +884,19 @@ class QQRouter:
         elif command == '/结果':
             text = (bridge.latest_reply(sid) if sid else '') or '这边还没有发过完整回复呢，先聊点什么吧 ovo'
         else:
-            text = HELP
+            text = GROUP_HELP if message.is_group else HELP
         self.reply(message, 'command', text)
 
     def close(self) -> None:
         with self._lock:
             self._closed = True
+            peers = list(self._peer_locks)
+        for peer in peers:
+            with self._peer_lock(peer):
+                timer = self._group_timers.pop(peer, None)
+                if timer:
+                    timer.cancel()
+                for message, _deadline in self._group_queue.pop(peer, ()):
+                    self.store.record(message.key, 'interrupted')
             # Disabling transport doesn't silently cancel existing desktop work.
             # Existing work/approval remains visible and controllable in the room.

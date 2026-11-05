@@ -673,7 +673,14 @@ def tool_save_memory(args: dict[str, Any]) -> ToolResult:
     return _ok(f"已记住：{key} → {value}（下次对话自动带上，无需用户重复）")
 
 
-def tool_recall_memory(args: dict[str, Any]) -> ToolResult:
+def tool_recall_group_memory(args: dict[str, Any]) -> ToolResult:
+    from personai.memory.recall import is_group_conversation
+    if not is_group_conversation():
+        return _err('群记忆范围不可用，未读取任何私人记忆。')
+    return tool_recall_memory(args, episodes_only=True)
+
+
+def tool_recall_memory(args: dict[str, Any], *, episodes_only: bool = False) -> ToolResult:
     """按关键词搜长期记忆——提示词只自动带最近几条,更早的用它找。"""
     from personai.memory import facts as memory
 
@@ -681,8 +688,10 @@ def tool_recall_memory(args: dict[str, Any]) -> ToolResult:
     if not query:
         return _err("query 不能为空")
     try:
-        hits = memory.search_memory(query)
-        from personai.memory.recall import recall
+        from personai.memory.recall import is_group_conversation, recall
+        # Group routes share only that group's episode scope. The legacy fact
+        # store is owner-wide, so never expose it to group members.
+        hits = [] if episodes_only or is_group_conversation() else memory.search_memory(query)
         for item in recall(query, limit=4):
             hits.append(f"- [过往对话 {item['created_at']}，{item['channel']}，"
                         f"会话 {item['session_id']} / 轮次 {item['turn_id']}] "

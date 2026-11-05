@@ -466,7 +466,7 @@ def looks_like_html_shell(content_type: str, text: str) -> bool:
 # ── web_search ──
 
 
-def tool_web_search(args: dict[str, Any]) -> ToolResult:
+def tool_web_search(args: dict[str, Any], *, allow_fetch: bool = True) -> ToolResult:
     """关键词搜索，返回标题 + 链接 + 摘要。"""
     from personai.security.execution import require_network
     try:
@@ -495,7 +495,7 @@ def tool_web_search(args: dict[str, Any]) -> ToolResult:
     except ImportError:
         return _err(
             "缺少 ddgs 包，搜索不可用。装一下：uv sync --locked --extra web"
-            "（或只用 web_fetch 直接读你给的链接）"
+            + ("（或只用 web_fetch 直接读你给的链接）" if allow_fetch else "")
         )
 
     backend = cfg.search_backend or "auto"
@@ -536,7 +536,11 @@ def tool_web_search(args: dict[str, Any]) -> ToolResult:
     if shown == 0:
         return _ok(f"搜到结果但都被域名门控挡掉了（query={query!r}）。")
 
-    lines.append("\n提示：需要细节时用 web_fetch 读上面某个链接的正文。")
+    if allow_fetch:
+        lines.append("\n提示：需要细节时用 web_fetch 读上面某个链接的正文。")
+    else:
+        lines.append("\n以上仅为搜索摘要，未读取网页全文。资料足够时直接汇总并附来源链接；"
+                     "确有缺口再针对缺失信息搜索，不将摘要说成已核实全文。")
     return _ok("\n".join(lines))
 
 

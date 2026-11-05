@@ -8,28 +8,38 @@ import { Icon } from './icons';
 
 type Field = { key:string; label:string; default:any; kind:string; choices?: any[]; minimum?:number; maximum?:number; hint?:string; advanced?:boolean };
 
-/** 工具勾选列表：后端给出全部可选工具（含「不可选」标记），前端渲染成复选框。 */
+/**
+ * 工具勾选列表：后端给出全部可选工具（含「不可选」标记），前端渲染成复选框。
+ * 可选工具紧凑排成两列；不可选的一整排折进一行说明——它们勾不了，
+ * 平铺十几个灰色复选框只会把表单撑长，而且什么也做不了。
+ */
 function ToolChoiceList({ id, disabled, field, values, onChange }: {
   id: string; disabled?: boolean; field: Field; values: string[]; onChange: (value: string[]) => void;
 }) {
   const choices: { id: string; label: string; disabled?: boolean }[] = field.choices || [];
   const selected = new Set(values);
+  const available = choices.filter(choice => !choice.disabled);
+  const unavailable = choices.filter(choice => choice.disabled);
   const toggle = (name: string, checked: boolean) => {
     const next = new Set(selected);
     if (checked) next.add(name); else next.delete(name);
-    onChange(choices.filter(c => !c.disabled && next.has(c.id)).map(c => c.id));
+    onChange(available.filter(c => next.has(c.id)).map(c => c.id));
   };
-  if (!choices.length) return <p className="muted">当前没有已注册的工具。</p>;
-  return <div className="tool-choice-list" id={id} role="group" aria-label={field.label}>
-    {choices.map(choice => {
-      const checked = selected.has(choice.id);
-      return <label key={choice.id} className={'check tool-choice' + (choice.disabled ? ' unavailable' : '')}>
-        <input type="checkbox" checked={checked} disabled={disabled || choice.disabled}
-          onChange={event => toggle(choice.id, event.target.checked)} />
-        <span>{choice.label}</span>
-        {choice.disabled && <small className="muted">（本地电脑能力，不对好友开放）</small>}
-      </label>;
-    })}
+  if (!available.length) return <p className="muted">当前没有可开放的工具。</p>;
+  return <div id={id}>
+    <div className="tool-choice-list" role="group" aria-label={field.label}>
+      {available.map(choice => {
+        const checked = selected.has(choice.id);
+        return <label key={choice.id} className="check tool-choice">
+          <input type="checkbox" checked={checked} disabled={disabled}
+            onChange={event => toggle(choice.id, event.target.checked)} />
+          <span>{choice.label}</span>
+        </label>;
+      })}
+    </div>
+    {unavailable.length > 0 && <small className="muted tool-choice-unavailable">
+      另有 {unavailable.length} 个工具涉及本地文件、命令或屏幕，不对外部渠道开放。
+    </small>}
   </div>;
 }
 type LocalModel = { key:string; label:string; sizeHint:number; purpose:'asr'|'kws'; ready:boolean; downloading:boolean; downloaded:number; total:number; error:string };
@@ -55,7 +65,8 @@ export function ConfigPage({ client, section, title, description = '调整配置
     const multiline = field.kind === 'multiline' || field.kind === 'lines';
     const controlProps = { id, disabled: busy, 'aria-describedby': field.hint ? id + '-hint' : undefined };
     const update = (value: unknown) => setDraft(previous => ({ ...previous, [field.key]: value }));
-    return <div key={field.key} className={'config-row' + (field.kind === 'boolean' ? ' boolean' : multiline ? ' multiline' : '')}>
+    const wide = multiline || field.kind === 'tool-choices';
+    return <div key={field.key} className={'config-row' + (field.kind === 'boolean' ? ' boolean' : wide ? ' multiline' : '')}>
       <div className="config-label"><label htmlFor={id}>{field.label}</label>{field.hint && <small id={id + '-hint'}>{field.hint}</small>}</div>
       <div className="config-control">{field.kind === 'boolean'
         ? <input {...controlProps} className="toggle" type="checkbox" role="switch" checked={!!draft[field.key]} onChange={event => update(event.target.checked)} />

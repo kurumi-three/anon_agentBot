@@ -48,7 +48,9 @@ class OneBotV11Transport(ChannelTransport):
             close_timeout=2,
             ping_interval=20,
             ping_timeout=20,
-            max_size=64 * 1024,
+            # Member-list responses can exceed a normal event's 64 KiB. Keep
+            # a finite frame limit while allowing ordinary large group rosters.
+            max_size=2 * 1024 * 1024,
             max_queue=16,
             logger=self._logger,
         )
@@ -69,6 +71,16 @@ class OneBotV11Connection:
         self._events_enabled = True
 
     async def call(self, action: str, params: dict[str, Any], *, timeout: float = 10) -> dict[str, Any]:
+        data = await self._call_data(action, params, timeout=timeout)
+        return data if isinstance(data, dict) else {}
+
+    async def call_list(self, action: str, params: dict[str, Any], *, timeout: float = 10) -> list:
+        data = await self._call_data(action, params, timeout=timeout)
+        if not isinstance(data, list):
+            raise OneBotV11Error('invalid_list_response')
+        return data
+
+    async def _call_data(self, action: str, params: dict[str, Any], *, timeout: float = 10) -> Any:
         echo = uuid.uuid4().hex
         future = asyncio.get_running_loop().create_future()
         self.pending[echo] = future
@@ -79,8 +91,7 @@ class OneBotV11Connection:
             response = await asyncio.wait_for(future, timeout)
             if response.get('status') != 'ok' or response.get('retcode') != 0:
                 raise OneBotV11Error('action_failed')
-            data = response.get('data')
-            return data if isinstance(data, dict) else {}
+            return response.get('data')
         finally:
             self.pending.pop(echo, None)
             if not future.done():

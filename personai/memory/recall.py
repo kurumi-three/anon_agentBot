@@ -24,6 +24,12 @@ _index_gate = threading.Lock()
 MAX_CONTEXT_CHARS = 3200
 
 
+def is_group_conversation() -> bool:
+    context = _context.get()
+    return bool(context and context.get('channel') == 'qq'
+                and str(context.get('scope') or '').startswith('qq:group:'))
+
+
 def _scope(session: dict, profile: dict) -> tuple[str, str]:
     from personai.agent.session_identity import SessionIdentity
     identity = SessionIdentity.from_session(session, profile)

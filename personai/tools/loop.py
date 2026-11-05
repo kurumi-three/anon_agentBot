@@ -12,6 +12,8 @@ from copy import deepcopy
 import re
 import time
 import uuid
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextvars import copy_context
 from typing import Any, Callable, Optional
 
 from personai.common.log import get_logger
@@ -48,6 +50,22 @@ class ToolBudgetReached(RuntimeError):
 
 class ToolReplyError(RuntimeError):
     """An invalid final reply must not be published or trigger another retry."""
+
+
+class _PendingToolAttempt:
+    """Only the handler runs in a worker; evidence and output stay on the caller."""
+
+    def __init__(self, future: Future, finish: Callable) -> None:
+        self.future = future
+        self.finish = finish
+
+    def resolve(self) -> ToolResult:
+        result, duration, tainted = self.future.result()
+        if tainted:
+            from personai.security.injection import mark_tainted
+            mark_tainted()
+        return self.finish(result, duration, result.handler_executed,
+                           "completed" if result.ok else "failed")
 
 
 _FINAL_ANSWER_MARKER = "[PersonAI 本轮工具收尾]"
@@ -164,8 +182,10 @@ def build_tools_hint(registry: ToolRegistry) -> str:
             '就不能承诺直接修改项目；可给出具体代码改动供用户应用。'
         )
     if "web_search" in names:
+        web_capability = ("web_search 搜索、web_fetch 读网页正文。" if "web_fetch" in names else
+                          "web_search 提供公开网页的标题、链接和摘要；本轮不能读取网页全文。")
         lines.append(
-            "你能联网：web_search 搜索、web_fetch 读网页正文。凡是时效性内容"
+            "你能联网：" + web_capability + "凡是时效性内容"
             "（新闻、价格、天气、版本号、赛程）、超出你知识范围的事、或需要"
             "核实的事实，直接主动去查——不要等用户说「联网查一下」，也绝不要"
             "无依据地声称自己无法上网；如果本轮权限快照禁止联网，必须遵守并说明限制。引用查到的内容时给出来源链接；查不到就如实说。"
@@ -308,6 +328,7 @@ def run_tool_loop_with_fallback(
     on_checkpoint: Optional[CheckpointFn] = None,
     on_tool_evidence: Optional[OnToolEvent] = None,
     pause_on_budget: bool = False,
+    parallel_searches: bool = False,
     approval_available: Optional[bool] = None,
 ) -> str:
     """工具环 + 统一兜底:chat_panel 与 chat_api runtime 共用的编排入口。
@@ -333,6 +354,7 @@ def run_tool_loop_with_fallback(
             on_checkpoint=on_checkpoint,
             on_tool_evidence=on_tool_evidence,
             pause_on_budget=pause_on_budget,
+            parallel_searches=parallel_searches,
             approval_available=approval_available,
         )
     except ToolLoopError as exc:
@@ -419,7 +441,7 @@ def _confirmation_payload(call: ToolCall, spec: Any, round_idx: int) -> dict[str
 
 
 def _tool_attempt(call, registry, round_idx, deferred, checkpoint, stopped,
-                  emit_tool, request_approval, on_tool_evidence):
+                  emit_tool, request_approval, on_tool_evidence, *, executor=None):
     from .file_sandbox import prepare_escalation, one_call, failure, current_policy
     from .approval import request as request_file_approval, ApprovalTarget
     identity = {"executionId": f"tool-{uuid.uuid4().hex}", "callId": call.id,
@@ -452,7 +474,7 @@ def _tool_attempt(call, registry, round_idx, deferred, checkpoint, stopped,
         return denied(invalid)
     if escalation is None:
         return _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped,
-            emit_tool, request_approval, evidence)
+            emit_tool, request_approval, evidence, executor=executor)
     deferred.extend(checkpoint())
     if stopped():
         evidence('cancelled', executed=False, error='Cancelled before approval')
@@ -494,7 +516,7 @@ def _tool_attempt(call, registry, round_idx, deferred, checkpoint, stopped,
 
 
 def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped,
-                  emit_tool, request_approval, evidence):
+                  emit_tool, request_approval, evidence, *, executor=None):
     spec = registry.get(call.name)
     validation = registry.validate_arguments(call) if spec is not None else None
     from .policy_engine import get_policy_engine, PermissionOutcome
@@ -573,14 +595,57 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
         if stopped():
             evidence("cancelled", executed=False, error="Cancelled before execution")
             return None
-        started = time.perf_counter()
-        from .approval import authorized_call
-        with authorized_call(spec, permission):
-            result = registry.execute(call, should_stop=stopped)
-        duration = int((time.perf_counter() - started) * 1000)
+        def execute():
+            from personai.security.injection import turn_tainted
+            started = time.perf_counter()
+            from .approval import authorized_call
+            with authorized_call(spec, permission):
+                result = registry.execute(call, should_stop=stopped)
+            return result, int((time.perf_counter() - started) * 1000), turn_tainted()
+
+        if executor is not None:
+            return _PendingToolAttempt(executor.submit(copy_context().run, execute), finish)
+        result, duration, _tainted = execute()
         executed = result.handler_executed
         status = "completed" if result.ok else "failed"
     return finish(result, duration, executed, status)
+
+
+def _can_parallel_search(call: ToolCall, registry: ToolRegistry) -> bool:
+    from personai.security.injection import turn_tainted
+    spec = registry.get(call.name)
+    return bool(call.name == 'web_search' and spec is not None and not turn_tainted()
+                and not spec.requires_confirmation and not spec.strong_confirmation
+                and spec.argument_error is None and spec.confirmation_message is None)
+
+
+def _parallel_search_pair(calls, registry, round_idx, deferred, checkpoint, stopped,
+                          emit_tool, request_approval, on_tool_evidence):
+    # Caller opts in only after pinning the group's builtin read-only handlers.
+    # A pair is planned before either result is exposed. No later batch starts
+    # until both outputs have been scanned in the original ContextVar context.
+    attempts, results, failure = [], [], None
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix='personai-search') as executor:
+        try:
+            for call in calls:
+                deferred.extend(checkpoint())
+                if stopped():
+                    break
+                attempts.append(_tool_attempt(call, registry, round_idx, deferred, checkpoint,
+                    stopped, emit_tool, request_approval, on_tool_evidence, executor=executor))
+        except Exception as exc:
+            failure = exc
+        # Drain and journal every started handler even after cancellation or an
+        # evidence failure; no orphan search may outlive the runtime's context.
+        for attempt in attempts:
+            try:
+                results.append(attempt.resolve() if isinstance(attempt, _PendingToolAttempt) else attempt)
+            except Exception as exc:
+                if failure is None:
+                    failure = exc
+        if failure is not None:
+            raise failure
+    return results
 
 
 @bind_environment
@@ -600,6 +665,7 @@ def run_tool_loop(
     on_checkpoint: Optional[CheckpointFn] = None,
     on_tool_evidence: Optional[OnToolEvent] = None,
     pause_on_budget: bool = False,
+    parallel_searches: bool = False,
     approval_available: Optional[bool] = None,
 ) -> str:
     """Run tool rounds then return final assistant text.
@@ -608,6 +674,7 @@ def run_tool_loop(
     - All max_rounds rounds may execute tools. A persistent runtime can pause
       on exhaustion; other callers finalize once without tools.
     - Mutates a shallow copy of messages; caller keeps original list intact.
+    - Optional group search pairs overlap only handlers, never approvals/events.
     """
     if max_rounds < 1:
         max_rounds = 1
@@ -684,10 +751,23 @@ def run_tool_loop(
         if isinstance(result, ChatCompletionResult) and result.has_tool_calls:
             working.append(_assistant_tool_call_message(result))
             deferred: list[dict[str, Any]] = []
-            for call in result.tool_calls:
+            call_index = 0
+            while call_index < len(result.tool_calls):
                 deferred.extend(checkpoint())
                 if stopped():
                     return ""
+                pair = result.tool_calls[call_index:call_index + 2]
+                if (parallel_searches and not deferred and len(pair) == 2
+                        and all(_can_parallel_search(call, registry) for call in pair)):
+                    batch = _parallel_search_pair(pair, registry, round_idx, deferred, checkpoint,
+                        stopped, emit_tool, request_approval, on_tool_evidence)
+                    for tool_result in batch:
+                        if tool_result is None:
+                            return ""
+                        working.append(tool_result.as_tool_message())
+                    call_index += 2
+                    continue
+                call = result.tool_calls[call_index]
                 tool_result = _tool_attempt(
                     call, registry, round_idx, deferred, checkpoint, stopped,
                     emit_tool, request_approval, on_tool_evidence,
@@ -695,6 +775,7 @@ def run_tool_loop(
                 if tool_result is None:
                     return ""
                 working.append(tool_result.as_tool_message())
+                call_index += 1
             if deferred:
                 working = _without_legacy_advice(working)
                 working.extend(deferred)

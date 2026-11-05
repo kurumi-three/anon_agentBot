@@ -73,7 +73,7 @@ uv run --locked --extra full main.py
 
 | extra | 能力 |
 | --- | --- |
-| `qq` | NapCat / OneBot v11 QQ 私聊 |
+| `qq` | NapCat、LLOneBot / OneBot v11 QQ 私聊与群聊 |
 | `web` | 联网搜索与网页正文抽取 |
 | `live2d` | Live2D 渲染 |
 | `memory` | FAISS/HNSW 向量检索加速 |
@@ -140,9 +140,11 @@ GPT-SoVITS 模式不会在本地服务失败后自动转发到 Edge，避免用�
 
 ## Agent 会话接口
 
-QQ 私聊现已提供可选的本机 OneBot v11 接入：在「设置 → QQ 私聊」配置 NapCat
-WebSocket 地址、机器人账号、主人账号和口令；不依赖 AstrBot，也不需要启用下面的 HTTP API。
-支持文字连续对话、状态、停止和新对话，工具授权暂时仍在桌宠空间完成。
+QQ 私聊和群聊提供可选的本机 OneBot v11 接入：在「设置 → 外部连接 → QQ」配置 NapCat 或
+LLOneBot 的 OneBot v11 WebSocket 地址、机器人账号、主人账号和口令；不依赖 AstrBot，
+也不需要启用下面的 HTTP API。
+支持文字、图片、连续对话、状态、停止和新对话。群聊需配置群白名单，默认仅响应 @机器人，
+可搜索网页、回忆本群历史；群内不开放私人记忆、本机操作或工具授权。
 安装与安全边界见 [QQ 渠道说明](docs/qq-channel.md)。
 
 核心依赖已包含 FastAPI、uvicorn 和 WebSocket。桌面进程通过同进程 FastAPI + WebSocket
