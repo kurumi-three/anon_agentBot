@@ -5,6 +5,7 @@ import { ActionStatus, useAdminAction } from './actions';
 import { VoicePreview } from './VoicePreview';
 import { QQEmojiLibrary } from './QQEmojiLibrary';
 import { Live2DLibrary } from './Live2DLibrary';
+import { serviceStatusText } from './serviceStatus';
 import { MemoryHealth, type MemoryHealthData } from './MemoryHealth';
 import { Icon } from './icons';
 
@@ -149,6 +150,6 @@ export function ConfigPage({ client, section, title, description = '调整配置
     {section === 'qq' && <QQEmojiLibrary client={client} settingsRevision={resource.data?.revision} settingsDirty={dirty} />}
     {section === 'appearance' && <Live2DLibrary client={client} settingsDirty={!!resource.data && dirty} onChanged={resource.reload} />}
     {section === 'speech' && <VoicePreview client={client} disabled={dirty || busy} />}
-    {resource.data?.status && <Notice>{typeof resource.data.status === 'string' ? resource.data.status : [resource.data.status.state, resource.data.status.error].filter(Boolean).join('：')}</Notice>}
+    {resource.data?.status && <Notice>{typeof resource.data.status === 'string' ? resource.data.status : serviceStatusText(resource.data.status)}</Notice>}
   </>;
 }

@@ -4,6 +4,7 @@ import type { AdminClient } from './api';
 import { ActionStatus, useAdminAction } from './actions';
 import { Empty, Modal, Notice, ResourceStatus, useResource } from './common';
 import './resources.css';
+import { serviceErrorText } from './serviceStatus';
 
 type Project = { id: string; name: string; path: string; is_active: boolean; createdAt: string };
 type Pack = { id: string; name: string; description: string; version: string; enabled: boolean; keywords: string[]; directory: string; knowledge_count: number; skill_count: number };
@@ -79,8 +80,7 @@ function ServiceBadge({ service, enabled }: { service: Service; enabled?: boolea
   const label = ({ starting: '启动中', connecting: '连接中', reconnecting: '重连中', stopped: '已停止', stopping: '停止中', running: '运行中', connected: '已连接' } as Record<string, string>)[service.state || ''];
   return <Badge tone={service.running ? 'good' : ''}>{label || (service.running ? '运行中' : service.exists === false ? '暂无运行记录' : '未运行')}</Badge>;
 }
-const errors: Record<string, string> = { missing_dependency: '缺少所需依赖', invalid_config: '配置不完整或无效', connection_failed: '连接失败', authentication_failed: '身份验证失败', disconnected: '连接已断开' };
-function ServiceError({ message }: { message?: string | null }) { return message ? <Notice error>{errors[message] || message}</Notice> : null; }
+function ServiceError({ message }: { message?: string | null }) { return message ? <Notice error>{serviceErrorText(message)}</Notice> : null; }
 function WatcherCard({ title, watcher }: { title: string; watcher: Watcher }) {
   const runtime = watcher.runtime;
   const error = watcher.config_error || runtime.error || runtime.lastError || watcher.context.error;

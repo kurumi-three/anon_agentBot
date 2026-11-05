@@ -14,6 +14,12 @@ from personai.channels.transports.onebot_v11 import OneBotV11Transport
 from personai.channels.transports.protocol import ChannelTransport
 
 _log = get_logger('services.qq_channel')
+_LOG_HINTS = {
+    'unreachable': '连不上 QQ 接入端，请确认 NapCat/LLOneBot 已启动且地址端口正确',
+    'connection_lost': '与接入端的连接中断',
+    'authentication': 'Access Token 不匹配',
+    'bot_mismatch': '接入端登录的账号与机器人 QQ 号不一致',
+}
 
 
 async def _worker_call(function, *args):
@@ -54,7 +60,8 @@ class QQChannelService:
             self._state, self._error = state, error
         if changed:
             # Only fixed categories; don't log socket headers, message text or IDs.
-            _log.info('QQ 渠道：%s%s', state, ' / ' + error if error else '')
+            hint = _LOG_HINTS.get(error, '')
+            _log.info('QQ 渠道：%s%s%s', state, ' / ' + error if error else '', '（' + hint + '）' if hint else '')
 
     def start(self) -> bool:
         with self._control_lock, self._lock:
@@ -160,8 +167,10 @@ class QQChannelService:
         while True:
             self._status('connecting')
             connected_at = asyncio.get_running_loop().time()
+            opened = False
             try:
                 async with transport.connect(settings.url, settings.token) as socket:
+                    opened = True
                     inbox = asyncio.Queue(maxsize=32)
                     channel = transport.create_connection(socket, inbox)
                     reader = asyncio.create_task(channel.read())
@@ -202,7 +211,9 @@ class QQChannelService:
             # back off to 30 seconds and remain interruptible by settings/shutdown.
             if asyncio.get_running_loop().time() - connected_at > 60:
                 delay = 1
-            self._status('reconnecting', 'connection_lost')
+            # Never reaching the WebSocket usually means the OneBot endpoint is
+            # not running or the address/port is wrong, not a dropped session.
+            self._status('reconnecting', 'connection_lost' if opened else 'unreachable')
             await asyncio.sleep(delay)
             delay = min(30, delay * 2)
 
