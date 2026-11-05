@@ -63,6 +63,9 @@ selected_packages = {
 all_optional_packages = {
     package for packages in feature_packages.values() for package in packages
 }
+# The local CPU worker is currently a source-install feature, not a frozen entrypoint.
+# An opt-in development environment must not silently add its model stack to releases.
+all_optional_packages |= {"fastembed", "tokenizers", "huggingface_hub", "hf_xet", "py_rust_stemmers"}
 hiddenimports = [
     "PySide6.QtWebChannel",
     "PySide6.QtWebEngineCore",

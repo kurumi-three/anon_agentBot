@@ -154,6 +154,8 @@ def run() -> int:
     agent_api = get_agent_api_service()
     from .services.plugin_host_service import get_application_plugins
     application_plugins = get_application_plugins()
+    from .services.local_embedding_service import get_local_embedding_service
+    local_embeddings = get_local_embedding_service()
     from .memory import summary as memory_summary
     from .agent import conversation_learning
     memory_summary.start()
@@ -201,6 +203,7 @@ def run() -> int:
     lifecycle.add("后台对话摘要", memory_summary.shutdown)
     lifecycle.add("对话学习", conversation_learning.shutdown)
     lifecycle.add("内置服务插件", application_plugins.shutdown)
+    lifecycle.add("本地向量服务", local_embeddings.stop)
     from .plugins.manager import shutdown_plugins
     lifecycle.add("插件进程", shutdown_plugins)
     lifecycle.add("Live2D", Live2DRenderer.instance().dispose)
@@ -236,6 +239,7 @@ def run() -> int:
             ("自动验收", auto_review.start),
             ("定时任务", scheduler.start),
             # 网络服务永远是可选能力，异常不能阻止桌宠主进程启动。
+            ("本地向量服务", local_embeddings.start_background),
             ("Agent API", agent_api.start),
             ("内置服务插件", application_plugins.start_background),
             ("环境感知", env.start),

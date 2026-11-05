@@ -362,4 +362,7 @@ def save(section, expected, values):
     if section == 'qq':
         from personai.services.plugin_host_service import get_application_plugins
         get_application_plugins().restart_qq()
+    elif section == 'recall':
+        from personai.services.local_embedding_service import get_local_embedding_service
+        get_local_embedding_service().restart()
     return snapshot(section)

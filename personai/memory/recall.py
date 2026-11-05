@@ -203,7 +203,9 @@ def _index_pending(*, root=None, batches=1, should_stop=lambda: False) -> int:
         current = memory_embeddings.configured(root=root)
         if current is None or current.key != config.key:
             break
-        rows = memory_store.unembedded(config.key, root=root)
+        # Small local CPU models process bounded batches within the indexing deadline.
+        from personai.memory.local_embeddings import uses_local_model
+        rows = memory_store.unembedded(config.key, root=root, limit=2 if uses_local_model(config) else 16)
         if not rows:
             break
         vectors = memory_embeddings.embed(['用户：' + row['user_text'] + '\n助手当时回复：' + row['assistant_text']
