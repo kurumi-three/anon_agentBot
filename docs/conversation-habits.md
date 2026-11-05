@@ -102,7 +102,7 @@
 **第三层 · LLM 归纳（+1 证据，要两次）**
 
 独立提示词（**不复用** `_extraction_system_prompt`，那份是抽事实的），只问
-"这轮用户展现了什么互动偏好"。复用 `provider_client.complete_chat`，20s 超时、静默失败。
+"这轮用户展现了什么互动偏好"。复用 `ModelService.complete_chat`，20s 超时、静默失败。
 
 ### 证据机制（与事实记忆的核心区别）
 

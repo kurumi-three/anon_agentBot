@@ -14,8 +14,8 @@
 | `personai/metrics/usage_stats.py` | 按日、模型和来源聚合，匹配单价；供空间桥接读取 |
 | `personai/metrics/reporting_time.py` | 仪表盘、用量页和日记共用的凌晨 4 点日界线 |
 
-日常模块只标注来源，不重复记账；新增模型 HTTP 出口调用 `record_call` 一次。
-主程序 `provider_client` 与视觉 sidecar 使用同一套归一化和估算规则。
+日常模块只标注来源，经 `ModelService` 调用模型，由内部请求出口调用 `record_call` 一次。
+主程序与视觉摘要共用该出口以及同一套归一化和估算规则。
 原有 `usage.record`、`usage.parse_usage`、`usage.usage_overview` 等公开入口仍可调用。
 数据库文件及表结构兼容已有记录，不需要迁移或清空用量。
 
@@ -24,8 +24,8 @@
 已收到成功 HTTP 响应的 `/chat/completions` 调用结束后记一行：来源、会话、provider、模型、输入/输出/缓存命中/
 推理 token、是否估算、是否流式、状态、耗时、时间。**只记用量，不记提示词与回复正文**。
 
-- 出口只有 `provider_client`（非流式、SSE 流式各一条路径），所以主程序里所有调用都覆盖；
-  屏幕感知走 sidecar 的 `summarize.generate_summary`，在同进程服务里也记一笔。
+- LLM 请求通过 `ModelService`，内部 `providers/requests.py` 统一记录非流式与流式用量；
+  屏幕感知的 `summarize.generate_summary` 同样使用该服务，只标注 `vision` 来源，不再单独记第二笔。
 - 来源靠 `usage.usage_source("diary")` 这类上下文标注，不靠改每个函数签名。新线程不继承
   上下文，漏标的调用落进 `other`——仪表盘上看到 `其它` 就说明有新调用忘了标注。
   桌宠闲聊和工作台对话共同归入 `desktop`。现有来源：`desktop` `qq` `task` `diary` `memory` `study` `evaluation` `skill`

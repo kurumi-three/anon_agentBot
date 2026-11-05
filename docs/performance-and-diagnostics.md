@@ -253,4 +253,4 @@ timeout 同时限制单次模型调用总时间，包含连接重试退避和 st
 
 `test_provider_transport` 用本地 HTTP 服务验证阻塞请求、停滞流、总时限、连接关闭、
 传输线程退出和工具循环不再兜底。测试独立于本机代理，不调用外部模型；正式调用仍沿用
-httpx 的代理与证书设置。`test_provider_client` 同时验证重试与兼容行为。
+httpx 的代理与证书设置。`test_provider_client` 同时验证重试与兼容行为；`test_model_service` 验证配置快照、并发启停与模型列表取消。

@@ -12,7 +12,8 @@ from personai.agent.runtime import (
     RuntimeRequest,
 )
 from personai.common.log import get_logger
-from personai.providers.provider_client import complete_chat_result, resolve_model_config, resolve_model_config_by_id, stream_chat
+from personai.providers.model_config import resolve_model_config, resolve_model_config_by_id
+from personai.providers.model_service import get_model_service
 
 _log = get_logger(__name__)
 
@@ -51,7 +52,7 @@ class ChatApiRuntimeHandle:
         self._stream_fn = stream_fn
         self._resolve_by_id = resolve_by_id
         self._resolve_default = resolve_default
-        self._complete_fn = complete_fn or complete_chat_result
+        self._complete_fn = complete_fn or get_model_service().complete_chat_result
         self._tools_enabled_override = tools_enabled
         self._vision_resolver = vision_resolver
         self._messages = list(request.messages)
@@ -78,7 +79,7 @@ class ChatApiRuntimeHandle:
         if not self._vision_resolved:
             self._vision_resolved = True
             try:
-                from personai.providers.provider_client import resolve_vision_model_config
+                from personai.providers.model_config import resolve_vision_model_config
 
                 resolver = self._vision_resolver or resolve_vision_model_config
                 self._vision_config = resolver()
@@ -529,7 +530,7 @@ class ChatApiRuntimeHandle:
 
 
 class ChatApiRuntimeAdapter:
-    """Adapter around provider_client.stream_chat() with optional tool loop.
+    """Adapter around ModelService.stream_chat() with optional tool loop.
 
     Handles are returned unstarted. AgentHost first installs the generation
     binding, then calls start(), so even a very fast provider cannot race ahead
@@ -541,7 +542,7 @@ class ChatApiRuntimeAdapter:
     def __init__(
         self,
         *,
-        stream_fn: Callable[..., str] = stream_chat,
+        stream_fn: Optional[Callable[..., str]] = None,
         resolve_by_id: Callable[[Optional[str]], Any] = resolve_model_config_by_id,
         resolve_default: Callable[[str], Any] = resolve_model_config,
         complete_fn: Optional[Callable[..., Any]] = None,
@@ -561,7 +562,7 @@ class ChatApiRuntimeAdapter:
         return ChatApiRuntimeHandle(
             request,
             events,
-            stream_fn=self._stream_fn,
+            stream_fn=self._stream_fn or get_model_service().stream_chat,
             resolve_by_id=self._resolve_by_id,
             resolve_default=self._resolve_default,
             complete_fn=self._complete_fn,

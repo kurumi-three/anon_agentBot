@@ -156,7 +156,7 @@ class ConversationChannel:
     @staticmethod
     def model_info():
         import os
-        from personai.providers.provider_client import load_providers
+        from personai.providers.model_config import load_providers
         from personai.common.settings_store import load_provider_settings
         selected = load_provider_settings().selected_provider_id
         providers = [provider for provider in load_providers() if provider.enabled]

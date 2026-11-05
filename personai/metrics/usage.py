@@ -80,7 +80,7 @@ def usage_overview(days: int = DEFAULT_DAYS) -> dict:
 
 
 class CallTimer:
-    """provider_client 用的小工具：记下开始时间，结束时算耗时。"""
+    """模型请求引擎用的小工具：记下开始时间，结束时算耗时。"""
 
     def __init__(self) -> None:
         self.started = time.monotonic()

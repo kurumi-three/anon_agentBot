@@ -29,7 +29,7 @@ def _check_slot():
 
 
 def _model_config(body):
-    from personai.providers.provider_client import ModelConfig
+    from personai.providers.model_config import ModelConfig
     url = settings_store.normalize_base_url(body.baseUrl)
     credential = body.credential or ''
     if body.id:
@@ -47,36 +47,19 @@ def _model_config(body):
 
 
 def check_provider(body):
-    from personai.providers.provider_client import complete_chat
+    from personai.providers.model_service import get_model_service
     from personai.providers.provider_protocols import ProviderResponseError
     with _check_slot():
         config = _model_config(body)
         started = time.monotonic()
         try:
             if body.operation == 'models':
-                from personai.providers.provider_protocols import request_headers
-                headers = request_headers(config)
-                # Bound response size and reject redirects so saved credentials
-                # cannot be forwarded to a different origin by the endpoint.
-                with httpx.stream('GET', config.base_url + '/models', headers=headers,
-                                  timeout=10, follow_redirects=False) as response:
-                    response.raise_for_status()
-                    payload = bytearray()
-                    for chunk in response.iter_bytes():
-                        payload.extend(chunk)
-                        if len(payload) > 1_000_000:
-                            raise ValueError('模型列表过大，请手动填写模型名。')
-                data = json.loads(payload)
-                rows = data.get('data') if isinstance(data, dict) else None
-                if not isinstance(rows, list):
-                    raise ValueError('服务未返回兼容的模型列表，请手动填写模型名。')
-                models = sorted({row['id'] for row in rows if isinstance(row, dict)
-                                 and isinstance(row.get('id'), str) and 0 < len(row['id']) <= 200})[:1000]
+                models = get_model_service().list_models(config, timeout=10)
                 return {'ok': True, 'models': models, 'message': f'已读取 {len(models)} 个模型；列表不代表所有模型都支持聊天。'}
             if not config.model:
                 raise ValueError('请先填写或选择要测试的模型。')
             # Uses fixed public text, records usage and never executes tools.
-            answer = complete_chat([{'role': 'user', 'content': 'Reply with OK.'}],
+            answer = get_model_service().complete_chat([{'role': 'user', 'content': 'Reply with OK.'}],
                                    config=config, max_tokens=2048, timeout=60, retries=0)
             if not answer.strip():
                 return {'ok': False, 'message': '服务返回了空回复，请检查模型是否支持聊天。'}

@@ -420,11 +420,11 @@ def learn_from_conversation(user_message: str, assistant_response: str, *, shoul
             return 0
         if len(str(user_message or "").strip()) < 8:
             return 0
-        from personai.providers.provider_client import complete_chat
+        from personai.providers.model_service import get_model_service
         from personai.metrics.usage import usage_source
 
         with usage_source("memory"):
-            raw = complete_chat(
+            raw = get_model_service().complete_chat(
                 [
                     {"role": "system", "content": _habit_extraction_prompt()},
                     {

@@ -64,6 +64,8 @@ export default defineConfig({
         text: '架构',
         items: [
           { text: 'Agent 任务体系', link: '/agent-harness-architecture' },
+          { text: '架构对照与演进', link: '/architecture-reference' },
+          { text: '内置服务插件', link: '/service-plugins' },
           { text: '会话路由', link: '/conversation-routing' }
         ]
       }

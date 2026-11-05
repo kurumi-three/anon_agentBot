@@ -102,8 +102,8 @@ def resources(kind):
     elif kind == 'diagnostics':
         from personai.common.diagnostics import load_runtime_diagnostics
         from personai.services.agent_api_service import get_agent_api_service
-        from personai.services.qq_channel_service import get_qq_channel_service
-        return {**load_runtime_diagnostics(), 'agentApi': get_agent_api_service().status(), 'qq': get_qq_channel_service().status()}
+        from personai.services.plugin_host_service import get_application_plugins
+        return {**load_runtime_diagnostics(), 'agentApi': get_agent_api_service().status(), 'qq': get_application_plugins().qq_status()}
     else:
         raise ValueError('未知管理页面')
     return {'items': rows, 'revision': admin_store.revision(rows)}
@@ -164,11 +164,12 @@ def perform(body, should_stop=lambda: False):
             raise ValueError('请先配置并启用向量接口')
         return {'indexed': conversation_memory.index_pending(batches=125, should_stop=should_stop)}
     if action == 'provider.probe':
-        from personai.providers.provider_client import ModelConfig, test_connection
+        from personai.providers.model_config import ModelConfig
+        from personai.providers.model_service import get_model_service
         provider = next((p for p in settings_store.load_provider_settings().providers if p['id'] == body.id), None)
         if not provider:
             raise ValueError('Provider 不存在')
-        ok, message = test_connection(ModelConfig(provider['baseUrl'], provider.get('apiKey', ''), provider['model'], provider.get('temperature', 0.7), protocol=provider.get('protocol', 'openai'), thinking_mode=provider.get('thinkingMode', 'default')))
+        ok, message = get_model_service().test_connection(ModelConfig(provider['baseUrl'], provider.get('apiKey', ''), provider['model'], provider.get('temperature', 0.7), protocol=provider.get('protocol', 'openai'), thinking_mode=provider.get('thinkingMode', 'default')))
         return {'ok': ok, 'message': message}
     if action == 'speech.probe':
         from personai.speech.tts_engines import probe_tts_service

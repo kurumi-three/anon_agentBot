@@ -25,6 +25,8 @@ API 支持值为 `openai`、`openai-responses`、`anthropic`；环境变量兜�
 新协议使用服务端默认采样参数；Chat Completions 保留旧配置的温度行为。
 本接入不暴露服务商自带的搜索、代码执行等托管工具。
 
+主程序通过共享 `ModelService` 发起请求，三种协议由 `builtin.model-providers` 内置插件注册。保存的模型配置保持原格式；协议注册与普通配置读取都不发起网络请求。默认模型切换从下一次请求生效，正在运行的请求与重试使用开始时的配置副本。插件停用会取消请求并阻止后续请求，详见 [内置服务插件](service-plugins.md#调用模型与管理协议)。
+
 协议匹配并不保证账户或模型支持工具调用。HTTP 401 仍需检查地址、密钥和服务权限。
 
 参考：[OpenAI Docs — Function calling](https://developers.openai.com/api/docs/guides/function-calling)、

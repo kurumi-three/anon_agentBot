@@ -1,5 +1,9 @@
 # PersonAI Agent Harness 架构
 
+## 内置服务插件宿主
+
+应用装配通过 [PluginHost 与 PluginContext](service-plugins.md) 管理 QQ 和模型协议内置插件，统一启停、依赖和退出清理。服务注册表提供现有 AgentHost、该 Host 的 ContextService、原有 PolicyEngine 以及统一 ModelService。ChatApiRuntime 与其他 LLM 调用方经 ModelService 获取协议适配器；渠道只解析服务，不另建运行时或权限状态。当前 QQ 设置与工具审批行为保持原有语义。记忆、语音和 UI 的完整插件化，以及 Hook、扩展 Subagent 仍待后续实现。
+
 ## 过往对话记忆（2026-09-26）
 
 桌宠闲聊、工作台对话和 QQ 在 `AgentHost` 成功持久化轮次后共用 `conversation_memory` 保存对话摘录。
@@ -287,7 +291,7 @@ HarnessRuntime
 
 `approval_available` 是运行环境属性，与 `mode`、`approval=ask|never` 分开。群聊和定时创建的任务为不可交互；工具循环返回 `unavailable` 和中文原因，不把环境缺失写成用户拒绝。已有工作区写权限仍可在无人值守时执行对应纯文件工具；需要新确认的专用写入不会自动放行。普通工具绕过工具循环直接执行时，也不能跳过确认。文件与联网快照按轮次追加，群聊等窄注册表只收到不含本地目录的能力状态。
 
-本地回归入口：`tests.test_capability_boundaries`、`tests.test_file_permissions`、`tests.test_tools_policy`、`tests.test_qq_groups`、`tests.test_plugins_runtime`。均使用临时数据；能力隔离不通过真实凭据、QQ 消息或线上模型验证。
+本地回归入口：`tests.test_capability_boundaries`、`tests.test_file_permissions`、`tests.test_tools_policy`、`tests.test_qq_groups`、`tests.test_plugins_runtime`。均使用临时数据；能力隔离不通过真实凭据、QQ 消息或线上模型验证。后续提示词服务、上下文 inbox 和可替换系统沙箱的边界见 [架构对照与演进](architecture-reference.md)。
 
 ### 统一工具权限决策（2026-11-04）
 
@@ -295,7 +299,7 @@ HarnessRuntime
 
 授权绑定工具实现、完整参数、会话轮次、文件资源及策略 revision；审批期间发生变化或授权被重复使用，处理器不会执行。审批不可用、拒绝、取消和异常各自保留原因；原有强确认及注入升级逻辑继续生效。缺参数仍返回 `needs_input`，不视为需要审批。
 
-本批保持默认只读、全局/目标/功能开关、QQ 工具限制与原有文件重试升格协议。会话/工作区授权规则、默认工作区自动执行、权限 UI 及宿主直接挂起 ASK 属于下一批，不应显示为已提供。外部 Runner 的内部操作不因这个接口而获得逐工具拦截保证。
+本批保持默认只读、全局/目标/功能开关、QQ 工具限制与原有文件重试升格协议。会话/工作区授权规则、默认工作区自动执行、权限 UI 及宿主直接挂起 ASK 属于下一批，不应显示为已提供。外部 Runner 的内部操作不因这个接口而获得逐工具拦截保证。详见 [架构对照与演进](architecture-reference.md)。
 
 ### 可选外部编程 Runner
 
@@ -468,4 +472,4 @@ Host 创建 RuntimeRequest 时提供 `SessionIdentity` 和 `ContextService.prepa
 其原生历史仍由外部进程负责。会话成功结束后的情节保存仍由 Host 调度。
 
 旧 `workspace_id` 存储列保留兼容；服务使用 `project_id`、`memory_scope`、`fact_scope`、
-`route_namespace`、`workspace_root` 的明确含义。
+`route_namespace`、`workspace_root` 的明确含义。详见 [架构对照与演进](architecture-reference.md)。

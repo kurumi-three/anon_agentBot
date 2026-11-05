@@ -166,3 +166,20 @@ def stream(method, url, *, headers, json, timeout, should_stop=None, deadline=No
     finally:
         abort.set()
         worker.join(timeout=2)
+
+
+def get_bytes(url, *, headers, timeout, max_bytes, should_stop=None):
+    """Bounded, cancelable metadata read; credentials are never redirected."""
+    stop = should_stop or (lambda: False)
+    deadline = time.monotonic() + timeout
+    async def request():
+        async with _client(timeout, url) as client:
+            async with client.stream('GET', url, headers=headers, follow_redirects=False) as response:
+                response.raise_for_status()
+                payload = bytearray()
+                async for chunk in response.aiter_bytes():
+                    payload.extend(chunk)
+                    if len(payload) > max_bytes:
+                        raise ValueError('模型列表过大，请手动填写模型名。')
+                return bytes(payload)
+    return asyncio.run(_controlled(request(), stop, deadline))

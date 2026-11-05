@@ -12,12 +12,27 @@ from personai.channels.transports.protocol import ChannelTransport
 _log = get_logger('services.qq_channel')
 
 
+async def _worker_call(function, *args):
+    """Cancellation cannot stop a running thread; settle it before closing."""
+    work = asyncio.create_task(asyncio.to_thread(function, *args))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        try:
+            await work
+        except Exception:
+            _log.warning('QQ 后台操作在停止期间失败', exc_info=True)
+        raise
+
+
 class QQChannelService:
     def __init__(self, *, settings_loader=load_qq_settings, store_factory=QQStore, host=None,
-                 transport_factory=OneBotV11Transport):
+                 transport_factory=OneBotV11Transport, stop_timeout: float = 2.0):
         self._settings_loader, self._store_factory, self._host = settings_loader, store_factory, host
         self._transport_factory = transport_factory
         self._lock = threading.RLock()
+        self._control_lock = threading.RLock()
+        self._stop_timeout = max(0.0, float(stop_timeout))
         self._thread = None
         self._loop = None
         self._async_stop = None
@@ -38,7 +53,7 @@ class QQChannelService:
             _log.info('QQ 渠道：%s%s', state, ' / ' + error if error else '')
 
     def start(self) -> bool:
-        with self._lock:
+        with self._control_lock, self._lock:
             if self._thread and self._thread.is_alive():
                 return False
             self._stop.clear()
@@ -46,21 +61,28 @@ class QQChannelService:
             self._thread.start()
             return True
 
-    def stop(self) -> None:
-        self._stop.set()
-        with self._lock:
-            loop, stop, thread = self._loop, self._async_stop, self._thread
-        if loop and stop:
-            try:
-                loop.call_soon_threadsafe(stop.set)
-            except RuntimeError:
-                pass
-        if thread and thread is not threading.current_thread():
-            thread.join(timeout=2)
+    def stop(self) -> bool:
+        """False means cleanup is still pending; a replacement must not start."""
+        with self._control_lock:
+            self._stop.set()
+            with self._lock:
+                loop, stop, thread = self._loop, self._async_stop, self._thread
+            if loop and stop:
+                try:
+                    loop.call_soon_threadsafe(stop.set)
+                except RuntimeError:
+                    pass
+            if thread and thread is not threading.current_thread():
+                thread.join(timeout=self._stop_timeout)
+            if thread and thread.is_alive():
+                self._status('stopping', 'stop_timeout')
+                return False
+            self._status('stopped')
+            return True
 
     def restart(self) -> bool:
-        self.stop()
-        return self.start()
+        with self._control_lock:
+            return self.start() if self.stop() else False
 
     def _run(self) -> None:
         try:
@@ -121,7 +143,7 @@ class QQChannelService:
             await asyncio.gather(runner, stopper, return_exceptions=True)
             # Wait for any short dispatch already running on a worker to leave its
             # critical section. No model inference runs in router.handle itself.
-            await asyncio.to_thread(router.close)
+            await _worker_call(router.close)
 
     async def _reconnect(self, settings, store, router, outgoing, transport: ChannelTransport) -> None:
         delay = 1
@@ -177,11 +199,11 @@ class QQChannelService:
                 continue
             # Avoid unbounded offline response accumulation. A stop remains usable.
             if (message.text != '/停止' and
-                    await asyncio.to_thread(store.queued_count, settings.bot_id, settings.owner_id) >= 200):
+                    await _worker_call(store.queued_count, settings.bot_id, settings.owner_id) >= 200):
                 self._status('connected', 'reply_backlog')
                 continue
             try:
-                await asyncio.to_thread(router.handle, message)
+                await _worker_call(router.handle, message)
             except Exception:
                 self._status('connected', 'storage_error')
 
@@ -190,7 +212,7 @@ class QQChannelService:
             outgoing.clear()
             # 按队列顺序取任意发送方的待发消息：好友白名单后 outbox 里有
             # 多人的回复，必须按各自 peer 发出（row['peer']），不能只发主人。
-            row = await asyncio.to_thread(store.pending, settings.bot_id)
+            row = await _worker_call(store.pending, settings.bot_id)
             if row is None:
                 # A run started before transport restart still writes its final
                 # reply here, but its old callback can no longer wake this loop.
@@ -200,7 +222,7 @@ class QQChannelService:
                     pass
                 continue
             peer_id = str(row['peer'])
-            await asyncio.to_thread(store.delivery, row['seq'], 'sending')
+            await _worker_call(store.delivery, row['seq'], 'sending')
             try:
                 # Message segments prevent model-generated CQ markup from being
                 # interpreted as images, mentions, files, or additional actions.
@@ -209,21 +231,9 @@ class QQChannelService:
                 if 'message_id' not in result:
                     raise RuntimeError('missing_receipt')
             except BaseException:
-                await asyncio.to_thread(store.delivery, row['seq'], 'uncertain')
+                await _worker_call(store.delivery, row['seq'], 'uncertain')
                 self._status('connected', 'delivery_unconfirmed')
                 raise
             else:
-                await asyncio.to_thread(store.delivery, row['seq'], 'sent')
+                await _worker_call(store.delivery, row['seq'], 'sent')
             await asyncio.sleep(0.5)
-
-
-_service = None
-_service_lock = threading.Lock()
-
-
-def get_qq_channel_service() -> QQChannelService:
-    global _service
-    with _service_lock:
-        if _service is None:
-            _service = QQChannelService()
-        return _service

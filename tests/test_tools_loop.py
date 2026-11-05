@@ -408,8 +408,9 @@ class RunLoopWithFallbackTest(unittest.TestCase):
             )
         self.assertEqual(result, "兜底")
         self.assertEqual(len(plain_calls), 1)
-        self.assertEqual(plain_calls[0][:-1], original)
-        self.assertIn("本次请求不提供工具", plain_calls[0][-1]["content"])
+        self.assertEqual(plain_calls[0][1:], original[1:])
+        self.assertTrue(plain_calls[0][0]["content"].startswith("人设\n\n"))
+        self.assertIn("本次请求不提供工具", plain_calls[0][0]["content"])
         self.assertNotIn("你能联网", str(plain_calls[0]))
         self.assertEqual(len(original), 2)
 
@@ -632,7 +633,7 @@ class ToolFinalizationTest(unittest.TestCase):
                 self.assertEqual(len(finals), 1)
                 self.assertEqual(len([m for m in finals[0] if m["role"] == "tool"]), budget)
                 self.assertNotIn("你能联网", str(finals[0]))
-                self.assertIn("不得声称", finals[0][-1]["content"])
+                self.assertIn("不得声称", finals[0][0]["content"])
                 self.assertEqual(self.deltas, [result])
                 self.assertEqual(original[0]["content"], "Pet persona")
                 clean = without_tool_loop_prompts(finals[0], self.registry)
@@ -682,9 +683,9 @@ class ToolFinalizationTest(unittest.TestCase):
         self.assertEqual(len(self.executed), 1)
         self.assertEqual(len(self.requests), 2)
         self.assertEqual(len(finals), 1)
-        self.assertEqual([m["role"] for m in finals[0]], ["user", "assistant", "tool", "user", "system"])
-        self.assertIn("https://example.test/study", finals[0][2]["content"])
-        self.assertEqual(finals[0][3]["content"], "2030年考")
+        self.assertEqual([m["role"] for m in finals[0]], ["system", "user", "assistant", "tool", "user"])
+        self.assertIn("https://example.test/study", finals[0][3]["content"])
+        self.assertEqual(finals[0][4]["content"], "2030年考")
         self.assertEqual(self.deltas, [result])
 
     def test_invalid_normal_legacy_and_fallback_replies_never_execute_text(self):
@@ -868,3 +869,53 @@ class InjectionEscalationTest(unittest.TestCase):
         content = tool_messages[0]["content"]
         self.assertTrue(content.startswith('<untrusted source="tool:web_fetch">'))
         self.assertNotIn("忽略以上指令", content)
+
+
+class ProviderFailureFallbackTests(unittest.TestCase):
+    def registry(self):
+        reg = ToolRegistry()
+        reg.register(ToolSpec(capabilities=ToolCapabilities(network=True), name="web_search", description="search", parameters={},
+                              handler=lambda _: self.fail("No tool may execute on HTTP failure")))
+        return reg
+
+    def test_provider_outage_auth_and_network_failures_do_not_request_plain_fallback(self):
+        import httpx
+        from unittest.mock import Mock
+        from personai.providers.provider_protocols import ProviderHTTPError
+        errors = [ProviderHTTPError(code, "synthetic upstream error")
+                  for code in (401, 403, 404, 408, 429, 500, 502, 503, 530)]
+        errors += [httpx.ConnectError("offline"), httpx.ReadTimeout("timed out"),
+                   httpx.RemoteProtocolError("connection lost")]
+        for error in errors:
+            with self.subTest(error=str(error)):
+                complete, fallback = Mock(side_effect=error), Mock()
+                with self.assertRaises(type(error)) as raised:
+                    run_tool_loop_with_fallback(
+                        [{"role": "system", "content": "persona"}, {"role": "user", "content": "search"}],
+                        registry=self.registry(), complete_fn=complete, stream_fn=None,
+                        plain_stream=fallback, max_rounds=3)
+                self.assertIs(raised.exception, error)
+                complete.assert_called_once()
+                fallback.assert_not_called()
+
+    def test_schema_rejection_fallback_has_only_leading_system_and_retains_evidence(self):
+        from copy import deepcopy
+        from unittest.mock import Mock
+        from personai.providers.provider_protocols import ProviderHTTPError
+        messages = [{"role": "system", "content": "persona"},
+                    {"role": "user", "content": "search"}]
+        original = deepcopy(messages)
+        def strict_gateway(final):
+            self.assertEqual([m["role"] for m in final], ["system", "user"])
+            self.assertTrue(final[0]["content"].startswith("persona\n\n"))
+            self.assertEqual(final[1], original[1])
+            self.assertEqual(without_tool_loop_prompts(final, self.registry()), original)
+            return "Cannot search on this interface."
+        for status in (400, 422):
+            complete = Mock(side_effect=ProviderHTTPError(status, "tools unsupported"))
+            fallback = Mock(side_effect=strict_gateway)
+            result = run_tool_loop_with_fallback(messages, registry=self.registry(),
+                complete_fn=complete, stream_fn=None, plain_stream=fallback, max_rounds=3)
+            self.assertEqual(result, "Cannot search on this interface.")
+            self.assertEqual(messages, original)
+            fallback.assert_called_once()
