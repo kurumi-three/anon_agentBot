@@ -121,8 +121,13 @@ class PluginManager:
                 manifest = record.get("manifest")
                 if not isinstance(manifest, dict) or not isinstance(manifest.get("runtime"), dict):
                     raise ValueError("invalid manifest")
-                entry = safe_relative(manifest["runtime"].get("entry"))
-                manifest_from({"plugin.json": json.dumps(manifest).encode(), entry: b""})
+                runtime = manifest["runtime"]
+                if runtime.get("kind") == "command-stdio":
+                    # 外部命令型：重新走完整清单校验（command/args/env）。
+                    manifest_from({"plugin.json": json.dumps(manifest).encode()})
+                else:
+                    entry = safe_relative(runtime.get("entry"))
+                    manifest_from({"plugin.json": json.dumps(manifest).encode(), entry: b""})
                 if manifest["id"] != plugin_id:
                     raise ValueError("manifest identity mismatch")
                 tools = record.get("tools")
@@ -228,20 +233,42 @@ class PluginManager:
             raise PluginError("插件文件已变化，不能沿用旧授权；请卸载后重新安装。")
         return self._path("packages", record["id"], manifest["runtime"]["entry"])
 
+    def _verify_command_runtime(self, record) -> None:
+        """command 型插件被篡改的防线：包内容变化必须反映在 digest 上。"""
+        package = self._path("packages", record["id"])
+        manifest, _, digest = inspect_package(package)
+        if digest != record["digest"] or manifest != record["manifest"]:
+            raise PluginError("插件文件已变化，不能沿用旧授权；请卸载后重新安装。")
+
+    def _launch_argv(self, record, python: str) -> tuple[list[str], dict[str, str] | None, Path | None]:
+        """按运行时类型返回 (argv, 固定环境变量, python 入口或 None)。"""
+        runtime = record["manifest"]["runtime"]
+        if runtime.get("kind") == "command-stdio":
+            self._verify_command_runtime(record)
+            argv = [runtime["command"], *runtime.get("args", [])]
+            return argv, dict(runtime.get("env") or {}), None
+        entry = self._verified_entry(record)
+        return [], None, entry
+
     def enable(self, plugin_id: str, *, trusted: bool, python: str,
                expected_digest: str) -> dict:
         if trusted is not True:
             raise PluginError("启用会运行本地程序，必须先由用户确认信任。")
-        interpreter = Path(python)
-        if not python or not interpreter.is_absolute() or not interpreter.is_file():
-            raise PluginError("请选择已安装的 Python 解释器绝对路径；不会自动安装依赖。")
-        if getattr(sys, "frozen", False) and interpreter.resolve() == Path(sys.executable).resolve():
-            raise PluginError("打包版需要独立 Python 解释器，不能使用 PersonAI.exe。")
         with self._lock:
             state = self._read()
             record = self._record(state, plugin_id)
             if expected_digest != record["digest"]:
                 raise PluginError("插件版本已变化，请重新查看后确认。")
+            is_command = record["manifest"]["runtime"].get("kind") == "command-stdio"
+            if not is_command:
+                interpreter = Path(python)
+                if not python or not interpreter.is_absolute() or not interpreter.is_file():
+                    raise PluginError("请选择已安装的 Python 解释器绝对路径；不会自动安装依赖。")
+                if getattr(sys, "frozen", False) and interpreter.resolve() == Path(sys.executable).resolve():
+                    raise PluginError("打包版需要独立 Python 解释器，不能使用 PersonAI.exe。")
+            else:
+                # command 型的 "python" 字段存命令行字符串，仅作展示与重放校验。
+                interpreter = None
             runner = self._reserve(plugin_id)
             generation = uuid.uuid4().hex
             record.update(enabled=False, generation=generation, tools=[], error="")
@@ -253,10 +280,14 @@ class PluginManager:
             snapshot = copy.deepcopy(record)
         _invalidate()
         try:
-            entry = self._verified_entry(snapshot)
+            argv, fixed_env, entry = self._launch_argv(snapshot, python)
             data = self._path("data", plugin_id)
             data.mkdir(parents=True, exist_ok=True)
-            tools = runner.run(str(interpreter), entry, data, _discover, timeout=DISCOVERY_TIMEOUT)
+            if entry is not None:
+                tools = runner.run(python, entry, data, _discover, timeout=DISCOVERY_TIMEOUT)
+            else:
+                tools = runner.run("", data / "-", data, _discover, timeout=DISCOVERY_TIMEOUT,
+                                   command=argv, command_env=fixed_env)
             with self._lock:
                 state = self._read()
                 record = self._record(state, plugin_id)
@@ -266,7 +297,8 @@ class PluginManager:
                             if k != plugin_id and r.get("enabled"))
                 if total + len(tools) > MAX_ACTIVE_TOOLS:
                     raise PluginError("启用工具总数超过 48 项，请先停用不需要的插件。")
-                record.update(enabled=True, tools=tools, python=str(interpreter), error="")
+                record.update(enabled=True, tools=tools,
+                              python=(str(interpreter) if interpreter else " ".join(argv)), error="")
                 self._write(state)
                 return copy.deepcopy(record)
         except Exception as exc:
@@ -333,7 +365,7 @@ class PluginManager:
             runner = self._reserve(plugin_id)
             snapshot = copy.deepcopy(record)
         try:
-            entry = self._verified_entry(snapshot)
+            argv, fixed_env, entry = self._launch_argv(snapshot, snapshot.get("python") or "")
             data = self._path("data", plugin_id)
             data.mkdir(parents=True, exist_ok=True)
 
@@ -348,8 +380,13 @@ class PluginManager:
                         raise PluginError("插件调用已取消，未发送新操作。")
                 return rpc.request("tools/call", {"name": name, "arguments": arguments})
 
-            result = runner.run(snapshot["python"], entry, data, invoke,
-                                timeout=CALL_TIMEOUT, should_stop=should_stop)
+            if entry is not None:
+                result = runner.run(snapshot["python"], entry, data, invoke,
+                                    timeout=CALL_TIMEOUT, should_stop=should_stop)
+            else:
+                result = runner.run("", data / "-", data, invoke,
+                                    timeout=CALL_TIMEOUT, should_stop=should_stop,
+                                    command=argv, command_env=fixed_env)
             content = result.get("content", [])
             if not isinstance(content, list) or len(content) > 32:
                 raise PluginError("插件返回了无效的内容列表。")

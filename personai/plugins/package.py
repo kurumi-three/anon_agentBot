@@ -58,11 +58,36 @@ def manifest_from(files: dict[str, bytes]) -> dict:
         if not isinstance(value, str) or not value.strip() or len(value) > limit:
             raise PluginError(f"插件 {field} 为空或过长。")
     runtime = manifest["runtime"]
-    if not isinstance(runtime, dict) or set(runtime) != {"kind", "entry"} or runtime["kind"] != "python-stdio":
-        raise PluginError("第一版仅支持 python-stdio MCP 插件。")
-    entry = safe_relative(runtime["entry"])
-    if not entry.endswith(".py") or entry not in files:
-        raise PluginError("清单指定的 Python 入口不存在。")
+    if not isinstance(runtime, dict):
+        raise PluginError("runtime 必须是对象。")
+    kind = runtime.get("kind")
+    if kind == "python-stdio":
+        if set(runtime) != {"kind", "entry"}:
+            raise PluginError("python-stdio 运行时只接受 kind 和 entry 字段。")
+        entry = safe_relative(runtime["entry"])
+        if not entry.endswith(".py") or entry not in files:
+            raise PluginError("清单指定的 Python 入口不存在。")
+    elif kind == "command-stdio":
+        # 外部命令型 MCP（npx/uvx/自带 exe）。包里不放可执行文件，
+        # 只声明命令与参数；运行时由用户选择信任。
+        if set(runtime) != {"kind", "command", "args", "env"}:
+            raise PluginError("command-stdio 运行时需要 kind/command/args/env 字段。")
+        command = runtime["command"]
+        if (not isinstance(command, str) or not command.strip()
+                or len(command) > 200 or any(c in command for c in "\/:*?\"<>|")):
+            raise PluginError("command 必须是 1-200 字符的可执行文件名，不含路径分隔符。")
+        args = runtime["args"]
+        # 单项 4000：容纳 npx 包名带版本、内联小脚本；总清单仍限 16KB。
+        if (not isinstance(args, list) or len(args) > 32
+                or any(not isinstance(a, str) or len(a) > 4000 for a in args)):
+            raise PluginError("args 应为至多 32 项、每项至多 4000 字符的参数。")
+        env = runtime["env"]
+        if (not isinstance(env, dict) or len(env) > 8
+                or any(not isinstance(k, str) or not k or len(k) > 64
+                       or not isinstance(v, str) or len(v) > 500 for k, v in env.items())):
+            raise PluginError("env 应为至多 8 项的字符串环境变量表。")
+    else:
+        raise PluginError("仅支持 python-stdio 或 command-stdio MCP 插件。")
     permissions = manifest["permissions"]
     if (not isinstance(permissions, list) or len(permissions) > 8
             or any(not isinstance(p, str) or not p.strip() or len(p) > 200 for p in permissions)):
