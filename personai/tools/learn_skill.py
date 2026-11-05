@@ -84,7 +84,8 @@ def _review_content(name: str, content: str, cfg: LearnSkillConfig) -> tuple[boo
     """安全审查。协调器模型优先，回退默认模型；审查打不通 = 不安全（fail-closed）。"""
     try:
         from ..config import load_app_config
-        from personai.providers.provider_client import complete_chat, resolve_model_config_by_id
+        from personai.providers.model_config import resolve_model_config_by_id
+        from personai.providers.model_service import get_model_service
         from personai.metrics.usage import usage_source
 
         moderator_id = load_app_config().get("moderatorProviderId")
@@ -92,7 +93,7 @@ def _review_content(name: str, content: str, cfg: LearnSkillConfig) -> tuple[boo
             moderator_id if isinstance(moderator_id, str) else None
         )
         with usage_source("skill"):
-            raw = complete_chat(
+            raw = get_model_service().complete_chat(
                 [
                     {"role": "system", "content": _REVIEW_SYSTEM},
                     {

@@ -286,11 +286,11 @@ def study_repo(
         return "", f"{full_name} 既没 README 也读不到结构，跳过"
 
     try:
-        from personai.providers.provider_client import complete_chat
+        from personai.providers.model_service import get_model_service
         from personai.metrics.usage import usage_source
 
         with usage_source("study"):
-            text = complete_chat(
+            text = get_model_service().complete_chat(
                 [
                     {"role": "system", "content": build_study_prompt()},
                     {"role": "user", "content": render_material(material)},

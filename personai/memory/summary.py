@@ -51,7 +51,8 @@ def _sources(rows, budget):
 
 def context(session_id, *, config, should_stop=lambda: False, complete=None):
     from personai.agent import sessions as agent_sessions, conversation
-    from personai.providers.provider_client import complete_chat, resolve_model_config_by_id
+    from personai.providers.model_config import resolve_model_config_by_id
+    from personai.providers.model_service import get_model_service
     from personai.metrics.usage import usage_source
     settings = memory_embeddings.load_settings()
     if not settings['enabled'] or not settings['summaryEnabled'] or should_stop():
@@ -87,7 +88,7 @@ def context(session_id, *, config, should_stop=lambda: False, complete=None):
                     {'role': 'user', 'content': json.dumps({
                         'previous_summary': state.get('content', ''), 'turns': sources}, ensure_ascii=False)}]
                 with usage_source('memory', session_id):
-                    result = (complete or complete_chat)(messages, config=summary_config,
+                    result = (complete or get_model_service().complete_chat)(messages, config=summary_config,
                         max_tokens=min(4096, max(800, max_chars * 2)),
                         timeout=12, retries=0, should_stop=should_stop)
                 current = memory_embeddings.load_settings()

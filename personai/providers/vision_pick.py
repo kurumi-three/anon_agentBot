@@ -1,6 +1,6 @@
 """视觉模型的探测式兜底。
 
-单独成模块是为了能被 `provider_client` 与测试分别导入，不用为了一个
+单独成模块是为了能被 `model_config` 与测试分别导入，不用为了一个
 「名字像不像多模态」的判断把整个 provider 客户端拖进单元测试。
 """
 from __future__ import annotations

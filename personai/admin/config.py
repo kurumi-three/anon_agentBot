@@ -197,10 +197,10 @@ def snapshot(section):
             extra['memory'] = memory_embeddings.diagnostics()
     elif section == 'qq':
         from personai.channels.qq_channel import load_qq_settings
-        from personai.services.qq_channel_service import get_qq_channel_service
+        from personai.services.plugin_host_service import get_application_plugins
         raw = asdict(load_qq_settings(with_token=False))
         raw['token'] = ''
-        extra['status'] = get_qq_channel_service().status()
+        extra['status'] = get_application_plugins().qq_status()
         # 好友工具勾选列表：枚举当前注册的全部工具；本地能力标记不可选
         try:
             from personai.tools.registry import get_default_registry
@@ -333,6 +333,6 @@ def save(section, expected, values):
                 invalidate_default_registry()
         event_bus.publish('admin.settings_changed', {'section': section}, source='admin')
     if section == 'qq':
-        from personai.services.qq_channel_service import get_qq_channel_service
-        get_qq_channel_service().restart()
+        from personai.services.plugin_host_service import get_application_plugins
+        get_application_plugins().restart_qq()
     return snapshot(section)

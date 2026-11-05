@@ -48,6 +48,8 @@
 `tests/test_prompt_cache_prefix.py` 把这个排列本身变成断言：如果有人图省事把时间
 或记忆拼回 `system`，功能上一切正常、其它测试也可能全绿，只有这个测试和账单会发现。
 
+工具收尾是一次临时的协议兼容例外：收尾规则合入开头的系统消息，满足只接受首条系统指令的网关；保留原有用户消息与工具证据，下一轮去除收尾规则。常规对话的稳定前缀和动态段位置不变。
+
 ## 参考源码
 - [MaiBot 统计字段](https://github.com/Mai-with-u/MaiBot/blob/813d402529c914e8b9819bd231efd4a74dd46b23/dashboard/src/routes/statistics/types.ts)
 - [MaiBot 缓存报告与诊断](https://github.com/Mai-with-u/MaiBot/blob/813d402529c914e8b9819bd231efd4a74dd46b23/src/services/llm_cache_stats.py)

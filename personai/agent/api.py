@@ -135,9 +135,9 @@ def _request_id(request: Request) -> str:
 def _known_redact_values(api_token: str) -> tuple[str, ...]:
     values = {str(api_token or "")}
     try:
-        from personai.providers import provider_client
+        from personai.providers import model_config
 
-        for provider in provider_client.load_providers():
+        for provider in model_config.load_providers():
             values.add(str(getattr(provider, "api_key", "") or ""))
     except Exception:
         pass

@@ -18,7 +18,7 @@ from PySide6.QtMultimedia import QAudioFormat, QAudioSource, QMediaDevices
 
 from personai.config import get_personai_dir, load_app_config
 from personai.common.log import get_logger
-from personai.providers.provider_client import Provider, load_providers
+from personai.providers.model_config import Provider, load_providers
 from personai.speech.model_download import LocalModelMissing, ensure_asr_model
 
 _log = get_logger("speech_input")

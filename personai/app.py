@@ -152,8 +152,8 @@ def run() -> int:
     # 可选的本机/局域网 Agent API 与桌宠共用同一个进程内 AgentHost。
     # 默认关闭；启用后由独立 daemon 线程运行 Uvicorn，不占用 Qt 主线程。
     agent_api = get_agent_api_service()
-    from .services.qq_channel_service import get_qq_channel_service
-    qq_channel = get_qq_channel_service()
+    from .services.plugin_host_service import get_application_plugins
+    application_plugins = get_application_plugins()
 
     # 托盘的「项目」窗切换活跃项目后，重启 watcher 去监听新项目；
     # 「模型设置」改了屏幕感知配置后，重启 vision_watcher 让其立即生效。
@@ -192,8 +192,9 @@ def run() -> int:
     lifecycle.add("资源诊断", resource_monitor.stop)
     lifecycle.add("代码监听", code_watcher.stop)
     lifecycle.add("Agent API", agent_api.stop)
-    lifecycle.add("QQ 渠道", qq_channel.stop)
+    lifecycle.add("插件入站", application_plugins.stop_ingress)
     lifecycle.add("任务运行时", workspace_manager.shutdown)
+    lifecycle.add("内置服务插件", application_plugins.shutdown)
     from .plugins.manager import shutdown_plugins
     lifecycle.add("插件进程", shutdown_plugins)
     lifecycle.add("Live2D", Live2DRenderer.instance().dispose)
@@ -230,7 +231,7 @@ def run() -> int:
             ("定时任务", scheduler.start),
             # 网络服务永远是可选能力，异常不能阻止桌宠主进程启动。
             ("Agent API", agent_api.start),
-            ("QQ 渠道", qq_channel.start),
+            ("内置服务插件", application_plugins.start_background),
             ("环境感知", env.start),
         ):
             try:

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from personai.workspace import member_profiles, members
-from personai.providers import provider_client
+from personai.providers import model_config
 from personai.config import atomic_write_json, get_personai_dir, load_app_config
 from personai.prompts.assistant_identity import ASSISTANT_ID, ASSISTANT_TARGET_ID, assistant_identity
 
@@ -38,7 +38,7 @@ class AgentTargetCatalog:
         self,
         *,
         member_source: Any = members,
-        provider_source: Any = provider_client,
+        provider_source: Any = model_config,
         store_path: Optional[Path] = None,
     ) -> None:
         self._members = member_source

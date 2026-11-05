@@ -2,6 +2,9 @@
 from __future__ import annotations
 from .approval import bind_environment
 
+import httpx
+
+from personai.providers.provider_protocols import ProviderHTTPError
 from personai.providers.provider_transport import RequestCancelled, RequestDeadlineExceeded
 
 import json
@@ -219,6 +222,8 @@ def without_tool_loop_prompts(
             content = str(msg.get("content") or "")
             if content.startswith(_FINAL_ANSWER_MARKER):
                 continue
+            content = content.split("\n\n" + _FINAL_ANSWER_MARKER, 1)[0]
+            msg["content"] = content
             if content == hint:
                 continue
             if content.endswith("\n\n" + hint):
@@ -270,8 +275,13 @@ def _final_answer(
     if should_stop and should_stop():
         return ""
     final_messages = without_tool_loop_prompts(messages, registry)
-    final_messages.append({"role": "system", "content":
-                           _FINAL_ANSWER_MARKER + "\n" + reason + "\n" + _FINAL_ANSWER_RULES})
+    instruction = _FINAL_ANSWER_MARKER + "\n" + reason + "\n" + _FINAL_ANSWER_RULES
+    # Strict chat gateways allow system instructions only before conversation turns.
+    # Keep one leading system message and leave user/tool evidence in its original role.
+    if final_messages and final_messages[0].get("role") == "system":
+        final_messages[0]["content"] = str(final_messages[0].get("content") or "") + "\n\n" + instruction
+    else:
+        final_messages.insert(0, {"role": "system", "content": instruction})
     result = invoke(final_messages)
     if should_stop and should_stop():
         return ""
@@ -302,7 +312,8 @@ def run_tool_loop_with_fallback(
 ) -> str:
     """工具环 + 统一兜底:chat_panel 与 chat_api runtime 共用的编排入口。
 
-    工具阶段失败时至多一次无工具收尾，保留已执行结果与追加要求。
+    工具协议失败时至多一次无工具收尾，保留已执行结果与追加要求。
+    网络/超时、鉴权、限流和服务端 HTTP 故障直接上报，不另发同线路兜底。
     plain_stream 必须只返回完整文本，不直接向 UI 发 delta；统一校验后发布。
     收尾失败、证据写入失败与取消均不触发再次请求或工具重放。
     """
@@ -649,7 +660,11 @@ def run_tool_loop(
         except ToolEvidenceError:
             raise
         except Exception as exc:  # noqa: BLE001
-            if isinstance(exc, (RequestCancelled, RequestDeadlineExceeded)):
+            if isinstance(exc, (RequestCancelled, RequestDeadlineExceeded, httpx.TransportError)):
+                raise
+            # A plain request cannot repair an unavailable/auth-failing/rate-limited endpoint.
+            # Keep the compatibility fallback for tool-schema rejection (400/422) only.
+            if isinstance(exc, ProviderHTTPError) and exc.status_code not in (400, 422):
                 raise
             _log.warning("tool-aware complete failed: %s", exc)
             raise ToolLoopError(

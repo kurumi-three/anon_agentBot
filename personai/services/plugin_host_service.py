@@ -1,0 +1,150 @@
+"""Application assembly for builtin plugins; Qt and HTTP share this supervisor."""
+from __future__ import annotations
+
+import threading
+
+from personai.common.event_bus import get_event_bus
+from personai.common.log import get_logger
+from personai.plugins.builtins.qq import QQPlugin, QQ_MANIFEST, QQ_PLUGIN_ID
+from personai.plugins.core_services import AGENT_HOST, CONTEXT, POLICY, MODELS
+from personai.plugins.builtins.model_providers import ModelProvidersPlugin, MODEL_MANIFEST, MODEL_PLUGIN_ID
+from personai.plugins.host import PluginHost
+from personai.plugins.services import ServiceRegistry
+
+_log = get_logger('services.plugins')
+
+
+def _agent_host():
+    from personai.agent.host import get_agent_host
+    return get_agent_host()
+
+
+def _policy_engine():
+    from personai.tools.policy_engine import get_policy_engine
+    return get_policy_engine()
+
+
+def _model_service():
+    from personai.providers.model_service import ModelService
+    return ModelService()
+
+
+def _host_services() -> ServiceRegistry:
+    services = ServiceRegistry()
+    services.register_factory(AGENT_HOST, _agent_host)
+    services.register_factory(CONTEXT, lambda: services.get(AGENT_HOST).context_service)
+    services.register_factory(POLICY, _policy_engine)
+    services.register_factory(MODELS, _model_service)
+    return services
+
+
+class ApplicationPluginService:
+    def __init__(self, *, qq_plugin=None, services=None, events=None):
+        services = services if services is not None else _host_services()
+        self._qq = qq_plugin if qq_plugin is not None else QQPlugin()
+        self.host = PluginHost(services, events if events is not None else get_event_bus())
+        try:
+            services.owner(MODELS)
+        except LookupError:
+            services.register_factory(MODELS, _model_service)
+        self.host.register(MODEL_MANIFEST, ModelProvidersPlugin())
+        self.host.register(QQ_MANIFEST, self._qq, enabled=self._qq.enabled)
+        self._condition = threading.Condition()
+        self._pending: set[str] = set()
+        self._closed = False
+        self._shutdown_requested = False
+        self._thread = None
+
+    def start_background(self) -> bool:
+        return self.restart_qq()
+
+    def restart_qq(self) -> bool:
+        """Coalesce settings changes; never join a QQ worker on the Qt thread."""
+        with self._condition:
+            if self._closed:
+                return False
+            self._pending.add(QQ_PLUGIN_ID)
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._run, name='builtin-plugins', daemon=True)
+                self._thread.start()
+            return True
+
+    def _run(self) -> None:
+        try:
+            while True:
+                with self._condition:
+                    if self._closed or not self._pending:
+                        return
+                    plugin_id = self._pending.pop()
+                try:
+                    self.host.restart(plugin_id)
+                except Exception as exc:
+                    _log.warning('内置插件启停失败 (%s)', type(exc).__name__)
+        finally:
+            with self._condition:
+                self._thread = None
+                # Recheck under the same lock: a request arriving between the
+                # idle check and finally must not be left without a worker.
+                if self._pending and not self._closed:
+                    self._thread = threading.Thread(target=self._run, name='builtin-plugins', daemon=True)
+                    self._thread.start()
+                closed, shutdown = self._closed, self._shutdown_requested
+            if shutdown:
+                self.host.shutdown()
+            elif closed:
+                self.host.stop(QQ_PLUGIN_ID)
+
+    def model_service(self):
+        from personai.providers.registry import ProviderUnavailable
+        with self._condition:
+            if self._closed:
+                raise ProviderUnavailable('应用正在退出，不能发起新的模型请求')
+        state = self.host.status(MODEL_PLUGIN_ID)
+        # The normal request path does not wait on QQ's lifecycle lock.
+        if state['state'] in ('registered', 'starting'):
+            if not self.host.start(MODEL_PLUGIN_ID):
+                raise ProviderUnavailable('内置模型协议启动失败')
+            state = self.host.status(MODEL_PLUGIN_ID)
+        if state['closed'] or state['state'] != 'running':
+            raise ProviderUnavailable('内置模型协议未就绪或已停止')
+        return self.host.services.get(MODELS)
+
+    def stop_ingress(self) -> bool:
+        """Close new work before the desktop cancels runtimes and background jobs."""
+        with self._condition:
+            self._closed = True
+            self._pending.clear()
+        return self.host.stop(QQ_PLUGIN_ID)
+
+    def qq_status(self) -> dict:
+        status = self._qq.status()
+        lifecycle = self.host.status(QQ_PLUGIN_ID)
+        with self._condition:
+            pending = QQ_PLUGIN_ID in self._pending
+        if lifecycle['state'] == 'disabled':
+            status = {'state': 'disabled', 'error': '', 'running': False}
+        elif lifecycle['state'] == 'failed' and not status.get('error'):
+            status = {**status, 'state': 'failed', 'error': 'plugin_lifecycle'}
+        return {**status, 'plugin': lifecycle, 'restartPending': pending}
+
+    def shutdown(self) -> bool:
+        with self._condition:
+            self._shutdown_requested = True
+            self._closed = True
+            self._pending.clear()
+        success = self.host.shutdown()
+        if not success:
+            _log.warning('内置插件仍有资源等待退出；已禁止重新启动')
+        return success
+
+
+_service = None
+_service_lock = threading.Lock()
+
+
+def get_application_plugins() -> ApplicationPluginService:
+    global _service
+    with _service_lock:
+        if _service is None:
+            _service = ApplicationPluginService()
+        return _service

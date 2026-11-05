@@ -19,7 +19,7 @@
   - comment：想吐槽/旁白的文本；不想说就空字符串
 
 复用栈：
-  - provider_client.complete_chat_result —— 发给桌宠配置的模型
+  - ModelService.complete_chat_result —— 发给桌宠配置的模型
   - screen_capture.capture_window —— 当前帧截图（base64）
   - ocr 全文 —— 与截图一起给桌宠（让它看清文字）
   不复制截图循环：GalgamePlayer._observe 已经截了，这里用同一帧。
@@ -54,7 +54,7 @@ class GalCommentaryConfig:
     """吐槽/选分支的触发与限流参数。"""
 
     enabled: bool = False           # 默认关：桌宠不介入，纯本地静默推进
-    provider_mode: str = "default"  # provider_client 的 mode
+    provider_mode: str = "default"  # 模型配置的 mode
     # 每 N 个「正文-选项」周期后，允许在对话中穿插一句暖场吐槽
     warmup_interval: int = 20
     # 每多少个 CG 才问一次（CG 画面多但值得吐槽的少）
@@ -182,13 +182,14 @@ class GalCommentaryAgent:
         return "\n".join(lines)
 
     def _ask_model(self, prompt: str, frame_jpeg_bytes: Optional[bytes]) -> str:
-        """调 provider_client 发一条带/不带图的消息，返回模型文本。"""
+        """调模型服务 发一条带/不带图的消息，返回模型文本。"""
         if self._model is not None:
             # 测试注入：假模型（可呼叫则调用，否则当作固定文本）
             if callable(self._model):
                 return str(self._model(prompt))
             return str(self._model)
-        from personai.providers.provider_client import complete_chat_result, resolve_vision_model_config
+        from personai.providers.model_config import resolve_vision_model_config
+        from personai.providers.model_service import get_model_service
 
         # 带图必须走视觉模型:主对话模型多半不支持 image_url,混发直接 400。
         # 没配视觉模型就把图丢掉,退化成纯 OCR 文本判断——能干活,只是看不见画面。
@@ -222,7 +223,7 @@ class GalCommentaryAgent:
         from personai.metrics.usage import usage_source
 
         with usage_source("automation"):
-            result = complete_chat_result(
+            result = get_model_service().complete_chat_result(
                 messages,
                 mode=self._config.provider_mode,
                 config=vision_cfg,

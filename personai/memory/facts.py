@@ -37,7 +37,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from personai.config import atomic_write_json, get_personai_dir, load_json_guarded
-from personai.providers.provider_client import complete_chat
+from personai.providers.model_service import get_model_service
 
 from personai.common.log import get_logger
 
@@ -594,7 +594,7 @@ def extract_from_conversation(
         from personai.metrics.usage import usage_source
 
         with usage_source("memory"):
-            raw = complete_chat(
+            raw = get_model_service().complete_chat(
                 [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 timeout=20.0,
             )

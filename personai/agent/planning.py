@@ -63,11 +63,11 @@ def view(task: dict) -> dict | None:
 
 
 def _complete(messages: list[dict]) -> str:
-    from personai.providers.provider_client import complete_chat
+    from personai.providers.model_service import get_model_service
     from personai.metrics.usage import usage_source
     # No tools/loop. A plan cannot edit files or execute commands.
     with usage_source("task"):
-        return complete_chat(messages, mode='default', max_tokens=1800, timeout=45.0)
+        return get_model_service().complete_chat(messages, mode='default', max_tokens=1800, timeout=45.0)
 
 
 def _messages(task: dict) -> list[dict]:

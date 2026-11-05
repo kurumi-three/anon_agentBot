@@ -8,6 +8,27 @@ import re
 PROTOCOLS = ('openai', 'openai-responses', 'anthropic')
 
 
+class ProviderHTTPError(RuntimeError):
+    """HTTP failure with a safe diagnostic; never persist upstream HTML or credentials."""
+    def __init__(self, status_code: int, body: str = ''):
+        self.status_code = status_code
+        if status_code == 530 and '1033' in body and 'cloudflare' in body.lower():
+            detail = '模型线路的 Cloudflare Tunnel 暂不可用（1033），请稍后重试或切换线路。'
+        elif status_code >= 500:
+            detail = '模型服务或网关暂不可用，请稍后重试或切换线路。'
+        elif status_code in (401, 403):
+            detail = '模型接口鉴权失败，请检查 API Key 和权限。'
+        elif status_code == 429:
+            detail = '模型接口限流或额度不足，请稍后重试并检查额度。'
+        elif status_code == 404:
+            detail = '模型或接口不存在，请检查模型名称和 Base URL。'
+        elif 'system message must be at the beginning' in body.lower():
+            detail = '模型接口要求系统指令位于消息开头。'
+        else:
+            detail = '模型接口拒绝请求，请检查模型、协议与请求参数。'
+        super().__init__(f'Provider request failed: {status_code}；{detail}')
+
+
 class ProviderResponseError(RuntimeError):
     """Safe diagnostic category; contains no upstream body or credentials."""
     def __init__(self, code):

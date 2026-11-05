@@ -229,11 +229,11 @@ def write_diary(day: Optional[str] = None, *, force: bool = False) -> Optional[P
 
     body = render_material(material)
     try:
-        from personai.providers.provider_client import complete_chat
+        from personai.providers.model_service import get_model_service
         from personai.metrics.usage import usage_source
 
         with usage_source("diary"):
-            text = complete_chat(
+            text = get_model_service().complete_chat(
                 [
                     {"role": "system", "content": build_diary_prompt()},
                     {"role": "user", "content": f"今天（{target_day}）的痕迹：\n\n{body}"},
