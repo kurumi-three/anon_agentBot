@@ -27,7 +27,11 @@ def assistant_identity() -> dict:
 def build_task_prompt(objective: str) -> str:
     from personai.prompts.prompt_builder import build_system_prompt
 
-    return build_system_prompt(user_message=objective) + "\n\n" + (
+    return build_system_prompt(user_message=objective) + "\n\n" + task_clause()
+
+
+def task_clause() -> str:
+    return (
         "[桌宠委托执行约定]\n"
         "你以当前桌宠身份负责本次委托，与日常聊天使用同一身份和记忆。"
         "根据任务需要理解要求、使用可用工具、检查结果并交付；简单任务直接完成。"

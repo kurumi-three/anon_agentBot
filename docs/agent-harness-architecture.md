@@ -155,7 +155,12 @@ HarnessRuntime
 
 - `assistant_identity.py` 提供稳定身份 `pet` 和目标 `agent-target-personai-pet`。名称来自与聊天相同的 `load_default_role()`；改名或切换模型不改变会话引用的目标 ID。
 - `HarnessSpec(objective=...)` 的 `single` 策略默认使用桌宠目标，不要求 member 文件存在。目标使用当前默认模型，没有单独的帮手 provider 配置。
-- `ChatApiRuntimeHandle` 在后台执行线程中为每轮请求重建 `build_system_prompt(user_message=...)`，复用角色、相关记忆、习惯、上下文、knowledge 和 pack，再附加任务执行约定。追问与恢复同样刷新。工具调用、确认、取消和轮数上限仍由现有 runtime/tool policy 执行，没有放宽权限。
+- `ChatApiRuntimeHandle` 在后台执行线程中为每轮请求重建提示词，分成两半：
+  `build_prompt_parts()` 返回的**稳定段**（角色、渠道语境、对话习惯、不可信内容声明）
+  进 `system`，**动态段**（当前时间、相关记忆、感知上下文、knowledge、pack）
+  作为末尾独立的 `user` 消息追加。这样每轮变化的内容不落在消息 0 上，
+  提供方的字节前缀缓存才能跨轮命中（详见 `docs/usage-and-cache.md`）。
+  动态段不写入数据库，只存在于本轮投影里。追问与恢复同样刷新。工具调用、确认、取消和轮数上限仍由现有 runtime/tool policy 执行，没有放宽权限。
 - 新委托不再使用原帮手路径的 600 字提示约束或固定 800 token 上限；输出限制交由已有模型配置处理。
 - UI 的快照新增 `assistant`；新建委托去掉成员多选和“新增帮手”，右栏展示“我的桌宠”、执行状态、资源及已有验收区。进度来自已有运行事件，不伪造规划或验证阶段。
 - 停止在应用启动时注册旧帮手互聊服务，同时移除相应开关。没有新增后台轮询。
@@ -453,3 +458,14 @@ Harness Run 的 `completed` 只表示模型执行结束。`failed` 表示执行�
 桌宠流程测试经真实 `_TaskCanvasBridge → WorkspaceManager → HarnessRuntime → AgentHost → SQLite/EventBus` 在没有任何帮手的临时目录直接创建并执行委托，验证身份、执行完成、记录进入档案、追加下一轮、重复提交、增量消息、取消，以及新 Host/新桥接读取相同记录。模型调用使用可控测试适配器，数据使用临时目录，不访问真实 API。`test_chat_api_runtime` 验证后台线程的角色/记忆刷新；`test_tools_runtime` 验证桌宠工具执行仍等待人工确认。它们不替代真实模型的人工验收。
 
 验收条件已可在发起委托时写进 `HarnessSpec`（AutoAI 的 Change 定义），文件产物与工具证据及人工验收也已关联，可选的执行前计划审核已落地；产物收据已覆盖文档交付、学习笔记、技能笔记与精读笔记，成果内容可限长核对并可选提供给自动评审。外部 Codex Runner 已接入统一 `AgentHost`，支持固定项目目录、只读／工作区可写权限、取消、重试、原生线程续聊和事件摘要；仍待补齐的是跨进程断点续跑、Runner 原始事件的可选归档／回放、规划阶段只读调查工具，以及插件 Linux 分支实机验证。AAAAGENT 式的「任务卡确认前不发送、回执状态未知不重发」思路已在委托箱/返工流程中体现，外部执行器的 receipt 版本冲突仍应在断点续跑阶段继续沿用。DeepSeek Harness 提供运行时与 Agent 协作的参考，AutoAI-Harness 提供规划、执行证据与验收治理的参考。
+
+
+## 跨 Runtime 的本轮上下文
+
+Host 创建 RuntimeRequest 时提供 `SessionIdentity` 和 `ContextService.prepare`。
+准备工作在 Runtime 工作线程里执行，避免检索或摘要准备阻塞界面线程。
+聊天 API 使用准备好的消息列表，外部 Runner 使用同一稳定说明与本轮动态上下文，
+其原生历史仍由外部进程负责。会话成功结束后的情节保存仍由 Host 调度。
+
+旧 `workspace_id` 存储列保留兼容；服务使用 `project_id`、`memory_scope`、`fact_scope`、
+`route_namespace`、`workspace_root` 的明确含义。

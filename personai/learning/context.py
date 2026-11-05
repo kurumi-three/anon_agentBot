@@ -21,19 +21,9 @@ def runtime_context(session_id, turn_id, profile=None, *, should_stop=lambda: Fa
         if session and turn and turn['session_id'] == session_id:
             saved = (sessions.get_harness_spec(session_id) or {}).get('conversation')
             actual = saved if isinstance(saved, dict) else (profile or {})
-            channel = actual.get('channel')
-            workspace = str(session.get('workspace_id') or '')
-            if channel == 'qq':
-                sender = str(actual.get('senderId') or '')
-                if sender:
-                    # 好友会话：学习记录也隔离到好友自己的命名空间
-                    scope = ('qq', f'qq-friend:{sender}')
-                else:
-                    scope = ('qq', workspace if workspace.startswith('qq:') else 'session:' + session_id)
-            elif channel in {'desktop', 'pet'}:
-                scope = ('desktop', workspace)
-            else:
-                scope = ('task', workspace or 'session:' + session_id)
+            from personai.agent.session_identity import SessionIdentity
+            identity = SessionIdentity.from_session(session, actual)
+            scope = (identity.channel, identity.memory_scope)
             value = {'session_id': session_id, 'turn_id': turn_id, 'scope': scope, 'should_stop': should_stop}
     except Exception:
         _log.debug('无法绑定学习记录范围', exc_info=True)

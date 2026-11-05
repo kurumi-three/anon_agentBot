@@ -28,6 +28,8 @@ from __future__ import annotations
 from personai.common.storage import serialized_app_config
 
 import json
+from contextlib import contextmanager
+from contextvars import ContextVar
 from personai.common.storage import read_json
 import re
 import threading
@@ -124,8 +126,23 @@ def _migrate_project_context(bucket: Any) -> dict:
     return out
 
 
+_project_scope = ContextVar('fact_project_scope', default=None)
+
+
+@contextmanager
+def project_scope(scope):
+    token = _project_scope.set(str(scope or GLOBAL_PROJECT_SCOPE))
+    try:
+        yield
+    finally:
+        _project_scope.reset(token)
+
+
 def _active_project_scope() -> str:
-    """当前写入/注入用的 workspace id；无活跃项目 → _global。"""
+    """Use the originating session when bound; desktop configuration otherwise."""
+    bound = _project_scope.get()
+    if bound is not None:
+        return bound
     try:
         from personai.workspace import workspaces
 

@@ -22,7 +22,33 @@
 一次用户消息可能触发多次模型请求，调用次数与消息条数不同。
 记录本身、交付清单核实与人工验收不会增加模型调用。
 
-参考源码：
+## 提示词排列与缓存命中
+
+服务商的前缀缓存按**字节前缀**命中：两次请求从第一个 token 起逐字节相同时才复用。
+所以提示词的排列直接决定命中率，而命中率会体现在用量页的「已报告请求命中率」上。
+
+当前排列（2026-10 起）：
+
+| 位置 | 内容 | 每轮是否变化 |
+| --- | --- | --- |
+| `system`（消息 0） | 角色、渠道语境、对话习惯、不可信内容声明 | 几乎不变 |
+| 历史 | 用户与助手消息 | 只在尾部追加 |
+| 末尾 `user` | 当前时间、召回的记忆、感知上下文、命中笔记、学习记录 | 每轮都变 |
+
+关键约束：**每轮都会变的东西必须放在尾部**。只要时间或记忆还在 `system` 里，
+消息 0 就每轮重建，缓存从第一个 token 起失效，整段历史重新计费——实测同一会话的
+命中率在 2% 和 98% 之间横跳，就是这么来的。
+
+动态段作为独立的 `user` 消息追加、且不写入数据库，因此：
+
+- 历史本身保持干净，下一轮不会因为上一轮的动态段而错位；
+- 前缀命中区间逐轮增长（轮 1 命中 `[system, u1]`，轮 2 命中 `[system, u1, a1, u2]`……）；
+- 代价是每轮末尾那一小块动态段和它之后的内容要重新付全价，比 system 全废便宜得多。
+
+`tests/test_prompt_cache_prefix.py` 把这个排列本身变成断言：如果有人图省事把时间
+或记忆拼回 `system`，功能上一切正常、其它测试也可能全绿，只有这个测试和账单会发现。
+
+## 参考源码
 - [MaiBot 统计字段](https://github.com/Mai-with-u/MaiBot/blob/813d402529c914e8b9819bd231efd4a74dd46b23/dashboard/src/routes/statistics/types.ts)
 - [MaiBot 缓存报告与诊断](https://github.com/Mai-with-u/MaiBot/blob/813d402529c914e8b9819bd231efd4a74dd46b23/src/services/llm_cache_stats.py)
 - [Nekro Agent 主面板](https://github.com/KroMiose/nekro-agent/tree/b1baddc1e37913b516634baff7eb6c581de3527d/frontend/src/pages/dashboard)

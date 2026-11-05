@@ -31,7 +31,8 @@
 调研了几个业界方案，借鉴概念但不照搬架构：
 
 - **Letta（原 MemGPT）** — core memory 的 `human` block 是常驻 system prompt 的用户画像，
-  模型自己持续改写。→ 借鉴其"常驻注入"模式，与本项目 `build_system_prompt` 天然契合。
+  模型自己持续改写。→ 借鉴其"常驻注入"模式；本项目把它放在 `build_prompt_parts`
+  的**稳定段**里（进 system），习惯没变就不会破坏前缀缓存。
 - **mem0** — 抽取时让模型决定 ADD / UPDATE / DELETE。→ 借鉴"习惯要能被推翻"。
 - **Zep** — 给事实加时间有效性。→ 借鉴"旧结论会失效"。
 - **LangMem** — 上表的三分法，直接定位了缺口。

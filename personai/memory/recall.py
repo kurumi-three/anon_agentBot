@@ -25,21 +25,9 @@ MAX_CONTEXT_CHARS = 3200
 
 
 def _scope(session: dict, profile: dict) -> tuple[str, str]:
-    channel = str(profile.get('channel') or '')
-    workspace = str(session.get('workspace_id') or '')
-    if channel == 'pet':
-        channel = 'desktop'
-    if channel == 'qq':
-        # 好友（非主人）会话：记忆完全隔离到「该好友自己的命名空间」。
-        # 主人的长期记忆、偏好、事实对好友不可见；好友之间也互不可见。
-        sender = str(profile.get('senderId') or '')
-        if sender:
-            return channel, f'qq-friend:{sender}'
-        if not workspace.startswith('qq:'):
-            # Old/imported QQ sessions without a verified peer namespace stay local
-            # to that session. Channel metadata alone never grants cross-peer recall.
-            workspace = 'session:' + str(session.get('id') or '')
-    return channel, workspace
+    from personai.agent.session_identity import SessionIdentity
+    identity = SessionIdentity.from_session(session, profile)
+    return identity.channel, identity.memory_scope
 
 
 @contextmanager
