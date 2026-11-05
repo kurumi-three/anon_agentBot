@@ -30,6 +30,14 @@ def tail_history(messages: list[dict]) -> list[dict]:
     return tail
 
 
+def is_group_profile(profile: dict | None) -> bool:
+    data = profile or {}
+    return (
+        data.get("channel") == "qq"
+        and bool(data.get("groupId") or str(data.get("senderId") or "").startswith("group:"))
+    )
+
+
 class ConversationService:
     def __init__(self, *, host=None, route_manager: RouteManager | None = None):
         self._host = host

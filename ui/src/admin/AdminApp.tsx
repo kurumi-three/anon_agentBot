@@ -23,7 +23,7 @@ const configPages: Record<string, { title: string; description: string }> = {
   decision: { title: '本地模型', description: '保留本地模型与显式调用接口，当前聊天和任务不自动使用。' },
   execution: { title: '执行设置', description: '管理定时任务、自动验收和会话保留时间。任务过程在 Harness 中查看。' },
   permissions: { title: '工具权限', description: '选择桌宠可以申请使用的工具能力。' },
-  qq: { title: '外部连接 · QQ', description: '配置 QQ 私聊接入，连接同一个桌宠。' },
+  qq: { title: '外部连接 · QQ', description: '配置 QQ 私聊、群白名单和群内工具，连接同一个桌宠。' },
 };
 
 export function AdminApp({ token, logout }: { token: string; logout: () => void }) {

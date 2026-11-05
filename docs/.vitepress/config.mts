@@ -41,7 +41,7 @@ export default defineConfig({
           { text: 'Web 管理后台', link: '/admin-web' },
           { text: '本地插件', link: '/plugins' },
           { text: '命令型 MCP 插件', link: '/command-plugins' },
-          { text: 'QQ 私聊渠道', link: '/qq-channel' },
+          { text: 'QQ 私聊与群聊', link: '/qq-channel' },
           { text: '模型协议', link: '/model-protocols' },
           { text: '语音、唤醒与朗读', link: '/speech-wake-optimization' },
           { text: '长期记忆', link: '/long-term-memory' },

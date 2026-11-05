@@ -1621,6 +1621,8 @@ class AgentHost:
         except Exception:
             file_policy = None
         profile = conversation if conversation is not None else launch_spec.get("conversation")
+        from personai.channels.route_manager import scoped_conversation_profile
+        profile = scoped_conversation_profile(profile, str(session.get('workspace_id') or ''))
         approval_available = launch_spec.get('approvalAvailable', True) is True
         if parent_session_id and callable(spec_reader):
             approval_available = approval_available and (spec_reader(parent_session_id) or {}).get('approvalAvailable', True) is True

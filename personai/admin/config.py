@@ -131,18 +131,28 @@ FIELDS = {
         field('summaryMaxChars', '摘要长度上限（字符）', 2400, minimum=400, maximum=2400),
     ],
     'qq': [
-        field('enabled', '启用 QQ 私聊', False),
+        # 排版约定：连接与「谁能用」（主人/好友/群）放前面，两个工具
+        # 白名单是大控件放最后，避免把白名单隔开。
+        field('enabled', '启用 QQ 接入', False),
         field('url', 'OneBot v11 WebSocket 地址', 'ws://127.0.0.1:3001',
               hint='兼容 NapCat、LLOneBot 等提供 OneBot v11 正向 WebSocket 的 QQ 接入端。'),
         field('bot_id', '机器人 QQ 号', ''),
+        field('token', 'Access Token', '', kind='password', hint='留空保留已存口令。'),
         field('owner_id', '允许使用的 QQ 号', '',
               hint='主人账号：完全权限，可用工具和完整记忆。'),
         field('friend_ids', '好友白名单（每行一个 QQ 号）', [], kind='lines',
               hint='好友可以私聊机器人：会话和记忆独立，不共享你的内容。'),
+        field('group_ids', '允许接入的群号（每行一个）', [], kind='lines',
+              hint='只有列表中的群可以调用机器人；请先在小范围测试群验证。'),
+        field('group_at_only', '群内仅响应 @机器人', True,
+              hint='在 QQ 输入 @ 后从成员列表点选机器人；手打 @昵称 不会触发。关闭后群内任何普通消息都会进入机器人。'),
+        field('group_cooldown_seconds', '群消息冷却时间（秒）', 3, minimum=0, maximum=30,
+              hint='同一群内短时间重复 @ 会被静默忽略。'),
         field('friend_tools', '好友可用的工具', [], kind='tool-choices',
               hint='勾选好友能用的安全工具（如联网检索）。灰色不可选的涉及本地文件、命令或屏幕，'
                    '无论是否勾选都不会对好友开放。不勾则好友只能纯聊天。'),
-        field('token', 'Access Token', '', kind='password', hint='留空保留已存口令。'),
+        field('group_tools', '群内可用工具', ['web_search', 'recall_memory', 'get_group_members'], kind='tool-choices',
+              hint='可选联网搜索、本群历史和成员查询；本机操作、保存记忆及需要确认的工具始终禁用。'),
     ],
 }
 
@@ -212,6 +222,12 @@ def snapshot(section):
                 key=lambda c: (c.get('disabled', False), c['id']))
         except Exception:
             extra['toolChoices'] = []
+        # Keep selectable preferences stable when global web access is disabled.
+        extra['groupToolChoices'] = [
+            {'id': 'web_search', 'label': '联网搜索（需同时开启联网工具）'},
+            {'id': 'recall_memory', 'label': '回忆当前群聊历史'},
+            {'id': 'get_group_members', 'label': '查询本群成员（昵称、群名片、群角色）'},
+        ]
     elif section == 'appearance':
         from personai.desktop import theme_presets
         raw['uiTheme'] = theme_presets.load_ui_theme()
@@ -225,7 +241,7 @@ def snapshot(section):
                 {'id': p['id'], 'label': p.get('name') or p['id']} for p in providers if p.get('enabled', True)]
         elif f['kind'] == 'tool-choices':
             # extra 里已枚举好（qq 段）；其它段用不到这种控件，防御性留空
-            f['choices'] = extra.get('toolChoices', [])
+            f['choices'] = extra.get('groupToolChoices' if f['key'] == 'group_tools' else 'toolChoices', [])
     # Include the encrypted QQ credential marker, never its value in a response.
     version = values
     if section == 'qq':
@@ -299,7 +315,12 @@ def save(section, expected, values):
             from personai.channels.qq_channel import QQSettings, save_qq_settings
             save_qq_settings(QQSettings(values['enabled'], values['url'], values['bot_id'], values['owner_id'],
                                         friend_ids=tuple(values.get('friend_ids') or ()),
-                                        friend_tools=tuple(values.get('friend_tools') or ())), new_token=values['token'])
+                                        friend_tools=tuple(values.get('friend_tools') or ()),
+                                        group_ids=tuple(values.get('group_ids') or ()),
+                                        group_tools=tuple(values.get('group_tools') or ()),
+                                        group_at_only=values['group_at_only'],
+                                        group_cooldown_seconds=values['group_cooldown_seconds']),
+                             new_token=values['token'])
         else:
             if section == 'speech':
                 from personai.speech.tts_engines import validate_tts_config

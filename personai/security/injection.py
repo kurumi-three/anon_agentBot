@@ -40,6 +40,7 @@ _log = get_logger("security.injection")
 # 更早的注入污染（记忆、知识库、会话回溯）。纯本机指标（get_system_status）
 # 和纯结构化 ID 列表不算，包起来只是白涨 token。
 UNTRUSTED_TOOLS: frozenset[str] = frozenset({
+    "get_group_members",
     "web_fetch",
     "web_search",
     "study_trending_project",
