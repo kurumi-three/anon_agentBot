@@ -13,6 +13,7 @@
 默认关闭（tools.schedule.enabled 缺省 false），关着时模型连 schema 都看不到。
 """
 from __future__ import annotations
+from personai.tools.capabilities import ToolCapabilities
 
 from typing import Any, Optional
 
@@ -331,7 +332,7 @@ def maybe_register_schedule_tools(registry: Any) -> None:
         return
 
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(data=('schedule.read',)),
             name="list_scheduled_jobs",
             description="看当前有哪些定时任务（几点做什么）。用户问「我设了什么定时任务」时用。",
             parameters={"type": "object", "properties": {}, "additionalProperties": False},
@@ -341,7 +342,7 @@ def maybe_register_schedule_tools(registry: Any) -> None:
         replace=True,
     )
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(data=('schedule.write',)),
             name="create_scheduled_job",
             description=(
                 "新建一条定时任务，让你在指定时间自动做事。"
@@ -360,7 +361,7 @@ def maybe_register_schedule_tools(registry: Any) -> None:
         replace=True,
     )
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(data=('knowledge.write',), network=True),
             name="study_trending_project",
             description=(
                 "精读一个 GitHub 项目并写成学习笔记存进知识库。"
@@ -387,12 +388,12 @@ def maybe_register_schedule_tools(registry: Any) -> None:
                 "additionalProperties": False,
             },
             handler=tool_study_trending_project,
-            risk="low",
+            requires_confirmation=True, risk="medium",
         ),
         replace=True,
     )
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(data=('schedule.write',)),
             name="remove_scheduled_job",
             description=(
                 "删掉一条定时任务。用户说「别再每天报 GitHub 了」「取消喝水提醒」时用。"

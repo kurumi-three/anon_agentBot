@@ -1,5 +1,6 @@
 """Builtin read-only tools for PersonAI agents."""
 from __future__ import annotations
+from personai.tools.capabilities import ToolCapabilities, path_read, study_read, study_import
 
 import json
 import re
@@ -704,7 +705,7 @@ def register_builtin_tools(
     # 显式传入 config 的测试与嵌入式调用仍固定使用传入的那份。
 
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(data=('memory.write',)),
             name="save_memory",
             description=(
                 "把用户希望长期记住的信息写进持久记忆（跨对话有效，后续自动注入）。"
@@ -743,7 +744,7 @@ def register_builtin_tools(
         replace=True,
     )
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(data=('memory.read',)),
             name="recall_memory",
             description=(
                 "搜索长期记忆（偏好/习惯/网站/结论/日期和带来源的过往对话）。"
@@ -763,7 +764,7 @@ def register_builtin_tools(
         replace=True,
     )
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(data=('system.read',)),
             name="get_system_status",
             description=(
                 "读取本机系统状态：当前日期时间与星期、时区、系统版本、开机时长、"
@@ -780,7 +781,7 @@ def register_builtin_tools(
         replace=True,
     )
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(data=('perception.read',)),
             name="get_screen_summary",
             description=(
                 "读取本地屏幕感知的最新摘要（vision-context）。"
@@ -796,7 +797,7 @@ def register_builtin_tools(
         replace=True,
     )
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(data=('perception.read',)),
             name="get_code_context",
             description=(
                 "读取本地代码监听的最近改动摘要（code-context）。"
@@ -812,7 +813,7 @@ def register_builtin_tools(
         replace=True,
     )
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(filesystem='read'), file_targets=path_read,
             name="list_files",
             description="列出指定本地目录内容；支持绝对路径或相对工作区的路径，受当前读取策略和敏感路径过滤限制。",
             parameters={
@@ -834,7 +835,7 @@ def register_builtin_tools(
         replace=True,
     )
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(filesystem='read'), file_targets=path_read,
             name="read_file",
             description=(
                 "读取指定本地文本文件的一段行（带行号），支持绝对路径或相对工作区的路径。"
@@ -861,7 +862,7 @@ def register_builtin_tools(
         replace=True,
     )
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(filesystem='read'), file_targets=path_read,
             name="search_workspace",
             description=(
                 "在指定本地目录的文本文件中搜索关键词（大小写不敏感；空格分隔多个词，"
@@ -890,7 +891,7 @@ def register_builtin_tools(
         replace=True,
     )
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(filesystem='read'), file_targets=study_read,
             name="search_study",
             description=(
                 "在 study/ 学习资料（教材、讲义、真题笔记）里按相关度检索，"
@@ -917,7 +918,7 @@ def register_builtin_tools(
         replace=True,
     )
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(filesystem='read-write'), file_targets=study_import,
             name="import_study_material",
             description=(
                 "把用户电脑上的 PDF 或 Markdown 资料（文件或整个文件夹）转成可检索的"
@@ -957,7 +958,7 @@ def register_builtin_tools(
         replace=True,
     )
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(data=('knowledge.read',)),
             name="search_knowledge",
             description="搜索用户 knowledge/ 笔记与决策卡（讨论收敛沉淀）。",
             parameters={
@@ -975,7 +976,7 @@ def register_builtin_tools(
     )
     # ── UI Automation 只读工具（游戏自动游玩等场景）──
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(data=('perception.read',), desktop=True),
             name="detect_game_state",
             description=(
                 "识别当前游戏窗口的状态（对话/选项/CG/菜单/卡死）。"
@@ -996,7 +997,7 @@ def register_builtin_tools(
         replace=True,
     )
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(data=('perception.read',), desktop=True),
             name="ocr_extract_text",
             description=(
                 "OCR 提取屏幕区域的文字（返回文本+置信度+边界框）。"

@@ -21,6 +21,16 @@ class ToolRegistry:
             raise ValueError("tool name is required")
         if name in self._tools and not replace:
             raise ValueError(f"tool already registered: {name}")
+        from .capabilities import ToolCapabilities, file_tool
+        from .file_sandbox import RESERVED
+        if not isinstance(spec.capabilities, ToolCapabilities):
+            raise ValueError(f'tool {name} must explicitly declare capabilities')
+        spec.capabilities.validate()
+        if file_tool(spec) != callable(spec.file_targets):
+            raise ValueError(f'tool {name} must declare matching filesystem targets')
+        properties = spec.parameters.get('properties', {}) if isinstance(spec.parameters, dict) else {}
+        if RESERVED.intersection(properties):
+            raise ValueError(f'tool {name} uses reserved permission parameters')
         self._tools[name] = spec
 
     def get(self, name: str) -> Optional[ToolSpec]:
@@ -44,10 +54,17 @@ class ToolRegistry:
         if not isinstance(call.arguments, dict):
             return ToolResult(ok=False, content="", error="Tool arguments must be an object; nothing executed.",
                               name=call.name, call_id=call.id)
-        from .file_sandbox import FILE_TOOLS, RESERVED
-        if call.name not in FILE_TOOLS and RESERVED.intersection(call.arguments):
+        from .file_sandbox import RESERVED
+        from .capabilities import file_tool
+        if not file_tool(spec) and RESERVED.intersection(call.arguments):
             return ToolResult(False, '', '这个工具不支持文件权限参数', name=call.name, call_id=call.id)
-        schema = spec.parameters if isinstance(spec.parameters, dict) else {}
+        target = call.arguments.get('sandbox_permissions')
+        reason = call.arguments.get('justification')
+        if ('sandbox_permissions' in call.arguments and (not isinstance(target, str) or target not in ('workspace-write', 'danger-full-access'))
+                or 'justification' in call.arguments and (not isinstance(reason, str) or not reason.strip() or len(reason) > 400)
+                or 'justification' in call.arguments and target is None):
+            return ToolResult(False, '', '权限参数无效；未执行操作', name=call.name, call_id=call.id)
+        schema = spec.openai_tool()['function']['parameters']
         required = schema.get("required", [])
         if not isinstance(required, list):
             return None
@@ -86,13 +103,27 @@ class ToolRegistry:
             return invalid
         handler_executed = False
         try:
-            from .file_sandbox import check, RESERVED
-            denied = check(call)
-            if denied is not None:
-                return denied
+            from .file_sandbox import RESERVED
+            from .policy_engine import get_policy_engine, PermissionOutcome
+            from .approval import authorization_active, is_authorized, consume_authorization
+            from personai.agent.tool_context import optional_current
+            decision = get_policy_engine().evaluate(call, spec)
+            if decision.outcome == PermissionOutcome.DENY:
+                return decision.rejection(call)
+            if authorization_active() and not is_authorized(spec, decision):
+                return ToolResult(False, '', '操作、工具或会话权限已变化，原授权不再适用；操作没有执行',
+                                  name=name, call_id=call.id)
+            # Unbound direct calls are trusted library calls, as before. Every
+            # managed turn needs the runtime's exact authorization snapshot.
+            if (decision.outcome == PermissionOutcome.ASK and optional_current() is not None
+                    and not is_authorized(spec, decision)):
+                return decision.rejection(call)
             args = {key: value for key, value in call.arguments.items() if key not in RESERVED}
             if should_stop and should_stop():
                 return ToolResult(ok=False, content="", error="Cancelled before execution",
+                                  name=name, call_id=call.id)
+            if authorization_active() and not consume_authorization(spec, decision):
+                return ToolResult(False, '', '本次操作授权已失效或已使用，操作没有执行',
                                   name=name, call_id=call.id)
             handler_executed = True
             result = (spec.cancellable_handler(args, should_stop or (lambda: False))

@@ -46,8 +46,11 @@ class HarnessSpec:
     approved_plan: Optional[dict] = None
     runtime_kind: str = "chat_api"
     file_policy: Optional[dict] = None
+    approval_available: bool = True
 
     def __post_init__(self) -> None:
+        if type(self.approval_available) is not bool:
+            raise ValueError("approval_available must be a boolean")
         from personai.agent.contract import normalize_contract
         object.__setattr__(self, "task_contract", normalize_contract(self.task_contract))
         if self.approved_plan is not None:
@@ -113,6 +116,7 @@ class HarnessSpec:
             "participantIds": list(self.participant_ids),
             "systemPrompt": self.system_prompt,
             "runtimeKind": self.runtime_kind,
+            "approvalAvailable": self.approval_available,
             **({"taskContract": normalize_contract(self.task_contract)} if self.task_contract else {}),
             **({'approvedPlan': self.approved_plan} if self.approved_plan else {}),
             **({'filePolicy': self.file_policy} if self.file_policy else {}),

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from personai.tools.capabilities import ToolCapabilities, path_read, study_read, study_import, document_write
 
 import unittest
 
@@ -20,7 +21,7 @@ class ToolsLoopTest(unittest.TestCase):
             return ToolResult(ok=True, content="screen=coding")
 
         reg.register(
-            ToolSpec(
+            ToolSpec(capabilities=ToolCapabilities(data=('perception.read',)),
                 name="get_screen_summary",
                 description="x",
                 parameters={"type": "object", "properties": {}},
@@ -127,7 +128,7 @@ class ToolsLoopTest(unittest.TestCase):
         reg = ToolRegistry()
         executed = []
         reg.register(
-            ToolSpec(
+            ToolSpec(capabilities=ToolCapabilities(),
                 name="write_change",
                 description="changes files",
                 parameters={"type": "object", "properties": {}},
@@ -166,7 +167,7 @@ class ToolsLoopTest(unittest.TestCase):
                 reg = ToolRegistry()
                 executed = []
                 reg.register(
-                    ToolSpec(
+                    ToolSpec(capabilities=ToolCapabilities(),
                         name="write_change",
                         description="changes files",
                         parameters={"type": "object", "properties": {}},
@@ -213,6 +214,7 @@ class BuildToolsHintTest(unittest.TestCase):
         class _Spec:
             def __init__(self, name: str) -> None:
                 self.name = name
+                self.capabilities = ToolCapabilities(filesystem='read' if name in ('read_file', 'list_files') else 'none')
 
         class _Reg:
             def list_specs(self):
@@ -312,7 +314,7 @@ class BuildToolsHintTest(unittest.TestCase):
     def test_confirmation_message_can_be_built_from_arguments(self) -> None:
         from personai.tools.loop import _confirmation_payload
 
-        spec = ToolSpec(
+        spec = ToolSpec(capabilities=ToolCapabilities(),
             name="request_workspace_access",
             description="static description",
             parameters={"type": "object", "properties": {}},
@@ -526,7 +528,7 @@ class ToolTimeoutFallbackTest(unittest.TestCase):
     def _registry() -> ToolRegistry:
         reg = ToolRegistry()
         reg.register(
-            ToolSpec(
+            ToolSpec(capabilities=ToolCapabilities(network=True),
                 name="web_fetch",
                 description="fetch",
                 parameters={"type": "object", "properties": {}},
@@ -590,7 +592,7 @@ class ToolFinalizationTest(unittest.TestCase):
     def setUp(self):
         self.registry = ToolRegistry()
         self.executed, self.requests, self.deltas = [], [], []
-        self.registry.register(ToolSpec(
+        self.registry.register(ToolSpec(capabilities=ToolCapabilities(network=True),
             name="web_search", description="search", parameters={},
             handler=lambda args: self.executed.append(args) or ToolResult(
                 ok=True, content="示例 2020 参考资料 https://example.test/study"),
@@ -754,7 +756,7 @@ class ToolFinalizationTest(unittest.TestCase):
 
     def test_last_round_still_requires_approval(self):
         executed, finals = [], []
-        self.registry.register(ToolSpec(
+        self.registry.register(ToolSpec(capabilities=ToolCapabilities(filesystem='write'), file_targets=document_write,
             name="save_document", description="write", parameters={},
             handler=lambda _: executed.append(True), requires_confirmation=True,
         ))
@@ -766,7 +768,7 @@ class ToolFinalizationTest(unittest.TestCase):
         )
         self.assertEqual(executed, [])
         self.assertIn("未保存", result)
-        self.assertIn("User rejected", next(m for m in finals[0] if m["role"] == "tool")["content"])
+        self.assertIn("操作未获授权", next(m for m in finals[0] if m["role"] == "tool")["content"])
 
 
 if __name__ == "__main__":
@@ -788,13 +790,13 @@ class InjectionEscalationTest(unittest.TestCase):
 
     def _registry(self, fetch_body: str, read_calls: list):
         reg = ToolRegistry()
-        reg.register(ToolSpec(
+        reg.register(ToolSpec(capabilities=ToolCapabilities(network=True),
             name="web_fetch", description="读网页",
             parameters={"type": "object", "properties": {}},
             handler=lambda args: ToolResult(ok=True, name="web_fetch", content=fetch_body),
             risk="low",
         ))
-        reg.register(ToolSpec(
+        reg.register(ToolSpec(capabilities=ToolCapabilities(filesystem='read'), file_targets=path_read,
             name="read_file", description="读文件",
             parameters={"type": "object", "properties": {}},
             handler=lambda args: (read_calls.append(args),

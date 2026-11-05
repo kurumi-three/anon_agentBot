@@ -4,6 +4,7 @@
 开启后仍受 safety_guard 三重检查 + 连续失败锁定约束。
 """
 from __future__ import annotations
+from personai.tools.capabilities import ToolCapabilities
 
 from typing import Any
 
@@ -117,7 +118,7 @@ def maybe_register_uiautomation_tools(registry: Any) -> None:
         return
 
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(desktop=True),
             name="click_game_window",
             description=(
                 "向指定游戏窗口发送一次鼠标点击。"
@@ -150,7 +151,7 @@ def maybe_register_uiautomation_tools(registry: Any) -> None:
         replace=True,
     )
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(desktop=True),
             name="send_game_key",
             description=(
                 "向指定游戏窗口发送一次按键（space/enter/escape/方向键/单字符）。"

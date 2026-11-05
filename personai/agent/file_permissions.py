@@ -1,7 +1,8 @@
 """Durable, per-session file policy. UI setters are separate from one-call approval.
 
-This is application enforcement, not an operating-system sandbox. Network,
-process visibility and application-owned state are outside the mode vocabulary.
+This is application enforcement, not an operating-system sandbox. Outbound tools
+have a separate durable restriction; model transport and scoped stores do not
+become isolated merely by selecting a filesystem mode.
 """
 from __future__ import annotations
 
@@ -31,25 +32,25 @@ def initial_policy(spec=None, parent_session_id=''):
         if parent:
             if parent['mode'] == 'danger-full-access' and not full_access_enabled():
                 raise ValueError('部署已关闭完全访问，不能把该策略继承到新会话')
-            return {key: parent[key] for key in ('root', 'mode', 'approval')}
+            return {key: parent[key] for key in ('root', 'mode', 'approval', 'network_blocked')}
         raise ValueError('父会话没有固定工作区，不能为子会话推断目录')
-    from personai.tools.policy import load_tools_config
+    from personai.tools.policy import load_tools_config, validate_workspace_root
     config = load_tools_config()
     data = (spec or {}).get('filePolicy') or {}
     if not isinstance(data, dict):
         raise ValueError('Invalid filePolicy')
-    root = Path(data.get('root') or config.workspace_root).expanduser().resolve(strict=True)
-    if not root.is_dir():
-        raise ValueError('工作区目录不存在')
+    root, error = validate_workspace_root(str(data.get('root') or config.workspace_root))
+    if root is None:
+        raise ValueError(error)
     preset = data.get('preset', 'read-only')
     if preset not in PRESETS or (preset == 'danger-full-access' and not full_access_enabled()):
         raise ValueError('权限预设不可用')
     mode, approval = PRESETS[preset]
-    return {'root': str(root), 'mode': mode, 'approval': approval}
+    return {'root': str(root), 'mode': mode, 'approval': approval, 'network_blocked': int(mode == 'danger-full-access')}
 
 
 def insert(conn, session_id, policy):
-    conn.execute("INSERT INTO agent_file_policies(session_id, root, mode, approval, revision) VALUES(?,?,?,?,1)", (session_id, policy['root'], policy['mode'], policy['approval']))
+    conn.execute("INSERT INTO agent_file_policies(session_id, root, mode, approval, revision, network_blocked) VALUES(?,?,?,?,1,?)", (session_id, policy['root'], policy['mode'], policy['approval'], int(policy.get('network_blocked', 0))))
 
 
 def get(session_id):
@@ -62,8 +63,10 @@ def get(session_id):
         raise ValueError('会话文件权限状态无效，文件工具已关闭')
     result['preset'] = next((name for name, pair in PRESETS.items()
         if pair == (result['mode'], result['approval'])), 'custom')
-    result.update(enforcement='partial', enforcementKind='application',
-        limitation='仅注册文件工具的软件层校验；没有操作系统隔离，不控制网络、进程可见性或应用自身数据写入。',
+    result.update(readScope='anywhere' if result['mode'] == 'danger-full-access' else 'workspace',
+        networkTools='blocked' if result['network_blocked'] else 'configured',
+        enforcement='partial', enforcementKind='application',
+        limitation='工具能力与路径的软件层校验，没有操作系统隔离。普通文件读取限于会话工作区；专用记忆、学习记录单独控制。联网限制只约束工具，不包括模型请求和聊天回复。',
         fullAccessAvailable=full_access_enabled())
     return result
 
@@ -73,6 +76,10 @@ def ensure(session_id):
     if saved:
         if saved['mode'] == 'danger-full-access' and not saved['fullAccessAvailable']:
             raise ValueError('部署已关闭完全访问，请切换到只读或工作区可写；文件工具已关闭')
+        from personai.tools.policy import validate_workspace_root
+        root, error = validate_workspace_root(saved['root'])
+        if root is None or str(root) != saved['root']:
+            raise ValueError(error or '会话工作区已被重定向')
         return saved
     session = sessions.get_session(session_id)
     if session is None:
@@ -101,8 +108,8 @@ def set_policy(session_id, *, preset='', mode='', approval='', revision):
             raise ValueError('权限已变化，请刷新后重试')
         if (mode, approval) == (saved['mode'], saved['approval']):
             return current
-        conn.execute('UPDATE agent_file_policies SET mode=?,approval=?,revision=revision+1 WHERE session_id=?',
-            (mode, approval, session_id))
+        conn.execute('UPDATE agent_file_policies SET mode=?,approval=?,network_blocked=MAX(network_blocked,?),revision=revision+1 WHERE session_id=?',
+            (mode, approval, int(mode == 'danger-full-access'), session_id))
         conn.execute('INSERT INTO agent_permission_events(session_id,turn_id,event,payload_json) VALUES(?,?,?,?)',
             (session_id, '', 'permission/preset', json.dumps({'preset': preset or 'custom',
                 'mode': mode, 'approval': approval}, ensure_ascii=False)))
@@ -128,6 +135,15 @@ def tools_config(session_id: str, config=None):
     if not root.is_dir() or root.resolve(strict=True) != root:
         raise ValueError('会话工作区不存在或路径已被重定向')
     base = config if config is not None else load_tools_config()
-    return replace(base, workspace_root=root, allowed_paths=[], extra_roots=(),
-        read_scope='anywhere',
+    return replace(base, workspace_root=root,
+        allowed_paths=base.allowed_paths if base.workspace_root.resolve() == root else [], extra_roots=(),
+        read_scope=policy['readScope'],
         danger_full_access=policy['mode'] == 'danger-full-access')
+
+
+def block_network(session_id):
+    """Persist before any once-only broad file access, surviving retries/restarts."""
+    with sessions._write_lock, sessions._connect() as conn:
+        row = conn.execute('UPDATE agent_file_policies SET network_blocked=1,revision=revision+1 WHERE session_id=? AND network_blocked=0', (session_id,))
+    if row.rowcount:
+        event_bus.publish('agent.session.policy_changed', {'sessionId': session_id})

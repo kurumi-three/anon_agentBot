@@ -315,23 +315,20 @@ class ChatApiRuntimeHandle:
         sender = str(conversation.get("senderId") or "")
         if not (str(conversation.get("channel") or "") == "qq" and sender):
             return registry
-        from personai.tools.file_sandbox import FILE_TOOLS
+        from personai.tools.capabilities import remote_safe
         from personai.channels.qq_channel import load_qq_settings
         try:
             allowed = set(load_qq_settings().friend_tools)
         except Exception:
             allowed = set()
         # 硬排除：本地文件系统、外部命令、屏幕、写入、自动化
-        allowed -= set(FILE_TOOLS)
         allowed -= {"external_command", "external_file_change", "external_tool",
                     "external_plan", "get_screen_summary", "save_document",
                     "click_game_window", "send_game_key"}
-        if not allowed:
-            return registry
         from personai.tools.registry import ToolRegistry
         filtered = ToolRegistry()
         for spec in registry.list_specs():
-            if spec.name in allowed:
+            if spec.name in allowed and remote_safe(spec):
                 filtered.register(spec, replace=True)
         return filtered
 
@@ -576,6 +573,7 @@ class ChatApiRuntimeHandle:
             on_tool_event=on_tool_event,
             on_tool_evidence=on_tool_evidence,
             request_approval=request_approval,
+            approval_available=self.request.approval_available,
             should_stop=self._stop.is_set,
             on_checkpoint=self._checkpoint if self._controls else None,
             log_tag="chat_api",

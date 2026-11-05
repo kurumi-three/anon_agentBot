@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
+from .capabilities import ToolCapabilities, FileTargets, file_tool
 
 
 @dataclass(frozen=True)
@@ -68,11 +69,14 @@ class ToolSpec:
     # Pure domain preflight, before any approval. Empty text means valid.
     argument_error: Optional[Callable[[dict[str, Any]], str]] = None
 
+    # None means undeclared; registration fails closed. Pure tools explicitly use ToolCapabilities().
+    capabilities: Optional[ToolCapabilities] = None
+    file_targets: Optional[FileTargets] = None
+
     def openai_tool(self) -> dict[str, Any]:
         from copy import deepcopy
-        from .file_sandbox import FILE_TOOLS
         parameters = deepcopy(self.parameters) or {"type": "object", "properties": {}, "additionalProperties": False}
-        if self.name in FILE_TOOLS:
+        if file_tool(self):
             parameters.setdefault('properties', {}).update({
                 'sandbox_permissions': {'type': 'string', 'enum': ['workspace-write', 'danger-full-access'],
                     'description': '首次调用不要提供。仅在同轮真实文件拒绝后，按返回指引直接原样重试一次；系统负责审批，不要先在正文索要点头。'},

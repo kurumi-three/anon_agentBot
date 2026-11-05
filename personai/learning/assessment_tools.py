@@ -1,4 +1,5 @@
 """Assessment tools reuse scoped Host context and normal write confirmations."""
+from personai.tools.capabilities import ToolCapabilities
 import json
 from personai.tools.types import ToolResult, ToolSpec
 from personai.tools.policy import load_tools_config
@@ -62,7 +63,7 @@ def register_assessment_tools(registry):
          {**identity, 'revision': revision}, [*identity, 'revision'], True),
     ]
     for name, operation, description, properties, required, confirm in definitions:
-        registry.register(ToolSpec(name=name, description=description,
+        registry.register(ToolSpec(capabilities=ToolCapabilities(data=('learning.write' if confirm else 'learning.read',)), name=name, description=description,
             parameters={'type': 'object', 'properties': properties, 'required': required, 'additionalProperties': False},
             handler=lambda args, op=operation: execute(op, args), requires_confirmation=confirm,
             risk='medium' if confirm else 'low'))

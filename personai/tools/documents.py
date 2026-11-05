@@ -1,5 +1,6 @@
 """Small, explicitly approved document exports; never overwrite existing files."""
 from __future__ import annotations
+from personai.tools.capabilities import ToolCapabilities, document_write
 
 import hashlib
 import os
@@ -55,7 +56,7 @@ def save_document(args: dict, *, config=None) -> ToolResult:
 
 
 def register_document_tool(registry) -> None:
-    registry.register(ToolSpec(name='save_document', description=(
+    registry.register(ToolSpec(capabilities=ToolCapabilities(filesystem='write'), file_targets=document_write, name='save_document', description=(
         '用户明确要求保存文档且内容明确时直接调用，在会话工作区 deliverables/ 新建 Markdown 或纯文本。'
         '只能新建，不覆盖、不修改已有文件；仅在用户要求保存文档时调用。'
         'filename 是单个 .md/.txt 文件名，content 是完整正文。不能写任意路径或修改 .py 等代码文件，升格也不改变此限制。'

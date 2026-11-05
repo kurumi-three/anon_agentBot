@@ -20,6 +20,7 @@
 危险目标，模型层就算被说服了也打不出去。
 """
 from __future__ import annotations
+from personai.tools.capabilities import ToolCapabilities
 
 import ipaddress
 import socket
@@ -367,6 +368,13 @@ def _rescue_shell(
 
 def tool_web_fetch(args: dict[str, Any]) -> ToolResult:
     """抓一个网页，返回正文纯文本。"""
+    from personai.security.execution import require_network
+    try:
+        require_network()
+    except PermissionError as exc:
+        return ToolResult(False, '', str(exc))
+    except ValueError:
+        return ToolResult(False, '', '会话执行权限不可用，请在桌面检查会话工作区与配置。')
     cfg = load_webaccess_config()
     if not cfg.enabled:
         return _err("联网未开启（tools.webAccess.enabled=false）")
@@ -460,6 +468,13 @@ def looks_like_html_shell(content_type: str, text: str) -> bool:
 
 def tool_web_search(args: dict[str, Any]) -> ToolResult:
     """关键词搜索，返回标题 + 链接 + 摘要。"""
+    from personai.security.execution import require_network
+    try:
+        require_network()
+    except PermissionError as exc:
+        return ToolResult(False, '', str(exc))
+    except ValueError:
+        return ToolResult(False, '', '会话执行权限不可用，请在桌面检查会话工作区与配置。')
     cfg = load_webaccess_config()
     if not cfg.enabled:
         return _err("联网未开启（tools.webAccess.enabled=false）")
@@ -537,7 +552,7 @@ def maybe_register_web_tools(registry: Any) -> None:
         return
 
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(network=True),
             name="web_search",
             description=(
                 "联网搜索关键词，返回标题 / 链接 / 摘要列表。"
@@ -561,7 +576,7 @@ def maybe_register_web_tools(registry: Any) -> None:
         replace=True,
     )
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(network=True),
             name="web_fetch",
             description=(
                 "抓取指定 URL 的网页并返回正文纯文本（自动去掉导航/广告等噪音）。"

@@ -118,9 +118,14 @@ class MCPProcess:
             with self._lock:
                 if self._cancelled.is_set() or should_stop():
                     raise PluginError("插件操作已取消，未启动。")
+                from personai.security.execution import prepare_process
+                try:
+                    launch = prepare_process([python, "-I", "-B", "-u", "-X", "utf8", str(entry)], data_dir)
+                except (ValueError, PermissionError) as exc:
+                    raise PluginError(str(exc)) from exc
                 process = subprocess.Popen(
-                    [python, "-I", "-B", "-u", "-X", "utf8", str(entry)],
-                    cwd=str(data_dir), env=child_environment(data_dir),
+                    launch.argv,
+                    cwd=str(launch.cwd), env=child_environment(data_dir),
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     shell=False, close_fds=True,
                     creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,

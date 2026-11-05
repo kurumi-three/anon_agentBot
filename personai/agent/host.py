@@ -1610,7 +1610,11 @@ class AgentHost:
         except Exception:
             file_policy = None
         profile = conversation if conversation is not None else launch_spec.get("conversation")
+        approval_available = launch_spec.get('approvalAvailable', True) is True
+        if parent_session_id and callable(spec_reader):
+            approval_available = approval_available and (spec_reader(parent_session_id) or {}).get('approvalAvailable', True) is True
         request = RuntimeRequest(
+            approval_available=approval_available,
             pause_on_tool_budget=(
                 launch_spec.get("pauseOnToolBudget") is True
                 or not profile and not parent_session_id

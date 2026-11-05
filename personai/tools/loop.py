@@ -1,9 +1,11 @@
 """Multi-round tool calling loop (provider-agnostic)."""
 from __future__ import annotations
+from .approval import bind_environment
 
 from personai.providers.provider_transport import RequestCancelled, RequestDeadlineExceeded
 
 import json
+from copy import deepcopy
 import re
 import time
 import uuid
@@ -98,11 +100,13 @@ def build_tools_hint(registry: ToolRegistry) -> str:
     注册就意味着用户开了联网开关——授权模型自主决定何时查。
     """
     try:
-        names = {spec.name for spec in registry.list_specs()}
+        specs = registry.list_specs()
+        names = {spec.name for spec in specs}
     except Exception:  # noqa: BLE001
-        names = set()
-    from .file_sandbox import FILE_TOOLS, availability
-    has_file_tools = bool(names.intersection(FILE_TOOLS))
+        names, specs = set(), []
+    from .file_sandbox import availability
+    from .capabilities import file_tool
+    has_file_tools = any(file_tool(spec) for spec in specs)
     files_ok, files_reason = True, ''
     if has_file_tools:
         files_ok, files_reason, _ = availability()
@@ -115,9 +119,14 @@ def build_tools_hint(registry: ToolRegistry) -> str:
             "（读文件、列目录、保存文档都不可用）。"
             "需要事实时先调用可用工具，不要编造看不到的内容。"
         )
-    else:
+    elif has_file_tools:
         opening = (
             "你可以使用只读工具了解屏幕、代码改动、工作区文件与本地知识。"
+            "需要事实时先调用工具，不要编造看不到的内容。"
+        )
+    else:
+        opening = (
+            "你可以使用本轮提供的只读工具获取信息。"
             "需要事实时先调用工具，不要编造看不到的内容。"
         )
     lines = [
@@ -156,7 +165,7 @@ def build_tools_hint(registry: ToolRegistry) -> str:
             "你能联网：web_search 搜索、web_fetch 读网页正文。凡是时效性内容"
             "（新闻、价格、天气、版本号、赛程）、超出你知识范围的事、或需要"
             "核实的事实，直接主动去查——不要等用户说「联网查一下」，也绝不要"
-            "说自己无法上网。引用查到的内容时给出来源链接；查不到就如实说。"
+            "无依据地声称自己无法上网；如果本轮权限快照禁止联网，必须遵守并说明限制。引用查到的内容时给出来源链接；查不到就如实说。"
         )
     if "save_memory" in names:
         lines.append(
@@ -272,6 +281,7 @@ def _final_answer(
     return final
 
 
+@bind_environment
 def run_tool_loop_with_fallback(
     messages: list[dict[str, Any]],
     *,
@@ -288,6 +298,7 @@ def run_tool_loop_with_fallback(
     on_checkpoint: Optional[CheckpointFn] = None,
     on_tool_evidence: Optional[OnToolEvent] = None,
     pause_on_budget: bool = False,
+    approval_available: Optional[bool] = None,
 ) -> str:
     """工具环 + 统一兜底:chat_panel 与 chat_api runtime 共用的编排入口。
 
@@ -311,6 +322,7 @@ def run_tool_loop_with_fallback(
             on_checkpoint=on_checkpoint,
             on_tool_evidence=on_tool_evidence,
             pause_on_budget=pause_on_budget,
+            approval_available=approval_available,
         )
     except ToolLoopError as exc:
         if should_stop and should_stop():
@@ -386,7 +398,7 @@ def _confirmation_payload(call: ToolCall, spec: Any, round_idx: int) -> dict[str
         "action": {
             "kind": "tool_call",
             "name": call.name,
-            "arguments": dict(call.arguments or {}),
+            "arguments": deepcopy(call.arguments or {}),
         },
         "callId": call.id,
         "round": round_idx,
@@ -397,8 +409,8 @@ def _confirmation_payload(call: ToolCall, spec: Any, round_idx: int) -> dict[str
 
 def _tool_attempt(call, registry, round_idx, deferred, checkpoint, stopped,
                   emit_tool, request_approval, on_tool_evidence):
-    from .file_sandbox import prepare_escalation, one_call, check, failure, current_policy
-    from .approval import request as request_file_approval
+    from .file_sandbox import prepare_escalation, one_call, failure, current_policy
+    from .approval import request as request_file_approval, ApprovalTarget
     identity = {"executionId": f"tool-{uuid.uuid4().hex}", "callId": call.id,
                 "name": call.name, "round": round_idx, "arguments": call.arguments}
 
@@ -419,10 +431,12 @@ def _tool_attempt(call, registry, round_idx, deferred, checkpoint, stopped,
 
     evidence('pending', executed=False)
     spec = registry.get(call.name)
-    invalid = registry.validate_arguments(call) if spec is not None else None
+    if spec is None:
+        return denied(failure(call, 'unknown tool: ' + call.name, 'unknown-tool'), 'failed')
+    invalid = registry.validate_arguments(call)
     if invalid is not None:
         return denied(invalid, 'skipped')
-    invalid, escalation = prepare_escalation(call)
+    invalid, escalation = prepare_escalation(call, spec)
     if invalid is not None:
         return denied(invalid)
     if escalation is None:
@@ -441,7 +455,8 @@ def _tool_attempt(call, registry, round_idx, deferred, checkpoint, stopped,
     interaction.update(title='允许这一次文件操作？', message=(taint_reason + f"{escalation['reason']}\n"
         f"请求范围：{scope}\n工作区：{escalation['root']}\n"
         "仅批准这一次完全相同的操作，不改变会话权限。软件层校验，不是操作系统沙箱。"),
-        filePolicy=escalation, strongConfirm=True)
+        filePolicy=deepcopy(escalation), strongConfirm=True)
+    approval_target = ApprovalTarget.capture(call, spec)
     evidence('waiting', executed=False)
     # The runtime registers the interaction before publishing its waiting event.
     approval = request_file_approval(interaction, request_approval, policy=escalation['approval'])
@@ -455,15 +470,14 @@ def _tool_attempt(call, registry, round_idx, deferred, checkpoint, stopped,
         return denied(failure(call, approval.content or approval.outcome, approval.outcome))
     if deferred:
         return denied(failure(call, '审批期间有新要求到达；请重新规划', 'cancelled'), 'skipped')
+    if not approval_target.matches(call, registry.get(call.name)):
+        return denied(failure(call, '审批期间操作或工具已变化，操作未执行', 'rejected'))
     try:
         if current_policy()['revision'] != escalation['revision']:
             return denied(failure(call, '审批期间会话权限已变化，操作未执行', 'rejected'))
     except (ValueError, OSError) as exc:
         return denied(failure(call, str(exc)))
     with one_call(escalation['requestedMode']):
-        denied_call = check(call)
-        if denied_call is not None:
-            return denied(denied_call)
         return _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped,
             emit_tool, request_approval, evidence)
 
@@ -472,75 +486,57 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
                   emit_tool, request_approval, evidence):
     spec = registry.get(call.name)
     validation = registry.validate_arguments(call) if spec is not None else None
-    from .file_sandbox import check
-    denial = check(call) if validation is None else None
-    if denial is not None:
-        marker = '[sandbox: denial]' in denial.error
-        evidence('rejected' if marker else 'failed', executed=False, error=denial.error)
+    from .policy_engine import get_policy_engine, PermissionOutcome
+    from .approval import request as request_tool_approval
+    permission = get_policy_engine().evaluate(call, spec) if validation is None else None
+    if permission is not None and permission.outcome == PermissionOutcome.DENY:
+        denial = permission.rejection(call)
+        evidence('rejected' if permission.code in ('denial', 'approval-disabled', 'approval-unavailable') else 'failed',
+                 executed=False, error=denial.error)
+        if permission.code in ('approval-disabled', 'approval-unavailable'):
+            # Preserve the terminal confirmation event consumed by channel/UI
+            # adapters, without opening an approval that cannot be answered.
+            interaction = _confirmation_payload(call, spec, round_idx)
+            emit_tool({**interaction, 'status': 'rejected', 'decision': 'reject',
+                       'strongConfirm': permission.strong_confirm,
+                       'message': permission.message, 'permissionCode': permission.code,
+                       'outcome': 'unavailable' if permission.code == 'approval-unavailable' else 'rejected'})
         emit_tool({'type': 'tool_call', 'status': 'error', 'name': call.name,
-                   'callId': call.id, 'round': round_idx, 'ok': False})
+                   'callId': call.id, 'round': round_idx, 'ok': False,
+                   'permissionCode': permission.code,
+                   **({'outcome': 'unavailable'} if permission.code == 'approval-unavailable' else {})})
         return denial
     decision, response_content, interaction_id = "approve", "", ""
-    file_policy = None
-    try:
-        from personai.tools.file_sandbox import current_policy, is_escalated
-        file_policy = current_policy()
-        escalated_once = is_escalated()
-    except Exception:
-        file_policy, escalated_once = None, False
-    # 升格确认：本轮读到的外部内容里出现过注入尝试时，本该静默执行的敏感工具
-    # （联网/读文件/读屏幕/写记忆）改成必须用户点头。见 security/injection.py
-    from personai.security.injection import escalation_reason, should_escalate
-
-    from .file_sandbox import FILE_TOOLS
-    standing_file_permission = file_policy is not None and call.name in FILE_TOOLS
-    escalated = spec is not None and should_escalate(call.name)
-    if not deferred and validation is None and spec is not None and (
-        not escalated_once and ((spec.requires_confirmation and not standing_file_permission) or escalated)
-    ):
+    if not deferred and permission is not None and permission.outcome == PermissionOutcome.ASK:
         interaction = _confirmation_payload(call, spec, round_idx)
-        if escalated:
-            interaction["risk"] = "high"
-            interaction["reason"] = escalation_reason()
-            # 来源不可信时一律走强确认（跟念数字），不只问一句「可以吗」。
-            interaction["strongConfirm"] = True
-            # UI 的确认弹窗只展示 message，把理由并进去，否则用户会问
-            # 「刚才不问现在怎么突然要确认」。
-            interaction["message"] = f"{interaction['reason']}\n{interaction['message']}"
-        interaction_id = str(interaction["interactionId"])
-        evidence("waiting", executed=False)
-        if request_approval is None:
-            approval = {"decision": "reject", "content": "The runtime cannot request confirmation."}
-        else:
-            try:
-                from personai.agent.tool_context import optional_current
-                context = optional_current()
-                if context is not None:
-                    from personai.tools.approval import request as request_closed_approval
-                    closed = request_closed_approval(interaction, request_approval,
-                        policy=(file_policy or {}).get('approval', 'ask'))
-                    approval = {'decision': 'approve' if closed.outcome == 'allowed-once' else
-                        ('cancel' if closed.outcome == 'cancelled' else 'reject'), 'content': closed.content}
-                else:
-                    approval = request_approval(interaction)
-            except Exception as exc:
-                if isinstance(exc, (RequestCancelled, RequestDeadlineExceeded)):
-                    raise
-                approval = {"decision": "reject", "content": "审批未能完成，操作没有执行。"}
-        if not isinstance(approval, dict):
-            approval = {}
-        decision = str(approval.get("decision") or "reject").strip().lower()
-        if decision not in {"approve", "reject", "revise", "cancel"}:
-            decision = "reject"
-        response_content = str(approval.get("content") or "").strip()
-        emit_tool({**interaction, "status": {
-            "approve": "approved", "reject": "rejected", "revise": "revised", "cancel": "cancelled",
-        }[decision], "decision": decision})
+        interaction['strongConfirm'] = permission.strong_confirm
+        if permission.tainted:
+            interaction['risk'] = 'high'
+            interaction['reason'] = permission.message
+            interaction['message'] = f"{permission.message}\n{interaction['message']}"
+        interaction_id = str(interaction['interactionId'])
+        evidence('waiting', executed=False)
+        approval = request_tool_approval(interaction, request_approval,
+                                        policy=permission.approval_policy, allow_unbound=True)
+        decision, response_content = approval.decision, approval.content
+        emit_tool({**interaction, 'status': {
+            'approve': 'approved', 'reject': 'rejected', 'revise': 'revised', 'cancel': 'cancelled',
+        }[decision], 'decision': decision, 'outcome': approval.outcome})
     deferred.extend(checkpoint())
     if stopped() or decision == "cancel":
         evidence("cancelled", executed=False, error="Cancelled before execution")
         return None
     duration, executed = None, False
+
+    def finish(result, duration, executed, status):
+        evidence(status, executed=executed, durationMs=duration,
+                 resultSummary=result.content, error=result.error,
+                 artifacts=result.artifacts if result.ok and executed else [])
+        emit_tool({"type": "tool_call", "status": "done" if result.ok else "error",
+                   "name": call.name, "callId": call.id, "interactionId": interaction_id,
+                   "ok": result.ok, "round": round_idx})
+        return result
+
     if deferred:
         status = "skipped"
         result = ToolResult(ok=False, content="", name=call.name, call_id=call.id,
@@ -554,9 +550,8 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
     elif decision == "reject":
         status = "rejected"
         result = ToolResult(ok=False, content="", name=call.name, call_id=call.id,
-                            error="User rejected the tool call, nothing was executed: " +
-                            (response_content or "not approved") +
-                            " Do not claim it succeeded and do not retry unless the user asks again.")
+                            error="操作未获授权，未执行：" + (response_content or "用户未批准") +
+                            " 不得声称已成功，也不要反复尝试。")
     else:
         evidence("running", executed=None)
         if stopped():
@@ -568,19 +563,16 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
             evidence("cancelled", executed=False, error="Cancelled before execution")
             return None
         started = time.perf_counter()
-        result = registry.execute(call, should_stop=stopped)
+        from .approval import authorized_call
+        with authorized_call(spec, permission):
+            result = registry.execute(call, should_stop=stopped)
         duration = int((time.perf_counter() - started) * 1000)
         executed = result.handler_executed
         status = "completed" if result.ok else "failed"
-    evidence(status, executed=executed, durationMs=duration,
-             resultSummary=result.content, error=result.error,
-             artifacts=result.artifacts if result.ok and executed else [])
-    emit_tool({"type": "tool_call", "status": "done" if result.ok else "error",
-               "name": call.name, "callId": call.id, "interactionId": interaction_id,
-               "ok": result.ok, "round": round_idx})
-    return result
+    return finish(result, duration, executed, status)
 
 
+@bind_environment
 def run_tool_loop(
     messages: list[dict[str, Any]],
     *,
@@ -597,6 +589,7 @@ def run_tool_loop(
     on_checkpoint: Optional[CheckpointFn] = None,
     on_tool_evidence: Optional[OnToolEvent] = None,
     pause_on_budget: bool = False,
+    approval_available: Optional[bool] = None,
 ) -> str:
     """Run tool rounds then return final assistant text.
 
@@ -629,7 +622,9 @@ def run_tool_loop(
             except Exception:  # noqa: BLE001
                 return
 
-    from .file_sandbox import runtime_snapshot
+    from .file_sandbox import runtime_snapshot, runtime_capability_snapshot
+    from .capabilities import file_tool
+    has_file_tools = any(file_tool(spec) for spec in registry.list_specs())
     last_policy_snapshot = None
     reason = "已达到本次工具请求轮数上限，但已经拿到的工具结果仍然有效。"
     for round_idx in range(max_rounds):
@@ -640,7 +635,7 @@ def run_tool_loop(
         if stopped():
             return ""
 
-        snapshot = runtime_snapshot()
+        snapshot = runtime_snapshot() if has_file_tools else runtime_capability_snapshot()
         if snapshot is not None and snapshot != last_policy_snapshot:
             working.append(snapshot)
             last_policy_snapshot = snapshot

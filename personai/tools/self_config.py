@@ -9,6 +9,7 @@
 开启 UI 自动化还必须配置进程白名单，审批前与写入前都检查；授权记忆不豁免。
 """
 from __future__ import annotations
+from personai.tools.capabilities import ToolCapabilities
 
 from personai.common.storage import serialized_app_config
 
@@ -242,7 +243,7 @@ def maybe_register_self_config_tool(registry: Any) -> None:
     except Exception:  # noqa: BLE001 — 配置损坏视同关闭
         return
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(data=('settings.write',)),
             name="set_capability",
             description=(
                 "开启或关闭你自己的一项能力。只能改两项："

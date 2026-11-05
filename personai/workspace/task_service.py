@@ -34,7 +34,7 @@ def create_task(
 ) -> dict:
     task = workspace_tasks.add_task(title, desc, pos=pos, task_contract=task_contract, plan_first=plan_first,
                                     runtime_kind=runtime_kind, workspace_root=workspace_root,
-                                    file_preset=file_preset)
+                                    file_preset=file_preset, approval_available=source != "scheduler")
     event_bus.publish(
         "task.created",
         {"task": dict(task)},

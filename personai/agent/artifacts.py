@@ -117,11 +117,11 @@ def safe_local_path(root: Path, relative: str, config) -> Path:
     parts = PurePosixPath(relative).parts
     if not parts or relative.startswith('/') or '\\' in relative or ':' in relative or '..' in parts:
         raise PathSandboxError('路径无效')
-    lowered = {p.lower() for p in parts}
-    if lowered & {'.git', '.personai', 'venv', '.venv', 'node_modules'}:
-        raise PathSandboxError('禁止读取敏感或依赖目录')
-    if any(p.startswith('.env') or p.endswith(('.pem', '.key')) for p in lowered):
-        raise PathSandboxError('禁止读取凭据文件')
+    from personai.security.paths import sensitive_path, excluded_path, unsafe_local_path
+    if sensitive_path(root / relative) or unsafe_local_path(root / relative):
+        raise PathSandboxError('禁止读取凭据或非本地文件')
+    if excluded_path(root / relative):
+        raise PathSandboxError('禁止读取依赖目录')
     # Check each ancestor before resolve(), so reparse targets are never followed.
     target = root.joinpath(*parts)
     for item in reversed([target, *target.parents]):

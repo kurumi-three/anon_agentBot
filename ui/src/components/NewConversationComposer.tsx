@@ -56,24 +56,21 @@ export function NewConversationComposer(props: {
       <div className="new-chat-actions">
         {props.workspace && <button type="button" className="composer-workspace" disabled={disabled}
           onClick={props.onChooseWorkspace}
-          title={props.workspace.readScope === 'anywhere'
-            ? `可直接发送本地路径读取；只读和工作区可写模式仍过滤敏感文件。相对路径与写入工作区：${props.workspace.root}；是否允许写入取决于会话权限。点击更换工作区`
-            : `工具工作区：${props.workspace.root}。点击更换工作区`}>
+          title={`普通文件读取限于所选工作区并过滤凭据。工作区：${props.workspace.root}；是否允许写入取决于会话权限。点击更换工作区`}>
           <span>工作区</span><span className="composer-workspace-name">{props.workspace.name}</span>
-          {props.workspace.readScope === 'anywhere' && <span>· 可读其他目录</span>}
         </button>}
         <label className="new-chat-permission">文件权限
           <select aria-label="本次会话文件权限" disabled={disabled} value={props.permission?.preset || 'read-only'}
             onChange={event => props.onPreset(event.target.value)}>
-            <option value="read-only">只读</option>
+            <option value="read-only">工作区只读</option>
             <option value="workspace-write">工作区可写</option>
-            {props.permission?.fullAccessAvailable && <option value="danger-full-access">完全访问（管理员已启用）</option>}
+            {props.permission?.fullAccessAvailable && <option value="danger-full-access">完全文件访问（关闭联网）</option>}
           </select>
         </label>
         <button type="button" className="new-chat-task" disabled={disabled} onClick={props.onCreateTask}>创建任务计划</button>
       </div>
       <span className="composer-shortcut">Enter 发送 · Shift + Enter 换行 · 可直接粘贴图片</span>
     </div>
-    {showWarning && <div className="file-policy-warning" role="note">{policy?.limitation} {policy?.mode === 'danger-full-access' ? '完全访问会影响任意本地文件；只有管理员预先启用后才可选。' : '此预设允许向会话工作区写入文件。'}</div>}
+    {showWarning && <div className="file-policy-warning" role="note">{policy?.limitation} {policy?.mode === 'danger-full-access' ? '完全文件访问仍过滤凭据，并永久关闭本会话联网工具；需要联网时请新建会话。' : '此预设允许向会话工作区写入文件。'}</div>}
   </footer>;
 }

@@ -145,6 +145,7 @@ class _TaskRunBridge(QObject):
                                 task_contract=task.get("taskContract"),
                                 approved_plan=task_planning.approved_snapshot(task) if plan else None,
                                 runtime_kind=str(task.get("runtimeKind") or "chat_api"),
+                                approval_available=task.get("approvalAvailable", True) is True,
                                 file_policy={"root": str(task.get("workspaceRoot") or ""),
                                              "preset": str(task.get("filePreset") or "read-only")}),
                     runtime_events=RuntimeEvents(
@@ -204,6 +205,7 @@ class _TaskRunBridge(QObject):
                     system_prompt=system,
                     title=title,
                     workspace_id=str(task.get("id") or ""),
+                    approval_available=task.get("approvalAvailable", True) is True,
                 ),
                 runtime_events=runtime_events,
             )

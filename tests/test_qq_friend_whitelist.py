@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """QQ 好友白名单：权限分级、记忆隔离、会话隔离。"""
 from __future__ import annotations
+from personai.tools.capabilities import ToolCapabilities, path_read, study_read, study_import, document_write
 
 import tempfile
 import time
@@ -116,7 +117,7 @@ class FriendRestrictionTests(unittest.TestCase):
         from personai.channels import qq_channel
 
         # 造一个注册表：安全工具 + 危险工具各一
-        spec = lambda name: ToolSpec(name=name, description='', parameters={}, handler=lambda a: None)  # noqa: E731
+        spec = lambda name: ToolSpec(capabilities=ToolCapabilities(filesystem='read' if name == 'read_file' else 'none', network=name == 'web_search'), file_targets=path_read if name == 'read_file' else None, name=name, description='', parameters={}, handler=lambda a: None)  # noqa: E731
         registry = ToolRegistry()
         registry.register(spec('web_search'), replace=True)
         registry.register(spec('read_file'), replace=True)
@@ -127,10 +128,11 @@ class FriendRestrictionTests(unittest.TestCase):
         handle = ChatApiRuntimeHandle.__new__(ChatApiRuntimeHandle)
         handle.request = _Req()
 
-        # 未配置 friendTools：注册表原样（_use_tools 已返回 False，不会走到工具环）
+        # 未配置 friendTools：即使进入工具环也必须关闭所有工具。
+        handle._tools_enabled_override = None
         with unittest.mock.patch.object(qq_channel, 'load_qq_settings',
                 return_value=unittest.mock.Mock(friend_tools=())):
-            self.assertIs(handle._restrict_registry_for_friend(registry), registry)
+            self.assertEqual(handle._restrict_registry_for_friend(registry).list_specs(), [])
 
         # 配置了 web_search：只有它可见；read_file/external_command 被硬排除
         from personai.channels.qq_channel import QQSettings

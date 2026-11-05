@@ -49,6 +49,7 @@ class RuntimeRequest:
     approved_plan: Optional[dict[str, Any]] = None
     conversation: Optional[dict[str, Any]] = None
     pause_on_tool_budget: bool = False
+    approval_available: bool = True
 
 
 @dataclass

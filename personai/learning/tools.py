@@ -1,4 +1,5 @@
 """Explicit learning tools; writes use the existing Host confirmation flow."""
+from personai.tools.capabilities import ToolCapabilities
 import json
 from personai.tools.types import ToolResult, ToolSpec
 from personai.tools.policy import load_tools_config
@@ -59,7 +60,7 @@ def register_learning_tools(registry):
          [*identity, 'topic', 'misunderstanding', 'correction', 'follow_up'], True),
     ]
     for name, operation, description, properties, required, confirm in definitions:
-        registry.register(ToolSpec(name=name, description=description,
+        registry.register(ToolSpec(capabilities=ToolCapabilities(data=('learning.write' if confirm else 'learning.read',)), name=name, description=description,
             parameters={'type': 'object', 'properties': properties, 'required': required, 'additionalProperties': False},
             handler=lambda args, operation=operation: execute(operation, args), requires_confirmation=confirm,
             risk='medium' if confirm else 'low'))
