@@ -172,8 +172,10 @@ class QQChannelService:
                             self._status('failed', 'bot_mismatch')
                             return
                         from personai.services.qq_group_members import GroupMemberDirectory, bind_directory
+                        from personai.services.qq_emoji_sync import FavoriteEmojiSource, bind_favorites
                         directory = GroupMemberDirectory(channel, settings, asyncio.get_running_loop())
-                        with bind_directory(directory):
+                        favorites = FavoriteEmojiSource(channel, settings, asyncio.get_running_loop())
+                        with bind_directory(directory), bind_favorites(favorites):
                             channel.enable_events()
                             self._status('connected')
                             outgoing.set()
@@ -254,10 +256,23 @@ class QQChannelService:
             allowed = (peer_id.split(':', 1)[1] in settings.group_ids if peer_id.startswith('group:')
                        else peer_id in settings.allowed_peers)
             if not allowed:
-                await _worker_call(store.delivery, row['seq'], 'revoked')
+                if row.get('kind') == 'emoji':
+                    await _worker_call(store.delivery, row['seq'], 'revoked', '当前会话已撤销 QQ 接入权限。')
+                else:
+                    await _worker_call(store.delivery, row['seq'], 'revoked')
                 continue
             kind = row.get('kind', 'text')
-            if kind == 'text':
+            if kind == 'emoji':
+                try:
+                    from personai.channels.qq_emoji_delivery import prepare
+                    current = await _worker_call(
+                        lambda: self._settings_loader(with_token=False))
+                    segments = await _worker_call(prepare, row, current)
+                except (ValueError, OSError) as exc:
+                    detail = str(exc) if isinstance(exc, ValueError) else '表情文件暂时无法读取。'
+                    await _worker_call(store.delivery, row['seq'], 'revoked', detail)
+                    continue
+            elif kind == 'text':
                 segments = [{'type': 'text', 'data': {'text': row['content']}}]
             else:
                 await _worker_call(store.delivery, row['seq'], 'revoked')
@@ -279,9 +294,15 @@ class QQChannelService:
                 if 'message_id' not in result:
                     raise RuntimeError('missing_receipt')
             except BaseException:
-                await _worker_call(store.delivery, row['seq'], 'uncertain')
+                if kind == 'emoji':
+                    await _worker_call(store.delivery, row['seq'], 'uncertain', 'QQ 发送回执未确认，请先查看 QQ，避免重复发送。')
+                else:
+                    await _worker_call(store.delivery, row['seq'], 'uncertain')
                 self._status('connected', 'delivery_unconfirmed')
                 raise
             else:
-                await _worker_call(store.delivery, row['seq'], 'sent')
+                if kind == 'emoji':
+                    await _worker_call(store.delivery, row['seq'], 'sent', '', str(result['message_id']))
+                else:
+                    await _worker_call(store.delivery, row['seq'], 'sent')
             await asyncio.sleep(0.5)

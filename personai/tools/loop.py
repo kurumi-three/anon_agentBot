@@ -181,6 +181,11 @@ def build_tools_hint(registry: ToolRegistry) -> str:
             '写其他目录或修改 .py 等源码。若本轮没有另一个明确支持编辑的工具，'
             '就不能承诺直接修改项目；可给出具体代码改动供用户应用。'
         )
+    if "send_emoji" in names:
+        lines.append(
+            "本轮还可用 send_emoji 向当前 QQ 会话发送受管表情；仅在合适的轻松互动或用户要求时使用。"
+            "每轮最多一张；没有匹配素材或发送受限时直接用文字，不反复调用。工具成功只表示登记待发。"
+        )
     if "web_search" in names:
         web_capability = ("web_search 搜索、web_fetch 读网页正文。" if "web_fetch" in names else
                           "web_search 提供公开网页的标题、链接和摘要；本轮不能读取网页全文。")

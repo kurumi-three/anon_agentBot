@@ -189,6 +189,9 @@ def register_admin_routes(app, *, require_auth, success, sanitizer, tasks):
     def memory_source(turn_id: str, request: Request):
         return success(request, sanitizer(operation(admin_experience.memory_source, turn_id)))
 
+    from personai.admin.qq_emoji import register as register_emoji
+    register_emoji(router, success, operation)
+
     from personai.admin.management import register
     register(router, success, operation, sanitizer)
     from personai.admin.backup import register as register_backup

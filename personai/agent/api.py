@@ -876,10 +876,14 @@ def create_agent_api_app(
                 response.headers["WWW-Authenticate"] = "Bearer"
                 response.headers["Connection"] = "close"
                 return response
+        body_limit = request_limit
+        if request.method == 'POST' and request.url.path == API_PREFIX + '/admin/qq/emojis/import':
+            from personai.channels.qq_emoji import MAX_IMPORT_BYTES
+            body_limit = MAX_IMPORT_BYTES
         content_length = request.headers.get("content-length")
         if content_length:
             try:
-                too_large = int(content_length) > request_limit
+                too_large = int(content_length) > body_limit
             except ValueError:
                 too_large = False
             if too_large:
@@ -887,7 +891,7 @@ def create_agent_api_app(
                     request,
                     413,
                     "request_too_large",
-                    f"Request body must not exceed {request_limit} bytes",
+                    f"Request body must not exceed {body_limit} bytes",
                 )
                 response.headers["X-Request-ID"] = _request_id(request)
                 response.headers["Connection"] = "close"
@@ -896,12 +900,12 @@ def create_agent_api_app(
         received = 0
         async for chunk in request.stream():
             received += len(chunk)
-            if received > request_limit:
+            if received > body_limit:
                 response = _failure(
                     request,
                     413,
                     "request_too_large",
-                    f"Request body must not exceed {request_limit} bytes",
+                    f"Request body must not exceed {body_limit} bytes",
                 )
                 response.headers["Connection"] = "close"
                 return response

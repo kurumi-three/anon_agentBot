@@ -148,11 +148,13 @@ FIELDS = {
               hint='在 QQ 输入 @ 后从成员列表点选机器人；手打 @昵称 不会触发。关闭后群内任何普通消息都会进入机器人。'),
         field('group_cooldown_seconds', '群消息冷却时间（秒）', 3, minimum=0, maximum=30,
               hint='同一群内短时间重复 @ 会被静默忽略。'),
+        field('emoji_enabled', '允许发送表情包', False,
+              hint='这是表情发送总开关，开启后需保存。仅勾选群/好友工具或同步收藏不会自动开启。每轮最多一张，同会话冷却 30 秒。'),
         field('friend_tools', '好友可用的工具', [], kind='tool-choices',
               hint='勾选好友能用的安全工具（如联网检索）。灰色不可选的涉及本地文件、命令或屏幕，'
                    '无论是否勾选都不会对好友开放。不勾则好友只能纯聊天。'),
         field('group_tools', '群内可用工具', ['web_search', 'recall_memory', 'get_group_members'], kind='tool-choices',
-              hint='可选联网搜索、本群历史和成员查询；本机操作、保存记忆及需要确认的工具始终禁用。'),
+              hint='可选联网搜索、本群历史、成员查询和受控表情发送；本机操作、保存记忆及需要确认的工具始终禁用。'),
     ],
 }
 
@@ -222,11 +224,14 @@ def snapshot(section):
                 key=lambda c: (c.get('disabled', False), c['id']))
         except Exception:
             extra['toolChoices'] = []
+        extra['toolChoices'] = [choice for choice in extra['toolChoices'] if choice['id'] != 'send_emoji']
+        extra['toolChoices'].append({'id': 'send_emoji', 'label': '发送表情（需开启表情发送）'})
         # Keep selectable preferences stable when global web access is disabled.
         extra['groupToolChoices'] = [
             {'id': 'web_search', 'label': '联网搜索（需同时开启联网工具）'},
             {'id': 'recall_memory', 'label': '回忆当前群聊历史'},
             {'id': 'get_group_members', 'label': '查询本群成员（昵称、群名片、群角色）'},
+            {'id': 'send_emoji', 'label': '发送表情（需开启表情发送）'},
         ]
     elif section == 'appearance':
         from personai.desktop import theme_presets
@@ -319,7 +324,8 @@ def save(section, expected, values):
                                         group_ids=tuple(values.get('group_ids') or ()),
                                         group_tools=tuple(values.get('group_tools') or ()),
                                         group_at_only=values['group_at_only'],
-                                        group_cooldown_seconds=values['group_cooldown_seconds']),
+                                        group_cooldown_seconds=values['group_cooldown_seconds'],
+                                        emoji_enabled=values['emoji_enabled']),
                              new_token=values['token'])
         else:
             if section == 'speech':
