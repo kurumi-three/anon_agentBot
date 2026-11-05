@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, Protocol, runtime_checkable
+from personai.agent.session_identity import SessionIdentity
 
 
 class AgentRuntimeError(RuntimeError):
@@ -50,6 +51,15 @@ class RuntimeRequest:
     conversation: Optional[dict[str, Any]] = None
     pause_on_tool_budget: bool = False
     approval_available: bool = True
+    identity: Optional[SessionIdentity] = None
+    context_builder: Optional[Callable[..., Any]] = field(default=None, repr=False, compare=False)
+
+    def prepare_context(self, messages=None, *, config=None, should_stop=lambda: False):
+        builder = self.context_builder
+        if builder is None:
+            from personai.agent.context_service import ContextService
+            builder = ContextService().prepare
+        return builder(self, messages, config=config, should_stop=should_stop)
 
 
 @dataclass

@@ -1,14 +1,28 @@
 import { useEffect, useState } from 'react';
 import type { AdminClient, LogPage, Usage } from './api';
 import { UsageGuide } from '../components/UsageGuide';
-import { sourceLabel } from '../lib/usage';
+import { cacheHitRate, sourceLabel } from '../lib/usage';
 import { Empty, Pager, ResourceStatus, money, number, useResource } from './common';
 export function UsageChart({ usage }: { usage: Usage }) { const max = Math.max(1, ...usage.series.map(d => d.promptTokens + d.completionTokens)); const last = usage.series[usage.series.length - 1]; return <div className="chart" aria-label={usage.days + ' 天 Token 趋势'}><div className="chart-bars">{usage.series.map(day => <div className="chart-column" key={day.day} title={day.day + ': ' + number(day.promptTokens + day.completionTokens) + ' Token'}><i style={{ height: Math.max(2, 100 * (day.promptTokens + day.completionTokens) / max) + '%' }} /></div>)}</div><div className="chart-axis"><span>{usage.series[0]?.day}</span><span>{last?.day}</span></div></div>; }
+function cacheHint(usage: Usage): string {
+  // 后台汇总的 totals 带 unpricedCalls 等附加字段，字段可选性与 UsageBucket
+  // 略有差异，这里只关心缓存相关的三项。
+  const rate = cacheHitRate({
+    promptTokens: usage.totals.promptTokens,
+    cachedTokens: usage.totals.cachedTokens,
+    cacheInputTokens: usage.totals.cacheInputTokens,
+  } as Parameters<typeof cacheHitRate>[0]);
+  if (rate === null) return '历史、技能说明和工具结果也计入';
+  return `历史、技能说明和工具结果也计入 · 已报告请求命中 ${Math.round(rate * 100)}%`;
+}
+
 function Metrics({ usage }: { usage: Usage }) {
   const t = usage.totals;
   return <div className="metrics">{[
     ['模型调用', number(t.calls), '一次消息可能触发多次调用'],
-    ['输入 Token（含缓存）', number(t.promptTokens), '历史、技能说明和工具结果也计入'],
+    // 缓存命中率是提示词排列是否健康的直接体温计：动态段（时间/记忆）
+    // 一旦回了 system，消息 0 每轮都变，这里会立刻从 90%+ 掉到 0%。
+    ['输入 Token（含缓存）', number(t.promptTokens), cacheHint(usage)],
     ['输出 Token（含推理）', number(t.completionTokens), '推理明细已包含时不另加'],
     [t.unpricedCalls ? '已定价部分估算' : '估算费用', money(t.cost), number(t.unpricedCalls) + ' 次未定价 · ' + usage.currency],
   ].map(([label, value, hint]) => <div className="metric" key={label}><span>{label}</span><strong>{value}</strong><small>{hint}</small></div>)}</div>;

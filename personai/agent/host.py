@@ -11,7 +11,7 @@ import threading
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
 
 from personai.agent import sessions as agent_sessions
 from personai.common import event_bus
@@ -26,6 +26,9 @@ from personai.agent.runtime import (
     RuntimeRequest,
 )
 from personai.agent.targets import AgentTargetCatalog, get_agent_target_catalog
+
+if TYPE_CHECKING:
+    from personai.agent.context_service import ContextService
 
 CancelCallback = Callable[[], None]
 SendInputCallback = Callable[[str], Any]
@@ -59,7 +62,10 @@ class AgentHost:
         store: Any = agent_sessions,
         target_catalog: Optional[AgentTargetCatalog] = None,
         runtime_registry: Optional[RuntimeAdapterRegistry] = None,
+        context_service=None,
     ) -> None:
+        from personai.agent.context_service import ContextService
+        self._context_service = context_service if context_service is not None else ContextService()
         self._store = store
         self._targets = target_catalog or get_agent_target_catalog()
         if runtime_registry is None:
@@ -77,6 +83,11 @@ class AgentHost:
         self._runtimes: dict[str, RuntimeBinding] = {}
         self._pending_interactions: dict[tuple[str, str], dict[str, Any]] = {}
         self._interaction_responses: dict[tuple[str, str], dict[str, Any]] = {}
+
+    @property
+    def context_service(self) -> ContextService:
+        """The host's existing context builder, shared with trusted service adapters."""
+        return self._context_service
 
     # ---- canonical lifecycle -------------------------------------------------
 
@@ -1613,13 +1624,17 @@ class AgentHost:
         approval_available = launch_spec.get('approvalAvailable', True) is True
         if parent_session_id and callable(spec_reader):
             approval_available = approval_available and (spec_reader(parent_session_id) or {}).get('approvalAvailable', True) is True
+        from personai.agent.session_identity import SessionIdentity
+        identity = SessionIdentity.from_session(session, profile, workspace_root=(file_policy or {}).get('root') or '')
         request = RuntimeRequest(
+            identity=identity,
+            context_builder=self._context_service.prepare,
             approval_available=approval_available,
             pause_on_tool_budget=(
                 launch_spec.get("pauseOnToolBudget") is True
                 or not profile and not parent_session_id
             ),
-            conversation=conversation if conversation is not None else launch_spec.get("conversation"),
+            conversation=profile,
             task_contract=launch_spec.get("taskContract"),
             approved_plan=launch_spec.get('approvedPlan'),
             session_id=session_id,

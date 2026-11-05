@@ -353,24 +353,15 @@ class ChatApiRuntimeHandle:
             return False
 
     def _usage_source(self) -> str:
-        channel = str((self.request.conversation or {}).get("channel") or "")
-        if channel == "pet":
-            return "desktop"
-        return channel if channel in {"desktop", "qq"} else "task"
+        from personai.agent.context_service import usage_source_for_request
+
+        return usage_source_for_request(self.request)
 
     def _run(self) -> None:
-        from personai.metrics.usage import usage_source
-        from personai.agent.tool_context import runtime_context as tool_context
-        from personai.memory.recall import runtime_context
-        from personai.learning.context import runtime_context as learning_context
+        from personai.agent.context_service import turn_runtime_context
 
         # 工作线程是新线程、contextvar 为空；整轮（含工具环里的每一跳）都记到这个来源
-        with usage_source(self._usage_source(), self.request.session_id), runtime_context(
-            self.request.session_id, self.request.conversation, should_stop=self._stop.is_set
-        ), learning_context(self.request.session_id, self.request.turn_id, self.request.conversation,
-                            should_stop=self._stop.is_set), tool_context(
-            self.request.session_id, self.request.turn_id, should_stop=self._stop.is_set
-        ):
+        with turn_runtime_context(self.request, should_stop=self._stop.is_set):
             self._run_turn()
 
     def _run_turn(self) -> None:
@@ -385,52 +376,8 @@ class ChatApiRuntimeHandle:
 
         try:
             config = self._config()
-            if self.request.target.get("assistantId") == "pet":
-                # Refresh identity and relevant memory on the worker thread.
-                # Legacy sessions keep their original worker prompts.
-                user_message = next((str(m.get("content") or "") for m in
-                                     reversed(self._messages) if m.get("role") == "user"), "")
-                history = [m for m in self._messages if m.get("role") != "system"]
-                if self.request.conversation:
-                    from personai.agent.conversation import build_conversation_prompt, tail_history
-                    from personai.desktop.emotion import parse_leading_emotion
-                    prompt = build_conversation_prompt(user_message, self.request.conversation)
-                    history = tail_history(history)
-                    # Live2D expression markers are presentation, not user history.
-                    history = [{**m, "content": parse_leading_emotion(m["content"])[1]}
-                               if m.get("role") == "assistant" else m for m in history]
-                    from personai.memory.recall import context_for_turn
-                    recall = context_for_turn(user_message, self.request.session_id)
-                    if recall:
-                        prompt += '\n\n' + recall
-                    from personai.memory.summary import context as summary_context
-                    summary = summary_context(self.request.session_id, config=config, should_stop=self._stop.is_set)
-                    if summary:
-                        prompt += '\n\n' + summary
-                else:
-                    from personai.prompts.assistant_identity import build_task_prompt
-                    prompt = build_task_prompt(user_message)
-                from personai.learning.context import context_for_turn as learning_context_for_turn
-                learning = learning_context_for_turn(user_message)
-                if learning:
-                    prompt += '\n\n' + learning
-                self._messages = [
-                    {"role": "system", "content": prompt},
-                    *history,
-                ]
-            from personai.agent.contract import contract_prompt
-            contract_text = contract_prompt(self.request.task_contract)
-            from personai.agent.planning import plan_prompt
-            approved_text = plan_prompt(self.request.approved_plan)
-            if approved_text:
-                contract_text += '\n\n' + approved_text
-            if contract_text:
-                # Re-inject the immutable requirements on every resumed/follow-up turn.
-                if self._messages and self._messages[0].get("role") == "system":
-                    self._messages[0] = {**self._messages[0], "content":
-                        str(self._messages[0].get("content") or "") + "\n\n" + contract_text}
-                else:
-                    self._messages.insert(0, {"role": "system", "content": contract_text})
+            prepared = self.request.prepare_context(self._messages, config=config, should_stop=self._stop.is_set)
+            self._messages = prepared.messages
             use_tools = self._use_tools()
             while not self._stop.is_set():
                 self._messages.extend(self._checkpoint())

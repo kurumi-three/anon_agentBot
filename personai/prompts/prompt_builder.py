@@ -194,6 +194,31 @@ def channel_clause(channel: str, sender_id: str = "") -> str:
     return ""
 
 
+def build_prompt_parts(
+    mode: str = "default",
+    user_message: str = "",
+    *,
+    model_info: Optional[str] = None,
+    channel: str = "",
+    sender_id: str = "",
+) -> tuple[str, str]:
+    """拆成 (稳定段, 动态段)，供调用方分别放 system 和消息列表。
+
+    为什么要拆：提供方的前缀缓存按字节前缀命中。下面这些段每轮都可能变——
+    时间是每分钟、工作上下文是每次存盘、记忆与 knowledge 是本轮提问——
+    只要它们还在 system 里，消息 0 就每轮重建，缓存从第一个 token 起失效，
+    长会话反复为此付全价。实测同一会话命中率在 2% 和 98% 之间横跳。
+
+    稳定段：角色 + 渠道语境 + 对话习惯 + 不可信内容声明。习惯很少变，
+    万一变了只是那一轮丢一次缓存。
+    动态段：时间 + 记忆 + 感知上下文 + knowledge + pack。
+
+    mode 仅为旧调用兼容保留，不再影响角色、风格、记忆或模型选择。
+    """
+    stable = _static_sections(model_info, channel, sender_id)
+    return stable, _dynamic_sections(user_message, channel, sender_id)
+
+
 def build_system_prompt(
     mode: str = "default",
     user_message: str = "",
@@ -202,13 +227,29 @@ def build_system_prompt(
     channel: str = "",
     sender_id: str = "",
 ) -> str:
-    """顶层：角色人设 + 本轮命中的 pack 上下文，拼成最终 system 提示词。
+    """顶层：稳定段 + 动态段拼成一个 system 字符串。
 
-    mode 仅为旧调用兼容保留，不再影响角色、风格、记忆或模型选择。
+    保留这个旧形状是因为调用方（委托提示、规划、测试）把它当整块 persona 用。
+    对话主路径改用 ``build_prompt_parts`` 并各自落位：稳定段进 system，
+    动态段进消息列表——那样才拿得到前缀缓存。
+
     channel 为空或 "desktop" 时不注入渠道块；QQ 等远程渠道注入渠道语境。
     sender_id 非空表示 QQ 好友（非主人）：注入受限身份块（无工具、无主人记忆）。
-    任一环节失败（角色文件缺失、packs 读取异常）都不应阻塞对话——
-    缺角色时退回最小中性提示词，缺 pack 时只是不注入领域上下文。
+    任一环节失败都不应阻塞对话——缺角色时退回最小中性提示词，缺 pack 时只是不注入。
+    """
+    stable, dynamic = build_prompt_parts(
+        mode, user_message, model_info=model_info, channel=channel, sender_id=sender_id
+    )
+    return "\n\n".join(part for part in (stable, dynamic) if part)
+
+
+def _static_sections(
+    model_info: Optional[str], channel: str, sender_id: str
+) -> str:
+    """每轮字节相同的段。
+
+    进 system 提示词（消息 0）。这四段只有角色文件、渠道或习惯真变了才变，
+    所以它们构成可被提供方缓存的前缀。
     """
     try:
         role = load_default_role()
@@ -220,6 +261,98 @@ def build_system_prompt(
             "技术与事实准确性优先于表现。"
             "信息不足时先问关键问题，不要编造未提供的内容。"
         )
+
+    try:
+        from personai.memory import habits as conversation_habits
+
+        habits_section = '' if channel == 'qq' and sender_id else conversation_habits.build_habits_section()
+    except Exception as e:  # noqa: BLE001
+        _log.warning(f"对话习惯注入失败，跳过: {e}")
+        habits_section = ""
+
+    # 不可信内容声明：告诉模型 <untrusted> 块里只是数据。常驻注入（而不是
+    # 只在带工具时注入）：同一轮里工具可能中途才被启用，少注入一次就等于
+    # 少一层隔离，而这段只有百来字，比漏保护的代价小。
+    # 放稳定段而不是动态段：它是固定的边界说明，每轮重复注入等于白付 token。
+    try:
+        from personai.security.injection import untrusted_system_clause
+
+        untrusted_section = untrusted_system_clause()
+    except Exception as e:  # noqa: BLE001
+        _log.warning(f"不可信内容声明注入失败，跳过: {e}")
+        untrusted_section = ""
+
+    # 好友（非主人）会话：长期记忆/习惯全部不注入——那是「关于主人」的信息，
+    # 好友不可见。这里在拼装层直接丢弃这些段，而不是改各渲染函数：
+    # 单一控制点，遗漏面最小。
+    restricted_qq = channel == "qq" and bool(sender_id)
+    if restricted_qq:
+        habits_section = ""
+
+    # 顺序：角色 → 渠道语境 → 对话习惯 → 不可信内容声明
+    # 习惯是「怎么说话」，紧跟角色定义；渠道块紧跟角色，因为它改写的是「本轮怎么说话」
+    sections = [base, channel_clause(channel, sender_id), habits_section, untrusted_section]
+    return "\n\n".join(s for s in sections if s)
+
+
+MAX_DYNAMIC_SECTIONS_CHARS = 8000
+MAX_DYNAMIC_CONTEXT_CHARS = 12000
+
+
+def budget_dynamic_sections(
+    sections: list[tuple[int, str] | str],
+    *,
+    max_chars: int = MAX_DYNAMIC_CONTEXT_CHARS,
+) -> str:
+    """按原始顺序拼接非空动态段，同时收口总字符预算。
+
+    支持传入 ``(priority, text)``（数值越小优先级越高）或普通字符串。
+    未超预算时直接原样拼接；超预算时优先保留高优先级段（时间、记忆、召回、
+    摘要、学习进度、当前感知），对低优先级大块内容（本地笔记、领域 Pack）
+    截断或丢弃，保证总长度严格 <= ``max_chars``。
+    """
+    items: list[tuple[int, int, str]] = []
+    for idx, item in enumerate(sections):
+        if isinstance(item, tuple):
+            priority, text = int(item[0]), str(item[1] or "")
+        else:
+            priority, text = idx, str(item or "")
+        if text:
+            items.append((idx, priority, text))
+    if not items:
+        return ""
+    if max_chars <= 0:
+        return ""
+    total = sum(len(text) for _, _, text in items) + 2 * (len(items) - 1)
+    if total <= max_chars:
+        return "\n\n".join(text for _, _, text in items)
+
+    remaining = max_chars
+    kept: dict[int, str] = {}
+    marker = "…（已按上下文预算截断）"
+    for idx, _priority, text in sorted(items, key=lambda entry: (entry[1], entry[0])):
+        sep = 2 if kept else 0
+        avail = remaining - sep
+        if avail <= 0:
+            break
+        if len(text) <= avail:
+            kept[idx] = text
+            remaining -= sep + len(text)
+            continue
+        if avail >= 64 and avail > len(marker):
+            cut = avail - len(marker)
+            kept[idx] = text[:cut].rstrip() + marker
+            remaining = 0
+        break
+    return "\n\n".join(kept[idx] for idx in sorted(kept))
+
+
+def _dynamic_sections(user_message: str, channel: str, sender_id: str) -> str:
+    """每轮都可能变的段。调用方把它放进消息列表，不要放 system。"""
+    restricted_qq = channel == "qq" and bool(sender_id)
+    if restricted_qq:
+        # Do not load owner-local sources for any remote guest.
+        return current_time_section()
 
     try:
         packs_section = pack_loader.build_relevant_pack_prompt(user_message)
@@ -243,45 +376,16 @@ def build_system_prompt(
         _log.warning(f"记忆注入失败，跳过: {e}")
         memory_section = ""
 
-    try:
-        from personai.memory import habits as conversation_habits
-
-        habits_section = conversation_habits.build_habits_section()
-    except Exception as e:  # noqa: BLE001
-        _log.warning(f"对话习惯注入失败，跳过: {e}")
-        habits_section = ""
-
-    # 不可信内容声明：告诉模型 <untrusted> 块里只是数据。常驻注入（而不是
-    # 只在带工具时注入）：同一轮里工具可能中途才被启用，少注入一次就等于
-    # 少一层隔离，而这段只有百来字，比漏保护的代价小。
-    try:
-        from personai.security.injection import untrusted_system_clause
-
-        untrusted_section = untrusted_system_clause()
-    except Exception as e:  # noqa: BLE001
-        _log.warning(f"不可信内容声明注入失败，跳过: {e}")
-        untrusted_section = ""
-
-    # 好友（非主人）会话：长期记忆/习惯/感知上下文全部不注入——
-    # 那是「关于主人」的信息，好友不可见。这里在拼装层直接丢弃这些段，
-    # 而不是改各渲染函数：单一控制点，遗漏面最小。
-    if channel == "qq" and sender_id:
-        habits_section = ""
+    if restricted_qq:
         memory_section = ""
         context_section = ""
-
-    # 顺序：角色 → 渠道语境 → 当前时间 → 对话习惯 → 记忆 → 当前上下文 → 本地 knowledge 笔记 → 命中 pack
-    # 习惯是「怎么说话」,紧跟角色定义;记忆是「知道什么」,放后面；渠道块紧跟角色，
-    # 因为它改写的是「本轮怎么说话」
-    sections = [
-        base,
-        channel_clause(channel, sender_id),
-        current_time_section(),
-        habits_section,
-        memory_section,
-        context_section,
-        knowledge_section,
-        packs_section,
-        untrusted_section,
+    # 顺序：当前时间 → 记忆 → 当前上下文 → 本地 knowledge 笔记 → 命中 pack
+    # 优先级：时间(0) > 记忆(1) > 感知上下文(2) > 本地笔记(4) > Pack(5)
+    sections: list[tuple[int, str]] = [
+        (0, current_time_section()),
+        (1, memory_section),
+        (2, context_section),
+        (4, knowledge_section),
+        (5, packs_section),
     ]
-    return "\n\n".join(s for s in sections if s)
+    return budget_dynamic_sections(sections, max_chars=MAX_DYNAMIC_SECTIONS_CHARS)
