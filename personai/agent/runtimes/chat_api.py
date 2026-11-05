@@ -323,7 +323,18 @@ class ChatApiRuntimeHandle:
         if str(conversation.get("channel") or "") != "qq":
             return registry
         if not (sender or is_group):
-            return registry
+            from personai.tools.registry import ToolRegistry
+            from personai.channels.qq_channel import load_qq_settings
+            from personai.tools.qq_emoji import emoji_spec, emoji_search_spec
+            owned = ToolRegistry()
+            for spec in registry.list_specs():
+                if spec.name not in {'send_emoji', 'search_emojis'}:
+                    owned.register(spec)
+            settings = load_qq_settings(with_token=False)
+            if settings.enabled and settings.emoji_enabled:
+                owned.register(emoji_search_spec())
+                owned.register(emoji_spec())
+            return owned
         from personai.tools.capabilities import remote_safe
         from personai.channels.qq_channel import load_qq_settings, GROUP_SAFE_TOOLS
         try:
@@ -340,7 +351,7 @@ class ChatApiRuntimeHandle:
         from personai.tools.registry import ToolRegistry
         filtered = ToolRegistry()
         for spec in registry.list_specs():
-            if is_group and spec.name == 'get_group_members':
+            if spec.name in {'send_emoji', 'search_emojis'} or (is_group and spec.name == 'get_group_members'):
                 continue  # Install canonical, scope-bound implementations below.
             # Groups cannot reach the desktop confirmation UI. Keep the group
             # allowlist bounded even when a stale config contains a risky name.
@@ -364,6 +375,10 @@ class ChatApiRuntimeHandle:
                             '优先合并相关关键词；资料足够时直接汇总并附来源，不重复检索。'
                             '需要补充时仅调用本轮实际提供的工具，并明确未核实的信息。'))
                 filtered.register(spec, replace=True)
+        if 'send_emoji' in allowed and settings.enabled and settings.emoji_enabled:
+            from personai.tools.qq_emoji import emoji_spec, emoji_search_spec
+            filtered.register(emoji_search_spec())
+            filtered.register(emoji_spec())
         if is_group and 'get_group_members' in allowed:
             from personai.tools.qq_members import group_members_spec
             filtered.register(group_members_spec())

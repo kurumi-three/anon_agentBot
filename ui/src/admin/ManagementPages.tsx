@@ -3,6 +3,7 @@ import type { AdminClient } from './api';
 import { Notice, ResourceStatus, useResource, useToast } from './common';
 import { ActionStatus, useAdminAction } from './actions';
 import { VoicePreview } from './VoicePreview';
+import { QQEmojiLibrary } from './QQEmojiLibrary';
 import { MemoryHealth, type MemoryHealthData } from './MemoryHealth';
 import { Icon } from './icons';
 
@@ -132,6 +133,7 @@ export function ConfigPage({ client, section, title, description = '调整配置
       </section>}
       {section === 'speech' && <div className="form-actions"><button type="button" disabled={busy || dirty} onClick={() => run('speech.probe', '检查语音服务')}>检查语音服务</button></div>}
     </form>}
+    {section === 'qq' && <QQEmojiLibrary client={client} settingsRevision={resource.data?.revision} settingsDirty={dirty} />}
     {section === 'speech' && <VoicePreview client={client} disabled={dirty || busy} />}
     {resource.data?.status && <Notice>{typeof resource.data.status === 'string' ? resource.data.status : [resource.data.status.state, resource.data.status.error].filter(Boolean).join('：')}</Notice>}
   </>;

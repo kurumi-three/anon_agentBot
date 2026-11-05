@@ -60,6 +60,7 @@ export const SOURCE_LABELS: Record<string, string> = {
 };
 
 export function sourceLabel(source: string): string {
+  if (source === 'qq_emoji_classification') return 'QQ 表情分类';
   const key = String(source || '').trim();
   return SOURCE_LABELS[key] || key || '其它';
 }

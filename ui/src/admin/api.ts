@@ -1,17 +1,17 @@
 export class ApiError extends Error { constructor(message: string, readonly status: number) { super(message); } }
 export class AdminClient {
   constructor(private readonly token: string, private readonly expired: () => void = () => undefined) {}
-  async upload<T>(path: string, file: Blob): Promise<T> {
-    const response = await fetch('/api/v1/admin' + path, { method: 'POST', body: file, credentials: 'omit', cache: 'no-store', headers: { Authorization: 'Bearer ' + this.token, 'Content-Type': 'application/zip' } });
+  async upload<T>(path: string, file: Blob, contentType = 'application/zip'): Promise<T> {
+    const response = await fetch('/api/v1/admin' + path, { method: 'POST', body: file, credentials: 'omit', cache: 'no-store', headers: { Authorization: 'Bearer ' + this.token, 'Content-Type': contentType } });
     if (response.status === 401) { this.expired(); throw new ApiError('登录令牌无效或已过期', 401); }
     const payload = await response.json().catch(() => null);
-    if (!response.ok || !payload?.ok) throw new ApiError(payload?.error?.message || '备份检查失败', response.status);
+    if (!response.ok || !payload?.ok) throw new ApiError(payload?.error?.message || '上传失败', response.status);
     return payload.data as T;
   }
   async download(path: string): Promise<Blob> {
     const response = await fetch('/api/v1/admin' + path, { cache: 'no-store', credentials: 'omit', headers: { Authorization: 'Bearer ' + this.token } });
     if (response.status === 401) { this.expired(); throw new ApiError('登录令牌无效或已过期', 401); }
-    if (!response.ok) throw new ApiError('备份下载失败，请稍后重试或查看日志', response.status);
+    if (!response.ok) throw new ApiError('文件读取失败，请稍后重试或查看日志', response.status);
     return response.blob();
   }
   async request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {

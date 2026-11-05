@@ -319,3 +319,23 @@ tbody tr:last-child td { border-bottom: 0; }
 .tool-choice-list .tool-choice { display: flex; align-items: center; gap: 8px; font-weight: 400; font-size: 13px; min-width: 0; }
 .tool-choice-list .tool-choice span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool-choice-unavailable { display: block; margin-top: 6px; font-size: 11px; }
+
+/* QQ's managed expression library. */
+.qq-emoji-library { margin-top: 24px; }
+.qq-emoji-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 16px; }
+.qq-emoji-card { min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+.qq-emoji-card.inactive { border-style: dashed; }
+.qq-emoji-preview { position: relative; height: 144px; display: flex; align-items: center; justify-content: center; background: var(--subtle); border-radius: 8px; overflow: hidden; color: var(--muted); }
+.qq-emoji-preview img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.qq-emoji-preview small { position: absolute; bottom: 5px; right: 5px; padding: 2px 5px; background: var(--surface); border-radius: 4px; }
+.qq-emoji-copy { padding: 12px 0; }
+.qq-emoji-copy strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qq-emoji-copy small, .qq-emoji-copy p { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.qq-emoji-copy p { min-height: 18px; margin: 5px 0 0; }
+.qq-emoji-empty { padding: 28px 12px; text-align: center; color: var(--muted); }
+.qq-emoji-emotions { display: flex; gap: 12px 20px; flex-wrap: wrap; }
+@media (max-width: 600px) { .qq-emoji-library .settings-section-heading { align-items: flex-start; flex-direction: column; } }
+
+.qq-emoji-readiness, .qq-emoji-classifier { margin: 16px 0; padding: 12px 0; border-bottom: 1px solid var(--border); }
+.qq-emoji-readiness p, .qq-emoji-classifier p { overflow-wrap: anywhere; }
+.qq-emoji-classifier .row-actions { flex-wrap: wrap; }

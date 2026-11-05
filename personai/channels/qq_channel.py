@@ -33,7 +33,7 @@ from personai.common.storage import json_transaction
 
 _log = get_logger("qq_channel")
 GROUP_DEFAULT_TOOLS = ("web_search", "recall_memory", "get_group_members")
-GROUP_SAFE_TOOLS = frozenset(GROUP_DEFAULT_TOOLS)
+GROUP_SAFE_TOOLS = frozenset((*GROUP_DEFAULT_TOOLS, "send_emoji"))
 
 
 def qq_id(value: object) -> str:
@@ -58,6 +58,7 @@ class QQSettings:
     group_tools: tuple[str, ...] = GROUP_DEFAULT_TOOLS
     group_at_only: bool = True
     group_cooldown_seconds: int = 3
+    emoji_enabled: bool = False
 
     @property
     def allowed_peers(self) -> tuple[str, ...]:
@@ -133,7 +134,8 @@ def load_qq_settings(*, with_token: bool = True) -> QQSettings:
                       tuple(name for name in _parse_name_list(raw.get("groupTools"))
                             if name in GROUP_SAFE_TOOLS) if "groupTools" in raw else GROUP_DEFAULT_TOOLS,
                       raw.get("groupAtOnly") is not False,
-                      _parse_cooldown(raw.get("groupCooldownSeconds", 3)))
+                      _parse_cooldown(raw.get("groupCooldownSeconds", 3)),
+                      raw.get("emojiEnabled") is True)
 
 
 def save_qq_settings(settings: QQSettings, *, new_token: str = "") -> None:
@@ -154,7 +156,7 @@ def _save_qq_settings(settings: QQSettings, *, new_token: str = "") -> None:
                            tuple(name for name in _parse_name_list(settings.group_tools)
                                  if name in GROUP_SAFE_TOOLS),
                            settings.group_at_only,
-                           _parse_cooldown(settings.group_cooldown_seconds))
+                           _parse_cooldown(settings.group_cooldown_seconds), settings.emoji_enabled)
     if settings.enabled:
         effective.validate()
     protected = str(raw.get("tokenProtected") or "")
@@ -170,6 +172,7 @@ def _save_qq_settings(settings: QQSettings, *, new_token: str = "") -> None:
         "groupTools": list(effective.group_tools),
         "groupAtOnly": effective.group_at_only,
         "groupCooldownSeconds": effective.group_cooldown_seconds,
+        "emojiEnabled": effective.emoji_enabled,
         "tokenProtected": protected})
 
 
@@ -444,6 +447,31 @@ class QQStore:
                 conn.execute("INSERT OR IGNORE INTO outbox(id,bot,peer,content,created,reply_to) VALUES(?,?,?,?,?,?)",
                     (f"{key}:{index}", bot, peer, prefix + part, time.time(), reply_to))
 
+    def recent_emoji_ids(self, bot: str, peer: str) -> tuple[str, ...]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT payload FROM outbox WHERE bot=? AND peer=? AND kind='emoji' "
+                                "AND state IN ('pending','sending','sent','uncertain') ORDER BY seq DESC LIMIT 3",
+                                (bot, peer)).fetchall()
+        return tuple(json.loads(row[0]).get('emojiId', '') for row in rows)
+
+    def enqueue_emoji(self, bot: str, peer: str, session: str, turn: str, asset_id: str) -> str:
+        key, stamp = f'emoji:{bot}:{peer}:{turn}', time.time()
+        payload = json.dumps({'sessionId': session, 'turnId': turn, 'emojiId': asset_id})
+        with self.connect() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            existing = conn.execute('SELECT state FROM outbox WHERE id=?', (key,)).fetchone()
+            if existing:
+                return 'already_' + existing[0]
+            if conn.execute("SELECT 1 FROM outbox WHERE bot=? AND peer=? AND kind='emoji' AND created>? LIMIT 1",
+                            (bot, peer, stamp - 30)).fetchone():
+                raise ValueError('表情发送冷却中，本轮请用文字回答。')
+            if conn.execute("SELECT COUNT(*) FROM outbox WHERE bot=? AND peer=? AND state='pending'",
+                            (bot, peer)).fetchone()[0] >= 200:
+                raise ValueError('QQ 待发队列已满，请稍后再试。')
+            conn.execute("INSERT INTO outbox(id,bot,peer,content,created,kind,payload,expires) "
+                         "VALUES(?,?,?,'',?,'emoji',?,?)", (key, bot, peer, stamp, payload, stamp + 120))
+        return 'queued'
+
     def claim_group_cooldown(self, group_id: str, *, cooldown: int, bot_id: str = '', now: float | None = None) -> bool:
         if cooldown <= 0:
             return True
@@ -478,6 +506,14 @@ class QQStore:
             conn.execute("UPDATE outbox SET state=?, delivery_detail=?, receipt_id=?, "
                          "content=CASE WHEN ?='sent' THEN '' ELSE content END WHERE seq=?",
                          (state, detail[:200], str(receipt)[:64], state, seq))
+
+    def emoji_deliveries(self, bot: str) -> list[dict]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT state,created,delivery_detail,receipt_id,peer FROM outbox "
+                                "WHERE bot=? AND kind='emoji' ORDER BY seq DESC LIMIT 8", (bot,)).fetchall()
+        return [{'state': row['state'], 'created': row['created'], 'detail': row['delivery_detail'],
+                 'receiptReceived': row['state'] == 'sent',
+                 'channel': 'group' if row['peer'].startswith('group:') else 'private'} for row in rows]
 
     def recover(self) -> None:
         with self.connect() as conn:

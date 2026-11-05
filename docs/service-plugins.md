@@ -18,7 +18,7 @@ QQ 关闭时只读取不含口令的启用状态，不构造渠道工作线程�
 
 ## 调用模型与管理协议
 
-业务模块从 `providers/model_service.py` 获取共享 ModelService，使用 `complete_chat_result`、`complete_chat`、`stream_chat`、`test_connection` 或 `list_models`。聊天与工具循环、规划、记忆抽取与摘要、学习、视觉摘要及管理页检查均使用此入口。配置选择在 `providers/model_config.py`，HTTP 与重试实现留在内部 `providers/requests.py`。
+业务模块从 `providers/model_service.py` 获取共享 ModelService，使用 `complete_chat_result`、`complete_chat`、`stream_chat`、`test_connection` 或 `list_models`。聊天与工具循环、规划、记忆抽取与摘要、学习、QQ 表情分类、视觉摘要及管理页检查均使用此入口。配置选择在 `providers/model_config.py`，HTTP 与重试实现留在内部 `providers/requests.py`。
 
 `builtin.model-providers` 注册 `openai`、`openai-responses`、`anthropic` 三个协议适配器。配置列表中的服务商条目仍是数据，每新增一条配置不会创建插件或后台线程。第一次模型请求才启用协议插件；构造宿主、读取配置和注册协议都不访问网络、不启动 QQ、不加载模型。QQ 插件声明依赖模型协议插件，模型调用本身不依赖 QQ。
 
