@@ -6,7 +6,8 @@ export default defineConfig({
   lang: 'zh-CN',
   title: 'PersonAI',
   description: '本地优先的桌面 AI 助手 —— 开发文档',
-  srcExclude: ['node_modules/**'],
+  // 本地验证报告不入库；排除后本机与全新克隆构建出同一份站点。
+  srcExclude: ['node_modules/**', 'reviews/**', '*-report.md'],
   themeConfig: {
     nav: [
       { text: '总览', link: '/project-structure' },
@@ -65,6 +66,7 @@ export default defineConfig({
         items: [
           { text: 'Agent 任务体系', link: '/agent-harness-architecture' },
           { text: '架构对照与演进', link: '/architecture-reference' },
+          { text: '后续架构实施档案', link: '/architecture-next-steps' },
           { text: '内置服务插件', link: '/service-plugins' },
           { text: '会话路由', link: '/conversation-routing' }
         ]

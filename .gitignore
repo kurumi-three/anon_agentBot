@@ -96,3 +96,6 @@ htmlcov/
 coverage/
 test-results/
 playwright-report/
+# Verification reports stay local; lasting conclusions go into the formal docs.
+/docs/reviews/
+/docs/*-report.md
