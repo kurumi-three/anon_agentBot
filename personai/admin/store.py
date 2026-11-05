@@ -8,6 +8,7 @@ import re
 from datetime import datetime, timezone
 
 from personai.config import atomic_write_json, get_personai_dir, load_app_config
+from personai.common import event_bus
 
 class EditConflict(ValueError):
     pass
@@ -204,6 +205,47 @@ def settings_snapshot():
             'conversationHabitsEnabled': cfg.get('conversationHabitsEnabled', True) is True}
 
 
+def chat_models_snapshot():
+    """Small, credential-free projection for desktop model pickers."""
+    from personai.common import settings_store as store
+    from personai.memory.local_embeddings import API_MODEL as LOCAL_EMBEDDING_MODEL
+    import os
+
+    with store._settings_lock:
+        settings = store.load_provider_settings()
+        enabled = [p for p in settings.providers if p.get('enabled', True)]
+        choices = [{key: str(p.get(key) or '') for key in ('id', 'name', 'model')}
+                   for p in enabled if p.get('id') and p.get('baseUrl') and p.get('model')
+                   and p.get('model') != LOCAL_EMBEDDING_MODEL]
+        active = next((p for p in enabled if p.get('id') == settings.selected_provider_id), None)
+        active = active or next(iter(enabled), None)
+        current = None
+        if active and active.get('baseUrl') and active.get('model'):
+            current = {key: str(active.get(key) or '') for key in ('id', 'name', 'model')}
+        elif os.environ.get('AI_MODEL'):
+            current = {'id': '', 'name': '环境变量', 'model': os.environ['AI_MODEL']}
+        return {'revision': revision([settings.app_config, settings.providers]),
+                'selectedProviderId': current['id'] if current else '',
+                'current': current, 'choices': choices}
+
+
+def select_chat_model(provider_id: str, expected: str):
+    """Change only the default selection under the same lock as full settings edits."""
+    from personai.common import settings_store as store
+    with store._settings_lock:
+        settings = store.load_provider_settings()
+        check_revision([settings.app_config, settings.providers], expected)
+        allowed = {p['id'] for p in chat_models_snapshot()['choices']}
+        if not provider_id or provider_id not in allowed:
+            raise ValueError('请选择已启用且配置完整的聊天模型；向量模型不能用于聊天。')
+        if settings.selected_provider_id != provider_id:
+            settings.app_config['selectedProviderId'] = provider_id
+            # A quick selection must never rewrite provider records or credentials.
+            store.save_app_config(settings.app_config)
+            event_bus.publish('admin.settings_changed', {'section': 'models'}, source='desktop')
+        return chat_models_snapshot()
+
+
 def save_settings(body):
     from personai.common import settings_store as store
     with store._settings_lock:
@@ -220,6 +262,7 @@ def save_settings(body):
         settings.app_config.update(autoMemoryEnabled=body.autoMemoryEnabled,
                                    conversationHabitsEnabled=body.conversationHabitsEnabled)
         store.save_provider_settings(settings)
+        event_bus.publish('admin.settings_changed', {'section': 'models'}, source='admin')
         return settings_snapshot()
 
 
@@ -244,6 +287,7 @@ def save_provider(body):
             provider['apiKey'] = body.credential
             provider['apiKeyStored'] = bool(body.credential)
         store.save_provider_settings(settings)
+        event_bus.publish('admin.settings_changed', {'section': 'models'}, source='admin')
         return settings_snapshot()
 
 
@@ -256,4 +300,5 @@ def delete_provider(provider_id, expected):
         if settings.selected_provider_id == provider_id:
             settings.selected_provider_id = None
         store.save_provider_settings(settings)
+        event_bus.publish('admin.settings_changed', {'section': 'models'}, source='admin')
         return settings_snapshot()

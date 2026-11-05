@@ -1,0 +1,8 @@
+.model-switcher { display: flex; align-items: center; gap: 6px; min-width: 0; position: relative; }
+.model-switcher label { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); min-width: 0; }
+.model-switcher label > span { white-space: nowrap; }
+.model-switcher select { max-width: 250px; min-width: 100px; padding: 7px 24px 7px 9px; border-radius: 7px; border: 1px solid var(--line-strong); background: var(--panel); color: var(--ink); font: inherit; text-overflow: ellipsis; }
+.model-switcher select:disabled { opacity: .65; }
+.model-switcher-error { position: absolute; top: calc(100% + 4px); right: 0; z-index: 5; max-width: 320px; padding: 5px 8px; background: var(--panel); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 5px; font-size: 11px; }
+@media (max-width: 1000px) { .model-switcher select { max-width: 175px; } .model-switcher label > span { display: none; } }
+@media (max-width: 680px) { .space-main .topbar { flex-wrap: wrap; } .model-switcher { max-width: 100%; } }
