@@ -186,6 +186,7 @@ uv run --locked --extra full tools/run_tests.py tests.test_conversation_bridge t
 | `agent/session_schema.py` | 会话数据库建表及幂等迁移；查询与事务生命周期仍在 sessions |
 | `memory/consolidation.py` | 有界历史情节归纳、租约和失败重试 |
 | `desktop/chat_rendering.py` | 不依赖 Qt 的文本清理与受控 HTML 投影 |
+| `desktop/live2d_library.py` | 不依赖 Qt 的 Live2D 模型库：ZIP 校验导入、模型检查与切换；后台接口在 `admin/live2d.py` |
 
 `conversation.py` 保留渠道分派和短期历史规则，Host 提供共享上下文服务。
 聊天面板通过 `chat_rendering.py` 渲染消息，窗口与语音生命周期仍由面板管理。

@@ -211,6 +211,8 @@ def register_admin_routes(app, *, require_auth, success, sanitizer, tasks):
 
     from personai.admin.qq_emoji import register as register_emoji
     register_emoji(router, success, operation)
+    from personai.admin.live2d import register as register_live2d
+    register_live2d(router, success, operation)
 
     from personai.admin.management import register
     register(router, success, operation, sanitizer)
