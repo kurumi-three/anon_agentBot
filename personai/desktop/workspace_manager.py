@@ -17,7 +17,6 @@ from personai.workspace import task_service
 from personai.agent.harness import HarnessController, HarnessRuntime, HarnessSpec
 from personai.agent.host import get_agent_host
 from personai.agent.runtime import RuntimeEvents, RuntimeLaunchError
-from personai.agent.collaboration_events import DiscussionEvents
 from personai.prompts.assistant_identity import ASSISTANT_ID, assistant_identity
 
 
@@ -28,77 +27,6 @@ def _member_ids(values: Optional[Iterable[object]]) -> list[str]:
         if member_id and member_id not in out:
             out.append(member_id)
     return out
-
-
-class _TaskCollaborationBridge(QObject):
-    """多 Agent 委派信号桥：后台回调 → 主线程任务状态。"""
-
-    sig_summary = Signal(str)
-    sig_error = Signal(str)
-    sig_finished = Signal()
-
-    def __init__(
-        self,
-        participant_ids: set[str],
-        on_finished_cb: Callable[["_TaskCollaborationBridge"], None],
-        *,
-        summary_target: Callable[[str], None],
-        error_target: Callable[[str], None],
-    ) -> None:
-        super().__init__()
-        self.participant_ids = set(participant_ids)
-        self._on_finished_cb = on_finished_cb
-        self._summary_target = summary_target
-        self._error_target = error_target
-        self._harness = HarnessRuntime()
-        self._session_id = ""
-
-        self.sig_summary.connect(self._on_summary)
-        self.sig_error.connect(self._on_error)
-        self.sig_finished.connect(self._on_finished)
-
-    def start(
-        self,
-        topic: str,
-        participants: list[dict],
-        *,
-        workspace_id: str = "",
-    ) -> None:
-        events = DiscussionEvents(
-            on_summary=self.sig_summary.emit,
-            on_error=self.sig_error.emit,
-            on_finished=self.sig_finished.emit,
-        )
-
-        try:
-            result = self._harness.start(
-                HarnessSpec(
-                    objective=topic,
-                    strategy="sequential",
-                    workspace_id=workspace_id,
-                    participant_ids=tuple(str(member["id"]) for member in participants),
-                ),
-                collaboration_events=events,
-            )
-            self._session_id = result["sessionId"]
-        except Exception as exc:
-            self.sig_error.emit(str(exc))
-            self.sig_finished.emit()
-
-    def cancel(self) -> None:
-        if self._session_id:
-            self._harness.cancel(self._session_id)
-
-    def _on_summary(self, text: str) -> None:
-        self._summary_target(text)
-
-    def _on_error(self, message: str) -> None:
-        self._error_target(message)
-
-    def _on_finished(self) -> None:
-        self._session_id = ""
-        if self._on_finished_cb:
-            self._on_finished_cb(self)
 
 
 class _TaskRunBridge(QObject):
