@@ -13,15 +13,12 @@
 pub mod offline;
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::Mutex;
 
 use harness_api::NamespacedKey;
 use harness_api::model::{
     KEY_DECISION, KEY_EMBEDDING, KEY_LLM, ModelRef, ModelService, ModelStatus,
 };
-
-/// 宿主提供的默认目录（服务表 `harness:model` 的初始提供者）。
-pub static DEFAULT_SERVICE: LazyLock<DefaultModelService> = LazyLock::new(DefaultModelService::new);
 
 /// 生成模型的降级默认件。
 static OFFLINE_LLM: offline::UnavailableLlm = offline::UnavailableLlm;

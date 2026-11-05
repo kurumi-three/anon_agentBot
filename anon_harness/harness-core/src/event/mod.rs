@@ -5,13 +5,10 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::Mutex;
 
 use harness_api::Priority;
 use harness_api::event::{EmitReport, Event, EventId, EventListener, EventService};
-
-/// 宿主提供的默认实现（服务表 `harness:event` 的初始提供者）。
-pub static DEFAULT_SERVICE: LazyLock<DefaultEventService> = LazyLock::new(DefaultEventService::new);
 
 /// 事件总线的默认实现。
 pub struct DefaultEventService {
