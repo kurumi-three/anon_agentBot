@@ -129,9 +129,10 @@ Python 插件市场动态加载。
 完整示例和接口边界见仓库中的 `ui/src/space/README.md`，可从 `ui/README.md` 进入。
 Python 插件安装器与前端动态模块加载尚未接通，Python 窗口的导航白名单仍需单独维护。
 
-记忆按生命周期拆分：`memory/recall.py` 保存和召回已完成对话，`memory/summary.py` 在后台压缩当前会话较早内容，
-聊天只读取已有摘要；`agent/conversation_learning.py` 从 Host 的成功完成回调接收桌面及主人 QQ 私聊，
-统一安排事实候选和习惯学习，关闭应用时取消后台工作。
+`agent/memory_service.py` 是 Host 与 ContextService 共享的记忆任务所有者，`plugins/builtins/memory.py` 负责激活与停止。
+`memory/recall.py` 保留情节记录和检索；`memory/summary.py` 只负责摘要生成，读取缓存与提交任务在服务入口分开。
+`agent/learning_policy.py` 负责主人学习资格，`agent/conversation_learning.py` 编排一项已接纳的事实与习惯学习工作，不再保存全局线程状态。
+情节归纳通过显式资格检查和模型依赖运行，停止超时保留在途资源，阻止重复启用。
 `memory/facts.py` 的自动抽取先写入待确认候选，确认后才进入长期事实。
 `memory/fact_policy.py` 按事实类型管理时效、日期周期和提示词总长度预算；过期判断不删除原记录。
 `memory/local_embeddings.py` 管理可选本地中文向量模型的安装、分块与离线编码；

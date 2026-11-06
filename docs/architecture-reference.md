@@ -140,4 +140,4 @@ PolicyEngine 当前服务于 PersonAI 内置工具执行链，不声称能在外
 
 模型请求已统一进入 ModelService；`builtin.model-providers` 通过注册租约提供三种内置协议。QQ 声明依赖该插件；单独模型请求不启动 QQ。请求入口复制配置及消息，停用时取消并排空在途请求，模型切换不改变已开始的请求与重试。配置、用量存储和权限默认值沿用原有语义。
 
-详细契约、停止失败及验证边界见 [内置服务插件](service-plugins.md)。记忆、语音、UI 尚未整体插件化；HookManager、非唤醒 inbox、扩展 Subagent 及 OS 沙箱仍属于后续阶段。权限规则 UI 的完成不阻塞这一层服务契约迁移。
+详细契约、停止失败及验证边界见 [内置服务插件](service-plugins.md)。A2 后台摘要、事实与习惯学习已接入 `builtin.memory`，通过 Host 共享 MemoryService；语音、UI 尚未整体插件化；HookManager、非唤醒 inbox、扩展 Subagent 及 OS 沙箱仍属于后续阶段。权限规则 UI 的完成不阻塞这一层服务契约迁移。

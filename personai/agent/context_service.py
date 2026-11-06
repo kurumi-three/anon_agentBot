@@ -63,7 +63,9 @@ def turn_runtime_context(
 
 
 class ContextService:
-    def __init__(self, prompts=None, *, max_dynamic_chars=MAX_DYNAMIC_CONTEXT_CHARS):
+    def __init__(self, prompts=None, *, memory=None, max_dynamic_chars=MAX_DYNAMIC_CONTEXT_CHARS):
+        from personai.agent.memory_service import MemoryService
+        self.memory = memory if memory is not None else MemoryService()
         self.prompts = prompts if prompts is not None else PromptService()
         self.max_dynamic_chars = max(0, int(max_dynamic_chars))
 
@@ -104,8 +106,6 @@ class ContextService:
             dynamic_parts: list[tuple[int, str]] = []
             if request.conversation:
                 from personai.desktop.emotion import parse_leading_emotion
-                from personai.memory.recall import context_for_turn
-                from personai.memory.summary import context as summary_context
 
                 parts = self.prompts.build(user_message, request.conversation)
                 prompt = parts.stable
@@ -119,12 +119,13 @@ class ContextService:
                     else m
                     for m in history
                 ]
-                recall = optional("recall", lambda: context_for_turn(user_message, request.session_id))
+                recall = optional("recall", lambda: self.memory.recall_context(user_message, request.session_id, should_stop=should_stop))
                 if recall:
                     dynamic_parts.append((0, recall))
-                summary = optional("summary", lambda: summary_context(
-                    request.session_id, config=config, should_stop=should_stop
-                ))
+                optional("summary-request", lambda: self.memory.request_summary(
+                    request.session_id, config=config, should_stop=should_stop))
+                summary = optional("summary", lambda: self.memory.summary_context(
+                    request.session_id, should_stop=should_stop))
                 if summary:
                     dynamic_parts.append((1, summary))
             else:

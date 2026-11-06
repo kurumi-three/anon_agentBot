@@ -63,9 +63,15 @@ class AgentHost:
         target_catalog: Optional[AgentTargetCatalog] = None,
         runtime_registry: Optional[RuntimeAdapterRegistry] = None,
         context_service=None,
+        memory_service=None,
     ) -> None:
         from personai.agent.context_service import ContextService
-        self._context_service = context_service if context_service is not None else ContextService()
+        from personai.agent.memory_service import MemoryService
+        self._memory_service = (memory_service if memory_service is not None else
+                                context_service.memory if context_service is not None else MemoryService())
+        self._context_service = context_service if context_service is not None else ContextService(memory=self._memory_service)
+        if self._context_service.memory is not self._memory_service:
+            raise ValueError('Host 和 ContextService 必须共享同一个记忆服务')
         self._store = store
         self._targets = target_catalog or get_agent_target_catalog()
         if runtime_registry is None:
@@ -83,6 +89,10 @@ class AgentHost:
         self._runtimes: dict[str, RuntimeBinding] = {}
         self._pending_interactions: dict[tuple[str, str], dict[str, Any]] = {}
         self._interaction_responses: dict[tuple[str, str], dict[str, Any]] = {}
+
+    @property
+    def memory_service(self):
+        return self._memory_service
 
     @property
     def context_service(self) -> ContextService:
@@ -1584,8 +1594,7 @@ class AgentHost:
                     from personai.memory.recall import capture_completed_turn
                     capture_completed_turn(session_id, turn_id, request.conversation)
                     if request.conversation:
-                        from personai.agent.conversation_learning import schedule_completed_turn
-                        schedule_completed_turn(session_id, turn_id, request.conversation)
+                        self._memory_service.submit_completed_turn(session_id, turn_id, request.conversation)
             except Exception as exc:  # noqa: BLE001
                 persistence_error = str(exc)
             finally:
@@ -1839,6 +1848,7 @@ class AgentHost:
         session = self.get_session(normalized_id)
         if session is None:
             return {"ok": False, "reason": "not_found", "sessionId": normalized_id}
+        self._memory_service.cancel(normalized_id)
         if session.get("status") not in {"running", "pausing", "paused"}:
             return {
                 "ok": False,

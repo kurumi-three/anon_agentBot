@@ -6,8 +6,9 @@ import threading
 from personai.common.event_bus import get_event_bus
 from personai.common.log import get_logger
 from personai.plugins.builtins.qq import QQPlugin, QQ_MANIFEST, QQ_PLUGIN_ID
-from personai.plugins.core_services import AGENT_HOST, CONTEXT, POLICY, MODELS
+from personai.plugins.core_services import AGENT_HOST, CONTEXT, POLICY, MODELS, MEMORY
 from personai.plugins.builtins.model_providers import ModelProvidersPlugin, MODEL_MANIFEST, MODEL_PLUGIN_ID
+from personai.plugins.builtins.memory import MemoryPlugin, MEMORY_MANIFEST, MEMORY_PLUGIN_ID
 from personai.plugins.host import PluginHost
 from personai.plugins.services import ServiceRegistry
 
@@ -29,12 +30,19 @@ def _model_service():
     return ModelService()
 
 
+def _owner_namespace():
+    from personai.channels.qq_channel import load_qq_settings
+    qq = load_qq_settings(with_token=False)
+    return f'qq:{qq.bot_id}:{qq.owner_id}' if qq.bot_id and qq.owner_id and qq.bot_id != qq.owner_id else ''
+
+
 def _host_services() -> ServiceRegistry:
     services = ServiceRegistry()
     services.register_factory(AGENT_HOST, _agent_host)
     services.register_factory(CONTEXT, lambda: services.get(AGENT_HOST).context_service)
     services.register_factory(POLICY, _policy_engine)
     services.register_factory(MODELS, _model_service)
+    services.register_factory(MEMORY, lambda: services.get(AGENT_HOST).memory_service)
     return services
 
 
@@ -47,7 +55,12 @@ class ApplicationPluginService:
             services.owner(MODELS)
         except LookupError:
             services.register_factory(MODELS, _model_service)
+        try:
+            services.owner(MEMORY)
+        except LookupError:
+            services.register_factory(MEMORY, lambda: services.get(AGENT_HOST).memory_service)
         self.host.register(MODEL_MANIFEST, ModelProvidersPlugin())
+        self.host.register(MEMORY_MANIFEST, MemoryPlugin(owner_namespace=_owner_namespace))
         self.host.register(QQ_MANIFEST, self._qq, enabled=self._qq.enabled)
         self._condition = threading.Condition()
         self._pending: set[str] = set()
@@ -77,6 +90,11 @@ class ApplicationPluginService:
                         return
                     plugin_id = self._pending.pop()
                 try:
+                    # Memory is independent of QQ's enabled setting. Starting an
+                    # adapter registers dependencies but makes no model request.
+                    # A failed start retries here; pending cleanup still blocks it.
+                    if self.host.status(MEMORY_PLUGIN_ID)['state'] in ('registered', 'failed'):
+                        self.host.start(MEMORY_PLUGIN_ID)
                     self.host.restart(plugin_id)
                 except Exception as exc:
                     _log.warning('内置插件启停失败 (%s)', type(exc).__name__)
@@ -126,6 +144,19 @@ class ApplicationPluginService:
         elif lifecycle['state'] == 'failed' and not status.get('error'):
             status = {**status, 'state': 'failed', 'error': 'plugin_lifecycle'}
         return {**status, 'plugin': lifecycle, 'restartPending': pending}
+
+    def memory_status(self) -> dict:
+        """Lifecycle and job counts for diagnostics; no session ids or content."""
+        lifecycle = self.host.status(MEMORY_PLUGIN_ID)
+        status = {'state': lifecycle['state'], 'running': lifecycle['state'] == 'running',
+                  'error': 'memory_lifecycle' if lifecycle['state'] == 'failed' else '', 'plugin': lifecycle,
+                  'accepting': False, 'activeJobs': 0, 'recentFailures': 0, 'lastFailure': ''}
+        if status['running']:
+            memory = self.host.services.get(MEMORY).status()
+            failures = [job.error for job in memory.recent if job.state == 'failed']
+            status.update(accepting=memory.accepting, activeJobs=len(memory.active),
+                          recentFailures=len(failures), lastFailure=failures[-1] if failures else '')
+        return status
 
     def shutdown(self) -> bool:
         with self._condition:
