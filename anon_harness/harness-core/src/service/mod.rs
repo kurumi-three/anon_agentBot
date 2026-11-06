@@ -64,8 +64,3 @@ pub unsafe fn get<I: ?Sized + ServiceInterface>() -> Option<&'static I> {
 
     unsafe { raw.load::<I>() }
 }
-
-/// 已注册的服务 key（已排序），用于诊断与日志。
-pub fn names() -> Vec<String> {
-    SERVICE_REGISTRY.lock().unwrap().keys()
-}

@@ -11,7 +11,7 @@ use super::error::Problem;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelEntry {
-    /// 提供商名字（`Provider::kind`），如 `"jev"` / `"deepseek"`。
+    /// 提供商名字（`Provider::kind`），如 `"deepseek"` / `"llama"`。
     pub kind: String,
     /// 权重与模型自带的配置文件所在目录。
     ///

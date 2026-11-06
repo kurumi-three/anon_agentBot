@@ -8,7 +8,7 @@
 //!
 //! [`DefaultModelService::new`] 会为三个 canonical key 预置**默认件**（全都是 [`offline`] 的降级件），
 //! 所以 `get` 对这些 key 永不返回 `None`：任何机器上链路都能跑通，
-//! 真实后端（DeepSeek / jev / embedding）到货时登记同一个 key 即可接替。
+//! 真实后端（DeepSeek / embedding）到货时登记同一个 key 即可接替。
 
 pub mod offline;
 
