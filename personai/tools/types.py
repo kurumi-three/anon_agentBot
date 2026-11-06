@@ -75,13 +75,10 @@ class ToolSpec:
 
     def openai_tool(self) -> dict[str, Any]:
         from copy import deepcopy
+        # Legacy sandbox permission fields stay accepted by ToolRegistry, but
+        # are deliberately not advertised: the host now asks on the original
+        # call, so the model never needs to manufacture a permission retry.
         parameters = deepcopy(self.parameters) or {"type": "object", "properties": {}, "additionalProperties": False}
-        if file_tool(self):
-            parameters.setdefault('properties', {}).update({
-                'sandbox_permissions': {'type': 'string', 'enum': ['workspace-write', 'danger-full-access'],
-                    'description': '首次调用不要提供。仅在同轮真实文件拒绝后，按返回指引直接原样重试一次；系统负责审批，不要先在正文索要点头。'},
-                'justification': {'type': 'string', 'description': '本次升格的一句话理由；不能单独提供。'},
-            })
         return {
             "type": "function",
             "function": {

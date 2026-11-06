@@ -525,7 +525,7 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
     spec = registry.get(call.name)
     validation = registry.validate_arguments(call) if spec is not None else None
     from .policy_engine import get_policy_engine, PermissionOutcome
-    from .approval import request as request_tool_approval
+    from .approval import request as request_tool_approval, ApprovalTarget
     permission = get_policy_engine().evaluate(call, spec) if validation is None else None
     if permission is not None and permission.outcome == PermissionOutcome.DENY:
         denial = permission.rejection(call)
@@ -545,10 +545,35 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
                    **({'outcome': 'unavailable'} if permission.code == 'approval-unavailable' else {})})
         return denial
     decision, response_content, interaction_id = "approve", "", ""
+    approval_target = None
     if not deferred and permission is not None and permission.outcome == PermissionOutcome.ASK:
         interaction = _confirmation_payload(call, spec, round_idx)
         interaction['strongConfirm'] = permission.strong_confirm
-        if permission.tainted:
+        if permission.required_mode:
+            approval_target = ApprovalTarget.capture(call, spec)
+            scope = ('在本会话工作区写入' if permission.required_mode == 'workspace-write'
+                     else '访问工作区外的文件')
+            reason = ('当前工作区文件只读，本次操作需要写入权限。'
+                      if permission.required_mode == 'workspace-write' else
+                      '目标超出会话工作区；一次完全文件访问也会永久关闭该会话的联网工具。')
+            taint_reason = (permission.message + '\n') if permission.tainted else ''
+            interaction.update(
+                title='允许这一次文件操作？',
+                message=(taint_reason + reason + f"\n请求范围：{scope}\n"
+                         f"工作区：{permission.policy_root}\n"
+                         "仅批准这一次完全相同的操作，不改变会话权限。软件层校验，不是操作系统沙箱。"),
+                filePolicy={
+                    'root': permission.policy_root,
+                    'mode': permission.policy_mode,
+                    'requestedMode': permission.required_mode,
+                    'revision': permission.policy_revision,
+                    'approval': permission.approval_policy,
+                },
+                resources=[{'path': item.path, 'access': item.access}
+                           for item in permission.resources],
+                strongConfirm=True,
+            )
+        elif permission.tainted:
             interaction['risk'] = 'high'
             interaction['reason'] = permission.message
             interaction['message'] = f"{permission.message}\n{interaction['message']}"
@@ -590,6 +615,25 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
         result = ToolResult(ok=False, content="", name=call.name, call_id=call.id,
                             error="操作未获授权，未执行：" + (response_content or "用户未批准") +
                             " 不得声称已成功，也不要反复尝试。")
+    elif permission is not None and permission.required_mode:
+        # B1: resume the original call; never ask the model to repeat it with
+        # permission fields. The pre-approval fingerprint prevents a mutated
+        # call from being treated as a fresh operation under the override.
+        from .file_sandbox import current_policy, failure, one_call
+        if approval_target is None or not approval_target.matches(call, registry.get(call.name)):
+            status = "rejected"
+            result = failure(call, '审批期间操作或工具已变化，操作未执行', 'rejected')
+        else:
+            try:
+                policy = current_policy()
+                if policy['revision'] != permission.policy_revision:
+                    raise ValueError('审批期间会话权限已变化，操作未执行')
+            except (ValueError, OSError) as exc:
+                status, result = "rejected", failure(call, str(exc), 'rejected')
+            else:
+                with one_call(permission.required_mode):
+                    return _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint,
+                        stopped, emit_tool, request_approval, evidence, executor=executor)
     else:
         evidence("running", executed=None)
         if stopped():

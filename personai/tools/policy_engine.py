@@ -1,8 +1,10 @@
 """Host-owned tool decisions; execution backends still enforce resource access.
 
-Evaluation does not ask users, execute handlers, or grant permissions. Legacy
-file escalation records are written only when a denial is delivered. Registry
-execution evaluates again and checks the approval against the final operation.
+Evaluation does not ask users, execute handlers, or grant permissions. File
+escalation is an ASK handled by the tool-loop host; direct callers still fail
+closed. Legacy denial records remain only for the compatibility retry path.
+Registry execution evaluates again and checks the approval against the final
+operation.
 """
 from __future__ import annotations
 
@@ -52,11 +54,15 @@ class PermissionDecision:
     tainted: bool = False
 
     def rejection(self, call: ToolCall) -> ToolResult:
-        """Deliver a refusal; keep the existing exact-retry file protocol."""
+        """Fail closed outside the host loop; retain the legacy retry credential."""
         from .file_sandbox import failure, record_denial
         if self.required_mode:
             record_denial(call, self.required_mode)
         if self.outcome == PermissionOutcome.ASK:
+            if self.required_mode:
+                return failure(call, self.message +
+                               ' 当前调用入口没有宿主审批，操作未执行；修改参数或重复调用不能代替审批。',
+                               'denial')
             return ToolResult(False, '', '此工具需要经过运行时确认，直接执行不可绕过审批',
                               name=call.name, call_id=call.id)
         return failure(call, self.message, self.code)
@@ -178,14 +184,21 @@ class PolicyEngine:
         decision = replace(decision, resources=tuple(resources))
         if not required:
             return decision
-        available = availability() != 'unavailable' and policy['approval'] == 'ask' and (
-            required != 'danger-full-access' or policy['fullAccessAvailable'])
-        guidance = (f' 同一轮次原样重试一次，附 sandbox_permissions="{required}" 和一句 justification；系统会发起审批。'
-                    if available else ' 当前运行环境或策略不能请求授权；修改参数不会解除限制。')
         reason = ('当前工作区文件只读，本次操作需要写入权限。' if required == 'workspace-write'
                   else '目标超出会话工作区；一次完全文件访问也会永久关闭该会话的联网工具。')
-        return replace(decision, outcome=PermissionOutcome.DENY, code='denial', required_mode=required,
-                       message=f'file access denied under {policy["mode"]} mode。' + reason + guidance)
+        message = f'file access denied under {policy["mode"]} mode。' + reason
+        if required == 'danger-full-access' and not policy['fullAccessAvailable']:
+            return replace(decision, outcome=PermissionOutcome.DENY, code='denial',
+                           required_mode=required, message=message + ' 部署配置未开启完全访问。')
+        if policy['approval'] == 'never':
+            return replace(decision, outcome=PermissionOutcome.DENY, code='approval-disabled',
+                           required_mode=required, message='本会话策略禁止请求授权；操作没有执行')
+        if availability() == 'unavailable':
+            from .approval import UNAVAILABLE
+            return replace(decision, outcome=PermissionOutcome.DENY, code='approval-unavailable',
+                           required_mode=required, message=UNAVAILABLE)
+        return replace(decision, outcome=PermissionOutcome.ASK, code='file-escalation',
+                       required_mode=required, strong_confirm=True, message=message)
 
 
 _engine = PolicyEngine()
