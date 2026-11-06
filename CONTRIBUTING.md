@@ -37,7 +37,7 @@ cargo build --manifest-path anon_harness/Cargo.toml --workspace --locked
 
 1. 查看 `git status` 与相关模块文档，说明要解决的问题、预期行为和涉及目录。
 2. 将一个目的的实现和文档放在同一改动中，并记录回归结果；独立测试文件、验证脚本和报告留在本地。格式整理和依赖升级尽量单独提交。
-3. 按下表验证受影响部分，检查 `git diff --check` 与最终差异。
+3. 按下表验证受影响部分，完成开发规范的[提交前维护性检查](docs/development-standards.md#_9-提交前维护性检查)，检查 `git diff --check` 与最终差异。
 4. 提交 PR 时填写仓库模板，列出实际执行的命令、结果和未验证原因。
    API、数据格式或 ABI 变化还需说明兼容与迁移方式。
 
