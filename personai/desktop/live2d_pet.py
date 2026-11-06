@@ -23,6 +23,7 @@ from personai.desktop.live2d_render import Live2DRenderer
 from .drag_gesture import abort_drag_event, end_drag, left_button_down, poll_drag_release
 from personai.desktop import emotion as emotion_map
 from personai.desktop.gesture import GestureEngine
+from personai.desktop.live2d_profile import build_profile
 from personai.common.log import get_logger
 
 _log = get_logger("live2d_pet")
@@ -87,48 +88,6 @@ def _crop_visible_frame(image: QImage, width: int, height: int) -> QImage:
     return visible
 
 
-def _load_model_refs(model_path: str) -> dict:
-    """安全读取 model3.json 的 FileReferences,失败返回空 dict。"""
-    try:
-        import json
-        from pathlib import Path
-
-        data = json.loads(Path(model_path).read_text(encoding="utf-8"))
-        refs = data.get("FileReferences", {})
-        return refs if isinstance(refs, dict) else {}
-    except Exception:  # noqa: BLE001
-        return {}
-
-
-def _existing_expressions(model_path: str, candidates: list[str]) -> list[str]:
-    """从 model3.json 里筛出模型真实存在的表情名（SetExpression 不存在的名字会顶掉当前表情）。"""
-    names = {e.get("Name") for e in _load_model_refs(model_path).get("Expressions", [])}
-    return [c for c in candidates if c in names]
-
-
-def _existing_motion_groups(model_path: str) -> set[str]:
-    """model3.json 里声明的动作组名集合。"""
-    motions = _load_model_refs(model_path).get("Motions")
-    return set(motions.keys()) if isinstance(motions, dict) else set()
-
-
-def _load_part_names(model_path: str) -> dict[str, str]:
-    """cdi3.json 的 部件ID→显示名(中文)。没有 cdi3 时空表,摸哪都是默认反应。"""
-    try:
-        import json
-        from pathlib import Path
-
-        mp = Path(model_path)
-        data = json.loads(mp.read_text(encoding="utf-8"))
-        cdi = data.get("FileReferences", {}).get("DisplayInfo")
-        if not cdi:
-            return {}
-        d = json.loads((mp.parent / cdi).read_text(encoding="utf-8"))
-        return {p["Id"]: p.get("Name", "") for p in d.get("Parts", [])}
-    except Exception:  # noqa: BLE001
-        return {}
-
-
 # 点击部位 → 情绪反应。按顺序匹配部件显示名关键词,先命中先用。
 # 只把头部(摸头/捏脸/耳朵/尾巴)当抚摸区;身体/裙子不拦——留给默认行为(开关聊天),
 # 否则点哪儿都是摸,聊天就没有入口了。
@@ -153,10 +112,15 @@ class Live2DPet(QWidget):
     ) -> None:
         super().__init__()
         self._renderer = Live2DRenderer.instance()
-        # 常驻初始表情:不同模型的隐藏水印开关命名不同,按模型实际有的表情过滤
+        # 模型档案:按模型自带的动作、表情、开关参数和物理结构决定怎么驱动,
+        # 换模型不改代码。读不到的文件只会减少能力,不会加载失败。
+        self._profile = build_profile(model_path)
+        if self._profile.notes:
+            _log.info("Live2D 模型档案：%s", "；".join(self._profile.notes))
         self._handle = self._renderer.load_model(
             model_path,
-            init_expressions=_existing_expressions(model_path, ["关闭水印", "水印开关"]),
+            init_expressions=list(self._profile.persistent_expressions),
+            channels=self._profile.channels,
         )
         self._on_drag_window = on_drag_window
         self._on_click = on_click
@@ -184,7 +148,7 @@ class Live2DPet(QWidget):
         self._liveness: dict = {}
         self._animation_name = ""
         # 只保留模型真实存在的动作组,其余映射剔除(避免每帧 MotionGroup not found 刷屏)
-        groups = _existing_motion_groups(model_path)
+        groups = set(self._profile.motion_groups)
         self._motion_map = {
             k: v for k, v in _DEFAULT_MOTION_MAP.items() if v in groups
         }
@@ -242,7 +206,7 @@ class Live2DPet(QWidget):
         # 参数手势:情绪触发大动作,空闲随机微动作(面捕模型没有 motion 文件也能动)
         self._gestures = GestureEngine()
         # 摸头摸尾巴:点击命中部件 → 部位反应(表情+手势)
-        self._part_names = _load_part_names(model_path)
+        self._part_names = self._profile.part_names
 
         self.setCursor(QCursor(Qt.CursorShape.SizeAllCursor))
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -368,22 +332,38 @@ class Live2DPet(QWidget):
     # —— 情绪表情(LLM 结构化输出驱动) ——
 
     def set_emotion(self, emotion: str) -> None:
-        """按情绪词切表情;"平静"/未知词清表情。10 秒后自动回默认脸。"""
+        """按情绪词切表情;"平静"/未知词清表情。10 秒后自动回默认脸。
+
+        映射优先级:app-config 的 companionEmotionMap 里本模型确实有的表情 →
+        模型档案(表情或开关参数) → 只做手势。旧配置是按某一个模型写的,
+        对别的模型不存在的表情名就忽略,不再让表情静默失效。
+        """
         if self._handle is None:
             return
         self._activate_animation()
-        expr = emotion_map.expression_for(emotion)
-        _log.info(f"情绪→表情: {emotion} → {expr}")
-        self._renderer.set_emotion_expression(self._handle, expr)
+        kind, target = self._emotion_target(emotion)
+        _log.info("情绪→表情: %s → %s", emotion, target or "仅手势")
+        self._renderer.set_emotion_expression(self._handle, target if kind == "expression" else None)
+        self._renderer.set_emotion_params(self._handle, target if kind == "params" else None)
         self._gestures.play_emotion(emotion)
-        if expr:
+        if target:
             self._emotion_revert.start()
         else:
             self._emotion_revert.stop()
 
+    def _emotion_target(self, emotion: str):
+        override = emotion_map.configured_expression(emotion)
+        if override is not None:
+            if override == "":
+                return None, None
+            if override in self._profile.expressions:
+                return "expression", override
+        return self._profile.emotion(emotion) or (None, None)
+
     def _clear_emotion(self) -> None:
         if self._handle is not None:
             self._renderer.set_emotion_expression(self._handle, None)
+            self._renderer.set_emotion_params(self._handle, None)
 
     # —— 语音口型(VoicePlayer.mouth_level 驱动) ——
 
@@ -535,9 +515,9 @@ class Live2DPet(QWidget):
             return  # 透明：实际不会走到（pet_window 会回退 PetPlaceholder），仅防御
         offsets = self._gestures.sample()
         if not offsets and self._handle is not None:
-            # This model's Idle motion mostly drives tear/physics parameters;
-            # add a tiny head sway so the cropped chat portrait still visibly
-            # lives. Renderer applies it after gaze, so cursor tracking wins.
+            # Many models have no idle motion, or one that only drives physics;
+            # a tiny head sway keeps the cropped chat portrait visibly alive.
+            # The renderer adds it on top of gaze for this frame only.
             now = time.monotonic()
             offsets = {
                 "ParamAngleZ": 2.2 * math.sin(now * (2.0 * math.pi / 6.0)),
