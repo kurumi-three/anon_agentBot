@@ -53,6 +53,7 @@ Python 套件位于本地 `tests/`，前端测试保留在 `ui/src/` 对应模�
 
 | 改动范围 | 从仓库根目录执行的验证 |
 | --- | --- |
+| Python 代码（提交前） | `uv run --locked --group lint tools/check.py`：ruff 缺陷规则、分层约定与导入环上限，只拦新增问题 |
 | Python 业务代码 | `uv run --locked --extra full tools/run_tests.py tests.test_conversation_bridge`（此处为会话桥接示例，换成受影响模块） |
 | Python 公共基础设施或跨模块行为 | `uv run --locked --extra full tools/run_tests.py` |
 | `ui/` | `npm --prefix ui run build`；有本地套件时另执行 `npm --prefix ui test` |

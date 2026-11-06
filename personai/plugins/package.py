@@ -74,7 +74,7 @@ def manifest_from(files: dict[str, bytes]) -> dict:
             raise PluginError("command-stdio 运行时需要 kind/command/args/env 字段。")
         command = runtime["command"]
         if (not isinstance(command, str) or not command.strip()
-                or len(command) > 200 or any(c in command for c in "\/:*?\"<>|")):
+                or len(command) > 200 or any(c in command for c in "\\/:*?\"<>|")):
             raise PluginError("command 必须是 1-200 字符的可执行文件名，不含路径分隔符。")
         args = runtime["args"]
         # 单项 4000：容纳 npx 包名带版本、内联小脚本；总清单仍限 16KB。

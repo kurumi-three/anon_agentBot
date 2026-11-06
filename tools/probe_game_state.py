@@ -103,7 +103,6 @@ def _probe(title: str, save: str) -> int:
 
     print("  OCR 中（首次加载模型可能要几秒）…")
     blocks = get_ocr_service().extract_text(image)
-    from personai.automation import galgame_detector
 
     print(f"  OCR 文本块：{len(blocks)}")
     for b in blocks[:30]:

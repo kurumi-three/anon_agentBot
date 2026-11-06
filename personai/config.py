@@ -100,7 +100,7 @@ def load_json_guarded(path: Path | str, fallback: Any) -> Any:
     可能是暂时性占用)不动文件,下次再试。
     """
     path = Path(path)
-    from personai.common.storage import read_json, json_transaction
+    from personai.common.storage import read_json
     try:
         return read_json(path)
     except (FileNotFoundError, OSError):

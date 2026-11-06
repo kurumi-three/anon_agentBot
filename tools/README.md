@@ -14,6 +14,10 @@ repository root with the project virtual environment.
   it shares `personai/learning/study_ingest.py` with drag-and-drop and the import tool.
 - `setup_mineru.ps1` installs the optional PDF parser into a separate
   `venv-mineru/` environment. Without it, PDFs fall back to pypdf extraction.
+- `check.py` runs the static checks before a commit: ruff defect rules,
+  import-linter layer contracts and the largest import cycle ceiling. Each only
+  blocks new problems; existing debt is listed in `pyproject.toml` and `check.py`.
+  Run it with `uv run --locked --group lint tools/check.py`.
 
 For example:
 
