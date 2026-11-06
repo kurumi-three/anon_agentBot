@@ -244,9 +244,9 @@ def correct(turn_id: str, user_text: str, assistant_text: str, *, expected_user:
     return True
 
 
-def summary_state(session_id: str, exclude_turns=()) -> tuple[dict, list[dict], str]:
+def summary_state(session_id: str, exclude_turns=(), *, root=None) -> tuple[dict, list[dict], str]:
     excluded = tuple(exclude_turns)
-    with connection() as conn:
+    with connection(root=root) as conn:
         if conn is None:
             return {}, [], '0'
         # Older stores gain summary tables on their next write.
@@ -268,8 +268,8 @@ def summary_state(session_id: str, exclude_turns=()) -> tuple[dict, list[dict], 
         return summary, [dict(row) for row in rows], revision[0] if revision else '0'
 
 
-def save_summary(session_id: str, through_id: int, content: str, revision: str) -> bool:
-    with connection(write=True) as conn:
+def save_summary(session_id: str, through_id: int, content: str, revision: str, *, root=None) -> bool:
+    with connection(write=True, root=root) as conn:
         current = conn.execute("SELECT value FROM memory_meta WHERE key='revision'").fetchone()
         if (current[0] if current else '0') != revision:
             return False  # A delete, clear or correction happened during the request.

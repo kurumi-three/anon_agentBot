@@ -4,7 +4,6 @@ Episodes are the durable backlog. Receipts are saved atomically with candidates
 in facts.py; SQLite leases prevent concurrent workers and record diagnostics.
 """
 from pathlib import Path
-import threading
 import time
 import uuid
 
@@ -13,7 +12,6 @@ from personai.common.log import get_logger
 from personai.memory import store
 
 _log = get_logger('memory.consolidation')
-_gate = threading.Lock()
 _SCHEMA = """CREATE TABLE IF NOT EXISTS fact_consolidation (
     turn_id TEXT NOT NULL, revision INTEGER NOT NULL, state TEXT NOT NULL,
     token TEXT NOT NULL DEFAULT '', next_attempt REAL NOT NULL DEFAULT 0,
@@ -27,24 +25,6 @@ def episode(turn_id, *, root):
             return None
         row = conn.execute('SELECT * FROM episodes WHERE turn_id=?', (turn_id,)).fetchone()
         return dict(row) if row else None
-
-
-def _eligible(row):
-    from personai.agent import sessions
-    from personai.agent.conversation_learning import _eligible as owner_eligible
-    from personai.agent.session_identity import SessionIdentity
-    if not sessions.completed_turn_exists(row['session_id'], row['turn_id'], root=get_personai_dir().resolve()):
-        return None
-    session = sessions.get_session(row['session_id'])
-    profile = (sessions.get_harness_spec(row['session_id']) or {}).get('conversation')
-    if not owner_eligible(session, profile):
-        return None
-    identity = SessionIdentity.from_session(session, profile)
-    if (identity.channel, identity.memory_scope) != (row['channel'], row['scope']):
-        return None
-    if not sessions.completed_turn_exists(row['session_id'], row['turn_id'], root=get_personai_dir().resolve()):
-        return None
-    return identity
 
 
 def _pending(root):
@@ -80,56 +60,54 @@ def _finish(row, token, root, state, error=''):
             (state,error,time.time()+300 if state=='retry' else 0,row['turn_id'],row['revision'],token))
 
 
-def run_pending(*, root=None, limit=3, should_stop=lambda: False):
+def run_pending(*, complete, eligible_episode, commit_guard, root=None, limit=3, should_stop=lambda: False):
     from personai.memory import facts
     root = Path(root or get_personai_dir()).resolve()
-    if not store.db_path(root).exists() or not _gate.acquire(blocking=False):
+    if not store.db_path(root).exists():
         return {'processed': 0, 'retried': 0, 'skipped': 0}
     result = {'processed': 0, 'retried': 0, 'skipped': 0}
-    try:
-        def stopped():
-            return should_stop() or get_personai_dir().resolve() != root or not facts.is_auto_memory_enabled()
-        if stopped():
-            return result
-        for row in _pending(root):
-            if stopped() or result['processed'] + result['retried'] >= max(1, min(8, limit)):
-                break
-            identity = _eligible(row)
-            token = _claim(row, root)
-            if not token:
-                continue
-            if identity is None:
-                _finish(row,token,root,'skipped')
-                result['skipped'] += 1
-                continue
-            def revoked():
-                if stopped() or _eligible(row) is None:
-                    return True
-                current = episode(row['turn_id'], root=root)
-                return current is None or any(current[k] != row[k] for k in ('revision','channel','scope','user_text','assistant_text'))
-            try:
-                if revoked():
-                    _finish(row,token,root,'retry','SourceChanged')
-                    continue
-                source = {'key': row['turn_id'] + ':' + str(row['revision']),
-                          'turnId': row['turn_id'], 'sessionId': row['session_id'], 'revision': row['revision']}
-                facts.extract_from_conversation(row['user_text'], row['assistant_text'],
-                    workspace_id=identity.fact_scope, should_stop=revoked, pending=True,
-                    source=source, observed_at=row['created_at'], raise_on_error=True)
-                if revoked():
-                    _finish(row,token,root,'retry','SourceChanged')
-                    continue
-                _finish(row,token,root,'completed')
-                result['processed'] += 1
-            except Exception as exc:
-                if get_personai_dir().resolve() == root and store.db_path(root).exists():
-                    _finish(row,token,root,'retry',type(exc).__name__)
-                result['retried'] += 1
-                _log.info('情节事实归纳等待重试（%s）', type(exc).__name__)
-                break  # Avoid repeatedly charging a broken provider in one batch.
+    def stopped():
+        return should_stop() or get_personai_dir().resolve() != root or not facts.is_auto_memory_enabled()
+    if stopped():
         return result
-    finally:
-        _gate.release()
+    for row in _pending(root):
+        if stopped() or result['processed'] + result['retried'] >= max(1, min(8, limit)):
+            break
+        identity = eligible_episode(row)
+        token = _claim(row, root)
+        if not token:
+            continue
+        if identity is None:
+            _finish(row,token,root,'skipped')
+            result['skipped'] += 1
+            continue
+        def revoked():
+            if stopped() or eligible_episode(row) is None:
+                return True
+            current = episode(row['turn_id'], root=root)
+            return current is None or any(current[k] != row[k] for k in ('revision','channel','scope','user_text','assistant_text'))
+        try:
+            if revoked():
+                _finish(row,token,root,'retry','SourceChanged')
+                continue
+            source = {'key': row['turn_id'] + ':' + str(row['revision']),
+                      'turnId': row['turn_id'], 'sessionId': row['session_id'], 'revision': row['revision']}
+            facts.extract_from_conversation(row['user_text'], row['assistant_text'],
+                workspace_id=identity.fact_scope, should_stop=revoked, pending=True,
+                source=source, observed_at=row['created_at'], raise_on_error=True,
+                complete=complete, commit_guard=commit_guard)
+            if revoked():
+                _finish(row,token,root,'retry','SourceChanged')
+                continue
+            _finish(row,token,root,'completed')
+            result['processed'] += 1
+        except Exception as exc:
+            if get_personai_dir().resolve() == root and store.db_path(root).exists():
+                _finish(row,token,root,'retry',type(exc).__name__)
+            result['retried'] += 1
+            _log.info('情节事实归纳等待重试（%s）', type(exc).__name__)
+            break  # Avoid repeatedly charging a broken provider in one batch.
+    return result
 
 
 def status(*, root=None):

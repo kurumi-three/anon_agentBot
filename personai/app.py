@@ -156,10 +156,6 @@ def run() -> int:
     application_plugins = get_application_plugins()
     from .services.local_embedding_service import get_local_embedding_service
     local_embeddings = get_local_embedding_service()
-    from .memory import summary as memory_summary
-    from .agent import conversation_learning
-    memory_summary.start()
-    conversation_learning.start()
 
     # 托盘的「项目」窗切换活跃项目后，重启 watcher 去监听新项目；
     # 「模型设置」改了屏幕感知配置后，重启 vision_watcher 让其立即生效。
@@ -200,8 +196,6 @@ def run() -> int:
     lifecycle.add("Agent API", agent_api.stop)
     lifecycle.add("插件入站", application_plugins.stop_ingress)
     lifecycle.add("任务运行时", workspace_manager.shutdown)
-    lifecycle.add("后台对话摘要", memory_summary.shutdown)
-    lifecycle.add("对话学习", conversation_learning.shutdown)
     lifecycle.add("内置服务插件", application_plugins.shutdown)
     lifecycle.add("本地向量服务", local_embeddings.stop)
     from .plugins.manager import shutdown_plugins

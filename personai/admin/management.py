@@ -103,7 +103,9 @@ def resources(kind):
         from personai.common.diagnostics import load_runtime_diagnostics
         from personai.services.agent_api_service import get_agent_api_service
         from personai.services.plugin_host_service import get_application_plugins
-        return {**load_runtime_diagnostics(), 'agentApi': get_agent_api_service().status(), 'qq': get_application_plugins().qq_status()}
+        plugins = get_application_plugins()
+        return {**load_runtime_diagnostics(), 'agentApi': get_agent_api_service().status(),
+                'qq': plugins.qq_status(), 'memory': plugins.memory_status()}
     else:
         raise ValueError('未知管理页面')
     return {'items': rows, 'revision': admin_store.revision(rows)}

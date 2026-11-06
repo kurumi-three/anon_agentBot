@@ -29,6 +29,7 @@ import threading
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from contextlib import nullcontext
 from personai.config import atomic_write_json, get_personai_dir, load_json_guarded
 from personai.common.log import get_logger
 
@@ -119,9 +120,9 @@ _FEEDBACK_RULES: list[tuple[str, str, str]] = [
 # 靠维度互斥自动推导，不用手工维护配对表。
 
 
-def load_store() -> dict:
+def load_store(*, path=None) -> dict:
     """读存储；缺失返回空结构，损坏则隔离现场后返回空结构。"""
-    data = load_json_guarded(_store_path(), None)
+    data = load_json_guarded(path if path is not None else _store_path(), None)
     return _normalize(data) if data is not None else _empty_store()
 
 
@@ -144,6 +145,8 @@ def _normalize(data: Any) -> dict:
         base["habits"] = {
             k: v for k, v in habits.items() if isinstance(v, dict) and v.get("value")
         }
+    if isinstance(data.get('learningReceipts'), dict):
+        base['learningReceipts'] = data['learningReceipts']
     return base
 
 
@@ -254,12 +257,13 @@ def reinforce(
 
 # ── 第一层：明确反馈（规则） ──
 
-def learn_from_feedback(user_message: str) -> int:
+def learn_from_feedback(user_message: str, *, should_stop=lambda: False, commit_guard=nullcontext, source_turn_id="") -> int:
     """从用户消息里匹配风格指令。返回命中条数。
 
     「太长了」「说人话」这类是用户直接说出口的要求，比任何推断都可靠，
     一次 +2 直接达标生效。不依赖 LLM——provider 挂了也照学。
     """
+    destination = _store_path()
     if not is_enabled():
         return 0
     text = str(user_message or "")
@@ -275,8 +279,16 @@ def learn_from_feedback(user_message: str) -> int:
     if not hits:
         return 0
 
-    with _save_lock:
-        store = load_store()
+    with commit_guard(), _save_lock:
+        if should_stop() or not is_enabled() or _store_path() != destination:
+            return 0
+        store = load_store(path=destination)
+        receipts = store.setdefault('learningReceipts', {})
+        if source_turn_id:
+            done = receipts.setdefault(source_turn_id, [])
+            if 'feedback' in done:
+                return 0
+            done.append('feedback')
         changed = 0
         for dimension, value in hits:
             if reinforce(
@@ -284,18 +296,19 @@ def learn_from_feedback(user_message: str) -> int:
                 weight=EVIDENCE_EXPLICIT, source="user_feedback",
             ):
                 changed += 1
-        if changed:
-            atomic_write_json(_store_path(), store)
+        if changed or source_turn_id:
+            atomic_write_json(destination, store)
     return changed
 
 
 # ── 第二层：机械统计 ──
 
-def record_turn(user_message: str, *, via_voice: bool = False) -> None:
+def record_turn(user_message: str, *, via_voice: bool = False, should_stop=lambda: False, commit_guard=nullcontext, source_turn_id="") -> None:
     """记录一轮的可统计信号，并在样本足够时推导习惯。
 
     纯计数，不调模型。样本量没到 MIN_SAMPLES_FOR_STATS 就只累积不下结论。
     """
+    destination = _store_path()
     if not is_enabled():
         return
     text = str(user_message or "").strip()
@@ -303,8 +316,16 @@ def record_turn(user_message: str, *, via_voice: bool = False) -> None:
         return
     hour = str(datetime.now().hour)
 
-    with _save_lock:
-        store = load_store()
+    with commit_guard(), _save_lock:
+        if should_stop() or not is_enabled() or _store_path() != destination:
+            return 0
+        store = load_store(path=destination)
+        receipts = store.setdefault('learningReceipts', {})
+        if source_turn_id:
+            done = receipts.setdefault(source_turn_id, [])
+            if 'stats' in done:
+                return 0
+            done.append('stats')
         signals = store.setdefault("signals", _empty_store()["signals"])
         signals["msgCount"] = int(signals.get("msgCount", 0) or 0) + 1
         signals["totalChars"] = int(signals.get("totalChars", 0) or 0) + len(text)
@@ -317,7 +338,7 @@ def record_turn(user_message: str, *, via_voice: bool = False) -> None:
         signals["updatedAt"] = _now_iso()
 
         _derive_from_signals(store)
-        atomic_write_json(_store_path(), store)
+        atomic_write_json(destination, store)
 
 
 def _derive_from_signals(store: dict) -> None:
@@ -410,21 +431,23 @@ def _parse_habits(raw: str) -> list[tuple[str, str]]:
     return out
 
 
-def learn_from_conversation(user_message: str, assistant_response: str, *, should_stop=lambda: False) -> int:
-    """用 LLM 从一轮对话归纳互动偏好。返回写入条数，任何异常都吞掉返回 0。
+def learn_from_conversation(user_message: str, assistant_response: str, *, complete, commit_guard=nullcontext, source_turn_id="", should_stop=lambda: False, raise_on_error=False) -> int:
+    """用注入的模型归纳偏好；默认记录失败并返回 0，后台服务可请求保留异常。
 
     弱信号：每次只 +1，要两次独立命中才生效。设计为后台线程调用。
     """
+    destination = _store_path()
     try:
-        if should_stop() or not is_enabled():
+        if should_stop() or not is_enabled() or _store_path() != destination:
             return 0
         if len(str(user_message or "").strip()) < 8:
             return 0
-        from personai.providers.model_service import get_model_service
+        if source_turn_id and 'llm' in load_store(path=destination).get('learningReceipts', {}).get(source_turn_id, []):
+            return 0
         from personai.metrics.usage import usage_source
 
         with usage_source("memory"):
-            raw = get_model_service().complete_chat(
+            raw = complete(
                 [
                     {"role": "system", "content": _habit_extraction_prompt()},
                     {
@@ -440,22 +463,32 @@ def learn_from_conversation(user_message: str, assistant_response: str, *, shoul
             )
     except Exception as e:  # noqa: BLE001
         _log.warning("习惯抽取失败，跳过（%s）", type(e).__name__)
+        if raise_on_error:
+            raise
         return 0
 
+    if should_stop():
+        return 0
     candidates = _parse_habits(raw)
-    if not candidates:
+    if not candidates and not source_turn_id:
         return 0
 
-    with _save_lock:
-        if should_stop():
+    with commit_guard(), _save_lock:
+        if should_stop() or not is_enabled() or _store_path() != destination:
             return 0
-        store = load_store()
+        store = load_store(path=destination)
+        receipts = store.setdefault('learningReceipts', {})
+        if source_turn_id:
+            done = receipts.setdefault(source_turn_id, [])
+            if 'llm' in done:
+                return 0
+            done.append('llm')
         written = 0
         for dimension, value in candidates:
             if reinforce(store, dimension, value, source="llm"):
                 written += 1
-        if written:
-            atomic_write_json(_store_path(), store)
+        if written or source_turn_id:
+            atomic_write_json(destination, store)
     return written
 
 
@@ -463,29 +496,38 @@ def observe_turn(
     user_message: str,
     assistant_response: str,
     *,
+    complete,
+    commit_guard=nullcontext,
+    source_turn_id="",
     via_voice: bool = False,
     should_stop=lambda: False,
-) -> None:
-    """一轮对话结束后的统一入口：三层依次跑，各自静默失败。
+) -> tuple[str, ...]:
+    """依次运行独立学习步骤，返回失败种类供服务诊断。
 
     规则层先行（不依赖 provider），LLM 层最后——与 memory 的
     capture_urls_from_message → extract_from_conversation 同序。
     """
     if should_stop() or not is_enabled():
-        return
+        return ()
+    failures = []
     try:
-        learn_from_feedback(user_message)
+        learn_from_feedback(user_message, should_stop=should_stop, commit_guard=commit_guard, source_turn_id=source_turn_id)
     except Exception as e:  # noqa: BLE001
+        failures.append(type(e).__name__)
         _log.warning(f"反馈规则学习失败: {e}")
     try:
-        record_turn(user_message, via_voice=via_voice)
+        record_turn(user_message, via_voice=via_voice, should_stop=should_stop, commit_guard=commit_guard, source_turn_id=source_turn_id)
     except Exception as e:  # noqa: BLE001
+        failures.append(type(e).__name__)
         _log.warning(f"习惯统计失败: {e}")
     try:
         if not should_stop():
-            learn_from_conversation(user_message, assistant_response, should_stop=should_stop)
+            learn_from_conversation(user_message, assistant_response, should_stop=should_stop,
+                complete=complete, commit_guard=commit_guard, source_turn_id=source_turn_id, raise_on_error=True)
     except Exception as e:  # noqa: BLE001
+        failures.append(type(e).__name__)
         _log.warning(f"习惯归纳失败: {e}")
+    return tuple(failures)
 
 
 # ── 注入 ──
