@@ -142,7 +142,9 @@ def _process_allowed(process: str, patterns: list[str]) -> bool:
         if pat.endswith("*"):
             if name.startswith(pat[:-1]):
                 return True
-        elif name == pat or name == pat + ".exe" or name.rstrip(".exe") == pat.rstrip(".exe"):
+        # removesuffix, not rstrip: rstrip(".exe") strips any trailing '.', 'e', 'x'
+        # and let an entry such as "xe" admit "x.exe".
+        elif name.removesuffix(".exe") == pat.removesuffix(".exe"):
             return True
     return False
 
