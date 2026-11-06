@@ -139,11 +139,3 @@ class ModelService:
             return False, f"出错：{e}"
         snippet = (reply or "").strip().replace("\n", " ")[:40]
         return True, f"连接成功，模型已回复：{snippet}"
-
-
-def get_model_service() -> ModelService:
-    # Import only on use, avoiding AgentHost/runtime/application assembly cycles.
-    # Known debt: this upward import keeps providers inside the main import cycle
-    # until the remaining callers receive a ModelService explicitly.
-    from personai.services.plugin_host_service import get_application_plugins
-    return get_application_plugins().model_service()

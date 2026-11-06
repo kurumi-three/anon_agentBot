@@ -44,7 +44,7 @@ def _labels(text: str) -> dict:
 
 def classify(config, candidates: list[dict], should_stop=lambda: False) -> dict:
     from personai.providers.provider_transport import RequestCancelled
-    from personai.providers.model_service import get_model_service
+    from personai.services.model_access import get_model_service
     from personai.metrics.usage import usage_source
     selected = candidates[:MAX_BATCH]
     result = {'total': len(selected), 'classified': 0, 'skipped': 0, 'failed': 0,

@@ -62,12 +62,14 @@ def view(task: dict) -> dict | None:
     return plan
 
 
-def _complete(messages: list[dict]) -> str:
-    from personai.providers.model_service import get_model_service
-    from personai.metrics.usage import usage_source
-    # No tools/loop. A plan cannot edit files or execute commands.
-    with usage_source("task"):
-        return get_model_service().complete_chat(messages, mode='default', max_tokens=1800, timeout=45.0)
+def model_completion(complete_chat: Callable[..., str]) -> Callable[[list[dict]], str]:
+    """Wrap a ModelService.complete_chat for plan generation: no tools, task usage."""
+    def complete(messages: list[dict]) -> str:
+        from personai.metrics.usage import usage_source
+        # No tools/loop. A plan cannot edit files or execute commands.
+        with usage_source("task"):
+            return complete_chat(messages, mode='default', max_tokens=1800, timeout=45.0)
+    return complete
 
 
 def _messages(task: dict) -> list[dict]:
@@ -93,7 +95,8 @@ def _messages(task: dict) -> list[dict]:
     ]
 
 
-def request(task_id: str, revision: int, feedback: str = '', *, complete=None) -> dict:
+def request(task_id: str, revision: int, feedback: str = '', *, complete: Callable[[list[dict]], str]) -> dict:
+    """complete(messages) -> plan text; production passes model_completion(...)."""
     if not isinstance(feedback, str) or len(feedback) > 2000:
         raise ValueError('修改意见最多 2000 字')
     key = _key(task_id)
@@ -122,7 +125,7 @@ def request(task_id: str, revision: int, feedback: str = '', *, complete=None) -
     def work():
         content, error = '', ''
         try:
-            content = (complete or _complete)(_messages(task))
+            content = complete(_messages(task))
             if not isinstance(content, str) or not content.strip() or len(content) > 16000:
                 raise ValueError('Invalid plan')
             content = content.strip()

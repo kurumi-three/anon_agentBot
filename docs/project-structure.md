@@ -163,7 +163,7 @@ uv run --locked --extra full tools/run_tests.py tests.test_conversation_bridge t
 
 | 旧导入 | 新导入 |
 | --- | --- |
-| `personai.provider_client` / `personai.providers.provider_client` | 配置类型与选择改用 `personai.providers.model_config`；模型调用改用 `personai.providers.model_service.get_model_service()` |
+| `personai.provider_client` / `personai.providers.provider_client` | 配置类型与选择改用 `personai.providers.model_config`；模型调用由调用方传入 ModelService；过渡期全局入口为 `personai.services.model_access.get_model_service()` |
 | `personai.qq_channel` | `personai.channels.qq_channel` |
 | `personai.speech_input` | `personai.speech.speech_input` |
 | `personai.study_ingest` | `personai.learning.study_ingest` |

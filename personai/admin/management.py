@@ -167,7 +167,7 @@ def perform(body, should_stop=lambda: False):
         return {'indexed': conversation_memory.index_pending(batches=125, should_stop=should_stop)}
     if action == 'provider.probe':
         from personai.providers.model_config import ModelConfig
-        from personai.providers.model_service import get_model_service
+        from personai.services.model_access import get_model_service
         provider = next((p for p in settings_store.load_provider_settings().providers if p['id'] == body.id), None)
         if not provider:
             raise ValueError('Provider 不存在')

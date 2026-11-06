@@ -9,11 +9,11 @@ from personai.agent.runtime import (
     RuntimeBusyError,
     RuntimeEvents,
     RuntimeHandle,
+    RuntimeLaunchError,
     RuntimeRequest,
 )
 from personai.common.log import get_logger
 from personai.providers.model_config import resolve_model_config, resolve_model_config_by_id
-from personai.providers.model_service import get_model_service
 
 _log = get_logger(__name__)
 
@@ -52,7 +52,7 @@ class ChatApiRuntimeHandle:
         self._stream_fn = stream_fn
         self._resolve_by_id = resolve_by_id
         self._resolve_default = resolve_default
-        self._complete_fn = complete_fn or get_model_service().complete_chat_result
+        self._complete_fn = complete_fn
         self._tools_enabled_override = tools_enabled
         self._vision_resolver = vision_resolver
         self._messages = list(request.messages)
@@ -596,6 +596,10 @@ class ChatApiRuntimeHandle:
         )
 
 
+def _unassembled(*_args, **_kwargs):
+    raise RuntimeLaunchError('chat_api 运行时未装配模型服务')
+
+
 class ChatApiRuntimeAdapter:
     """Adapter around ModelService.stream_chat() with optional tool loop.
 
@@ -609,12 +613,18 @@ class ChatApiRuntimeAdapter:
     def __init__(
         self,
         *,
+        models: Optional[Callable[[], Any]] = None,
         stream_fn: Optional[Callable[..., str]] = None,
         resolve_by_id: Callable[[Optional[str]], Any] = resolve_model_config_by_id,
         resolve_default: Callable[[str], Any] = resolve_model_config,
         complete_fn: Optional[Callable[..., Any]] = None,
         tools_enabled: Optional[bool] = None,
     ) -> None:
+        """models returns the current ModelService and is called once per turn,
+        so a stopped model plugin refuses the turn instead of serving a stale
+        instance. stream_fn/complete_fn override the matching service method.
+        """
+        self._models = models
         self._stream_fn = stream_fn
         self._resolve_by_id = resolve_by_id
         self._resolve_default = resolve_default
@@ -626,13 +636,26 @@ class ChatApiRuntimeAdapter:
         request: RuntimeRequest,
         events: RuntimeEvents,
     ) -> ChatApiRuntimeHandle:
+        stream_fn, complete_fn = self._stream_fn, self._complete_fn
+        if stream_fn is None or complete_fn is None:
+            if self._models is not None:
+                # Resolve once per turn: a stopped model plugin refuses here,
+                # before the turn starts, as get_model_service() did.
+                service = self._models()
+                stream_fn = stream_fn or service.stream_chat
+                complete_fn = complete_fn or service.complete_chat_result
+            else:
+                # Test doubles may supply only the path they exercise; an
+                # unassembled path fails loudly if a turn actually reaches it.
+                stream_fn = stream_fn or _unassembled
+                complete_fn = complete_fn or _unassembled
         return ChatApiRuntimeHandle(
             request,
             events,
-            stream_fn=self._stream_fn or get_model_service().stream_chat,
+            stream_fn=stream_fn,
             resolve_by_id=self._resolve_by_id,
             resolve_default=self._resolve_default,
-            complete_fn=self._complete_fn,
+            complete_fn=complete_fn,
             tools_enabled=self._tools_enabled,
         )
 

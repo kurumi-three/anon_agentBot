@@ -229,7 +229,7 @@ def write_diary(day: Optional[str] = None, *, force: bool = False) -> Optional[P
 
     body = render_material(material)
     try:
-        from personai.providers.model_service import get_model_service
+        from personai.services.model_access import get_model_service
         from personai.metrics.usage import usage_source
 
         with usage_source("diary"):

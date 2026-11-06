@@ -178,4 +178,8 @@ def get_application_plugins() -> ApplicationPluginService:
     with _service_lock:
         if _service is None:
             _service = ApplicationPluginService()
+            # Model-calling tools resolve the service through this supervisor
+            # per use, so a stopped model plugin refuses those calls too.
+            from personai.tools.registry import set_tool_models
+            set_tool_models(_service.model_service)
         return _service

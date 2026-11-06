@@ -131,7 +131,7 @@ def generate_summary(base64_image: str, provider: dict[str, Any]) -> str:
 
     from personai.metrics.usage import usage_source
     from personai.providers.model_config import ModelConfig
-    from personai.providers.model_service import get_model_service
+    from personai.services.model_access import get_model_service
 
     config = ModelConfig(base_url, api_key, model, 0.3,
         provider_id=str(provider.get('id') or ''), provider_name=str(provider.get('name') or ''),

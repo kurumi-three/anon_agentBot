@@ -189,7 +189,7 @@ class GalCommentaryAgent:
                 return str(self._model(prompt))
             return str(self._model)
         from personai.providers.model_config import resolve_vision_model_config
-        from personai.providers.model_service import get_model_service
+        from personai.services.model_access import get_model_service
 
         # 带图必须走视觉模型:主对话模型多半不支持 image_url,混发直接 400。
         # 没配视觉模型就把图丢掉,退化成纯 OCR 文本判断——能干活,只是看不见画面。

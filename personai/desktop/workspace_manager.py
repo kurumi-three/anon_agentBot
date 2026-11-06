@@ -269,9 +269,12 @@ class WorkspaceManager(QObject):
 
     def plan_canvas_task(self, task_id: str, revision: int, feedback: str = '') -> dict:
         from personai.agent import planning as task_planning
+        from personai.services.model_access import get_model_service
         if task_id in self._task_bridges:
             raise ValueError('任务正在执行，不能重新规划')
-        return task_planning.request(task_id, revision, feedback)
+        # Resolved now so a stopped model plugin refuses before the plan starts.
+        complete = task_planning.model_completion(get_model_service().complete_chat)
+        return task_planning.request(task_id, revision, feedback, complete=complete)
 
     def approve_canvas_plan(self, task_id: str, revision: int) -> bool:
         from personai.agent import planning as task_planning

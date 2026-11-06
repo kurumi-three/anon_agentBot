@@ -48,7 +48,7 @@ def _model_config(body):
 
 
 def check_provider(body):
-    from personai.providers.model_service import get_model_service
+    from personai.services.model_access import get_model_service
     from personai.providers.provider_protocols import ProviderResponseError
     with _check_slot():
         config = _model_config(body)
