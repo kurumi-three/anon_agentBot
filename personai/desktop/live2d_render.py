@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 from contextlib import contextmanager
 from pathlib import Path
+import time
 from typing import Optional
 
 from PySide6.QtCore import QSize
@@ -83,10 +84,14 @@ class Live2DModelHandle:
         # native motion state for some models, especially after crop changes.
         self._last_resize: Optional[tuple[int, int]] = None
         self.emotion_expr: Optional[str] = None  # 当前叠加的情绪表情 ID
+        self.emotion_params: dict[str, float] = {}  # 开关参数式情绪(无 exp3 的模型)
         self.mouth_open: Optional[float] = None  # 语音口型 0~1;None = 不接管嘴
         self.persistent_param_ops: list[tuple[str, float, str]] = []
         self.param_offsets: dict[str, float] = {}  # 手势参数偏移,每帧叠加(加法,盖在动画上)
         self.gaze: Optional[tuple[float, float]] = None  # 视线 (nx,ny) ∈[-1,1];None=不接管
+        # 标准通道 → 本模型实际写入的参数(物理驱动的头部角度改写它的物理输入)
+        self.channels: dict[str, str] = {}
+        self._last_update = 0.0
         # 最近一次由上层请求的动作组。某些 Cubism 运行库在 Resize 后会
         # 清空 motion manager；尺寸切换完成后需要把动作重新挂回去。
         self.motion_group: Optional[str] = None
@@ -95,8 +100,9 @@ class Live2DModelHandle:
         self.motion_restart_count = 0
         self.update_count = 0
         self.render_size: Optional[tuple[int, int]] = None
-        # 缓存参数名→索引,SetParameterValue 用名字、读用索引,首次渲染时填
-        self._param_idx: dict[str, int] = {}
+        # 缓存参数名→索引(不存在记 None)与量程,首次写入时填
+        self._param_idx: dict[str, Optional[int]] = {}
+        self._param_range: dict[int, tuple[float, float]] = {}
 
 
 class Live2DRenderer:
@@ -206,7 +212,8 @@ class Live2DRenderer:
 
     # —— 模型加载 ——
 
-    def load_model(self, model_path: str, init_expressions: list[str] | None = None) -> Optional[Live2DModelHandle]:
+    def load_model(self, model_path: str, init_expressions: list[str] | None = None,
+                   channels: dict[str, str] | None = None) -> Optional[Live2DModelHandle]:
         """加载 .model3.json，返回句柄；不可用或失败返回 None。"""
         if self._disposed or not self._ensure_ready():
             return None
@@ -218,6 +225,7 @@ class Live2DRenderer:
             model.SetAutoBlinkEnable(True)
             model.SetAutoBreathEnable(True)
             handle = Live2DModelHandle(model, model_path)
+            handle.channels = dict(channels or {})
             if init_expressions:
                 ops, fallback = _load_expression_parameter_ops(model_path, init_expressions)
                 handle.persistent_param_ops = ops
@@ -326,12 +334,8 @@ class Live2DRenderer:
                         handle.motion_started_update = handle.update_count
                     except Exception:
                         pass
-            handle.model.Update()
+            self._update_model(handle)
             handle.update_count += 1
-            # Update() 每帧把参数重算回动画基线,所以视线/手势/口型都在 Update 之后、
-            # Draw 之前直接写目标值(SetParameterValue 覆写,不用 Drag 的阻尼系统——
-            # 那套依赖 dt,离屏/多次重绘时会卡死不动)。每帧写死,确定、即时、无累积。
-            self._apply_overrides(handle)
             handle.model.Draw()
             # 在 FBO 还绑着时就读回来,省掉一次 bind/release 往返
             image = self._readback(width, height, visible_height)
@@ -421,62 +425,88 @@ class Live2DRenderer:
         ("ParamBodyAngleX", 10.0, 0),
     )
 
-    def _set_param(self, handle: Live2DModelHandle, pid: str, value: float, weight: float = 1.0) -> None:
-        try:
-            handle.model.SetParameterValue(pid, value, weight)
-        except Exception:  # noqa: BLE001
-            pass
-
     def _param_index(self, handle: Live2DModelHandle, pid: str) -> Optional[int]:
-        """参数名→索引,缓存在句柄上(索引是 per-model 的);不存在返回 None。"""
+        """参数名→索引,缓存在句柄上(索引是 per-model 的);不存在返回 None 并记住。"""
         if pid in handle._param_idx:
             return handle._param_idx[pid]
         try:
-            idx = list(handle.model.GetParamIds()).index(pid)
+            ids = list(handle.model.GetParamIds())
+            idx = ids.index(pid) if pid in ids else None
         except Exception:  # noqa: BLE001
             return None
         handle._param_idx[pid] = idx
         return idx
 
-    def _apply_overrides(self, handle: Live2DModelHandle) -> None:
-        """Update 之后 Draw 之前:把视线、手势偏移、口型直接写进参数(覆写,不累积)。"""
-        # 启动表情是持久状态（水印/服装开关等），每帧重放以免被 Update 重置。
+    def _update_model(self, handle: Live2DModelHandle) -> None:
+        """Cubism 的 Update(dt) 拆开执行,在表情之后、物理之前写入覆盖值。
+
+        原生 Update 依次是:还原保存的参数→动作→保存→眨眼→表情→拖拽→呼吸→
+        物理→姿势。保存点在动作之后,所以这里不保存的写入只影响本帧;以前在
+        Update 之后用「设置并保存」叠加偏移,偏移会变成下一帧的基线逐帧累积,
+        头一路歪到量程尽头。写在物理之前,头发/衣服等次级物理也跟着头动;
+        头部角度由物理驱动的模型则改写它的物理输入,不和模拟抢参数。
+        步骤与原生 Update 相同,本机三个模型逐帧比对画面一致。
+        """
+        raw = getattr(handle.model, "_model", None)
+        if raw is None:  # 测试替身或旧封装:退回原生整体更新,只是不接管参数
+            handle.model.Update()
+            return
+        now = time.monotonic()
+        dt = min(max(now - handle._last_update, 0.0), 0.1) if handle._last_update else 1 / 30
+        handle._last_update = now
+        raw.LoadParameters()
+        updated = raw.UpdateMotion(dt) if not raw.IsMotionFinished() else False
+        raw.SaveParameters()
+        if not updated:
+            raw.UpdateBlink(dt)
+        raw.UpdateExpression(dt)
+        raw.UpdateDrag(dt)
+        raw.UpdateBreath(dt)
+        self._apply_overrides(handle, raw)
+        raw.UpdatePhysics(dt)
+        raw.UpdatePose(dt)
+
+    def _write(self, raw, handle: Live2DModelHandle, pid: Optional[str], value: float, *, add: bool = False) -> None:
+        idx = self._param_index(handle, pid) if pid else None
+        if idx is None:
+            return
+        try:
+            if idx not in handle._param_range:
+                handle._param_range[idx] = (raw.GetParameterMinimumValue(idx), raw.GetParameterMaximumValue(idx))
+            low, high = handle._param_range[idx]
+            target = raw.GetParameterValue(idx) + value if add else value
+            raw.SetParameterValue(idx, min(max(target, low), high), 1.0)
+        except Exception:  # noqa: BLE001 — 单个参数失败不影响本帧其余写入
+            pass
+
+    @staticmethod
+    def _target(handle: Live2DModelHandle, standard: str) -> Optional[str]:
+        """标准通道在本模型里实际写哪个参数;档案判定不可写时返回 None。"""
+        return handle.channels.get(standard) if handle.channels else standard
+
+    def _apply_overrides(self, handle: Live2DModelHandle, raw) -> None:
+        """表情之后、物理之前:写入视线、手势、口型和开关情绪,只作用于本帧。"""
+        # 启动表情是持久状态（水印/服装开关等），每帧重放以免被动作重置。
         for pid, value, blend in handle.persistent_param_ops:
-            idx = self._param_index(handle, pid)
-            if idx is None:
-                continue
-            try:
-                current = handle.model.GetParameterValue(idx)
-                mode = blend.lower()
-                if mode == "add":
-                    target = current + value
-                elif mode == "multiply":
-                    target = current * value
-                else:  # Cubism 的 Overwrite
-                    target = value
-                handle.model.SetParameterValue(pid, target, 1.0)
-            except Exception:  # noqa: BLE001
-                pass
+            mode = blend.lower()
+            if mode == "multiply":
+                idx = self._param_index(handle, pid)
+                if idx is not None:
+                    self._write(raw, handle, pid, raw.GetParameterValue(idx) * value)
+            else:
+                self._write(raw, handle, pid, value, add=mode == "add")
+        for pid, value in handle.emotion_params.items():
+            self._write(raw, handle, pid, value)
         # 视线跟随:直接按 nx/ny 写头/眼角度,不经 Drag 阻尼
         if handle.gaze is not None:
-            nx, ny = handle.gaze
-            axes = (nx, ny)
-            for pid, span, axis in self._GAZE_MAP:
-                self._set_param(handle, pid, axes[axis] * span)
-        # 手势偏移:叠在视线之上(加法——读当前值再加,不覆盖动画/视线)
-        if handle.param_offsets:
-            for pid, off in handle.param_offsets.items():
-                idx = self._param_index(handle, pid)
-                if idx is None:
-                    continue
-                try:
-                    cur = handle.model.GetParameterValue(idx)
-                    handle.model.SetParameterValue(pid, cur + off, 1.0)
-                except Exception:  # noqa: BLE001
-                    pass
-        # 语音口型:权重 1 盖过动作/表情里的嘴
+            for standard, span, axis in self._GAZE_MAP:
+                self._write(raw, handle, self._target(handle, standard), handle.gaze[axis] * span)
+        # 手势偏移:叠在动作/视线之上
+        for standard, offset in handle.param_offsets.items():
+            self._write(raw, handle, self._target(handle, standard), offset, add=True)
+        # 语音口型:盖过动作/表情里的嘴
         if handle.mouth_open is not None:
-            self._set_param(handle, "ParamMouthOpenY", float(handle.mouth_open))
+            self._write(raw, handle, self._target(handle, "ParamMouthOpenY"), float(handle.mouth_open))
 
     # —— 交互转发 ——
 
@@ -554,6 +584,11 @@ class Live2DRenderer:
                 handle.model.SetExpression(expression_id)
             except Exception:  # noqa: BLE001
                 pass
+
+    def set_emotion_params(self, handle: Live2DModelHandle, params: Optional[dict[str, float]]) -> None:
+        """开关参数式情绪(如「7. 脸红」= 0/1 开关);None 或空 = 清掉。每帧在物理前写入。"""
+        if handle is not None:
+            handle.emotion_params = dict(params or {})
 
     def set_emotion_expression(
         self, handle: Live2DModelHandle, expression_id: Optional[str]
