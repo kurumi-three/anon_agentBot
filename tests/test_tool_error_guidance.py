@@ -38,7 +38,8 @@ class SandboxErrorTextTest(unittest.TestCase):
     def test_scope_escape_points_at_exact_escalation_or_new_session(self) -> None:
         text = sandbox_error_text(PathSandboxError("path escapes workspace root"))
         self.assertIn("path escapes workspace root", text)
-        self.assertIn("sandbox_permissions", text)
+        self.assertNotIn("sandbox_permissions", text)
+        self.assertIn("直接发起审批", text)
         self.assertNotIn("request_workspace_access", text)
         self.assertIn("不是文件不存在", text)
         self.assertIn("不会成功", text, "要明确劝阻换写法重试")
@@ -47,7 +48,8 @@ class SandboxErrorTextTest(unittest.TestCase):
 
     def test_outside_allowed_paths_gets_the_same_route(self) -> None:
         text = sandbox_error_text(PathSandboxError("path is outside allowedPaths: docs/x.md"))
-        self.assertIn("sandbox_permissions", text)
+        self.assertNotIn("sandbox_permissions", text)
+        self.assertIn("直接发起审批", text)
         self.assertNotIn("request_workspace_access", text)
 
     def test_denied_is_not_an_authorization_problem(self) -> None:
@@ -79,7 +81,8 @@ class ListFilesErrorIsActionableTest(unittest.TestCase):
             result = builtin.tool_list_files({"path": str(outside)}, config=cfg)
 
         self.assertFalse(result.ok)
-        self.assertIn("sandbox_permissions", result.error)
+        self.assertNotIn("sandbox_permissions", result.error)
+        self.assertIn("直接发起审批", result.error)
         self.assertIn("新会话", result.error)
         self.assertNotIn("request_workspace_access", result.error)
         self.assertNotIn("PathSandboxError:", result.error, "别把异常类名丢给模型")
@@ -95,7 +98,8 @@ class ListFilesErrorIsActionableTest(unittest.TestCase):
             result = builtin.tool_read_file({"path": str(outside / "secret.txt")}, config=cfg)
 
         self.assertFalse(result.ok)
-        self.assertIn("sandbox_permissions", result.error)
+        self.assertNotIn("sandbox_permissions", result.error)
+        self.assertIn("直接发起审批", result.error)
         self.assertIn("新会话", result.error)
         self.assertNotIn("request_workspace_access", result.error)
 
