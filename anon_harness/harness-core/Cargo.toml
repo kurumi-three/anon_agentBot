@@ -27,23 +27,3 @@ unicode-width = "0.2"
 # - bwrap 是外部程序，不需要链接库。
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
-
-# jev 判别模型后端：进程内加载 DeBERTa-v3 权重做推理。
-#
-# 依赖很重（candle + tokenizers 上百个 package、首次编译数分钟），所以**默认关闭**，
-# 用 --features jev 打开 —— 与主模块 requirements-*.txt 的按能力拆分同一个思路。
-# 张量与架构由 candle 提供（相当于 llama.cpp 站在 BLAS 上的位置），
-# 我们自己写的是加载、输入拼装、span pooling 决策头与 readout。
-candle = { package = "candle-core", version = "0.11.0", optional = true }
-candle-nn = { version = "0.11.0", optional = true }
-candle-transformers = { version = "0.11.0", optional = true }
-tokenizers = { version = "0.23", optional = true }
-
-[features]
-default = []
-jev = [
-    "dep:candle",
-    "dep:candle-nn",
-    "dep:candle-transformers",
-    "dep:tokenizers",
-]

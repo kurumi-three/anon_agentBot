@@ -50,13 +50,6 @@ impl ServiceRegistry {
             .map(|entry| entry.handle)
             .unwrap_or(RawService::NULL)
     }
-
-    /// 已注册的 key（已排序）。
-    pub fn keys(&self) -> Vec<String> {
-        let mut keys: Vec<String> = self.entries.keys().cloned().collect();
-        keys.sort();
-        keys
-    }
 }
 
 /// 全局服务注册表。宿主的 C 函数没有上下文，只能通过全局访问。

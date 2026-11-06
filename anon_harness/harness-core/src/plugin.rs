@@ -8,7 +8,7 @@
 
 use std::error::Error;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use harness_api::{ABI_VERSION, PluginContext, PluginInfo, PluginVTable};
 use libloading::{Library, Symbol};
@@ -49,7 +49,6 @@ impl Error for LoadError {}
 
 /// 已加载的插件：持有跨 dylib 的函数表与元数据，并保证动态库存活。
 pub struct LoadedPlugin {
-    path: PathBuf,
     /// 元数据已读成宿主自己的数据，不再依赖插件的内存。
     info: PluginInfo,
     vtable: PluginVTable,
@@ -92,16 +91,10 @@ impl LoadedPlugin {
         let info = LoadedPlugin::read_info(&vtable)?;
 
         Ok(Self {
-            path: path.to_path_buf(),
             info,
             vtable,
             library,
         })
-    }
-
-    /// 插件路径。
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 
     /// 插件信息（name / depends / soft_depends）：宿主拥有的数据。
@@ -119,7 +112,8 @@ impl LoadedPlugin {
         unsafe { (self.vtable.enable)() }
     }
 
-    /// 生命周期：停用。
+    /// 生命周期：停用 —— 与 ABI 的停用槽位对应，留给宿主收尾时调用。
+    #[allow(dead_code, reason = "入口精简后暂无调用方，保留停用槽位的宿主侧入口")]
     pub fn disable(&self) -> i32 {
         unsafe { (self.vtable.disable)() }
     }

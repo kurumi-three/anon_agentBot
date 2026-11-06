@@ -11,15 +11,12 @@
 //! 要么在里藏缓存状态。插件加后端两条路：实现能力 trait 登记进目录，或实现 [`Provider`]
 //! 登记进提供商表、由宿主按配置调用。
 //!
-//! 宿主侧只保留装配、注册表与需要进程管理的后端（`llama` / `jev`）；基座与预设放
+//! 宿主侧只保留装配、注册表与需要进程管理的后端（`llama`）；基座与预设放
 //! api 是因为插件依赖不到 bin crate。
 
 mod assemble;
 pub mod llama;
 mod registry;
-
-#[cfg(feature = "jev")]
-pub mod jev;
 
 use harness_api::chat::{Chat, ChatOptions, ChatSpec, REMOTE_TIMEOUT, read_env};
 use harness_api::model::LlmModel;
@@ -36,7 +33,7 @@ pub use registry::{DefaultProviderRegistry, PROVIDER_REGISTRY};
 
 /// 把 [`LoadSpec`] 里的参数解析成强类型；没写参数视为全用默认值。
 ///
-/// 服务的是宿主内置后端（`llama` / `jev`）的参数，不属于插件开发 API；
+/// 服务的是宿主内置后端（`llama`）的参数，不属于插件开发 API；
 /// OpenAI 兼容服务商的通用参数解析在 `harness_api::chat` 里（预设装载用那一份）。
 pub fn parse_params<T: DeserializeOwned + Default>(spec: &LoadSpec) -> Result<T, LoadError> {
     if !spec.has_params() {

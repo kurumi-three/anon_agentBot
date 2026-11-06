@@ -11,7 +11,7 @@
 //! | **判别**（typed decision） | 一段 state + 问题进、概率分布出 | [`DecisionModel`] |
 //! | **向量**（embedding） | 一批文本进、一批向量出 | [`Embedding`] |
 //!
-//! 三者不可互换：jev 与 laya **都不生成文本**，把它们塞进生成接口是类型错配。
+//! 三者不可互换：判别与向量模型**都不生成文本**，把它们塞进生成接口是类型错配。
 //! 公共部分（身份、就绪、预热）在 [`Model`]，目录据此做统一状态与统一预热。
 //!
 //! # 与「提供商」（provider）的分工
@@ -53,7 +53,7 @@ pub const KEY_EMBEDDING: NamespacedKey = NamespacedKey::new("harness", "embeddin
 /// 所有模型的公共能力。
 ///
 /// 三种方法的分工：前两个供目录做**统一状态**，第三个供目录做**统一预热**
-/// （jev 冷启动要加载 1.7GB，必须把它移出首个请求）。
+/// （本地权重后端冷启动要加载大模型，必须把它移出首个请求）。
 pub trait Model: Send + Sync {
     /// 身份名：`&'static str`，用于状态快照、日志与断言。
     fn name(&self) -> &'static str;
@@ -72,7 +72,7 @@ pub trait Model: Send + Sync {
 
 /// 判别模型：一段 state + 一组问题进，概率分布出。
 ///
-/// 接口刻意做成**通用问答**（jev 的 `decide(state, questions)` 原形），
+/// 接口刻意做成**通用问答**（`decide(state, questions)` 原形），
 /// 具体问什么由调用方决定。调用方应把它收窄成具名场景，别把通用形状直接散到业务里。
 ///
 /// 不可用时返回 `None`（未接入、超时、后端崩溃……），**调用方的义务是走规则层**。

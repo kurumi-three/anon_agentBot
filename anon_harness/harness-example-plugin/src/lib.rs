@@ -160,7 +160,7 @@ struct PluginLlmProvider;
 
 impl Provider for PluginLlmProvider {
     fn kind(&self) -> &'static str {
-        // 带命名空间是刻意的：插件的 kind 不该与内置的 deepseek / jev 撞名。
+        // 带命名空间是刻意的：插件的 kind 不该与内置的 deepseek / llama 撞名。
         // 宿主侧的表 key 就是这个名字，所以插件之间也不会互相覆盖。
         "hello:plugin-llm"
     }
