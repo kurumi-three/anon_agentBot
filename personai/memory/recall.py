@@ -170,11 +170,14 @@ def build_context(query: str, *, exclude_turns=()) -> str:
     return header + '\n'.join(sections) if sections else ''
 
 
-def context_for_turn(query: str, session_id: str) -> str:
-    """Optional enrichment must never stop an otherwise usable conversation."""
+def context_for_turn(query: str, session_id: str, *, history_limit: int) -> str:
+    """Optional enrichment must never stop an otherwise usable conversation.
+
+    history_limit is the caller's short-term window; those turns are already in
+    the prompt and are excluded from recall.
+    """
     try:
-        from personai.agent.conversation import history_limit
-        recent = agent_sessions.list_conversation_messages(session_id, limit=history_limit())
+        recent = agent_sessions.list_conversation_messages(session_id, limit=history_limit)
         return build_context(query, exclude_turns={row['turn_id'] for row in recent})
     except Exception as exc:
         _log.info('本轮记忆上下文跳过（%s）', type(exc).__name__)

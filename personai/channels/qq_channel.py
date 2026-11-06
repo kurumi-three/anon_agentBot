@@ -606,18 +606,14 @@ def _busy_reply() -> str:
 
 
 class QQRouter:
-    def __init__(self, settings: QQSettings, store: QQStore, *, bridge=None, wake=lambda: None):
+    def __init__(self, settings: QQSettings, store: QQStore, *, bridge, wake=lambda: None):
         self.settings, self.store = settings, store
         # 每个发送方各自的命名空间：好友与主人、好友与好友之间
         # 会话绑定、记忆、工作区全部隔离。bridge 按消息对延迟创建。
         self._bridges: dict[str, ConversationBridge] = {}
-        # 向后兼容：旧调用方传单个 bridge 实例——所有人共用（测试/旧代码路径）。
-        # 新代码应传 factory(peer_id) -> ConversationBridge。
-        if bridge is not None and not callable(bridge):
-            self._bridge_factory = lambda peer: bridge
-        else:
-            self._bridge_factory = bridge or (lambda peer: ConversationBridge(channel='qq',
-                workspace_id=self._namespace(peer)))
+        # 由组装方（QQChannelService）提供 factory(peer_id) -> ConversationBridge，
+        # 带上共享 Host。单个 bridge 实例为所有人共用，只供测试。
+        self._bridge_factory = bridge if callable(bridge) else (lambda peer: bridge)
         self.wake = wake
         self._lock = threading.RLock()
         self._closed = False

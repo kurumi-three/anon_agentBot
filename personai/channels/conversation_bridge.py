@@ -13,10 +13,9 @@ __all__ = ['ConversationBridge', 'ConversationEvents']
 
 
 class ConversationBridge:
-    def __init__(self, *, channel='desktop', workspace_id='', harness=None):
-        if harness is None:
-            from personai.agent.harness import HarnessRuntime
-            harness = HarnessRuntime()
+    def __init__(self, *, harness, channel='desktop', workspace_id=''):
+        # The adapter's composition root supplies the Harness. Building one here
+        # made this channel boundary import the whole agent package.
         self._channel = harness.open_conversation(channel=channel, workspace_id=workspace_id)
 
     @property

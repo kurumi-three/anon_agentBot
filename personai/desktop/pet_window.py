@@ -245,7 +245,8 @@ class PetWindow(QWidget):
     settings_requested = Signal()  # 右键菜单「⚙ 设置」:托盘控制器接去开 Web 管理后台
     tts_preview_state = Signal(str, str, str)
 
-    def __init__(self, mode: str = "default") -> None:
+    def __init__(self, mode: str = "default", *, harness) -> None:
+        """harness: the app's shared Harness, handed to the chat panel."""
         super().__init__()
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -276,12 +277,12 @@ class PetWindow(QWidget):
         self._idle_animation_timer.timeout.connect(self._on_idle_animation_timeout)
         self._meeting_notice = _MeetingNotice()
         self._meeting_notice.open_requested.connect(self.meeting_requested.emit)
-        self._build_ui()
+        self._build_ui(harness)
         self._apply_heights()
         self._place_bottom_right()
         self._schedule_idle_animation()
 
-    def _build_ui(self) -> None:
+    def _build_ui(self, harness) -> None:
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         # 整栏竖排的间距由各块自己给:消息区和立绘之间要贴紧(靠立绘顶部那段
@@ -332,7 +333,7 @@ class PetWindow(QWidget):
         self.sprite.installEventFilter(self)
 
         # —— 聊天面板（常驻，构造后把它的两块分开摆）——
-        self.chat = ChatPanel(self._mode)
+        self.chat = ChatPanel(self._mode, harness=harness)
         self.chat.animation_requested.connect(self._play_chat_animation)
         # 立绘支持情绪表情时才让 LLM 输出情绪标记(Live2DPet 有 set_emotion,占位外观 没有)
         self.chat.set_emotion_enabled(hasattr(self.sprite, "set_emotion"))

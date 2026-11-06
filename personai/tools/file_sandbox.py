@@ -112,8 +112,12 @@ def import_paths(args, cfg):
 
 
 
-def prepare_escalation(call, spec=None):
-    """Validate/consume the previous exact denial before invoking an answerer."""
+def prepare_escalation(call, spec):
+    """Validate/consume the previous exact denial before invoking an answerer.
+
+    The caller passes the spec it is about to execute; looking it up here in
+    the default registry would also pull every tool module into this one.
+    """
     target = call.arguments.get('sandbox_permissions')
     reason = call.arguments.get('justification')
     if reason is not None and target is None:
@@ -121,9 +125,6 @@ def prepare_escalation(call, spec=None):
     if target is None:
         return None, None
     from .capabilities import file_tool
-    if spec is None:
-        from .registry import get_default_registry
-        spec = get_default_registry().get(call.name)
     if not file_tool(spec) or target not in ('workspace-write', 'danger-full-access'):
         return failure(call, '这个工具或权限模式不支持升格', 'invalid-request'), None
     try:
