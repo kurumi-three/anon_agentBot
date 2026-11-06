@@ -19,12 +19,15 @@ from PySide6.QtWidgets import QDialog, QMenu, QStackedWidget, QVBoxLayout
 
 from personai.memory import decision_cards
 from personai.common import event_bus
+from personai.common.log import get_logger
 from personai.metrics import stats
 from personai.desktop import theme_presets
 from personai.workspace import members as members_store
 from personai.agent.harness import HarnessRuntime
 from personai.agent.host import get_agent_host
 from personai.desktop.member_edit_dialog import MemberEditDialog
+
+_log = get_logger("task_window")
 
 
 _TASK_EVENT_TYPES = {
@@ -894,9 +897,12 @@ class _TaskCanvasBridge(QObject):
         """
         from PySide6.QtWidgets import QFileDialog
 
+        # The configured root only preselects a folder; reading it must not block choosing one.
         try:
-            start = str(_execution_values().get('tools.workspaceRoot') or '').strip()
-        except Exception:  # noqa: BLE001
+            from personai.admin import config as admin_config
+            start = str(admin_config.snapshot('execution')['values'].get('tools.workspaceRoot') or '').strip()
+        except Exception as exc:  # noqa: BLE001
+            _log.warning('读取默认工作区失败，从主目录打开（%s）', type(exc).__name__)
             start = ''
         path = QFileDialog.getExistingDirectory(
             None, '选择新会话的工作区目录', start or str(Path.home()),
