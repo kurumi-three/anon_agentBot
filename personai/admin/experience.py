@@ -134,7 +134,8 @@ def preview_recall(session_id, query):
     with _check_slot(), conversation_memory.runtime_context(session_id, profile):
         # The exact production builder applies short-term exclusion, scope,
         # de-duplication, keyword/vector fusion, snippets and the prompt budget.
-        context = conversation_memory.context_for_turn(query, session_id)
+        from personai.agent.conversation import history_limit
+        context = conversation_memory.context_for_turn(query, session_id, history_limit=history_limit())
     items = [json.loads(line) for line in context.splitlines() if line.startswith('{')]
     return {'items': items, 'contextCharacters': len(context), 'status': memory_embeddings.status_text(),
             'message': '仅预览过往对话召回；事实、习惯和会话摘要不在此列表中。'}

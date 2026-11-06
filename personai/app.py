@@ -111,7 +111,8 @@ def run() -> int:
     first_run_pending = first_run_needed()
     # 首次配置也在独立 Web 管理窗口完成，避免出现两套设置模型。
 
-    pet = PetWindow()
+    from .agent.harness import HarnessRuntime
+    pet = PetWindow(harness=HarnessRuntime())
     pet.show()
 
     # GUI 线程卡死看门狗:桌宠是置顶窗口,主线程一卡,它盖住的那片屏幕

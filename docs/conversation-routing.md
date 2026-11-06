@@ -48,7 +48,8 @@
 核心调用者必须来自可信应用接线；这不是一个可以让外部调用者任意填渠道名的鉴权 API。
 旧无 bot/peer 的 QQ 记忆仍按原会话隔离读取，但新路由不能用缺失身份范围的记录续聊。
 
-适配器用法仍是：
+适配器用法如下。`harness` 必须由组装方传入（应用入口把共享的 `HarnessRuntime` 交给桌宠窗口，
+QQ 渠道服务按共享 Host 构造），桥接本身不再自行创建，因此渠道包不依赖 `personai.agent`：
 
 ```python
 bridge = ConversationBridge(channel="qq", workspace_id="qq:bot:peer", harness=harness)

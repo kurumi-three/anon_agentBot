@@ -300,13 +300,14 @@ class ChatPanel(QWidget):
     # 让长回复尽量一屏装下，不用上下翻。
     preferred_height_changed = Signal(int)
 
-    def __init__(self, mode: str = "default") -> None:
+    def __init__(self, mode: str = "default", *, harness) -> None:
         super().__init__()
         self._mode = "default"
         self._messages: list[dict] = []
         self._inflight_images: list = []
         self._last_failed_images: list = []
-        self._conversation = ConversationBridge(channel='pet')
+        # The app passes the shared Harness; the panel never imports the agent package.
+        self._conversation = ConversationBridge(channel='pet', harness=harness)
         self._busy = False
         self._status_text = ""
         self._active_model_label: str | None = None

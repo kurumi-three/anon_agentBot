@@ -220,7 +220,8 @@ class MemoryService:
     def recall_context(self, user_message, session_id, *, should_stop=lambda: False):
         if not self.status().accepting or should_stop():
             return ''
-        return recall.context_for_turn(user_message, session_id)
+        from personai.agent.conversation import history_limit
+        return recall.context_for_turn(user_message, session_id, history_limit=history_limit())
 
     def _summary_snapshot(self, session_id):
         from personai.agent.conversation import history_limit

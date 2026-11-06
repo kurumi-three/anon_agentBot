@@ -16,8 +16,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 # Size of the largest strongly connected import component, counting imports
-# inside functions. 79 of 249 modules on 2026-11-06. Lower it as cycles break.
-MAX_CYCLE_MODULES = 79
+# inside functions. 79 of 249 modules before C2, 31 after (2026-11-06). Lower it as cycles break.
+MAX_CYCLE_MODULES = 31
 
 
 def run(title: str, command: list[str]) -> bool:
