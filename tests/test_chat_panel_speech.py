@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from personai.agent.harness import HarnessRuntime
 from personai.agent import conversation as cp  # noqa: E402
 from personai.desktop.chat_panel import join_speech_fragments  # noqa: E402
 
@@ -138,7 +139,7 @@ class ConfirmFlowPassphraseTests(unittest.TestCase):
         self.config = patch("personai.desktop.chat_panel.load_app_config", return_value={})
         self.config.start()
         self.addCleanup(self.config.stop)
-        self.panel = ChatPanel()
+        self.panel = ChatPanel(harness=HarnessRuntime())
         self.addCleanup(self.panel.deleteLater)
         self.addCleanup(self.panel.close)
         self.spoken: list = []
