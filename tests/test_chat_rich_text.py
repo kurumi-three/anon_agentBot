@@ -23,6 +23,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
+from personai.agent.harness import HarnessRuntime
 from personai.desktop import pet_window as wp  # noqa: E402
 from personai.desktop.chat_panel import _Bubble
 from personai.desktop.chat_rendering import markdown_to_html
@@ -156,7 +157,7 @@ class AutoGrowHeightTests(unittest.TestCase):
         cls._app = _ensure_app()
 
     def setUp(self) -> None:
-        self.pet = wp.PetWindow()
+        self.pet = wp.PetWindow(harness=HarnessRuntime())
         self.pet.set_chat_visible(True)
         _settle()
 
@@ -229,7 +230,7 @@ class SpriteDistanceTests(unittest.TestCase):
         cls._app = _ensure_app()
 
     def setUp(self) -> None:
-        self.pet = wp.PetWindow()
+        self.pet = wp.PetWindow(harness=HarnessRuntime())
         self.pet.set_chat_visible(True)
         _settle()
 

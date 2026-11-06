@@ -12,6 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
+from personai.agent.harness import HarnessRuntime
 from personai.desktop import pet_window as wp  # noqa: E402
 
 
@@ -26,7 +27,7 @@ class ChatLayoutTests(unittest.TestCase):
         cls._app = _ensure_app()
 
     def setUp(self) -> None:
-        self.pet = wp.PetWindow()
+        self.pet = wp.PetWindow(harness=HarnessRuntime())
         self.pet.show()
         self._settle()
 
