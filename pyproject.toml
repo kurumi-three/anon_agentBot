@@ -46,6 +46,8 @@ full = ["personai-assistant[qq,web,live2d,speech,vision,automation,memory,securi
 
 [dependency-groups]
 build = ["pyinstaller>=6.12"]
+# Static checks: `uv run --locked --group lint tools/check.py`.
+lint = ["ruff==0.8.6", "import-linter==2.1"]
 
 [tool.uv]
 required-version = ">=0.9"
@@ -65,3 +67,63 @@ include = ["personai*"]
 [tool.setuptools.package-data]
 "personai" = ["skills/*/SKILL.md", "skills/*/workflow.json", "skills/*/references/*.md"]
 "personai.prompts.protocols" = ["*.md"]
+
+[tool.ruff]
+target-version = "py310"
+extend-exclude = ["harness-backup", "deliverables", "build", "dist", "release", "venv", "venv-mineru", "knowledge", "study"]
+
+[tool.ruff.lint]
+# Only rules that catch real defects: syntax and undefined names, shadowed imports,
+# invalid escapes, closures capturing loop variables, misleading strip().
+select = ["E9", "F63", "F7", "F82", "F811", "W605", "B005", "B023", "PLE"]
+
+[tool.ruff.lint.per-file-ignores]
+# The closure runs synchronously within the same loop iteration.
+"personai/agent/conversation_runner.py" = ["B023"]
+"personai/memory/consolidation.py" = ["B023"]
+
+[tool.importlinter]
+root_package = "personai"
+include_external_packages = false
+
+# Interfaces depend on the core, never the reverse. Listed edges are existing debt:
+# remove an entry when its import is gone; never add one for new code.
+[[tool.importlinter.contracts]]
+name = "Core does not import the desktop or admin interfaces"
+type = "forbidden"
+source_modules = [
+    "personai.agent", "personai.memory", "personai.tools", "personai.providers",
+    "personai.channels", "personai.speech", "personai.learning", "personai.prompts",
+    "personai.plugins", "personai.services", "personai.common", "personai.config",
+    "personai.security", "personai.workspace", "personai.perception", "personai.automation",
+    "personai.metrics", "personai.attachments", "personai.backups",
+]
+forbidden_modules = ["personai.desktop", "personai.admin", "personai.app"]
+ignore_imports = [
+    "personai.agent.api -> personai.admin.api",
+    "personai.agent.api -> personai.admin.static",
+    "personai.agent.api -> personai.desktop.live2d_library",
+    "personai.agent.context_service -> personai.desktop.emotion",
+    "personai.agent.memory_service -> personai.desktop.emotion",
+    "personai.memory.recall -> personai.desktop.emotion",
+    "personai.plugins.marketplace -> personai.admin.store",
+]
+
+# Shared infrastructure stays at the bottom of the graph.
+[[tool.importlinter.contracts]]
+name = "Common and config depend only on each other"
+type = "forbidden"
+source_modules = ["personai.common", "personai.config"]
+forbidden_modules = [
+    "personai.agent", "personai.memory", "personai.tools", "personai.providers",
+    "personai.channels", "personai.speech", "personai.learning", "personai.prompts",
+    "personai.plugins", "personai.services", "personai.security", "personai.workspace",
+    "personai.perception", "personai.automation", "personai.metrics", "personai.attachments",
+    "personai.backups", "personai.desktop", "personai.admin", "personai.app",
+]
+ignore_imports = [
+    "personai.common.data_manager -> personai.backups.archive",
+    "personai.common.diagnostics -> personai.perception.code_watcher.config",
+    "personai.common.diagnostics -> personai.perception.vision_watcher.config",
+    "personai.common.diagnostics -> personai.workspace.workspaces",
+]
