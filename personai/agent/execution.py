@@ -20,7 +20,7 @@ from personai.agent.collaboration_events import (
 from personai.prompts.protocols import build_worker_prompt
 from personai.prompts.prompt_builder import build_delivery_system_prompt
 from personai.providers.model_config import ModelConfig
-from personai.providers.model_service import get_model_service
+from personai.services.model_access import get_model_service
 
 _log = logging.getLogger(__name__)
 

@@ -64,7 +64,10 @@ class AgentHost:
         runtime_registry: Optional[RuntimeAdapterRegistry] = None,
         context_service=None,
         memory_service=None,
+        models=None,
     ) -> None:
+        """models: returns the ModelService for the default chat runtime, called
+        once per turn. Ignored when runtime_registry is supplied."""
         from personai.agent.context_service import ContextService
         from personai.agent.memory_service import MemoryService
         self._memory_service = (memory_service if memory_service is not None else
@@ -78,8 +81,15 @@ class AgentHost:
             from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
             from personai.agent.runtimes.codex_cli import CodexCliRuntimeAdapter
 
+            if models is None:
+                # Transitional: the module-level default Host is built at import,
+                # before any composition root can pass a resolver, so it reaches
+                # the application ModelService here. This is the last edge holding
+                # the Host/plugin cycle (22 -> 15 modules); it goes when C4 moves
+                # Host construction into the application assembly.
+                from personai.services.model_access import get_model_service as models
             runtime_registry = RuntimeAdapterRegistry()
-            runtime_registry.register(ChatApiRuntimeAdapter())
+            runtime_registry.register(ChatApiRuntimeAdapter(models=models))
             runtime_registry.register(CodexCliRuntimeAdapter())
         self._runtime_registry = runtime_registry
         self._runtime_lock = threading.RLock()

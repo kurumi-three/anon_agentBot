@@ -348,7 +348,7 @@ def review_session(
                 + artifact_excerpts(normalized, delivery['items']))
     if complete is None:
         from personai.providers.model_config import resolve_model_config_by_id
-        from personai.providers.model_service import get_model_service
+        from personai.services.model_access import get_model_service
         from personai.metrics.usage import usage_source
 
         config = resolve_model_config_by_id(settings["provider_id"])

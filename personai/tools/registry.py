@@ -170,6 +170,25 @@ _default_registry: Optional[ToolRegistry] = None
 _registry_revision = 0
 
 
+_models: Optional[Callable[[], Any]] = None
+
+
+def set_tool_models(models: Callable[[], Any]) -> None:
+    """Model resolver for tools that call a model (skill review, project study).
+
+    Set by the application assembly; tools call it per use, so a stopped model
+    plugin refuses the call. Tools fail closed while it is unset.
+    """
+    global _models
+    _models = models
+
+
+def tool_models() -> Any:
+    if _models is None:
+        raise RuntimeError('工具的模型服务尚未装配')
+    return _models()
+
+
 def get_default_registry() -> ToolRegistry:
     """Process-wide registry with builtin tools (lazy)."""
     global _default_registry

@@ -18,7 +18,7 @@ import json
 import threading
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from personai.config import atomic_write_json, get_personai_dir
 from personai.common.log import get_logger
@@ -273,10 +273,11 @@ def build_study_prompt() -> str:
 def study_repo(
     repo: dict[str, Any],
     *,
+    complete: Callable[..., str],
     timeout: float = 90.0,
     material_timeout: float = 30.0,
 ) -> tuple[str, str]:
-    """精读一个项目。返回 (笔记正文, 错误)。"""
+    """精读一个项目。返回 (笔记正文, 错误)。complete 为调用方提供的 ModelService.complete_chat。"""
     full_name = str(repo.get("fullName") or "")
     if not full_name:
         return "", "项目名为空"
@@ -286,11 +287,10 @@ def study_repo(
         return "", f"{full_name} 既没 README 也读不到结构，跳过"
 
     try:
-        from personai.providers.model_service import get_model_service
         from personai.metrics.usage import usage_source
 
         with usage_source("study"):
-            text = get_model_service().complete_chat(
+            text = complete(
                 [
                     {"role": "system", "content": build_study_prompt()},
                     {"role": "user", "content": render_material(material)},
@@ -410,6 +410,7 @@ def format_study_speech(repo: dict[str, Any], note: str) -> str:
 
 def run_daily_study(
     *,
+    complete: Callable[..., str],
     days: int = 7,
     min_stars: int = 50,
     language: str = "",
@@ -436,7 +437,7 @@ def run_daily_study(
     if target is None:
         return {"error": "候选项目都精读过了"}
 
-    note, error = study_repo(target)
+    note, error = study_repo(target, complete=complete)
     if error:
         return {"repo": target, "error": error}
 

@@ -179,8 +179,10 @@ class SchedulerService(QObject):
 
             try:
                 from personai.learning import github_study
+                from personai.services.model_access import get_model_service
 
                 result = github_study.run_daily_study(
+                    complete=get_model_service().complete_chat,
                     days=int(action.get("days") or 7),
                     min_stars=int(action.get("minStars") or 50),
                     language=str(action.get("language") or ""),

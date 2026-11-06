@@ -14,7 +14,7 @@ import httpx
 
 from personai.providers.model_config import ModelConfig, Provider, load_providers, resolve_model_config, resolve_model_config_by_id
 from personai.providers.requests import _parse_sse
-from personai.providers.model_service import get_model_service
+from personai.services.model_access import get_model_service
 
 _ENV_KEYS = [
     prefix + field
@@ -600,7 +600,7 @@ class ResolveVisionModelConfigTest(unittest.TestCase):
 
     def _patch_all(self, app_pid=None, watcher_pid=None, resolve_map=None):
         from personai.providers import model_config, requests as model_requests
-        from personai.providers.model_service import get_model_service
+        from personai.services.model_access import get_model_service
         from unittest.mock import patch as _patch
 
         resolve_map = resolve_map or {}
@@ -704,7 +704,7 @@ class ConnectErrorDiagnosticsTest(ProviderTestBase):
 class SafeHTTPFailureTest(ProviderTestBase):
     def test_complete_exposes_http_category_without_upstream_html(self):
         from personai.providers.provider_protocols import ProviderHTTPError
-        from personai.providers.model_service import get_model_service
+        from personai.services.model_access import get_model_service
         body = '<html>Cloudflare Tunnel Error 1033 secret-marker https://private.invalid</html>'
         with patch('personai.providers.requests._post',
                    return_value=_FakeResponse(status_code=530, text=body)) as post:

@@ -85,15 +85,15 @@ def _review_content(name: str, content: str, cfg: LearnSkillConfig) -> tuple[boo
     try:
         from ..config import load_app_config
         from personai.providers.model_config import resolve_model_config_by_id
-        from personai.providers.model_service import get_model_service
         from personai.metrics.usage import usage_source
+        from .registry import tool_models
 
         moderator_id = load_app_config().get("moderatorProviderId")
         review_cfg = resolve_model_config_by_id(
             moderator_id if isinstance(moderator_id, str) else None
         )
         with usage_source("skill"):
-            raw = get_model_service().complete_chat(
+            raw = tool_models().complete_chat(
                 [
                     {"role": "system", "content": _REVIEW_SYSTEM},
                     {

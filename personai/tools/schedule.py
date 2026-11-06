@@ -279,6 +279,12 @@ def tool_study_trending_project(args: dict[str, Any]) -> ToolResult:
         return _err("定时任务管理未开启（tools.schedule.enabled）")
 
     from personai.learning import github_study
+    from .registry import tool_models
+
+    try:
+        complete = tool_models().complete_chat
+    except Exception as exc:  # noqa: BLE001 — 模型服务未就绪/已停止
+        return _err(f"模型服务不可用：{exc}")
 
     repo_name = str(args.get("repo") or "").strip()
     if repo_name:
@@ -291,7 +297,7 @@ def tool_study_trending_project(args: dict[str, Any]) -> ToolResult:
             "language": "",
             "description": "",
         }
-        note, error = github_study.study_repo(target)
+        note, error = github_study.study_repo(target, complete=complete)
         if error:
             return _err(error)
         path = github_study.save_note(target, note)
@@ -299,6 +305,7 @@ def tool_study_trending_project(args: dict[str, Any]) -> ToolResult:
         github_study.save_studied(studied + [repo_name])
     else:
         result = github_study.run_daily_study(
+            complete=complete,
             days=int(args.get("days") or 7),
             min_stars=int(args.get("min_stars") or 50),
             language=str(args.get("language") or ""),
