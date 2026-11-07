@@ -94,6 +94,23 @@ class QuestionTests(unittest.TestCase):
         self.assertIn("我想开启联网工具", question)
         self.assertIn("请跟我念", question)
 
+    def test_save_document_names_the_file_and_folder(self):
+        # 只说工具名的话，用户看不出批准后会写哪个文件
+        question = build_confirm_question({
+            "interactionId": "x",
+            "action": {"name": "save_document", "arguments": {"filename": "周报.md", "content": "正文"}},
+        })
+        self.assertIn("「周报.md」", question)
+        self.assertIn("deliverables", question)
+        self.assertIn("可以吗", question)
+        self.assertNotIn("save_document", question)
+        self.assertNotIn("正文", question)
+
+    def test_save_document_without_filename_still_reads_as_a_sentence(self):
+        question = build_confirm_question({"interactionId": "x", "action": {"name": "save_document", "arguments": {}}})
+        self.assertNotIn("「」", question)
+        self.assertIn("可以吗", question)
+
     def test_reprompt_mentions_digits_only_when_strong(self):
         self.assertIn("数字", reprompt_text(_strong()))
         self.assertNotIn("数字", reprompt_text({"interactionId": "x", "risk": "medium"}))
