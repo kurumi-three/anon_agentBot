@@ -96,10 +96,14 @@ def run() -> int:
 
     # Only recover after acquiring the data-directory lock and before any
     # windows or background services can create new work.
-    from personai.agent.host import get_agent_host
+    from personai.agent.host import assemble_agent_host
+    from personai.services.model_access import get_model_service
 
+    # The Host resolves the ModelService through the plugin supervisor on every
+    # turn; wiring it here keeps the agent package from importing the plugins.
+    host = assemble_agent_host(get_model_service)
     try:
-        recovery = get_agent_host().recover(stale_session_status="interrupted", local_only=True)
+        recovery = host.recover(stale_session_status="interrupted", local_only=True)
         _log.info("会话启动恢复：标记中断 %d 场，保留待核实 %d 场",
                   len(recovery["recovered"]), len(recovery["skippedSessionIds"]))
     except Exception:

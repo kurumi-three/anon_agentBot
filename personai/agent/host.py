@@ -66,8 +66,10 @@ class AgentHost:
         memory_service=None,
         models=None,
     ) -> None:
-        """models: returns the ModelService for the default chat runtime, called
-        once per turn. Ignored when runtime_registry is supplied."""
+        """models: returns the current ModelService and is called per use, by the
+        default chat runtime (once per turn) and by model_service(). Without it
+        both refuse. The default chat runtime is only built when runtime_registry
+        is not supplied."""
         from personai.agent.context_service import ContextService
         from personai.agent.memory_service import MemoryService
         self._memory_service = (memory_service if memory_service is not None else
@@ -77,17 +79,13 @@ class AgentHost:
             raise ValueError('Host 和 ContextService 必须共享同一个记忆服务')
         self._store = store
         self._targets = target_catalog or get_agent_target_catalog()
+        self._models = models
         if runtime_registry is None:
             from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
             from personai.agent.runtimes.codex_cli import CodexCliRuntimeAdapter
 
-            if models is None:
-                # Transitional: the module-level default Host is built at import,
-                # before any composition root can pass a resolver, so it reaches
-                # the application ModelService here. This is the last edge holding
-                # the Host/plugin cycle (22 -> 15 modules); it goes when C4 moves
-                # Host construction into the application assembly.
-                from personai.services.model_access import get_model_service as models
+            # Without a resolver the chat runtime refuses turns ("未装配模型服务");
+            # the application wires the default Host's resolver in assemble_agent_host().
             runtime_registry = RuntimeAdapterRegistry()
             runtime_registry.register(ChatApiRuntimeAdapter(models=models))
             runtime_registry.register(CodexCliRuntimeAdapter())
@@ -108,6 +106,15 @@ class AgentHost:
     def context_service(self) -> ContextService:
         """The host's existing context builder, shared with trusted service adapters."""
         return self._context_service
+
+    def model_service(self):
+        """ModelService for host-owned model calls outside a runtime turn (task summaries).
+
+        Resolved per call, so a stopped model plugin refuses it like a new turn.
+        """
+        if self._models is None:
+            raise RuntimeLaunchError('Host 未装配模型服务')
+        return self._models()
 
     # ---- canonical lifecycle -------------------------------------------------
 
@@ -2010,4 +2017,20 @@ _default_host = AgentHost()
 
 
 def get_agent_host() -> AgentHost:
+    return _default_host
+
+
+def assemble_agent_host(models: Callable[[], Any]) -> AgentHost:
+    """Composition-root wiring: give the default Host's chat runtime its model resolver.
+
+    Called once by each application entry point before any turn can start.
+    Keeping the resolver out of this module is what keeps the agent package
+    from importing the plugin assembly (and the plugins importing it back).
+    The registered adapter is replaced, so an adapter a test registered on the
+    default Host stays in place only if it is installed after this call.
+    """
+    from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
+
+    _default_host._models = models
+    _default_host.register_runtime_adapter(ChatApiRuntimeAdapter(models=models), replace=True)
     return _default_host
