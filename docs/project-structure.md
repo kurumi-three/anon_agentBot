@@ -194,7 +194,9 @@ uv run --locked --extra full tools/run_tests.py tests.test_conversation_bridge t
 聊天面板通过 `chat_rendering.py` 渲染消息，窗口与语音生命周期仍由面板管理。
 
 2026-11-04 删除了无生产入口的 `services/pet_chat_service.py` 和 `_TaskCollaborationBridge`。
-`automation/gal_commentary_agent.py` 仍被 `tools/auto_play_galgame.py` 调用；Host 的 handoff
-仍保留持久化、幂等、取消及恢复语义，这两条链路继续保留。
+`automation/gal_commentary_agent.py` 仍被 `tools/auto_play_galgame.py` 调用，继续保留。
+2026-11-07 删除了无生产入口的 Host handoff（`handoff_agent` 及只为它存在的 `send_agent`、`share_resource`、
+`list_active_peers`）和 handoff 提示词协议；`agent_handoffs` 表与读取接口保留，旧数据仍可显示。
+子任务协作以后按档案 A5 设计，不恢复这套实现。
 
 服务插件契约、QQ 与模型协议迁移见 [内置服务插件](service-plugins.md)。`plugins/host.py` 管理可信常驻服务；`plugins/manager.py` 保持 MCP 安装、发现和进程调用职责。
