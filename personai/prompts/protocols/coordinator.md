@@ -12,9 +12,6 @@ $limits
 ### 调度规则
 $phase_rules
 
-### Handoff 协议
-$handoff_contract
-
 ### 历史参考
 $prior_knowledge
 

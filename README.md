@@ -196,7 +196,7 @@ HTTPS/WSS 和证书指纹固定尚未实现，因此不要把端口开放到公�
 | `provider-secrets.json` | Windows DPAPI 密文，只能由当前 Windows 用户解密 |
 | `app-config.json` | 应用配置与统一默认 provider 选择 |
 | `discussion-members.json` | 帮手的职责、工作方式、介入条件、模型与形象配置；主桌宠人设仍由 `roles/` 管理 |
-| `agent-sessions.db` | Agent Session、Turn、Message、Handoff 与共享资源 |
+| `agent-sessions.db` | Agent Session、Turn、Message、共享资源与历史 Handoff 记录 |
 | `agent-api.db` | Agent API 创建命令的持久幂等回执 |
 | `agent-api-token` | 本地生成的高熵 API Token（不要分享或提交） |
 | `sidecar-config.json` | 感知模块配置(屏幕感知开关、间隔等) |
@@ -269,7 +269,7 @@ harness 模块的构建方式与边界见 [harness 模块](docs/harness.md)。
 多 Agent 运行时按顺序组合：
 
 1. `personai/prompts/protocols/base-agent.md` 的稳定运行边界；
-2. coordinator / worker / handoff 阶段协议；
+2. coordinator / worker 阶段协议；
 3. Session ID、当前委托、参与 Agent、历史参考与共享资源；
 4. 放在最后的严格输出契约。
 

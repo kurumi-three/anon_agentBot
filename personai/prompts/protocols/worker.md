@@ -14,10 +14,7 @@ $peers
 ### 本轮分配
 $assignment
 
-只完成本轮分配；需要其它 Agent 继续时，通过协调器和 Handoff 协议交接，不替目标 Agent 声称结果。
-
-### Handoff 协议
-$handoff_contract
+只完成本轮分配；还需要其他人继续的部分，在输出里写清已完成什么、还缺什么，交给协调者安排，不替其他 Agent 声称结果。
 
 ### 历史参考
 $prior_knowledge

@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
 
 from personai.agent import sessions as agent_sessions
 from personai.common import event_bus
-from personai.prompts import protocols as prompt_protocols
 from personai.agent.runtime import (
     AgentTargetDisabled,
     AgentTargetNotFound,
@@ -93,7 +92,6 @@ class AgentHost:
         self._runtime_lock = threading.RLock()
         self._interaction_lock = threading.RLock()
         self._submit_lock = threading.RLock()
-        self._handoff_lock = threading.RLock()
         self._runtimes: dict[str, RuntimeBinding] = {}
         self._pending_interactions: dict[tuple[str, str], dict[str, Any]] = {}
         self._interaction_responses: dict[tuple[str, str], dict[str, Any]] = {}
@@ -135,7 +133,6 @@ class AgentHost:
         parent_session_id: str = "",
         parent_turn_id: str = "",
         root_session_id: str = "",
-        handoff_id: str = "",
         harness_spec: Optional[dict] = None,
     ) -> dict:
         session = self._store.create_session(
@@ -150,7 +147,6 @@ class AgentHost:
             parent_session_id=parent_session_id,
             parent_turn_id=parent_turn_id,
             root_session_id=root_session_id,
-            handoff_id=handoff_id,
             **({"harness_spec": harness_spec} if harness_spec is not None else {}),
         )
         content = str(initial_content or "")
@@ -686,7 +682,6 @@ class AgentHost:
         parent_session_id: str = "",
         parent_turn_id: str = "",
         root_session_id: str = "",
-        handoff_id: str = "",
         client_submit_id: str = "",
         mode: str = "default",
         max_tokens: Optional[int] = None,
@@ -757,7 +752,6 @@ class AgentHost:
             parent_session_id=normalized_parent_id,
             parent_turn_id=normalized_parent_turn_id,
             root_session_id=normalized_root_id,
-            handoff_id=str(handoff_id or "").strip(),
             harness_spec=harness_spec,
         )
         return self._submit_runtime_turn(
@@ -971,32 +965,6 @@ class AgentHost:
             "messages": messages,
         }
 
-    def send_agent(
-        self,
-        session_id: str,
-        content: str,
-        **kwargs: Any,
-    ) -> dict:
-        """Tutti-style naming alias for provider-neutral send_input()."""
-        return self.send_input(session_id, content, **kwargs)
-
-    def share_resource(
-        self,
-        session_id: str,
-        *,
-        kind: str,
-        uri: str,
-        label: str = "",
-        metadata: Optional[dict[str, Any]] = None,
-    ) -> dict:
-        return self._store.share_resource(
-            session_id,
-            kind=kind,
-            uri=uri,
-            label=label,
-            metadata=metadata,
-        )
-
     def list_shared_resources(
         self,
         session_id: str,
@@ -1009,297 +977,6 @@ class AgentHost:
             kind=kind,
             limit=limit,
         )
-
-    def list_active_peers(self, session_id: str) -> dict:
-        session = self.get_session(session_id)
-        if session is None:
-            return {
-                "sessionId": str(session_id or "").strip(),
-                "rootSessionId": "",
-                "sessions": [],
-                "handoffs": [],
-                "resources": [],
-            }
-        root_id = (
-            str(session.get("root_session_id") or "").strip()
-            or str(session.get("id") or "")
-        )
-        related = self._store.list_related_sessions(root_id)
-        return {
-            "sessionId": str(session.get("id") or ""),
-            "rootSessionId": root_id,
-            "sessions": [
-                item
-                for item in related
-                if str(item.get("id") or "") != str(session.get("id") or "")
-                and str(item.get("status") or "") == "running"
-            ],
-            "handoffs": self._store.list_handoffs(
-                root_session_id=root_id,
-                status="running",
-                limit=500,
-            ),
-            "resources": self._store.list_shared_resources(
-                root_session_id=root_id,
-                limit=500,
-            ),
-        }
-
-    def handoff_agent(
-        self,
-        source_session_id: str,
-        target_id: str,
-        instruction: str,
-        *,
-        source_turn_id: str = "",
-        context: str = "",
-        resources: Optional[Iterable[Any]] = None,
-        client_submit_id: str = "",
-        title: str = "",
-        mode: str = "default",
-        max_tokens: Optional[int] = None,
-        timeout: float = 60.0,
-        events: Optional[RuntimeEvents] = None,
-    ) -> dict:
-        with self._handoff_lock:
-            return self._handoff_agent_locked(
-                source_session_id,
-                target_id,
-                instruction,
-                source_turn_id=source_turn_id,
-                context=context,
-                resources=resources,
-                client_submit_id=client_submit_id,
-                title=title,
-                mode=mode,
-                max_tokens=max_tokens,
-                timeout=timeout,
-                events=events,
-            )
-
-    def _handoff_agent_locked(
-        self,
-        source_session_id: str,
-        target_id: str,
-        instruction: str,
-        *,
-        source_turn_id: str = "",
-        context: str = "",
-        resources: Optional[Iterable[Any]] = None,
-        client_submit_id: str = "",
-        title: str = "",
-        mode: str = "default",
-        max_tokens: Optional[int] = None,
-        timeout: float = 60.0,
-        events: Optional[RuntimeEvents] = None,
-    ) -> dict:
-        """Durably hand work from one session to a new child Agent session."""
-        source_id = str(source_session_id or "").strip()
-        source = self.get_session(source_id)
-        if source is None:
-            raise ValueError(f"unknown source session: {source_id}")
-        normalized_submit_id = str(client_submit_id or "").strip()
-        existing_getter = getattr(
-            self._store,
-            "get_handoff_by_client_submit_id",
-            None,
-        )
-        if normalized_submit_id and callable(existing_getter):
-            existing = existing_getter(source_id, normalized_submit_id)
-            if existing is not None:
-                return {
-                    "handoff": existing,
-                    "handoffId": str(existing.get("id") or ""),
-                    "sessionId": str(existing.get("target_session_id") or ""),
-                    "turnId": str(existing.get("target_turn_id") or ""),
-                    "targetId": str(existing.get("target_id") or ""),
-                    "duplicate": True,
-                    "runtimeStarted": False,
-                }
-        target = self._require_target(target_id)
-        normalized_source_turn_id = str(source_turn_id or "").strip()
-        if normalized_source_turn_id:
-            source_turn = self._store.get_turn(normalized_source_turn_id)
-            if (
-                source_turn is None
-                or str(source_turn.get("session_id") or "") != source_id
-            ):
-                raise ValueError("source_turn_id does not belong to source_session_id")
-        normalized_instruction = str(instruction or "").strip()
-        if not normalized_instruction:
-            raise ValueError("handoff instruction must not be empty")
-        context_text = str(context or "").strip()
-        if not context_text:
-            recent = self._store.list_messages(source_id, limit=12)
-            context_text = "\n\n".join(
-                f"[{str(message.get('role') or 'message')}] "
-                f"{str(message.get('content') or '')}"
-                for message in recent
-                if str(message.get("content") or "")
-            )[-6000:]
-        handoff = self._store.create_handoff(
-            source_id,
-            str(target.get("id") or ""),
-            normalized_instruction,
-            source_turn_id=normalized_source_turn_id,
-            context=context_text,
-            client_submit_id=normalized_submit_id,
-        )
-        handoff_id = str(handoff.get("id") or "")
-        root_id = (
-            str(source.get("root_session_id") or "").strip()
-            or source_id
-        )
-        try:
-            for resource in resources or []:
-                if isinstance(resource, str):
-                    spec = {"kind": "file", "uri": resource}
-                elif isinstance(resource, dict):
-                    spec = dict(resource)
-                else:
-                    raise ValueError(
-                        "handoff resources must be strings or dictionaries"
-                    )
-                self._store.share_resource(
-                    source_id,
-                    root_session_id=root_id,
-                    kind=str(spec.get("kind") or "file"),
-                    uri=str(spec.get("uri") or spec.get("path") or ""),
-                    label=str(spec.get("label") or ""),
-                    metadata=(
-                        spec.get("metadata")
-                        if isinstance(spec.get("metadata"), dict)
-                        else {}
-                    ),
-                )
-        except Exception as exc:
-            self._store.update_handoff(
-                handoff_id,
-                status="failed",
-                error=str(exc),
-            )
-            raise
-        shared = self._store.list_shared_resources(
-            root_session_id=root_id,
-            limit=100,
-        )
-        resource_text = "\n".join(
-            f"- {item.get('label') or item.get('uri')} "
-            f"({item.get('kind')}): {item.get('uri')}"
-            for item in shared
-        )
-        prompt_parts = [f"交接要求：\n{normalized_instruction}"]
-        if context_text:
-            prompt_parts.append(f"来源会话上下文：\n{context_text}")
-        if resource_text:
-            prompt_parts.append(f"共享资源：\n{resource_text}")
-        prompt = "\n\n".join(prompt_parts)
-        downstream = events or RuntimeEvents()
-        state_lock = threading.RLock()
-        state = {
-            "status": "",
-            "error": "",
-            "sessionId": "",
-            "turnId": "",
-        }
-
-        def safe(callback: Optional[Callable[..., Any]], *args: Any) -> None:
-            if not callable(callback):
-                return
-            try:
-                callback(*args)
-            except Exception:
-                return
-
-        def on_error(error: str) -> None:
-            with state_lock:
-                state["error"] = str(error or "")
-            safe(downstream.on_error, str(error or ""))
-
-        def on_finished(status: str) -> None:
-            normalized = str(status or "failed")
-            with state_lock:
-                state["status"] = normalized
-                error = state["error"]
-                target_session = state["sessionId"]
-                target_turn = state["turnId"]
-            self._store.update_handoff(
-                handoff_id,
-                status=normalized,
-                target_session_id=target_session or None,
-                target_turn_id=target_turn or None,
-                error=error,
-            )
-            safe(downstream.on_finished, normalized)
-
-        combined_events = RuntimeEvents(
-            on_started=lambda: safe(downstream.on_started),
-            on_delta=lambda text: safe(downstream.on_delta, text),
-            on_message=lambda text: safe(downstream.on_message, text),
-            on_interaction=lambda value: safe(
-                downstream.on_interaction,
-                value,
-            ),
-            on_error=on_error,
-            on_finished=on_finished,
-        )
-        try:
-            result = self.start_agent(
-                str(target.get("id") or ""),
-                content=prompt,
-                system_prompt=prompt_protocols.build_handoff_prompt(
-                    source_session_id=source_id,
-                    root_session_id=root_id,
-                    target_name=str(
-                        target.get("name") or target.get("id") or "目标 Agent"
-                    ),
-                ),
-                title=str(title or "").strip() or normalized_instruction[:80],
-                workspace_id=str(source.get("workspace_id") or ""),
-                kind="handoff",
-                parent_session_id=source_id,
-                parent_turn_id=normalized_source_turn_id,
-                root_session_id=root_id,
-                handoff_id=handoff_id,
-                client_submit_id=normalized_submit_id,
-                mode=mode,
-                max_tokens=max_tokens,
-                timeout=timeout,
-                events=combined_events,
-            )
-        except Exception as exc:
-            target_session = str(getattr(exc, "session_id", "") or "")
-            target_turn = str(getattr(exc, "turn_id", "") or "")
-            self._store.update_handoff(
-                handoff_id,
-                status="failed",
-                target_session_id=target_session or None,
-                target_turn_id=target_turn or None,
-                error=str(exc),
-            )
-            raise
-        with state_lock:
-            state["sessionId"] = str(result.get("sessionId") or "")
-            state["turnId"] = str(result.get("turnId") or "")
-            final_status = state["status"]
-            final_error = state["error"]
-        handoff = self._store.update_handoff(
-            handoff_id,
-            status=final_status or "running",
-            target_session_id=state["sessionId"],
-            target_turn_id=state["turnId"],
-            error=final_error,
-        ) or handoff
-        return {
-            **result,
-            "handoff": handoff,
-            "handoffId": handoff_id,
-            "duplicate": False,
-        }
-
-    def handoff(self, *args: Any, **kwargs: Any) -> dict:
-        """Short alias matching the user-facing collaboration command."""
-        return self.handoff_agent(*args, **kwargs)
 
     def _submit_runtime_turn(
         self,

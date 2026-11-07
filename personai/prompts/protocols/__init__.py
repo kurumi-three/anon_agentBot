@@ -11,7 +11,6 @@ PROTOCOL_NAMES = frozenset(
         "base-agent",
         "coordinator",
         "worker",
-        "handoff",
         "final-delivery",
     }
 )
@@ -76,20 +75,6 @@ def base_agent_protocol(
     )
 
 
-def handoff_contract(
-    *,
-    source_session_id: str = "",
-    root_session_id: str = "",
-    target_name: str = "",
-) -> str:
-    return render_protocol(
-        "handoff",
-        source_session_id=_text(source_session_id, "当前会话"),
-        root_session_id=_text(root_session_id, source_session_id or "当前会话"),
-        target_name=_text(target_name, "由协调器选择的目标 Agent"),
-    )
-
-
 def build_coordinator_prompt(
     *,
     session_kind: str,
@@ -106,17 +91,12 @@ def build_coordinator_prompt(
         session_kind=session_kind,
         session_id=session_id,
     )
-    contract = handoff_contract(
-        source_session_id=session_id,
-        root_session_id=session_id,
-    )
     body = render_protocol(
         "coordinator",
         objective=_text(objective),
         roster=_text(roster, "（没有可用 Agent）"),
         limits=_text(limits),
         phase_rules=_text(phase_rules),
-        handoff_contract=contract,
         prior_knowledge=_text(prior_knowledge, "（无历史参考）"),
         response_contract=_text(response_contract),
     )
@@ -140,11 +120,6 @@ def build_worker_prompt(
         session_kind=session_kind,
         session_id=session_id,
     )
-    contract = handoff_contract(
-        source_session_id=session_id,
-        root_session_id=session_id,
-        target_name=agent_name,
-    )
     body = render_protocol(
         "worker",
         agent_name=_text(agent_name, "能力帮手"),
@@ -152,32 +127,10 @@ def build_worker_prompt(
         objective=_text(objective),
         peers=_text(peers, "（无）"),
         assignment=_text(assignment),
-        handoff_contract=contract,
         prior_knowledge=_text(prior_knowledge, "（无历史参考）"),
         output_contract=_text(output_contract),
     )
     return _join(base, body)
-
-
-def build_handoff_prompt(
-    *,
-    source_session_id: str,
-    root_session_id: str,
-    target_name: str,
-) -> str:
-    base = base_agent_protocol(
-        agent_role="handoff-target",
-        session_kind="handoff",
-        session_id=root_session_id or source_session_id,
-    )
-    return _join(
-        base,
-        handoff_contract(
-            source_session_id=source_session_id,
-            root_session_id=root_session_id,
-            target_name=target_name,
-        ),
-    )
 
 
 def build_final_delivery_contract(
