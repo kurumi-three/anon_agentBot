@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import threading
 import time
+from datetime import datetime
 
 from PySide6.QtCore import QBuffer, QEasingCurve, QEvent, QIODevice, QPropertyAnimation, Qt, Signal, QObject, QTimer
 from PySide6.QtGui import QImage, QPixmap
@@ -46,6 +47,15 @@ INPUT_BG = "#14141c"
 # 拖进聊天区的文件:只认学习资料能吃的类型。目录也收(整个文件夹的教材)。
 _DROP_SUFFIXES = frozenset({".pdf", ".md", ".markdown"})
 _IMPORT_SUBJECT_PLACEHOLDER = "？"
+
+
+def _local_time_label(value: str) -> str:
+    """会话库存的是 UTC（结尾 Z），列表要显示本机时间。解析不了就原样截断。"""
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return value[:16].replace("T", " ")
+    return parsed.astimezone().strftime("%Y-%m-%d %H:%M")
 
 
 def dropped_study_paths(urls: list) -> list[str]:
@@ -1379,7 +1389,9 @@ class ChatPanel(QWidget):
             self._set_status("读取闲聊历史失败，请稍后重试")
             return
 
-        dialog = QDialog(self.window())
+        # 面板自身不在桌宠窗口树里（PetWindow 只挪走了消息区和页脚），self.window()
+        # 是隐藏的面板；它的 background:transparent 会层叠进对话框，变成黑底黑字。
+        dialog = QDialog(self.footer.window())
         dialog.setWindowTitle("桌宠闲聊历史")
         dialog.setMinimumSize(420, 340)
         layout = QVBoxLayout(dialog)
@@ -1390,8 +1402,7 @@ class ChatPanel(QWidget):
         listing.setAlternatingRowColors(True)
         for row in history:
             label = str(row.get("title") or "桌宠闲聊")
-            updated = str(row.get("updatedAt") or row.get("createdAt") or "")
-            updated = updated[:16].replace("T", " ")
+            updated = _local_time_label(str(row.get("updatedAt") or row.get("createdAt") or ""))
             count = int(row.get("messageCount") or 0)
             item = QListWidgetItem(f"{label}\n{updated} · {count} 条消息", listing)
             item.setData(Qt.ItemDataRole.UserRole, str(row.get("id") or ""))
