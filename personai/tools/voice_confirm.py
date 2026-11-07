@@ -310,6 +310,11 @@ def _question_body(interaction: dict[str, Any]) -> str:
         tail = f"「{target}」" if target else "那条定时任务"
         return f"我把{tail}删掉，可以吗？"
 
+    if name == "save_document":
+        filename = str(args.get("filename") or "").strip()
+        tail = f"「{filename}」" if filename else ""
+        return f"我把内容存成新文档{tail}，放进工作区的 deliverables 文件夹，可以吗？"
+
     title = str(interaction.get("message") or interaction.get("title") or "").strip()
     if name:
         return f"我想执行 {name}，可以吗？"
