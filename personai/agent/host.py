@@ -1397,290 +1397,16 @@ class AgentHost:
         operation: str,
         conversation: Optional[dict] = None,
     ) -> dict:
-        session_id = str(session.get("id") or "")
-        turn_id = str(turn.get("id") or "")
-        target_id = str(target.get("id") or "")
-        runtime_kind = str(target.get("runtimeKind") or "").strip()
-        parent_session_id = str(session.get("parent_session_id") or "").strip()
-        root_session_id = (
-            str(session.get("root_session_id") or "").strip()
-            or session_id
-        )
+        from personai.agent.runtime_turn import RuntimeTurn
+
         token = f"runtime-{uuid.uuid4().hex}"
-        downstream = events or RuntimeEvents()
-        state_lock = threading.RLock()
-        state = {"closed": False, "message": False, "error": False}
-
-        def safe_callback(callback: Optional[Callable[..., Any]], *args: Any) -> None:
-            if not callable(callback):
-                return
-            try:
-                callback(*args)
-            except Exception:
-                return
-
-        def is_current() -> bool:
-            return self._is_current_runtime(session_id, token)
-
-        def on_started() -> None:
-            if not is_current():
-                return
-            event_bus.publish(
-                "agent.runtime.started",
-                {
-                    "sessionId": session_id,
-                    "turnId": turn_id,
-                    "targetId": target_id,
-                    "runtimeKind": runtime_kind,
-                    "parentSessionId": parent_session_id,
-                    "rootSessionId": root_session_id,
-                },
-                source="agent_host",
-            )
-            safe_callback(downstream.on_started)
-
-        def on_delta(text: str) -> None:
-            if not is_current():
-                return
-            value = str(text or "")
-            if not value:
-                return
-            event_bus.publish(
-                "agent.runtime.delta",
-                {
-                    "sessionId": session_id,
-                    "turnId": turn_id,
-                    "targetId": target_id,
-                    "parentSessionId": parent_session_id,
-                    "rootSessionId": root_session_id,
-                    "text": value,
-                },
-                source="agent_host",
-            )
-            safe_callback(downstream.on_delta, value)
-
-        def on_message(text: str) -> None:
-            value = str(text or "")
-            if not value:
-                on_error("runtime returned an empty assistant message")
-                return
-            with state_lock:
-                if state["closed"] or state["message"] or not is_current():
-                    return
-                state["message"] = True
-            try:
-                self.append_message(
-                    session_id,
-                    role="assistant",
-                    kind="response",
-                    content=value,
-                    agent_id=str(target.get("memberId") or target_id),
-                    turn_id=turn_id or None,
-                )
-            except Exception as exc:  # noqa: BLE001
-                with state_lock:
-                    state["message"] = False
-                on_error(f"failed to persist runtime response: {exc}")
-                return
-            safe_callback(downstream.on_message, value)
-
-        def on_interaction(interaction: dict[str, Any]) -> None:
-            if not is_current():
-                return
-            payload = self._track_runtime_interaction(
-                dict(interaction or {}),
-                session_id=session_id,
-                turn_id=turn_id,
-                target_id=target_id,
-                parent_session_id=parent_session_id,
-                root_session_id=root_session_id,
-            )
-            event_bus.publish(
-                "agent.runtime.interaction",
-                {
-                    "sessionId": session_id,
-                    "turnId": turn_id,
-                    "targetId": target_id,
-                    "parentSessionId": parent_session_id,
-                    "rootSessionId": root_session_id,
-                    "interaction": payload,
-                },
-                source="agent_host",
-            )
-            safe_callback(downstream.on_interaction, payload)
-
-        def on_tool_evidence(evidence: dict[str, Any]) -> None:
-            # Serialize with generation settlement so a late callback cannot
-            # insert a new running row after cancellation or a replacement turn.
-            with state_lock:
-                if state["closed"] or not is_current():
-                    return
-                if self._store is agent_sessions:
-                    from personai.agent import tool_evidence
-                    tool_evidence.record(session_id, turn_id, evidence)
-            safe_callback(downstream.on_tool_evidence, evidence)
-
-        def on_error(message: str) -> None:
-            value = str(message or "runtime failed")
-            with state_lock:
-                if state["closed"] or state["error"] or not is_current():
-                    return
-                state["error"] = True
-            try:
-                self.append_message(
-                    session_id,
-                    role="system",
-                    kind="error",
-                    content=value,
-                    agent_id=str(target.get("memberId") or target_id),
-                    turn_id=turn_id or None,
-                    status="failed",
-                )
-            except Exception:
-                pass
-            event_bus.publish(
-                "agent.runtime.error",
-                {
-                    "sessionId": session_id,
-                    "turnId": turn_id,
-                    "targetId": target_id,
-                    "parentSessionId": parent_session_id,
-                    "rootSessionId": root_session_id,
-                    "error": value,
-                },
-                source="agent_host",
-            )
-            safe_callback(downstream.on_error, value)
-
-        def on_provider_session_id(value: str) -> None:
-            if not is_current():
-                return
-            updater = getattr(self._store, "update_session_runtime", None)
-            if not callable(updater):
-                return
-            try:
-                updater(session_id, agent_target_id=target_id, runtime_kind=runtime_kind,
-                        provider_session_id=str(value or "").strip())
-            except Exception:
-                return
-
-        def finalize(status: str) -> None:
-            normalized = str(status or "failed").strip().lower()
-            if normalized not in {"completed", "failed", "cancelled", "interrupted"}:
-                normalized = "failed"
-            missing_message = False
-            with state_lock:
-                if state["closed"] or not is_current():
-                    return
-                if normalized == "completed" and state["error"]:
-                    normalized = "failed"
-                elif normalized == "completed" and not state["message"]:
-                    normalized = "failed"
-                    missing_message = not state["error"]
-                    state["error"] = True
-                state["closed"] = True
-            if missing_message:
-                value = "runtime completed without a final assistant message"
-                try:
-                    self.append_message(
-                        session_id,
-                        role="system",
-                        kind="error",
-                        content=value,
-                        agent_id=str(target.get("memberId") or target_id),
-                        turn_id=turn_id or None,
-                        status="failed",
-                    )
-                except Exception:
-                    pass
-                safe_callback(downstream.on_error, value)
-            persistence_error = ""
-            if self._store is agent_sessions:
-                try:
-                    from personai.agent import tool_evidence
-                    tool_evidence.settle(session_id, turn_id=turn_id, reason=normalized)
-                except Exception as exc:  # Evidence cleanup must not strand the session.
-                    persistence_error = str(exc)
-            try:
-                self._store.finish_turn(turn_id, normalized)
-                # Keep the binding installed until both writes finish. A new
-                # turn therefore cannot start between old-turn and session
-                # settlement and be overwritten by this generation.
-                self._store.finish_session(session_id, normalized)
-                if normalized == "completed" and not persistence_error and self._store is agent_sessions:
-                    from personai.memory.recall import capture_completed_turn
-                    capture_completed_turn(session_id, turn_id, request.conversation)
-                    if request.conversation:
-                        self._memory_service.submit_completed_turn(session_id, turn_id, request.conversation)
-            except Exception as exc:  # noqa: BLE001
-                persistence_error = str(exc)
-            finally:
-                self.unregister_runtime(session_id, token=token)
-            event_bus.publish(
-                "agent.runtime.finished",
-                {
-                    "sessionId": session_id,
-                    "turnId": turn_id,
-                    "targetId": target_id,
-                    "parentSessionId": parent_session_id,
-                    "rootSessionId": root_session_id,
-                    "status": normalized,
-                    "persistenceError": persistence_error,
-                },
-                source="agent_host",
-            )
-            safe_callback(downstream.on_finished, normalized)
-
-        runtime_events = RuntimeEvents(
-            on_started=on_started,
-            on_delta=on_delta,
-            on_message=on_message,
-            on_interaction=on_interaction,
-            on_tool_evidence=on_tool_evidence,
-            on_error=on_error,
-            on_finished=finalize,
-            on_provider_session_id=on_provider_session_id,
-        )
-        spec_reader = getattr(self._store, "get_harness_spec", None)
-        launch_spec = (spec_reader(session_id) or {}) if callable(spec_reader) else {}
-        file_policy = None
-        try:
-            from personai.agent.file_permissions import get as get_file_policy
-            file_policy = get_file_policy(session_id)
-        except Exception:
-            file_policy = None
-        profile = conversation if conversation is not None else launch_spec.get("conversation")
-        from personai.channels.route_manager import scoped_conversation_profile
-        profile = scoped_conversation_profile(profile, str(session.get('workspace_id') or ''))
-        if profile and conversation is None and operation != 'create':
-            profile.pop('viaVoice', None)  # Input modality belongs only to its originating turn.
-        approval_available = launch_spec.get('approvalAvailable', True) is True
-        if parent_session_id and callable(spec_reader):
-            approval_available = approval_available and (spec_reader(parent_session_id) or {}).get('approvalAvailable', True) is True
-        from personai.agent.session_identity import SessionIdentity
-        identity = SessionIdentity.from_session(session, profile, workspace_root=(file_policy or {}).get('root') or '')
-        request = RuntimeRequest(
-            identity=identity,
-            context_builder=self._context_service.prepare,
-            approval_available=approval_available,
-            pause_on_tool_budget=(
-                launch_spec.get("pauseOnToolBudget") is True
-                or not profile and not parent_session_id
-            ),
-            conversation=profile,
-            task_contract=launch_spec.get("taskContract"),
-            approved_plan=launch_spec.get('approvedPlan'),
-            session_id=session_id,
-            turn_id=turn_id,
-            target=dict(target),
-            messages=[dict(message) for message in messages],
-            mode=str(mode or "default"),
-            max_tokens=max_tokens,
-            timeout=float(timeout),
-            provider_session_id=str(session.get("provider_session_id") or ""),
-            workspace_root=str((file_policy or {}).get("root") or ""),
-            file_policy=file_policy,
-        )
+        run = RuntimeTurn(self, session=session, target=target, turn=turn, token=token, downstream=events)
+        session_id, turn_id = run.session_id, run.turn_id
+        request = self._runtime_request(session, target, turn, messages=messages, mode=mode,
+                                        max_tokens=max_tokens, timeout=timeout,
+                                        conversation=conversation, operation=operation)
+        run.conversation = request.conversation
+        runtime_events = run.events()
 
         try:
             if operation == "create":
@@ -1695,28 +1421,7 @@ class AgentHost:
                 raise TypeError("runtime adapter returned a handle without start()")
         except Exception as exc:  # noqa: BLE001
             value = str(exc) or exc.__class__.__name__
-            try:
-                self.append_message(
-                    session_id,
-                    role="system",
-                    kind="error",
-                    content=value,
-                    agent_id=str(target.get("memberId") or target_id),
-                    turn_id=turn_id or None,
-                    status="failed",
-                )
-            except Exception:
-                pass
-            try:
-                self._store.finish_turn(turn_id, "failed")
-            except Exception:
-                pass
-            try:
-                self._store.finish_session(session_id, "failed")
-            except Exception:
-                pass
-            safe_callback(downstream.on_error, value)
-            safe_callback(downstream.on_finished, "failed")
+            run.fail_launch(value)
             raise RuntimeLaunchError(
                 value,
                 session_id=session_id,
@@ -1740,15 +1445,15 @@ class AgentHost:
                 runtime_responder if callable(runtime_responder) else None
             ),
             turn_id=turn_id,
-            target_id=target_id,
-            runtime_kind=runtime_kind,
+            target_id=run.target_id,
+            runtime_kind=run.runtime_kind,
             token=token,
             handle=handle,
             adapter=adapter,
-            finalize=finalize,
+            finalize=run.finalize,
         )
         try:
-            if not is_current():
+            if not run.is_current():
                 return self._execution_result(
                     session,
                     target,
@@ -1760,15 +1465,15 @@ class AgentHost:
             if callable(updater):
                 updated = updater(
                     session_id,
-                    agent_target_id=target_id,
-                    runtime_kind=runtime_kind,
+                    agent_target_id=run.target_id,
+                    runtime_kind=run.runtime_kind,
                     provider_session_id=str(
                         getattr(handle, "provider_session_id", "") or ""
                     ),
                 )
                 if updated is not None:
                     session = updated
-            if not is_current():
+            if not run.is_current():
                 return self._execution_result(
                     session,
                     target,
@@ -1779,8 +1484,8 @@ class AgentHost:
             handle.start()
         except Exception as exc:  # noqa: BLE001
             value = str(exc) or exc.__class__.__name__
-            on_error(value)
-            finalize("failed")
+            run.on_error(value)
+            run.finalize("failed")
             try:
                 adapter.cancel(handle)
             except Exception:
@@ -1796,6 +1501,63 @@ class AgentHost:
             turn,
             duplicate=False,
             runtime_started=True,
+        )
+
+    def _runtime_request(
+        self,
+        session: dict,
+        target: dict,
+        turn: dict,
+        *,
+        messages: list[dict[str, str]],
+        mode: str,
+        max_tokens: Optional[int],
+        timeout: float,
+        conversation: Optional[dict],
+        operation: str,
+    ) -> RuntimeRequest:
+        """What the adapter gets for one turn: identity, policy, profile and history."""
+        session_id = str(session.get("id") or "")
+        parent_session_id = str(session.get("parent_session_id") or "").strip()
+        spec_reader = getattr(self._store, "get_harness_spec", None)
+        launch_spec = (spec_reader(session_id) or {}) if callable(spec_reader) else {}
+        file_policy = None
+        try:
+            from personai.agent.file_permissions import get as get_file_policy
+            file_policy = get_file_policy(session_id)
+        except Exception:
+            file_policy = None
+        profile = conversation if conversation is not None else launch_spec.get("conversation")
+        from personai.channels.route_manager import scoped_conversation_profile
+        profile = scoped_conversation_profile(profile, str(session.get('workspace_id') or ''))
+        if profile and conversation is None and operation != 'create':
+            profile.pop('viaVoice', None)  # Input modality belongs only to its originating turn.
+        approval_available = launch_spec.get('approvalAvailable', True) is True
+        if parent_session_id and callable(spec_reader):
+            approval_available = approval_available and (spec_reader(parent_session_id) or {}).get('approvalAvailable', True) is True
+        from personai.agent.session_identity import SessionIdentity
+        identity = SessionIdentity.from_session(session, profile, workspace_root=(file_policy or {}).get('root') or '')
+        return RuntimeRequest(
+            identity=identity,
+            context_builder=self._context_service.prepare,
+            approval_available=approval_available,
+            pause_on_tool_budget=(
+                launch_spec.get("pauseOnToolBudget") is True
+                or not profile and not parent_session_id
+            ),
+            conversation=profile,
+            task_contract=launch_spec.get("taskContract"),
+            approved_plan=launch_spec.get('approvedPlan'),
+            session_id=session_id,
+            turn_id=str(turn.get("id") or ""),
+            target=dict(target),
+            messages=[dict(message) for message in messages],
+            mode=str(mode or "default"),
+            max_tokens=max_tokens,
+            timeout=float(timeout),
+            provider_session_id=str(session.get("provider_session_id") or ""),
+            workspace_root=str((file_policy or {}).get("root") or ""),
+            file_policy=file_policy,
         )
 
     def cancel_turn(self, turn_id: str) -> dict:
