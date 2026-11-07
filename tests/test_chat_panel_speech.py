@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from personai.agent.harness import HarnessRuntime
 from personai.agent import conversation as cp  # noqa: E402
-from personai.desktop.chat_panel import join_speech_fragments  # noqa: E402
+from personai.desktop.voice_flow import join_speech_fragments  # noqa: E402
 
 
 class JoinSpeechFragmentsTests(unittest.TestCase):
@@ -144,7 +144,7 @@ class ConfirmFlowPassphraseTests(unittest.TestCase):
         self.addCleanup(self.panel.close)
         self.spoken: list = []
         self.panel.confirm_speech_requested.connect(self.spoken.append)
-        self.panel._last_input_via_voice = True
+        self.panel._voice.last_input_via_voice = True
         self.evt = threading.Event()
 
     def _request(self, interaction):
@@ -175,14 +175,14 @@ class ConfirmFlowPassphraseTests(unittest.TestCase):
         interaction, _ = self._strong()
         box = self._request(interaction)
         # 打字路径（_send 里调用，voice=False）
-        self.panel._try_resolve_confirm("可以")
+        self.panel._voice.resolve_confirm("可以")
         self.assertTrue(self.evt.is_set())
         self.assertEqual(box["approval"]["decision"], "approve")
 
     def test_voice_yes_alone_does_not_resolve_strong_confirm(self):
         interaction, digits = self._strong()
         box = self._request(interaction)
-        self.panel._try_resolve_confirm("可以", voice=True)
+        self.panel._voice.resolve_confirm("可以", voice=True)
         self.assertFalse(self.evt.is_set(), "只说可以不该放行强确认")
         self.assertNotIn("approval", box)
         # 补问一次，且提示念数字
@@ -194,7 +194,7 @@ class ConfirmFlowPassphraseTests(unittest.TestCase):
 
         interaction, _ = self._strong()
         box = self._request(interaction)
-        self.panel._try_resolve_confirm(passphrase_words(interaction), voice=True)
+        self.panel._voice.resolve_confirm(passphrase_words(interaction), voice=True)
         self.assertTrue(self.evt.is_set())
         self.assertEqual(box["approval"]["decision"], "approve")
 
@@ -206,6 +206,6 @@ class ConfirmFlowPassphraseTests(unittest.TestCase):
         }
         box = self._request(interaction)
         self.assertNotIn("请跟我念", self.spoken[0])
-        self.panel._try_resolve_confirm("可以", voice=True)
+        self.panel._voice.resolve_confirm("可以", voice=True)
         self.assertTrue(self.evt.is_set())
         self.assertEqual(box["approval"]["decision"], "approve")

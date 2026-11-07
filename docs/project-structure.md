@@ -40,7 +40,7 @@ Python 主模块与 Rust workspace 各自构建、各自管理依赖，不互相
 | `memory/` | 事实、习惯、对话召回、决策卡、日记和向量索引 | `facts.py`、`recall.py`、`store.py`、`decision_cards.py`、`diary.py` |
 | `metrics/` | Token 用量、报表聚合和统一时间口径 | `usage.py`、`usage_store.py`、`stats.py`、`reporting_time.py` |
 | `common/` | 存储、日志、配置辅助、生命周期和诊断 | `storage.py`、`settings_store.py`、`event_bus.py`、`lifecycle.py` |
-| `desktop/` | Qt 窗口、托盘、桌宠外观和 WebChannel | `pet_window.py`、`chat_panel.py`、`task_window.py`、`workspace_manager.py` |
+| `desktop/` | Qt 窗口、托盘、桌宠外观和 WebChannel | `pet_window.py`、`chat_panel.py`、`voice_flow.py`、`task_window.py`、`workspace_manager.py` |
 | `admin/` | Web 后台接口、管理服务和窗口承载 | `api.py`、`management.py`、`desktop.py` |
 | `services/` | 常驻服务的启动、停止和业务接线 | `plugin_host_service.py`、`agent_api_service.py`、`qq_channel_service.py`、`vision_watcher_service.py` |
 | `tools/` | 模型可调用工具、执行循环和权限 | `registry.py`、`capabilities.py`、`loop.py`、`policy.py` |

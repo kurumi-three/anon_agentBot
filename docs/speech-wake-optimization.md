@@ -66,7 +66,7 @@
 
 3. **唤醒确认传递**：
    - KWS 命中后设 `last_cycle_wake_confirmed = True`
-   - `chat_panel` 读该标志 → 跳过文本匹配门槛（唤醒词音频已不在 ASR 输入里）
+   - 语音流程（`desktop/voice_flow.py`）读该标志 → 跳过文本匹配门槛（唤醒词音频已不在 ASR 输入里）
    - 只说唤醒词后沉默 → 视为打招呼（`你在吗？`），不当识别失败
 
 #### 安全性与降级
@@ -106,7 +106,7 @@
 4. **噪声底跨轮保留**，并给 `0.012` 先验，开麦第一帧不再从 0 起算。
 5. `VAD_ONSET_OVER_NOISE` 2.0 → 2.5，KWS 门槛默认 0.45 → 0.55，续聊窗口 12s → 8s。
 
-`ungated_vad_open` 属性替代了 `chat_panel` 里几处对 `kws_armed` 的判断——续聊现在也带门，
+`ungated_vad_open` 属性替代了聊天面板语音流程里几处对 `kws_armed` 的判断（现在在 `desktop/voice_flow.py`）——续聊现在也带门，
 再用 `kws_armed` 会让 TTS 收尾、待确认问答每次都白重启一轮监听。朗读期间近讲门强制关闭，
 否则扬声器里桌宠自己的声音会自我打断。
 
@@ -128,7 +128,7 @@
 - `_read_available()` — 主循环：KWS armed 且未命中 → 只喂 KWS 不积累音频
 - `_on_worker_failed()` — KWS 确认后识别失败 → 打招呼
 
-**`personai/desktop/chat_panel.py`**：
+**`personai/desktop/chat_panel.py`**（2026-11-07 起这段逻辑在 `desktop/voice_flow.py`）：
 - 读 `speech_input.last_cycle_wake_confirmed` → KWS 已确认时跳过文本门槛
 
 **新增测试**：

@@ -14,6 +14,14 @@ _MD_QUOTE_RE = re.compile(r"^(\s{0,3})>\s?", re.M)
 _MD_BULLET_RE = re.compile(r"^(\s*)[-*+]\s+", re.M)
 
 
+def compact_label(text: str, limit: int) -> str:
+    """状态栏里的单行摘要：空白压成一个空格，超长截断加省略号。"""
+    value = " ".join((text or "").split())
+    if len(value) <= limit:
+        return value
+    return value[: max(0, limit - 3)] + "..."
+
+
 def clean_markdown_for_display(text: str) -> str:
     """把 markdown 记号剥成干净纯文本,**保留换行**。
 
