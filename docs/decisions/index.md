@@ -15,6 +15,7 @@
 | [0004 工具上下文保留使用点校验](0004-tool-context-validation.md) | 本次裁定，暂不迁移 | 保留现有 Host 所有权，冻结新增依赖 |
 | [0005 会话内文件写入授权](0005-session-scoped-approval.md) | 暂缓，待使用证据 | B2；未实现，重新启动条件见记录 |
 | [0006 后台采集服务的单实例与停止归属](0006-background-capture-single-instance.md) | 已实现 | A3 第一步；本批提交 |
+| [0007 桌宠聊天的按钮确认、会话删除与消息可见时长](0007-pet-chat-buttons-delete-visibility.md) | 已实现，待真机验证 | 用户实测反馈；本批提交 |
 
 ## 记录与证据
 

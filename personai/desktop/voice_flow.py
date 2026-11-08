@@ -52,9 +52,9 @@ class VoiceUi:
     is_busy: Callable[[], bool]
     send: Callable[[str], None]  # 把一句口述作为用户消息发出去
     restore_input: Callable[[str], None]  # 发不出去时把这句话放回输入框
-    show_question: Callable[[str], None]  # 确认问题，显示成桌宠气泡
-    show_answer: Callable[[str], None]  # 用户对确认问题的回答，显示成用户气泡
-    speak: Callable[[str], None]  # 念出确认问题或补问
+    show_question: Callable[[str], None]  # 确认问题，显示成带「允许 / 拒绝」按钮的桌宠气泡
+    close_question: Callable[[], None]  # 确认结束：按钮失效，不能再提交
+    show_answer: Callable[[str], None]  # 用户打字的确认回答，显示成用户气泡
     voice_started: Callable[[], None]  # 要开始录用户说话了：先停掉桌宠朗读
     show_recording: Callable[[bool], None]  # 麦克风按钮的录音外观
     show_input_mode: Callable[[bool], None]  # True = 文字输入，False = 语音输入
@@ -146,6 +146,7 @@ class VoiceFlow:
             self._confirm["box"]["expired"] = True
             self._confirm["evt"].set()
             self._confirm = None
+            self._ui.close_question()
         if self.device is not None:
             self.device.cancel()
 
@@ -178,8 +179,9 @@ class VoiceFlow:
     def submit(self, text: str) -> bool:
         """发送一句口述。忙碌/空文本时返回 False。"""
         value = (text or "").strip()
-        # 有待语音确认的工具调用时，这句话是「可以/不行」的回答，不是新消息
-        if value and self.resolve_confirm(value, voice=True):
+        # 等待确认期间说的话既不算回答（确认只认按钮和打字），也不发成新消息
+        if value and self._confirm is not None:
+            self._ui.set_status("请点「允许」或「拒绝」回答刚才的确认")
             return True
         blocking_recording = self.recording and not self.background
         if self._ui.is_busy() or blocking_recording or self.recognizing or not value:
@@ -211,59 +213,33 @@ class VoiceFlow:
         _log.info("手动开麦(麦克风按钮)")
         speech.start_recording()
 
-    # —— 工具确认（工具调用需要用户点头时，桌宠口头问、用户口头/打字答）——
+    # —— 工具确认（聊天记录里的「允许 / 拒绝」按钮；打字回答与按钮等价）——
+    # 确认不开麦、不朗读、不念口令：按钮发生在本机界面上，没有环境音误判的问题。
 
     @property
     def confirm_pending(self) -> bool:
         return self._confirm is not None
 
     def begin_confirm(self, interaction: object, box: dict, evt) -> None:
-        """收到 worker 的确认请求 → 显示并念出问题，开始轮询要不要开麦听回答。"""
+        """收到 worker 的确认请求 → 显示带按钮的问题，等待点击或打字回答。"""
         if self.closed or box.get("expired"):
             box["expired"] = True
             evt.set()
             return
         interaction = interaction if isinstance(interaction, dict) else {}
-        confirmations = self._confirmations()
-        question = confirmations.confirmation_question(interaction)
-        strong = confirmations.confirmation_requires_passphrase(interaction)
+        question = self._confirmations().confirmation_question(interaction)
         # 先登记再出气泡：待确认期间旧气泡暂停淡出，问题出现时它们还在
-        self._confirm = {"box": box, "evt": evt, "reprompted": False, "interaction": interaction}
+        self._confirm = {"box": box, "evt": evt, "interaction": interaction}
         self._ui.show_question(question)
-        _log.info(
-            "工具确认: 上一句来自%s, 打字模式=%s",
-            "语音" if self.last_input_via_voice else "打字",
-            self.typed,
-        )
-        if self.last_input_via_voice:
-            if strong:
-                self._ui.set_status("等待你念出那三个数字（或打字回答）")
-            else:
-                self._ui.set_status("等待你回答：可以 / 不行（说出来或打字都行）")
-        else:
-            self._ui.set_status("等待你回答：在输入框打 可以 / 不行 后回车")
+        self._ui.set_status("请点「允许」或「拒绝」，也可以在输入框打 可以 / 不行")
         self._ui.sync_controls()
         # 发消息时输入框被禁用过,Qt 会把焦点挪到旁边的按钮上;
         # 不拉回来的话用户敲的「可以」不进输入框,回车还会按到停止键
         self._ui.focus_input()
-        self._ui.speak(question)
         self._confirm_timer.start()
 
-    def confirm_listens_by_voice(self) -> bool:
-        """确认回答要不要开麦听:只有这句请求本身是口述的才听。
-
-        原先只看「打字模式」标记,它在某些路径下会被清掉,结果打字发的
-        导入请求也会莫名开麦。改成看请求的来源:打字发的就等打字回答。
-        """
-        if self.typed or not self.last_input_via_voice:
-            return False
-        return bool(self._config().get("speechInputEnabled", True))
-
     def tick_confirm(self) -> None:
-        """轮询：TTS 念完且没在录音时，开一段直录来听回答；worker 超时则收尾。
-
-        不依赖「TTS 结束」信号：TTS 失败/被关时它不会来，轮询两种情况都覆盖。
-        """
+        """轮询 worker 是否已按超时或取消结束了这次确认，结束后收尾。"""
         pending = self._confirm
         if pending is None:
             self._confirm_timer.stop()
@@ -272,38 +248,21 @@ class VoiceFlow:
             # worker 已按超时拒绝并继续了，这边只收尾
             self.clear_confirm()
             self._ui.set_status("确认超时，已按拒绝处理" if pending["box"].get("timeout") else "确认已结束")
-            return
-        if (
-            self.suspended  # 桌宠还在念问题（无 barge-in 的暂停路径）
-            or self.tts_speaking  # barge-in 路径:同样等它念完再听
-            or self.recognizing
-        ):
-            return
-        if not self.confirm_listens_by_voice():
-            return  # 打字发的请求 / 语音输入关着：等打字回答或超时
-        speech = self.ensure_device()
-        if speech is None:
-            return
-        if speech.is_recording:
-            # 空转在纯唤醒门后听不到「可以」——换成免门直录;
-            # 已在录用户说话时别打断
-            if not getattr(speech, "ungated_vad_open", False) and not getattr(
-                speech, "is_capturing", False
-            ):
-                self.background = False
-                speech.cancel()
-                _log.info("工具确认开麦(替换常驻监听)")
-                speech.start_recording()
-            return
-        _log.info("工具确认开麦(听「可以/不行」)")
-        speech.start_recording()
 
-    def resolve_confirm(self, text: str, *, voice: bool = False) -> bool:
-        """把一句回答交给待确认项。返回 True 表示这句话已被确认流程消费。
+    def answer_confirm(self, approved: bool) -> bool:
+        """按钮回答。返回 False 表示已经没有待确认项（已回答、超时或本轮结束）。"""
+        pending = self._confirm
+        if pending is None or pending["box"].get("expired"):
+            if pending is not None:
+                self.clear_confirm()
+            return False
+        decision = "approve" if approved else "reject"
+        self._settle_confirm(pending, {"decision": decision,
+                                       "content": "用户点击了「允许」" if approved else "用户点击了「拒绝」"})
+        return True
 
-        voice=True 是语音识别的结果；强确认（开能力/控界面/注入升格）时
-        要跟念数字，打字回答不做口令校验（打字本身就证明人在场）。
-        """
+    def resolve_confirm(self, text: str) -> bool:
+        """把一句打字回答交给待确认项。返回 True 表示这句话已被确认流程消费。"""
         pending = self._confirm
         if pending is None:
             return False
@@ -311,32 +270,28 @@ class VoiceFlow:
             self.clear_confirm()
             self._ui.set_status("刚才的确认已超时，这句话没有生效")
             return True
-        interaction = pending.get("interaction")
-        confirmations = self._confirmations()
-        approval = confirmations.confirmation_reply(text, interaction, voice=voice)
+        # 打字回答只认可以 / 不行；按钮在本机界面上，不再要求口令
+        approval = self._confirmations().confirmation_reply(text, pending.get("interaction"), voice=False)
         if approval is None:
-            # 听不清/反问：安全默认不放行；只补问一次，之后继续听直到超时
-            if not pending["reprompted"]:
-                pending["reprompted"] = True
-                self._ui.speak(confirmations.confirmation_reprompt(interaction))
-            if confirmations.confirmation_requires_passphrase(interaction):
-                self._ui.set_status("没听清…请念出那三个数字")
-            else:
-                self._ui.set_status("没听清…请回答 可以 / 不行")
+            self._ui.set_status("没看懂…请点「允许」或「拒绝」，或者打 可以 / 不行")
             return True
+        self._settle_confirm(pending, approval)
+        self._ui.show_answer(text)
+        return True
+
+    def _settle_confirm(self, pending: dict, approval: dict) -> None:
         pending["box"]["approval"] = approval
         pending["evt"].set()
         self.clear_confirm()
-        self._ui.show_answer(text)
         approved = approval.get("decision") == "approve"
-        self._ui.set_status("好，这就去开" if approved else "好，不动它")
-        return True
+        self._ui.set_status("好，这就去做" if approved else "好，不动它")
 
     def clear_confirm(self) -> None:
+        had = self._confirm is not None
         self._confirm = None
         self._confirm_timer.stop()
-        if self.device is not None and (self.device.is_recording or self.device.is_recognizing):
-            self.device.cancel()
+        if had:
+            self._ui.close_question()
         self._ui.sync_controls()
 
     # —— 常驻监听与朗读 ——
@@ -601,7 +556,7 @@ class VoiceFlow:
         force = self._merge_force_flush
         self._merge_force_flush = False
         # 手动听写(非常驻循环)结束后麦克风已停,攒着只会白等;
-        # 待确认的「可以/不行」也要立刻生效,不能攒
+        # 待确认期间也不攒:submit 会立刻提示改用按钮
         if window <= 0 or force or not was_always or self._confirm is not None:
             self._merge_pending = (
                 text
