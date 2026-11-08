@@ -77,6 +77,11 @@ class VisionWatcherService:
 
     def start(self) -> None:
         """按 sidecar-config.json 的 vision_watcher.enabled 决定是否真的启动。"""
+        # 同一时刻只允许一个截图线程:启动延迟期间 restart() 可能已先起了一份,
+        # 再起第二份时 stop() 只能停掉后者,前者会继续截图并请求视觉模型。
+        thread = self._thread
+        if thread is not None and thread.is_alive() and not self._stop_event.is_set():
+            return
         # 延迟导入：未装 mss/pillow 时不影响主程序启动，只是这个功能不可用。
         try:
             from personai.perception.vision_watcher.config import load_config
