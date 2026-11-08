@@ -127,3 +127,35 @@ ignore_imports = [
     "personai.common.diagnostics -> personai.perception.vision_watcher.config",
     "personai.common.diagnostics -> personai.workspace.workspaces",
 ]
+
+# Freeze direct tools -> agent edges, including function-local imports.
+# This is ownership debt, not a declaration that the indirect graph is clean.
+# Remove an exact exemption when its dependency disappears; never add new ones.
+[[tool.importlinter.contracts]]
+name = "Tools do not add direct dependencies on Agent"
+type = "forbidden"
+source_modules = ["personai.tools"]
+forbidden_modules = ["personai.agent"]
+allow_indirect_imports = true
+unmatched_ignore_imports_alerting = "error"
+ignore_imports = [
+    "personai.tools.approval -> personai.agent.file_permissions",
+    "personai.tools.approval -> personai.agent.tool_context",
+    "personai.tools.builtin -> personai.agent.artifacts",
+    "personai.tools.builtin -> personai.agent.tool_context",
+    "personai.tools.builtin -> personai.agent.tool_evidence",
+    "personai.tools.delivery -> personai.agent.delivery",
+    "personai.tools.delivery -> personai.agent.tool_context",
+    "personai.tools.documents -> personai.agent.artifacts",
+    "personai.tools.file_sandbox -> personai.agent.artifacts",
+    "personai.tools.file_sandbox -> personai.agent.file_permissions",
+    "personai.tools.file_sandbox -> personai.agent.sessions",
+    "personai.tools.file_sandbox -> personai.agent.tool_context",
+    "personai.tools.learn_skill -> personai.agent.artifacts",
+    "personai.tools.policy_engine -> personai.agent.tool_context",
+    "personai.tools.qq_emoji -> personai.agent.tool_context",
+    "personai.tools.qq_members -> personai.agent.sessions",
+    "personai.tools.qq_members -> personai.agent.tool_context",
+    "personai.tools.registry -> personai.agent.tool_context",
+    "personai.tools.schedule -> personai.agent.artifacts",
+]
