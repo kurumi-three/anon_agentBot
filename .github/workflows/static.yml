@@ -1,0 +1,25 @@
+name: Static checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  static:
+    name: Static checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.11.0'
+          enable-cache: true
+      - name: Install static dependencies
+        run: uv sync --locked --only-group lint
+      - name: Check source boundaries and defects
+        run: uv run --locked --only-group lint tools/check.py

@@ -46,7 +46,7 @@ full = ["personai-assistant[qq,web,live2d,speech,vision,automation,memory,securi
 
 [dependency-groups]
 build = ["pyinstaller>=6.12"]
-# Static checks: `uv run --locked --group lint tools/check.py`.
+# Static checks: `uv run --locked --only-group lint tools/check.py`.
 lint = ["ruff==0.8.6", "import-linter==2.1"]
 
 [tool.uv]

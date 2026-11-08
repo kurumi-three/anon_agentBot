@@ -33,6 +33,33 @@ cargo --version
 cargo build --manifest-path anon_harness/Cargo.toml --workspace --locked
 ```
 
+## 安装静态检查钩子
+
+在仓库根目录执行一次；每次重新克隆都需要安装：
+
+```powershell
+git config --local core.hooksPath .githooks
+uv run --locked --only-group lint tools/check.py
+```
+
+若已配置其他 `core.hooksPath`，先整合原有钩子再切换，避免覆盖已有流程。
+`.githooks/pre-push` 已入库并固定 LF 行尾；Git 在工作区根目录执行它，钩子不再切换目录。
+检查发生在推送前，不影响本地提交。它执行全量静态检查，首次运行还可能安装检查依赖；
+可用 PowerShell 的 `Measure-Command { uv run --locked --only-group lint tools/check.py }` 观察本机耗时。
+
+Windows 的 Git 客户端进程可能尚未继承 uv 所在 PATH。钩子找不到 uv 时会明确警告并跳过，
+此时推送不被阻止，也不能记为检查通过；安装 uv、重启 Git 客户端后重新运行上面的检查命令。
+uv 已找到时，锁文件不一致或静态检查失败都会阻止推送；不要去掉 `--locked`。
+
+`.github/workflows/static.yml` 的 `static` job 在 push、pull_request 和手动触发时执行同一命令，
+使用独立环境，仅安装 lint 组及其传递依赖。`--group lint` 还会安装项目核心依赖，
+所以这里使用 `--only-group lint`，不安装 PySide6 或 `full` 可选能力。
+本地 `uv run` 默认保留环境中已经安装的其他依赖；不要在桌面开发环境中照搬 CI 的精确同步步骤。
+
+本流程只检查 Ruff 缺陷、分层依赖和导入环，不运行业务测试。
+workflow 提交并推送后才会在 GitHub 执行；只有在仓库规则中将其设为必需检查，失败才会阻止合并。
+本地跳过钩子不影响远端检查。未来业务测试使用独立 job，并单独说明依赖和覆盖范围。
+
 ## 完成一次改动
 
 1. 查看 `git status` 与相关模块文档，说明要解决的问题、预期行为和涉及目录。
@@ -42,8 +69,9 @@ cargo build --manifest-path anon_harness/Cargo.toml --workspace --locked
    API、数据格式或 ABI 变化还需说明兼容与迁移方式。
 
 Python 套件位于本地 `tests/`，前端测试保留在 `ui/src/` 对应模块旁。
-独立 Python/前端测试及 `tools/run_tests.py`、`tools/smoke_*.py`、`tools/benchmark_*.py`
-不随仓库发布；下表的测试命令只适用于保留了本地套件的开发环境。
+`tests/` 默认忽略，仓库仍保留少量已经跟踪的历史测试；完整套件及 `tools/run_tests.py`、
+`tools/smoke_*.py`、`tools/benchmark_*.py` 不随仓库发布。下表的隔离测试命令只适用于保留了本地套件的开发环境，
+测试文件入库不代表它已经被 CI 执行。
 全新克隆可构建前端、文档和 Rust；缺少测试套件时记录限制，并检查受影响的实际行为。
 现有 Rust 源码内嵌测试保留，`cargo test` 可照常执行。
 
@@ -53,7 +81,7 @@ Python 套件位于本地 `tests/`，前端测试保留在 `ui/src/` 对应模�
 
 | 改动范围 | 从仓库根目录执行的验证 |
 | --- | --- |
-| Python 代码（提交前） | `uv run --locked --group lint tools/check.py`：ruff 缺陷规则、分层约定与导入环上限，只拦新增问题 |
+| Python 静态检查（提交前、pre-push、Actions `static`） | `uv run --locked --only-group lint tools/check.py`：ruff 缺陷规则、分层约定与导入环上限，只拦新增问题 |
 | Python 业务代码 | `uv run --locked --extra full tools/run_tests.py tests.test_conversation_bridge`（此处为会话桥接示例，换成受影响模块） |
 | Python 公共基础设施或跨模块行为 | `uv run --locked --extra full tools/run_tests.py` |
 | `ui/` | `npm --prefix ui run build`；有本地套件时另执行 `npm --prefix ui test` |

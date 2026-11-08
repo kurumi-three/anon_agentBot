@@ -53,6 +53,17 @@ uv run --locked --extra full --extra local-memory main.py
 接口、凭据和召回开关的设置见 [长期记忆](long-term-memory.md#本地中文小向量模型源码运行)。
 当前便携构建不提供本地向量工作进程入口，也不捆绑这些模型权重和推理依赖。
 
+## 只运行静态检查
+
+```powershell
+uv run --locked --only-group lint tools/check.py
+```
+
+该命令只要求 lint 组及其传递依赖；新环境不安装应用本体、PySide6 或可选模型能力。
+`--group lint` 会同时包含项目核心依赖，不能替代这里的 `--only-group lint`。
+pre-push 与 Actions `static` job 使用同一入口；钩子安装方法见根目录 `CONTRIBUTING.md`。
+检查不运行业务测试，也不启动桌面应用。
+
 ## 测试和打包
 
 全新克隆可运行 `uv lock --check` 核对依赖锁文件。独立测试、运行器与冒烟脚本仅留本地，
