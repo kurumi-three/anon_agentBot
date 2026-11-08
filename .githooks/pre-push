@@ -1,0 +1,10 @@
+#!/bin/sh
+# Git runs pre-push at the root of a non-bare working tree.
+if ! command -v uv >/dev/null 2>&1; then
+    printf '%s\n' 'WARNING: static checks skipped: uv is not on the Git hook PATH.' >&2
+    printf '%s\n' 'Install uv (https://docs.astral.sh/uv/getting-started/installation/), restart the Git client, then run:' >&2
+    printf '%s\n' '  uv run --locked --only-group lint tools/check.py' >&2
+    exit 0
+fi
+
+exec uv run --locked --only-group lint tools/check.py

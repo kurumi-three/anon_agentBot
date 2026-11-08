@@ -129,18 +129,22 @@ JSON 写入沿用原子写入及读改写锁；不要重新实现一套无锁保
 文本使用 UTF-8、文件末尾换行；新增和编辑的文本采用 LF。
 `.editorconfig` 约定 Python/Rust 为 4 空格，Web/JSON/YAML 为 2 空格，Markdown 保留显式换行所需的尾空格。
 `.gitattributes` 继续负责 Git 文本归一化，不为调整格式重写无关文件。
-Python 静态检查用 `uv run --locked --group lint tools/check.py`，一次运行 ruff、import-linter 分层约定和最大导入环检查，
+Python 静态检查用 `uv run --locked --only-group lint tools/check.py`，一次运行 ruff、import-linter 分层约定和最大导入环检查，
 只拦新增问题。ruff 仅启用能发现真实缺陷的规则（语法与未定义名称、重复导入、非法转义、闭包捕获循环变量等），
 不做风格或格式化；分层约定和已有违例基线写在 `pyproject.toml`，最大环上限写在 `tools/check.py`。
 已有违例消除后同步删掉基线条目或调低上限，不要为新代码添加基线条目或调高上限。
-这些检查在本地运行，尚未接入 CI；前端没有 lint 门禁。
+版本化的 `.githooks/pre-push` 与 `.github/workflows/static.yml` 的 `static` job 执行同一命令。
+钩子安装方法见根目录 `CONTRIBUTING.md`；推送前检查失败会阻止推送，找不到 uv 时则明确警告并跳过。
+workflow 推送到 GitHub 后才会实际执行，失败是否阻止合并取决于仓库的必需检查设置。
+这是静态检查，不运行业务测试；前端没有 lint 门禁。`--only-group lint` 避免安装应用及桌面依赖，
+不等同于仍包含项目依赖的 `--group lint`。
 
 ## 6. 按影响范围验证
 
 Python 回归集中在本地 `tests/`；独立测试文件、`tools/run_tests.py`、`tools/smoke_*.py`、`tools/benchmark_*.py`
 及测试报告仅留本地，由 `.gitignore` 排除，不使用 `git add -f` 上传。
-现有 Rust 源码内嵌测试保留。全新克隆不含独立 Python/前端套件；
-下述相关测试命令只适用于已保留这些文件的开发环境。
+现有 Rust 源码内嵌测试和少量已跟踪的 Python 历史测试保留。全新克隆不含完整 Python/前端套件和隔离运行器；
+下述相关测试命令只适用于已保留这些文件的开发环境，现有 Actions `static` job 不执行这些测试。
 
 以下命令均从仓库根目录运行。测试文件、依赖或工具链缺失时，记录限制和未覆盖的行为；
 仍完成受影响模块的构建与可执行的人工检查，不把零测试、未执行或跳过写成通过。

@@ -1,6 +1,6 @@
 """Static checks before committing: lint, layer contracts and the import cycle.
 
-    uv run --locked --group lint tools/check.py
+    uv run --locked --only-group lint tools/check.py
 
 Each check only blocks new problems. Existing debt is recorded in pyproject.toml
 (import-linter ignore lists) and below (cycle ceiling); lower the numbers when a

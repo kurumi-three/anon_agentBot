@@ -13,6 +13,9 @@
 *.css text
 *.html text
 
+# Git for Windows executes versioned hooks through sh.
+/.githooks/* text eol=lf
+
 *.png binary
 *.jpg binary
 *.jpeg binary
