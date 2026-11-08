@@ -29,7 +29,7 @@ Python 主模块与 Rust workspace 各自构建、各自管理依赖，不互相
 
 | 子包 | 放什么 | 主要入口 |
 | --- | --- | --- |
-| `agent/` | 会话、任务执行、授权、证据、验收与内部运行时 | `harness.py`、`host.py`、`runtime_turn.py`、`runtimes/chat_api.py` |
+| `agent/` | 会话、任务执行、授权、证据、验收与内部运行时 | `harness.py`、`host.py`、`runtime_turn.py`、`startup_recovery.py`、`runtimes/chat_api.py` |
 | `channels/` | 桌面/QQ 公共会话入口、渠道绑定、路由与协议传输适配器 | `conversation_bridge.py`、`conversation_contracts.py`、`route_manager.py`、`qq_channel.py`、`transports/` |
 | `providers/` | 统一模型服务、配置选择、协议注册和传输 | `model_service.py`、`model_config.py`、`registry.py`、`adapters.py`、`requests.py`、`provider_transport.py` |
 | `speech/` | 识别、语音合成、播放与取消 | `speech_input.py`、`tts_engines.py`、`voice.py` |

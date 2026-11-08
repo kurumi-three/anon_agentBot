@@ -1361,87 +1361,18 @@ class AgentHost:
     def recover(self, *, stale_session_status: str = "failed", local_only: bool = False) -> dict:
         """Settle durable running sessions that have no live runtime binding.
 
-        Call this before accepting new work. A process-local runtime cannot be
-        reconstructed from SQLite, so stale active turns become interrupted and
-        the compatibility session projection becomes terminal.
-
+        Call this before accepting new work; see startup_recovery for the rules.
         Desktop startup calls local_only=True while holding the data-directory
-        instance lock, before creating any new work. Unknown adapters are left
-        untouched because their external executions may outlive this process.
+        instance lock, before creating any new work.
         """
-        terminal_status = str(stale_session_status or "failed").strip()
-        if terminal_status not in {"failed", "cancelled", "interrupted"}:
-            raise ValueError("stale_session_status must be failed, cancelled or interrupted")
-        recovered: list[dict] = []
-        skipped: list[str] = []
-        active_sessions: dict[str, dict] = {}
-        for session in self._store.list_recovery_candidates():
-            active_sessions[str(session.get("id") or "")] = session
-        # Do not infer the death of external/custom runtimes from a missing
-        # in-process binding. Protect their whole active session tree.
-        # Retired coding_cli runs were local too; settle stale historical runs
-        # even though that adapter is no longer available for new work.
-        protected_roots = {
-            str(item.get("root_session_id") or item.get("id") or "")
-            for item in active_sessions.values()
-            if self.has_runtime(str(item.get("id") or "")) or (
-                local_only and str(item.get("runtime_kind") or "") not in {"", "chat_api", "coding_cli"}
-            )
-        }
-        for session in active_sessions.values():
-            session_id = str(session.get("id") or "")
-            if not session_id:
-                continue
-            root_id = str(session.get("root_session_id") or session_id)
-            if self.has_runtime(session_id) or root_id in protected_roots:
-                skipped.append(session_id)
-                continue
-            turns = self._store.list_active_turns(session_id)
-            for turn in turns:
-                turn_id = str(turn.get("id") or "")
-                if turn_id:
-                    self._store.finish_turn(turn_id, "interrupted")
-            self._store.finish_session(session_id, terminal_status)
-            if self._store is agent_sessions:
-                from personai.agent import tool_evidence
-                tool_evidence.settle(session_id, reason="runtime_lost")
-            if terminal_status == "interrupted":
-                self._store.append_message(
-                    session_id, role="system", kind="lifecycle",
-                    content="启动恢复：上次应用运行未完成收尾，本地执行连接已不可恢复。会话标记为已中断，原讨论记录保留；未自动重试。",
-                    status="interrupted",
-                )
-            fail_commands = getattr(
-                self._store,
-                "fail_active_session_commands",
-                None,
-            )
-            if callable(fail_commands):
-                fail_commands(
-                    session_id,
-                    status="failed",
-                    error="runtime_controller_lost",
-                )
-            recovered.append(
-                {
-                    "sessionId": session_id,
-                    "turnIds": [
-                        str(turn.get("id") or "")
-                        for turn in turns
-                        if str(turn.get("id") or "")
-                    ],
-                    "status": terminal_status,
-                }
-            )
-        event_bus.publish(
-            "agent.host.recovered",
-            {"recovered": recovered, "skippedSessionIds": skipped},
-            source="agent_host",
+        from personai.agent.startup_recovery import recover_stale_sessions
+
+        return recover_stale_sessions(
+            self._store,
+            is_live=self.has_runtime,
+            stale_session_status=stale_session_status,
+            local_only=local_only,
         )
-        return {
-            "recovered": recovered,
-            "skippedSessionIds": skipped,
-        }
 
     def clear_runtime_bindings(self) -> None:
         """Drop process-local bindings; intended for orderly shutdown/tests."""
