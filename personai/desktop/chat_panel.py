@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QDialog,
     QMenu,
+    QMessageBox,
     QScrollArea,
     QSizePolicy,
     QVBoxLayout,
@@ -91,7 +92,7 @@ def build_import_prompt(paths: list[str]) -> tuple[str, int, int]:
     return text, start, len(_IMPORT_SUBJECT_PLACEHOLDER)
 
 # 每条气泡独立停留一段时间，过期后淡出；历史数据和滚动位置仍保留。
-CHAT_BUBBLE_TIMEOUT_MS = 60_000
+CHAT_BUBBLE_TIMEOUT_MS = 10_000
 CHAT_BUBBLE_FADE_MS = 900
 # 自适应高度时参考最近几条气泡（旧气泡淡出后就不再占可视预算）
 _AUTO_GROW_BUBBLES = 2
@@ -280,7 +281,6 @@ class ChatPanel(QWidget):
     emotion_detected = Signal(str)  # LLM 回复开头的 [情绪] 标记 → Live2D 表情
     reply_finished = Signal(str)  # 完整回复文本(已剥情绪标记),用于 TTS 朗读
     voice_recording_started = Signal()  # 通知外层停止 TTS，避免录到桌宠自己的声音
-    confirm_speech_requested = Signal(str)  # 桌宠用语音把确认问题念出来(window_pet 接 TTS)
     collapse_requested = Signal()  # 用户点「收起」:window_pet 据此收起聊天、回全身立绘
     settings_requested = Signal()  # 用户点「⚙」:打开 Web 管理后台(与托盘同一入口)
     # 内容变化后建议的可视高度(未封顶)。window_pet 据此自动长高，
@@ -320,8 +320,8 @@ class ChatPanel(QWidget):
                 send=lambda text: self._send_text(text, render_user=True),
                 restore_input=lambda text: self.input.setPlainText(text),
                 show_question=self._show_confirm_question,
+                close_question=self._close_confirm_actions,
                 show_answer=self._show_confirm_answer,
-                speak=self.confirm_speech_requested.emit,
                 voice_started=self.voice_recording_started.emit,
                 show_recording=self._show_mic_recording,
                 show_input_mode=self._show_input_mode,
@@ -477,6 +477,19 @@ class ChatPanel(QWidget):
             "QPushButton:hover{background:rgba(54,59,75,235);}"
         )
         status_row.addWidget(self.retry_btn)
+        # 「↑ 展开」常驻:桌宠是分层透明窗口,鼠标只落在不透明像素上。旧气泡淡出、
+        # 气泡间的空隙都会穿透到桌面,滚轮只有停在最近两条气泡上才收得到,
+        # 所以翻看历史要有一个总能点中的入口。
+        self.expand_btn = QPushButton("↑ 展开")
+        self.expand_btn.setToolTip("显示较早的消息，之后可以在消息区滚动查看")
+        self.expand_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.expand_btn.clicked.connect(self._begin_history_browsing)
+        self.expand_btn.setStyleSheet(
+            "QPushButton{background:rgba(37,41,54,215); color:#aeb5c8;"
+            "border:none; border-radius:9px; padding:3px 10px; font-size:11px;}"
+            "QPushButton:hover{background:rgba(48,54,70,235); color:#f2f3f8;}"
+        )
+        status_row.addWidget(self.expand_btn)
         self.history_btn = QPushButton("历史")
         self.history_btn.setToolTip("查看并继续桌宠闲聊；这些记录与工作台分开保存")
         self.history_btn.clicked.connect(self._open_chat_history)
@@ -611,17 +624,55 @@ class ChatPanel(QWidget):
     # —— 语音：状态与分支在 VoiceFlow，这里只有 Qt 侧的效果 ——
 
     def _on_confirm_request(self, interaction: object, box: dict, evt: threading.Event) -> None:
-        """UI 线程：收到 worker 的确认请求 → 念出问题并开始听回答。"""
+        """UI 线程：收到 worker 的确认请求 → 显示带「允许 / 拒绝」按钮的问题。"""
         self._voice.begin_confirm(interaction, box, evt)
 
     def _show_confirm_question(self, question: str) -> None:
         self._add_bubble(question, "assistant")
+        self._add_confirm_actions()
         # 回复占位气泡「▍」在发消息时就建好了,排在问题上面;工具跑完最终回复
         # 会填进那个占位——用户看到的顺序就成了「结果 → 可以吗? → 可以」,
         # 像是问完才答。占位还空着就把它挪到问题后面,顺序才对得上时间线。
         if self._cur_bubble is not None and not self._cur_text:
             self._move_bubble_to_end(self._cur_bubble)
         self._scroll_to_bottom()
+
+    def _add_confirm_actions(self) -> None:
+        """问题气泡下方的按钮行；只对当前这次确认有效，结束后由 _close_confirm_actions 失效。"""
+        self._close_confirm_actions()
+        row = QWidget()
+        row.setStyleSheet("background:transparent;")
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(2, 0, 2, 0)
+        layout.setSpacing(6)
+        buttons = []
+        for label, approved, color in (("允许", True, "#9be3b4"), ("拒绝", False, "#f2a3a3")):
+            button = QPushButton(label)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setStyleSheet(
+                f"QPushButton{{background:rgba(37,41,54,235); color:{color};"
+                "border:1px solid rgba(255,255,255,40); border-radius:10px;"
+                "padding:4px 14px; font-size:12px;}"
+                "QPushButton:hover{background:rgba(52,58,75,245);}"
+                "QPushButton:disabled{color:#6b7180; border-color:rgba(255,255,255,18);}"
+            )
+            button.clicked.connect(lambda _checked=False, value=approved: self._answer_confirm(value))
+            layout.addWidget(button)
+            buttons.append(button)
+        layout.addStretch(1)
+        self.msg_layout.addWidget(row)
+        self._confirm_buttons = buttons
+
+    def _answer_confirm(self, approved: bool) -> None:
+        if not self._voice.answer_confirm(approved):
+            self._set_status("这次确认已经结束，点击没有生效")
+        self._scroll_to_bottom()
+
+    def _close_confirm_actions(self) -> None:
+        for button in getattr(self, "_confirm_buttons", ()):
+            button.setEnabled(False)
+        self._confirm_buttons = []
 
     def _show_confirm_answer(self, text: str) -> None:
         self._add_bubble(text, "user")
@@ -919,6 +970,9 @@ class ChatPanel(QWidget):
             empty.setFlags(Qt.ItemFlag.NoItemFlags)
         layout.addWidget(listing, 1)
         buttons = QHBoxLayout()
+        delete_button = QPushButton("删除", dialog)
+        delete_button.setEnabled(bool(history))
+        buttons.addWidget(delete_button)
         buttons.addStretch(1)
         open_button = QPushButton("打开并继续", dialog)
         open_button.setEnabled(bool(history))
@@ -933,10 +987,50 @@ class ChatPanel(QWidget):
             if session_id and self._load_chat_history(session_id):
                 dialog.accept()
 
+        def delete_selected():
+            item = listing.currentItem()
+            session_id = str(item.data(Qt.ItemDataRole.UserRole) or "") if item else ""
+            if not session_id:
+                return
+            if self._delete_chat_history(session_id, dialog):
+                listing.takeItem(listing.row(item))
+                remaining = listing.count() > 0
+                delete_button.setEnabled(remaining)
+                open_button.setEnabled(remaining)
+
+        delete_button.clicked.connect(delete_selected)
         open_button.clicked.connect(open_selected)
         listing.itemDoubleClicked.connect(open_selected)
         close_button.clicked.connect(dialog.reject)
         dialog.exec()
+
+    def _delete_chat_history(self, session_id: str, parent: QWidget) -> bool:
+        """确认后永久删除一条闲聊记录；返回是否已删除。运行中的会话不能删。"""
+        answer = QMessageBox.question(
+            parent, "删除闲聊记录",
+            "确定删除这条闲聊记录吗？\n\n消息和这段对话留下的记忆会一起删除，无法恢复。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        try:
+            result = self._conversation.delete(session_id)
+        except Exception:  # noqa: BLE001
+            _log.warning("删除桌宠闲聊历史失败", exc_info=True)
+            self._set_status("删除失败，请稍后重试")
+            return False
+        reason = result.get("reason") if isinstance(result, dict) else ""
+        if reason == "running":
+            self._set_status("这段对话还在运行，停止后才能删除")
+            return False
+        if reason != "deleted":
+            self._set_status("这条闲聊记录已不存在")
+            return True
+        if session_id == self._conversation.session_id:
+            self._clear_messages()
+        self._set_status("已删除这条闲聊记录")
+        return True
 
     def _load_chat_history(self, session_id: str) -> bool:
         if self._busy:

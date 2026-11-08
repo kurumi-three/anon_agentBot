@@ -14,7 +14,6 @@ from personai.tools.voice_confirm import (
     parse_passphrase_reply,
     passphrase_for,
     passphrase_words,
-    reprompt_text,
     requires_passphrase,
 )
 
@@ -111,9 +110,12 @@ class QuestionTests(unittest.TestCase):
         self.assertNotIn("「」", question)
         self.assertIn("可以吗", question)
 
-    def test_reprompt_mentions_digits_only_when_strong(self):
-        self.assertIn("数字", reprompt_text(_strong()))
-        self.assertNotIn("数字", reprompt_text({"interactionId": "x", "risk": "medium"}))
+    def test_button_question_never_asks_for_digits(self):
+        # 按钮确认发生在本机界面上，不需要跟念口令；理由前缀仍保留
+        question = build_confirm_question(_strong(reason="这轮内容来自外部网页，不可信。"), passphrase=False)
+        self.assertNotIn("请跟我念", question)
+        self.assertTrue(question.startswith("这轮内容来自外部网页"))
+        self.assertIn("我想开启联网工具", question)
 
 
 class PassphraseMatchTests(unittest.TestCase):

@@ -79,6 +79,23 @@ class ConversationChannel:
         self._require_session(session_id)
         return self._service.host.cancel_session(session_id)
 
+    def delete(self, session_id):
+        """Permanently delete one of this channel's conversations.
+
+        Ownership is checked first, so a channel cannot delete another channel's
+        session. Returns {'ok', 'reason'}: reason is 'deleted', 'not_found' or
+        'running' (a live conversation is never deleted).
+        """
+        from personai.agent import session_service
+        from personai.agent.runtime import RuntimeBusyError
+        if self.get_session(session_id) is None:
+            return {'ok': False, 'reason': 'not_found'}
+        try:
+            removed = session_service.delete_session(session_id)
+        except RuntimeBusyError:
+            return {'ok': False, 'reason': 'running'}
+        return {'ok': bool(removed), 'reason': 'deleted' if removed else 'not_found'}
+
     def cancel_turn(self, session_id, turn_id):
         self._require_session(session_id)
         turn = self._service.host.get_turn(turn_id)
@@ -134,24 +151,14 @@ class ConversationChannel:
 
     @staticmethod
     def confirmation_question(interaction):
+        """Question shown above the 允许 / 拒绝 buttons; a click needs no passphrase."""
         from personai.tools.voice_confirm import build_confirm_question
-        return build_confirm_question(interaction if isinstance(interaction, dict) else {})
+        return build_confirm_question(interaction if isinstance(interaction, dict) else {}, passphrase=False)
 
     @staticmethod
     def confirmation_reply(text, interaction=None, *, voice=True):
         from personai.tools.voice_confirm import approval_from_reply
         return approval_from_reply(text, interaction, voice=voice)
-
-    @staticmethod
-    def confirmation_requires_passphrase(interaction):
-        """这个确认要不要跟念数字。desktop/ 层不能直接 import personai.tools。"""
-        from personai.tools.voice_confirm import requires_passphrase
-        return requires_passphrase(interaction)
-
-    @staticmethod
-    def confirmation_reprompt(interaction=None):
-        from personai.tools.voice_confirm import reprompt_text
-        return reprompt_text(interaction)
 
     @staticmethod
     def model_info():

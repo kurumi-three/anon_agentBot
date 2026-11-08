@@ -321,8 +321,11 @@ def _question_body(interaction: dict[str, Any]) -> str:
     return title or "我想执行一个需要你同意的操作，可以吗？"
 
 
-def build_confirm_question(interaction: dict[str, Any]) -> str:
-    """按待确认的工具调用生成一句能念出来的问题。"""
+def build_confirm_question(interaction: dict[str, Any], *, passphrase: bool = True) -> str:
+    """按待确认的工具调用生成一句能念出来的问题。
+
+    passphrase=False 用于按钮确认：点击发生在本机界面上，不需要跟念数字。
+    """
     interaction = interaction if isinstance(interaction, dict) else {}
     question = _question_body(interaction)
 
@@ -333,16 +336,9 @@ def build_confirm_question(interaction: dict[str, Any]) -> str:
         question = f"{reason}{question}"
 
     # 强确认：光答「可以」不够，要跟念数字，证明是本人当场同意。
-    if requires_passphrase(interaction):
+    if passphrase and requires_passphrase(interaction):
         question = f"{question}{_STRONG_ASK.format(words=passphrase_words(interaction))}"
     return question
-
-
-def reprompt_text(interaction: Any = None) -> str:
-    """没听清时再补一句；强确认要提醒念数字，别只催「回答可以」。"""
-    if requires_passphrase(interaction):
-        return f"没听清。请跟我念这三个数字：{passphrase_words(interaction)}。"
-    return "没听清，回答可以，或者不行，就好。"
 
 
 def approval_from_reply(

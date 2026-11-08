@@ -53,7 +53,7 @@ CHAT_DEFAULT_H = 170
 CHAT_MAX_H = 600
 HANDLE_H = 10
 # 自适应高度最多占屏高的多少（超过就滚动，不把桌面挤没）
-_AUTO_HEIGHT_SCREEN_RATIO = 0.55
+_AUTO_HEIGHT_SCREEN_RATIO = 0.40
 _MIN_VISIBLE_PX = 120  # 往屏幕底外拖时窗口至少留这么多像素可见(约头部高度)
 
 PANEL_BG = "#14141c"  # 仅余留给旧引用;浮动形态下面板本身不再画底
@@ -340,8 +340,6 @@ class PetWindow(QWidget):
         self.chat.emotion_detected.connect(self._on_chat_emotion)
         self.chat.reply_finished.connect(self._on_reply_finished)
         self.chat.voice_recording_started.connect(self._on_voice_recording_started)
-        # 工具确认问题走 pet_comment：force=True 保证 voiceEnabled 关着也念得出来
-        self.chat.confirm_speech_requested.connect(self.pet_comment)
         # 聊天框里的「收起」按钮 / Esc:隐藏聊天、回全身立绘
         self.chat.collapse_requested.connect(lambda: self.set_chat_visible(False))
         # 聊天框里的「⚙」:和右键菜单走同一条路,交给托盘控制器开后台
