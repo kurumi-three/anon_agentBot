@@ -13,6 +13,7 @@
 | [0002 审批与执行隔离分别验收](0002-approval-and-isolation.md) | B1 已接入，B4 待实施 | `f820de0` 与当前 ApplicationBackend |
 | [0003 Live2D 模型档案与帧驱动边界](0003-live2d-driver.md) | 历史补记，已实现 | `fc71ebf`，不包含未提交的模型库扩展 |
 | [0004 工具上下文保留使用点校验](0004-tool-context-validation.md) | 本次裁定，暂不迁移 | 保留现有 Host 所有权，冻结新增依赖 |
+| [0005 会话内文件写入授权](0005-session-scoped-approval.md) | 暂缓，待使用证据 | B2；未实现，重新启动条件见记录 |
 
 ## 记录与证据
 
