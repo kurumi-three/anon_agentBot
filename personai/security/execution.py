@@ -5,9 +5,9 @@ those in Agent sessions. Admin discovery is an explicit trusted local operation.
 A future OS/remote backend must implement the same world for files and processes;
 rewriting argv alone is not isolation.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 
 @dataclass(frozen=True)
@@ -24,6 +24,165 @@ class ExecutionWorld:
 class ProcessLaunch:
     argv: tuple[str, ...]
     cwd: Path
+
+
+# --- restricted process sandbox (B4, 0008) ---------------------------------
+# A platform-neutral interface for launching a plugin process inside an OS
+# sandbox. This is separate from ExecutionBackend above: ExecutionBackend governs
+# the in-process tool world (path resolution, network checks, the managed-session
+# refusal in check_process), and keeps doing so unchanged. The sandbox below is
+# what stdio.py will use to run a restricted plugin once wiring lands; it is not
+# referenced yet. Backends report what they actually guarantee, and no backend is
+# available off its platform — callers refuse rather than fall back to a bare
+# Popen.
+
+
+@dataclass(frozen=True)
+class ProcessSpec:
+    """One restricted launch request. The command line is a single string so the
+    Windows backend can pass it to CreateProcessW unchanged; ``env`` is the
+    explicit minimal environment (None lets the backend build its default)."""
+    command_line: str
+    cwd: Path
+    env: dict[str, str] | None = None
+
+
+@dataclass(frozen=True)
+class SandboxGuarantee:
+    """What a sandbox launch actually enforces. Each field is 'full', 'partial'
+    or 'none'. A caller must refuse rather than treat a started process as
+    isolated when a field it needs is not 'full'."""
+    file_read: str
+    file_write: str
+    network: str
+    process_cleanup: str
+    resource_limits: str
+    notes: tuple[str, ...] = field(default=())
+
+
+@runtime_checkable
+class SandboxedHandle(Protocol):
+    """A running restricted process. ``stdin``/``stdout`` are binary streams."""
+    stdin: object
+    stdout: object
+
+    def stderr_tail(self, limit: int = 800) -> str: ...
+    def poll(self) -> int | None: ...
+    def wait(self, timeout: float) -> bool: ...
+    def terminate(self) -> None: ...
+
+
+@runtime_checkable
+class SandboxSession(Protocol):
+    """Owns one isolation scope: an AppContainer profile and its grants. The
+    caller grants the read-only runtime and per-call input, and the writable
+    output, then launches, then closes to revoke grants and delete the profile."""
+
+    def allow_read(self, path: Path | str) -> None: ...
+    def allow_write(self, path: Path | str) -> None: ...
+    def launch(self, spec: ProcessSpec) -> SandboxedHandle: ...
+    def close(self) -> None: ...
+
+
+@runtime_checkable
+class ProcessSandbox(Protocol):
+    def available(self) -> bool: ...
+    def guarantee(self) -> SandboxGuarantee: ...
+    def open_session(self, name: str) -> SandboxSession: ...
+
+
+class UnavailableSandbox:
+    """The sandbox for a platform with no backend. Every launch path refuses."""
+
+    def __init__(self, reason: str = '当前平台暂不支持受限插件执行。') -> None:
+        self._reason = reason
+
+    def available(self) -> bool:
+        return False
+
+    def guarantee(self) -> SandboxGuarantee:
+        return SandboxGuarantee('none', 'none', 'none', 'none', 'none', (self._reason,))
+
+    def open_session(self, name: str) -> SandboxSession:
+        raise PermissionError(self._reason)
+
+
+class WindowsSandbox:
+    """Bridges the ProcessSandbox interface to the AppContainer+Job backend in
+    personai.security.sandbox_windows. Imported lazily so this module loads on
+    every platform."""
+
+    def available(self) -> bool:
+        from personai.security import sandbox_windows
+        return sandbox_windows.is_supported()
+
+    def guarantee(self) -> SandboxGuarantee:
+        from personai.security import sandbox_windows
+        e = sandbox_windows.declared_enforcement()
+        return SandboxGuarantee(e.file_read, e.file_write, e.network,
+                                e.process_cleanup, e.resource_limits, e.notes)
+
+    def open_session(self, name: str) -> SandboxSession:
+        from personai.security import sandbox_windows
+        return _WindowsSession(sandbox_windows.SandboxProfile.open(name))
+
+
+class _WindowsSession:
+    """One AppContainer profile and the restricted processes launched under it.
+    close() terminates every launched process, revokes grants and deletes the
+    profile (and its container directory)."""
+
+    def __init__(self, profile) -> None:
+        self._profile = profile
+        self._granted: list[Path] = []
+        self._procs: list[SandboxedHandle] = []
+
+    def allow_read(self, path: Path | str) -> None:
+        self._profile.grant(path, '(OI)(CI)(RX)')
+        self._granted.append(Path(path))
+
+    def allow_write(self, path: Path | str) -> None:
+        self._profile.grant(path, '(OI)(CI)(M)')
+        self._granted.append(Path(path))
+
+    def launch(self, spec: ProcessSpec) -> SandboxedHandle:
+        from personai.security import sandbox_windows
+        proc = sandbox_windows.SandboxedProcess(
+            spec.command_line, self._profile, cwd=spec.cwd, env=spec.env)
+        self._procs.append(proc)
+        return proc
+
+    def close(self) -> None:
+        for proc in self._procs:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        self._procs.clear()
+        for path in self._granted:
+            if Path(path).exists():
+                try:
+                    self._profile.revoke(path)
+                except Exception:  # noqa: BLE001 — best-effort revoke before delete
+                    pass
+        self._granted.clear()
+        self._profile.delete()
+
+    def __enter__(self) -> '_WindowsSession':
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+
+def process_sandbox() -> ProcessSandbox:
+    """The restricted-process backend for this platform. Composed here, never
+    chosen by a model or a plugin manifest. Returns an UnavailableSandbox off
+    Windows so callers refuse rather than run a plugin unsandboxed."""
+    import os
+    if os.name == 'nt':
+        return WindowsSandbox()
+    return UnavailableSandbox()
 
 
 def current_world(config=None) -> ExecutionWorld:
