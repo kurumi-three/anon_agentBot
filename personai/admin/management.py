@@ -97,8 +97,9 @@ def resources(kind):
         from personai.plugins.pack_loader import list_pack_summaries
         rows = [asdict(p) for p in list_pack_summaries()]
     elif kind == 'plugins':
-        from personai.plugins.manager import get_plugin_manager, default_python
-        return {'items': get_plugin_manager().list_plugins(), 'defaultPython': default_python()}
+        from personai.plugins.manager import get_plugin_manager, default_python, isolation_status
+        return {'items': get_plugin_manager().list_plugins(), 'defaultPython': default_python(),
+                'isolation': isolation_status()}
     elif kind == 'diagnostics':
         from personai.common.diagnostics import load_runtime_diagnostics
         from personai.services.agent_api_service import get_agent_api_service

@@ -7,12 +7,14 @@ type Manifest = { id: string; name: string; version: string; description: string
 type CatalogItem = Manifest & { author: string; category: string; format: string; compatible: boolean; builtin: boolean; homepage: string; sha256: string };
 type Catalog = { items: CatalogItem[]; revision: string; source: string; updatedAt: number | null };
 type Installed = { id: string; manifest: Manifest; enabled: boolean; digest: string; error: string; busy: boolean; python: string; tools: { name: string; description: string }[] };
+type Isolation = { mode: 'sandboxed' | 'trusted'; runtime: string; available: boolean; reason: string };
 type Job = { id?: string; state: string; error?: string; result?: { message?: string } };
 const JOB_KEY = 'personai-plugin-job';
 
 export function PluginsPage({ client }: { client: AdminClient }) {
   const catalog = useResource<Catalog>(client, '/resources/market');
-  const installed = useResource<{ items: Installed[]; defaultPython: string }>(client, '/resources/plugins');
+  const installed = useResource<{ items: Installed[]; defaultPython: string; isolation?: Isolation }>(client, '/resources/plugins');
+  const sandboxed = installed.data?.isolation?.mode === 'sandboxed';
   const [tab, setTab] = useState('market');
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('');
@@ -84,6 +86,11 @@ export function PluginsPage({ client }: { client: AdminClient }) {
     <ResourceStatus {...catalog} /><ResourceStatus {...installed} />
     {busy && <Notice>正在处理插件操作…完成后将自动更新列表。{jobId && <button onClick={() => void client.request('/jobs/' + jobId, 'DELETE').catch(error => { setFailed(true); setMessage(String(error)); })}>取消操作</button>}</Notice>}
     {message && <Notice error={failed}>{message}</Notice>}
+    {tab === 'installed' && installed.data?.isolation && (sandboxed
+      ? <Notice error={!installed.data.isolation.available}>{installed.data.isolation.available
+        ? 'Python 插件在受限环境中运行（tools.isolatedRuntime）：不能联网，读不到配置、密钥和聊天记录。'
+        : '已配置受限运行时，但当前不可用：' + installed.data.isolation.reason + ' Python 插件不会启动。'}</Notice>
+      : <Notice>Python 插件按信任模式运行，拥有当前用户的文件与网络权限。配置 tools.isolatedRuntime 后改为受限运行。</Notice>)}
     <section className="panel market-summary"><div><strong>{catalog.data?.items.length ?? 0} 个目录插件</strong><span className="muted"> · 已安装 {rows.length} 个 · 已启用 {rows.filter(row => row.enabled).length} 个</span></div><p className="muted">{catalog.data?.source ? '内置目录 + 自定义插件源' : '当前使用内置目录，可添加 PersonAI 兼容插件源。'}{catalog.data?.updatedAt ? ' · 更新于 ' + new Date(catalog.data.updatedAt * 1000).toLocaleString() : ''}</p></section>
     <div className="toolbar plugin-toolbar"><div className="tabs"><button className={tab === 'market' ? 'active' : ''} onClick={() => setTab('market')}>发现插件</button><button className={tab === 'installed' ? 'active' : ''} onClick={() => setTab('installed')}>已安装</button></div><input aria-label="搜索插件" placeholder="搜索名称、ID 或用途" value={query} onChange={e => setQuery(e.target.value)} />{tab === 'market' && <><select aria-label="插件分类" value={category} onChange={e => setCategory(e.target.value)}><option value="">所有分类</option>{categories.map(value => <option key={value}>{value}</option>)}</select><label className="check"><input type="checkbox" checked={compatibleOnly} onChange={e => setCompatibleOnly(e.target.checked)} />仅兼容</label></>}<button disabled={busy} onClick={reload}>刷新状态</button></div>
     {tab === 'market' ? <div className="plugin-grid">{items.map(row => {
@@ -91,11 +98,15 @@ export function PluginsPage({ client }: { client: AdminClient }) {
       return <article className="panel plugin-card" key={row.id}><div className="plugin-card-title"><span className="plugin-icon">{row.name.slice(0, 1)}</span><div><h2>{row.name}</h2><small className="muted">{row.author} · v{row.version}</small></div></div><p>{row.description}</p><div className="plugin-tags"><span>{row.category}</span><span>{row.builtin ? '随程序提供' : '自定义源'}</span>{!row.compatible && <span>协议不兼容</span>}{local && <span>{local.enabled ? '已启用' : '已安装'}</span>}</div>{local && local.manifest.version !== row.version && <p className="muted">已装 v{local.manifest.version}；更换版本请先卸载，插件数据会保留。</p>}<div className="form-actions"><button onClick={() => setDetail(row)}>详情</button><button className="primary" disabled={busy || !!local || !row.compatible || !installed.data} onClick={() => void run({ action: 'market.install', id: row.id, revision: catalog.data!.revision })}>{local ? '已安装' : '安装'}</button></div></article>;
     })}{!items.length && !catalog.loading && <Empty>没有匹配的插件。可调整搜索条件或配置插件源。</Empty>}</div> : <div className="plugin-grid">{installedItems.map(row => <article className="panel plugin-card" key={row.id}><div className="plugin-card-title"><span className="plugin-icon">{row.manifest.name.slice(0, 1)}</span><div><h2>{row.manifest.name}</h2><small className="muted">v{row.manifest.version} · {row.enabled ? '已启用' : '已停用'}</small></div></div><p>{row.manifest.description}</p><p className="muted">{row.tools.length} 个已发现工具{row.busy ? ' · 运行中' : ''}</p>{row.error && <Notice error>{row.error}</Notice>}<div className="form-actions"><button onClick={() => setDetail(row)}>详情</button>{row.enabled ? <button disabled={busy} onClick={() => void run({ action: 'plugin.disable', id: row.id })}>停用</button> : <button className="primary" disabled={busy || row.busy} onClick={() => { setPython(row.python || installed.data?.defaultPython || ''); setEnable(row); }}>启用</button>}<button className="danger" disabled={busy || row.busy} onClick={() => { if (window.confirm('卸载“' + row.manifest.name + '”？插件文件将移除，插件数据保留。')) void run({ action: 'plugin.uninstall', id: row.id, confirmed: true }); }}>卸载</button></div></article>)}{!installedItems.length && !installed.loading && <Empty>尚无匹配的已安装插件。去“发现插件”安装，或选择本地插件包。</Empty>}</div>}
     {detail && manifest && <Modal title={manifest.name} onClose={() => setDetail(null)}><div className="form-stack"><p>{manifest.description}</p><p className="muted">{manifest.id} · v{manifest.version}</p><h3>声明的权限与用途</h3>{manifest.permissions.length ? <ul>{manifest.permissions.map(p => <li key={p}>{p}</li>)}</ul> : <p>未声明额外用途</p>}{'manifest' in detail ? <><h3>提供的工具</h3>{detail.tools.length ? detail.tools.map(tool => <p key={tool.name}><strong>{tool.name}</strong> · {tool.description}</p>) : <p className="muted">启用时读取工具列表</p>}<label>安装内容校验值<input readOnly value={detail.digest} /></label></> : <><p>兼容性：{detail.compatible ? 'PersonAI Python MCP 插件' : '此协议暂不支持安装'}</p>{detail.homepage && <label>项目地址<input readOnly value={detail.homepage} /></label>}<label>内容校验值<input readOnly value={detail.sha256} /></label></>}</div></Modal>}
-    {enable && <Modal title={'启用 ' + enable.manifest.name} onClose={() => setEnable(null)}><form className="form-stack" onSubmit={e => { e.preventDefault(); void run({ action: 'plugin.enable', id: enable.id, python: enable.manifest.runtime?.kind === 'command-stdio' ? '' : python, digest: enable.digest, confirmed: true }); setEnable(null); }}>
+    {enable && <Modal title={'启用 ' + enable.manifest.name} onClose={() => setEnable(null)}><form className="form-stack" onSubmit={e => { e.preventDefault(); void run({ action: 'plugin.enable', id: enable.id, python: enable.manifest.runtime?.kind === 'command-stdio' || sandboxed ? '' : python, digest: enable.digest, confirmed: true }); setEnable(null); }}>
     {enable.manifest.runtime?.kind === 'command-stdio'
       ? <>
         <p>启用会运行外部命令：<code>{[enable.manifest.runtime.command, ...(enable.manifest.runtime.args || [])].join(' ')}</code></p>
         <p className="muted">命令型插件（如 npx/uvx 启动的 MCP 服务）不在本机沙箱内运行，首次可能从网络下载依赖。请确认你信任其来源与命令内容；权限声明不构成系统沙箱。</p>
+      </>
+      : sandboxed ? <>
+        <p>此插件将在受限环境中运行：只能读取运行时与插件自身文件，不能联网，读不到 PersonAI 的配置、密钥和聊天记录。</p>
+        <p className="muted">使用受限运行时 <code>{installed.data?.isolation?.runtime}</code>，不加载第三方库，也不提供插件数据目录。</p>
       </>
       : <>
         <p>启用会运行此插件的 Python 程序。请确认你信任其来源；权限声明不构成系统沙箱。</p>

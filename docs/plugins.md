@@ -113,6 +113,25 @@ ID 只接受小写字母开头、字母/数字/连字符，最多 24 字符。�
 
 子进程环境只保留少量系统运行变量及 `PERSONAI_PLUGIN_DATA_DIR`，不主动传递 API key、主配置路径、PYTHONPATH 或整个宿主环境。仍须只运行可信代码：插件具有当前 OS 用户权限，可以自行读文件、联网或运行程序；这不是针对不可信代码的系统沙箱。
 
+### 两种运行模式（python-stdio）
+
+宿主按 `app-config.json` 的 `tools.isolatedRuntime` 决定 python-stdio 插件的运行方式，对全部插件统一生效。取舍见 [0008](decisions/0008-windows-sandboxed-plugin-execution.md)。
+
+| | 信任模式（未配置，默认） | 受限模式（已配置） |
+| --- | --- | --- |
+| 解释器 | 启用时选择的 Python，可用其中的第三方库 | 配置目录中的 `python.exe`（建议官方 Embeddable 包），不加载第三方库 |
+| 文件 | 当前用户能读写的都能读写 | 只读运行时目录与插件包目录；读不到 `.personai`、密钥和聊天记录 |
+| 网络 | 不限制 | AppContainer 不给网络能力 |
+| 数据目录 | 传入 `PERSONAI_PLUGIN_DATA_DIR`，作为工作目录 | 不传入；工作目录为运行时目录 |
+| 失败时 | — | 沙箱建立失败即拒绝启动，不退回信任模式 |
+
+- 受限模式目前只在 Windows 上实现（AppContainer＋Job Object）。其他平台配置后会拒绝启动 python-stdio 插件，并说明该平台暂不支持。
+- 每次调用都按当前配置重新判断模式。切换配置后，已启用的插件下一次调用即按新模式运行；不兼容新模式的插件会在调用时报错，可停用后重新启用。
+- 配置的目录中没有 `python.exe` 时拒绝启动，不会改用其他解释器。
+- command-stdio 插件不受此配置影响，始终按信任模式运行。
+- 受管 Agent 会话仍然拒绝插件进程，两种模式都一样。是否在受限模式下放开受管调用，另行决定。
+- 依赖第三方库或插件数据目录的插件不能在受限模式下运行。
+
 插件工具有独立名称空间，不能覆盖内置工具。停用/重新启用会更换授权代次；旧工具表或等待确认中的旧调用不能沿用授权。执行前再次检查工具总开关、启用状态和版本。
 
 - 安装最多 16 个包；每包最多 256 个文件，单文件 2 MB，总计 10 MB。
@@ -128,7 +147,8 @@ ID 只接受小写字母开头、字母/数字/连字符，最多 24 字符。�
 ## 代码入口与验证
 
 - `personai/plugins/package.py`：包检查、清单和指纹。
-- `personai/plugins/stdio.py`：有超时及取消的 MCP tools 客户端、进程清理。
+- `personai/plugins/stdio.py`：有超时及取消的 MCP tools 客户端、进程清理；`run_sandboxed` 为受限模式的启动路径。
+- `personai/security/execution.py`、`personai/security/sandbox_windows.py`：跨平台受限进程接口与 Windows 后端。
 - `personai/plugins/manager.py`：安装、启停、工具缓存、代次校验、卸载。
 - Web 管理后台的“插件市场”页：后台处理安装与启动。
 - `personai/tools/registry.py`：把插件工具纳入现有工具表。

@@ -2,6 +2,12 @@
 
 Only trusted Python MCP packages are supported. Declarations are NOT an OS
 sandbox. All plugin tool invocations require confirmation in the host.
+
+python-stdio plugins run in one of two host-wide modes (decision 0008):
+``sandboxed`` when ``tools.isolatedRuntime`` names a runtime directory, else
+``trusted``. Sandboxed launches use that runtime inside the OS sandbox and
+refuse when the sandbox fails; they never fall back to the trusted launch.
+command-stdio plugins always use the trusted launch.
 """
 from __future__ import annotations
 from personai.tools.capabilities import ToolCapabilities
@@ -38,6 +44,33 @@ def default_python() -> str:
 def _invalidate():
     from ..tools.registry import invalidate_default_registry
     invalidate_default_registry()
+
+
+def isolation_status() -> dict:
+    """Host-wide launch mode for python-stdio plugins, for the admin page."""
+    from ..tools.policy import isolated_runtime_dir
+    from personai.security.execution import process_sandbox
+    runtime_dir = isolated_runtime_dir()
+    if runtime_dir is None:
+        return {"mode": "trusted", "runtime": "", "available": False, "reason": ""}
+    sandbox = process_sandbox()
+    available = sandbox.available() and (runtime_dir / "python.exe").is_file()
+    reason = "" if available else ("运行时目录中没有 python.exe。" if sandbox.available()
+                                   else "；".join(sandbox.guarantee().notes))
+    return {"mode": "sandboxed", "runtime": str(runtime_dir), "available": available, "reason": reason}
+
+
+def _sandboxed_runtime() -> Path | None:
+    """The configured restricted interpreter, or None in trusted mode. A
+    configured directory without python.exe is refused rather than skipped."""
+    from ..tools.policy import isolated_runtime_dir
+    runtime_dir = isolated_runtime_dir()
+    if runtime_dir is None:
+        return None
+    interpreter = runtime_dir / "python.exe"
+    if not interpreter.is_file():
+        raise PluginError("已配置受限运行时，但目录中没有 python.exe；插件未启动。")
+    return interpreter
 
 
 def _tool_name(plugin_id, tool):
@@ -260,7 +293,11 @@ class PluginManager:
             if expected_digest != record["digest"]:
                 raise PluginError("插件版本已变化，请重新查看后确认。")
             is_command = record["manifest"]["runtime"].get("kind") == "command-stdio"
-            if not is_command:
+            sandboxed = None if is_command else _sandboxed_runtime()
+            if sandboxed is not None:
+                # The host-configured runtime replaces the user-chosen interpreter.
+                interpreter = sandboxed
+            elif not is_command:
                 interpreter = Path(python)
                 if not python or not interpreter.is_absolute() or not interpreter.is_file():
                     raise PluginError("请选择已安装的 Python 解释器绝对路径；不会自动安装依赖。")
@@ -281,11 +318,15 @@ class PluginManager:
         _invalidate()
         try:
             argv, fixed_env, entry = self._launch_argv(snapshot, python)
-            data = self._path("data", plugin_id)
-            data.mkdir(parents=True, exist_ok=True)
-            if entry is not None:
+            if sandboxed is not None:
+                tools = runner.run_sandboxed(sandboxed, entry, _discover, timeout=DISCOVERY_TIMEOUT)
+            elif entry is not None:
+                data = self._path("data", plugin_id)
+                data.mkdir(parents=True, exist_ok=True)
                 tools = runner.run(python, entry, data, _discover, timeout=DISCOVERY_TIMEOUT)
             else:
+                data = self._path("data", plugin_id)
+                data.mkdir(parents=True, exist_ok=True)
                 tools = runner.run("", data / "-", data, _discover, timeout=DISCOVERY_TIMEOUT,
                                    command=argv, command_env=fixed_env)
             with self._lock:
@@ -365,9 +406,11 @@ class PluginManager:
             runner = self._reserve(plugin_id)
             snapshot = copy.deepcopy(record)
         try:
+            is_command = snapshot["manifest"]["runtime"].get("kind") == "command-stdio"
+            # Re-read the mode at call time: a plugin enabled in one mode must not
+            # silently run in the other after the host setting changes.
+            sandboxed = None if is_command else _sandboxed_runtime()
             argv, fixed_env, entry = self._launch_argv(snapshot, snapshot.get("python") or "")
-            data = self._path("data", plugin_id)
-            data.mkdir(parents=True, exist_ok=True)
 
             def invoke(rpc):
                 if _discover(rpc) != snapshot["tools"]:
@@ -380,13 +423,19 @@ class PluginManager:
                         raise PluginError("插件调用已取消，未发送新操作。")
                 return rpc.request("tools/call", {"name": name, "arguments": arguments})
 
-            if entry is not None:
-                result = runner.run(snapshot["python"], entry, data, invoke,
-                                    timeout=CALL_TIMEOUT, should_stop=should_stop)
+            if sandboxed is not None:
+                result = runner.run_sandboxed(sandboxed, entry, invoke,
+                                              timeout=CALL_TIMEOUT, should_stop=should_stop)
             else:
-                result = runner.run("", data / "-", data, invoke,
-                                    timeout=CALL_TIMEOUT, should_stop=should_stop,
-                                    command=argv, command_env=fixed_env)
+                data = self._path("data", plugin_id)
+                data.mkdir(parents=True, exist_ok=True)
+                if entry is not None:
+                    result = runner.run(snapshot["python"], entry, data, invoke,
+                                        timeout=CALL_TIMEOUT, should_stop=should_stop)
+                else:
+                    result = runner.run("", data / "-", data, invoke,
+                                        timeout=CALL_TIMEOUT, should_stop=should_stop,
+                                        command=argv, command_env=fixed_env)
             content = result.get("content", [])
             if not isinstance(content, list) or len(content) > 32:
                 raise PluginError("插件返回了无效的内容列表。")
