@@ -83,6 +83,8 @@ class MCPProcess:
         self._lock = threading.RLock()
         self._process = None
         self._job = None
+        self._sandbox_handle = None
+        self._sandbox_session = None
 
     def cancel(self):
         self._cancelled.set()
@@ -90,6 +92,19 @@ class MCPProcess:
 
     def _terminate(self):
         with self._lock:
+            handle, session = self._sandbox_handle, self._sandbox_session
+            if handle is not None:
+                try:
+                    handle.terminate()
+                except OSError:
+                    pass
+                self._sandbox_handle = None
+            if session is not None:
+                try:
+                    session.close()
+                except Exception:  # noqa: BLE001 — best-effort revoke+delete on cancel
+                    pass
+                self._sandbox_session = None
             process = self._process
             if self._job:
                 self._job.close()
@@ -205,6 +220,118 @@ class MCPProcess:
                         pipe.close()
             with self._lock:
                 self._process = None
+
+    def run_sandboxed(self, runtime: Path, entry: Path, action: Callable, *, timeout: float,
+                      should_stop: Callable[[], bool] = lambda: False,
+                      read_paths: tuple[Path, ...] = (), write_paths: tuple[Path, ...] = (),
+                      session_name: str | None = None):
+        """Run a python-stdio plugin inside the OS sandbox and execute action(rpc).
+
+        ``runtime`` is the host-configured restricted interpreter (its directory is
+        granted read+execute); ``entry`` is the verified package script. The plugin
+        reads only the granted read_paths (runtime, entry's package, per-call input
+        copies) and writes only write_paths (the per-call output dir). No plugin
+        data dir is passed and the host environment is not inherited. If no sandbox
+        backend is available, this refuses — it never falls back to a bare Popen.
+        """
+        from personai.security.execution import ProcessSpec, process_sandbox
+
+        if self._cancelled.is_set() or should_stop():
+            raise PluginError("插件操作已取消，未启动。")
+        sandbox = process_sandbox()
+        if not sandbox.available():
+            notes = "；".join(sandbox.guarantee().notes) or "当前平台不支持受限插件执行。"
+            raise PluginError(f"无法在受限环境中启动插件：{notes}")
+
+        deadline = time.monotonic() + timeout
+        output: queue.Queue = queue.Queue(maxsize=1)
+        worker = None
+        name = session_name or f"PersonAI.Plugin.{os.getpid()}.{id(self) & 0xffffff:x}"
+        # The restricted process's working directory must be a directory the
+        # container can access, never the plugin data dir. Prefer the per-call
+        # writable output dir; otherwise the runtime's own directory (granted
+        # read+execute below). runtime is python.exe, so use its parent.
+        runtime_dir = runtime.parent
+        cwd = write_paths[0] if write_paths else runtime_dir
+        command_line = _python_command_line(runtime, entry)
+        try:
+            with self._lock:
+                if self._cancelled.is_set() or should_stop():
+                    raise PluginError("插件操作已取消，未启动。")
+                session = sandbox.open_session(name)
+                self._sandbox_session = session
+                try:
+                    for path in (runtime_dir, entry.parent, *read_paths):
+                        session.allow_read(path)
+                    for path in write_paths:
+                        session.allow_write(path)
+                    handle = session.launch(ProcessSpec(command_line=command_line, cwd=Path(cwd)))
+                except Exception:
+                    session.close()
+                    self._sandbox_session = None
+                    raise
+                self._sandbox_handle = handle
+
+            def io_work():
+                try:
+                    rpc = _RPC(_SandboxPipes(handle))
+                    initialized = rpc.request("initialize", {
+                        "protocolVersion": PROTOCOL_VERSION, "capabilities": {},
+                        "clientInfo": {"name": "PersonAI", "version": "0.3.0"},
+                    })
+                    if initialized.get("protocolVersion") != PROTOCOL_VERSION:
+                        raise PluginError("插件不支持 MCP 2024-11-05 工具协议。")
+                    if not isinstance(initialized.get("capabilities", {}).get("tools"), dict):
+                        raise PluginError("插件没有声明 MCP tools 能力。")
+                    rpc.notify("notifications/initialized")
+                    output.put((True, action(rpc)))
+                except Exception as exc:  # noqa: BLE001 — surfaced through the queue
+                    output.put((False, exc))
+
+            worker = threading.Thread(target=io_work, name="plugin-stdio-sandboxed", daemon=True)
+            worker.start()
+            while True:
+                if self._cancelled.is_set() or should_stop():
+                    raise PluginError("插件操作已取消；已发生的操作不会自动撤销。")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise PluginError("插件响应超时，进程已停止；不会自动重试。")
+                try:
+                    ok, result = output.get(timeout=min(0.05, remaining))
+                except queue.Empty:
+                    continue
+                if self._cancelled.is_set() or should_stop():
+                    raise PluginError("插件操作已取消，忽略迟到的响应。")
+                if not ok:
+                    if isinstance(result, PluginError):
+                        raise result
+                    raise PluginError(f"插件通信失败（{type(result).__name__}）。")
+                return result
+        except PluginError:
+            raise
+        except OSError as exc:
+            raise PluginError(f"无法启动受限插件（{type(exc).__name__}）。") from exc
+        finally:
+            self._terminate()
+            if worker:
+                worker.join(timeout=1)
+
+
+def _python_command_line(runtime: Path, entry: Path) -> str:
+    """Quoted command line for the restricted interpreter running the entry
+    script, isolated and unbuffered, UTF-8. A single string because the Windows
+    backend hands it to CreateProcessW verbatim."""
+    parts = [str(runtime), "-I", "-B", "-u", "-X", "utf8", str(entry)]
+    return " ".join(f'"{p}"' if (" " in p or not p) else p for p in parts)
+
+
+class _SandboxPipes:
+    """Adapts a SandboxedHandle to the .stdin / .stdout.readline interface _RPC
+    expects, so the MCP client code is identical on both launch paths."""
+
+    def __init__(self, handle):
+        self.stdin = handle.stdin
+        self.stdout = handle.stdout
 
 
 class _RPC:
