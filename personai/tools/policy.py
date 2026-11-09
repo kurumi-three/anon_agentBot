@@ -327,6 +327,25 @@ def locate_workspace_path(path, config, *, must_exist=False):
     return resolve_path(path, config, must_exist=must_exist)
 
 
+def isolated_runtime_dir() -> Optional[Path]:
+    """The restricted runtime directory for B4 plugins, from app-config
+    ``tools.isolatedRuntime``. Returns a resolved path only when it is an
+    existing directory; otherwise None so callers can refuse rather than guess.
+    The model and plugin manifests never set this — it is host configuration."""
+    section = load_app_config().get("tools")
+    if not isinstance(section, dict):
+        return None
+    raw = str(section.get("isolatedRuntime") or "").strip()
+    if not raw:
+        return None
+    path = Path(raw).expanduser()
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return None
+    return resolved if resolved.is_dir() else None
+
+
 def match_workspace_path(path: str | Path, config: ToolsConfig) -> Optional[tuple[Path, str, Path]]:
     """同 locate_workspace_path，但被拒绝时返回 None（用于遍历时逐项过滤）。"""
     try:
