@@ -126,9 +126,9 @@ B1 决定某次操作是否获准，但获准后的进程没有真实隔离：`p
 | 层级 | 记录 |
 | --- | --- |
 | CI 契约证据 | 无。探针不在 CI 中运行 |
-| 本地验证记录 | 2026-11-08，基线 `b8841c1`，探针 `D:\b4-probe\probe.py`（仓库外，未入库）。命令：`python -X utf8 probe.py`。见下方“探针结果” |
+| 本地验证记录 | 2026-11-08，基线 `b8841c1`，探针 `D:\b4-probe\probe.py`（仓库外，未入库）。命令：`python -X utf8 probe.py`。见下方“探针结果”。2026-11-09 运行时探针 `D:\b4-probe\runtime_probe.py`，见“运行时探针结果” |
 | 真机验收 | 未开始。探针结果不替代正式接入后的文本与 PDF 验收 |
-| 解冻判据 | 当前 18 项探针检查均通过且可复现（已满足）。此判据不代表完整隔离已验证：下列未测项仍未覆盖，须在正式接入前逐项补齐或明确排除；运行时准备与文本、PDF 正式接入的验收未满足 |
+| 解冻判据 | 当前 18 项探针检查均通过且可复现（已满足）；Embeddable 运行时与文本 MCP 的 18 项探针检查均通过且可复现（已满足）。此判据不代表完整隔离已验证：下列未测项仍未覆盖，须在正式接入前逐项补齐或明确排除；文本、PDF 正式接入的验收未满足 |
 
 ### 探针结果（2026-11-08，Windows 本地）
 
@@ -164,19 +164,55 @@ B1 决定某次操作是否获准，但获准后的进程没有真实隔离：`p
 
 **运行时事实：** 系统 Python 在 AppContainer 下无法导入 `encodings`（标准库不可读）。本探针未修改任何 Python 安装目录的权限。
 
-**运行时方案的固定边界（尚未实测）：**
+**运行时方案的固定边界：**
 - 版本：固定一个支持的 x64 版本，记录官方下载地址与 ZIP 的 SHA-256；下载后先校验再解压。
 - 位置：`D:\b4-probe\runtime`。只对该目录新增 RX 授权，不对父目录 `D:\b4-probe` 或其他目录授权，避免继承扩大范围。
 - 验证顺序：`encodings`、`json`、UTF-8 双向管道，然后文本 MCP；PDF 随后再做。
 - Embeddable 不按普通 venv 使用。后续 pypdf 采用固定版本的独立依赖目录，并在 `._pth` 中明确模块搜索路径。
+
+### 运行时探针结果（2026-11-09，Windows 本地）
+
+运行时：Python 3.13.17 Windows embeddable package (64-bit)，来源 `https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-amd64.zip`，SHA-256 `9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38`，与 python.org 3.13.17 发布页一致。项目固定 3.13；3.13.18 是只发源码的安全修复版，没有 Windows 二进制，因此取 3.13.17。ZIP 34 个条目，解压前检查无绝对路径与 `..`；解压后 34 个文件、约 21.6 MB；`python313._pth` 为官方默认（`python313.zip`、`.`，未启用 `import site`）。
+
+探针为仓库外 `D:\b4-probe\runtime_probe.py`，受限插件脚本在 `D:\b4-probe\plugin\`。命令：`python -I -X utf8 runtime_probe.py`。连续四次运行（`runtime-20261109-131415.json`、`-131453`、`-131500`、`-131507`）每次 18 项全部通过。
+
+| 项目 | 结果 | 依据 |
+| --- | --- | --- |
+| 运行时 ZIP 校验 | 通过 | 每次运行重新计算 SHA-256，与发布页一致 |
+| 授权前运行时不可用 | 通过 | 未授权时启动失败，退出码 `0xC0000135`（找不到 DLL），说明不是系统已有权限让它跑起来 |
+| 授权范围只限三个目录 | 通过 | 只有 `runtime`、`plugin`、`work\input` 出现该 SID；`D:\b4-probe`、`work`、`secret` 没有。授权耗时约 0.06 秒 |
+| 受限进程内导入 `encodings` | 通过 | 来自 `runtime\python313.zip` |
+| `json` 与 UTF-8 | 通过 | 中文往返无损；UTF-8 模式开启 |
+| 模块搜索路径固定 | 通过 | `sys.path` 只有 `runtime\python313.zip` 与 `runtime`；`._pth` 存在时脚本所在目录不加入 `sys.path` |
+| 宿主环境变量不继承 | 通过 | 宿主进程中设置的标记变量不出现在子进程；子进程环境只有 7 个键 |
+| 运行时目录只读 | 通过 | 在 `runtime` 下写文件被拒绝 |
+| pip 不可用 | 通过 | Embeddable 不带 pip |
+| UTF-8 双向管道（交互式） | 通过 | 中文、emoji、德文字母逐行发送并逐行收回一致；关闭 stdin 后进程自行退出 |
+| 文本 MCP 握手与工具发现 | 通过 | `initialize` 返回 `2024-11-05` 并声明 tools；`tools/list` 返回两个工具 |
+| 文本 MCP 工具调用 | 通过 | `text_stats` 对中文文本返回正确统计 |
+| MCP 读取授权输入副本 | 通过 | 返回输入内容 |
+| MCP 读取未授权密钥、宿主配置 | 通过 | 工具内 `PermissionError`，输出不含密钥标记 |
+| 文本 MCP 结束 | 通过 | 关闭 stdin 后自行退出，Job 清理后无残留 |
+| 受限 Python 连接本机服务 | 通过 | 宿主先连通；受限 Python 的 socket 连接超时 |
+| 受限 Python 超时清理 | 通过 | 2 秒未退出，清理后无成员、无存活进程 |
+
+**本轮得到的实现约束：**
+- AppContainer 进程的环境块必须包含 `LOCALAPPDATA`，否则 `CreateProcessW` 返回 203（`ERROR_ENVVAR_NOT_FOUND`）。系统会把 `LOCALAPPDATA`、`TEMP`、`TMP` 改写为容器目录 `Packages\<profile>\AC`，不指向宿主 AppData。正式后端要显式构造最小环境块，不继承宿主环境。
+- 删除 AppContainer profile 会同时删除该容器目录；四次运行后 `Packages` 下没有残留。
+- 文本 MCP 用的是探针自带的最小服务，帧格式与 `personai/plugins/stdio.py` 的逐行 JSON-RPC 一致，但未经过 `stdio.py` 本身；接入时须以该文件的客户端重测。
+
+**运行时探针的证据边界：**
+- 只覆盖 Embeddable Python 与只用标准库的脚本；pypdf 等第三方依赖、`._pth` 加依赖目录尚未验证。
+- 连接测试只覆盖受限 Python 连 IPv4 回环 TCP；其余网络矩阵以前一节为准。
+- 授权、撤销与 profile 删除每次都写入结果文件，撤销后六个相关目录都不再出现该 SID。
 
 **未测（不在解冻判据内，正式接入前须补齐或明确排除）：**
 - UDP 与 DNS 禁网
 - 外部网络
 - 命名管道（本机 IPC 单列）
 - 输出的符号链接、junction 与超大文件检查
-- Python 与 Node 运行时（含 Embeddable Package）
-- MCP 帧协议
+- Node 运行时；Embeddable Python 加第三方依赖（pypdf）
+- 经由 `personai/plugins/stdio.py` 客户端的 MCP 帧协议
 - 进程数与内存上限的实际触发
 
 相关：[0002 审批与执行隔离分别验收](0002-approval-and-isolation.md)、[插件执行限制](../plugins.md)、[实施档案 B4](../architecture-next-steps.md)。
