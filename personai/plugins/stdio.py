@@ -13,6 +13,7 @@ import signal
 import subprocess
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Callable
 
@@ -246,7 +247,9 @@ class MCPProcess:
         deadline = time.monotonic() + timeout
         output: queue.Queue = queue.Queue(maxsize=1)
         worker = None
-        name = session_name or f"PersonAI.Plugin.{os.getpid()}.{id(self) & 0xffffff:x}"
+        # One profile per launch: concurrent plugins must never share a profile,
+        # or one call's cleanup would revoke another call's grants.
+        name = session_name or f"PersonAI.Plugin.{uuid.uuid4().hex[:16]}"
         # The restricted process's working directory must be a directory the
         # container can access, never the plugin data dir. Prefer the per-call
         # writable output dir; otherwise the runtime's own directory (granted
