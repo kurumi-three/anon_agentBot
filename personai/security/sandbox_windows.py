@@ -13,9 +13,11 @@ import-linter can read it; every operation that needs the OS raises
 ``SandboxUnavailable`` when ``os.name != 'nt'``. Callers on other platforms must
 refuse the operation rather than fall back to an unsandboxed ``Popen``.
 
-Nothing here is wired into ``stdio.py`` yet. Grant/revoke of per-call input and
-output directories, and the plugin-manager lifecycle, belong to the later wiring
-slice; this module only exposes the pieces that slice will compose.
+``personai.security.execution`` composes these pieces behind the shared
+process interface, and ``personai.plugins.stdio`` launches plugins through it.
+The shared runtime directory is reached through a fixed capability SID granted
+once (``ensure_runtime_capability``); per-call directories are granted to each
+launch's own profile and revoked when it ends.
 """
 from __future__ import annotations
 
@@ -24,6 +26,7 @@ import os
 import re
 import subprocess
 import threading
+from contextlib import contextmanager
 from ctypes import wintypes as w
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,6 +38,9 @@ __all__ = [
     "declared_enforcement",
     "SandboxProfile",
     "SandboxedProcess",
+    "CapabilitySid",
+    "ensure_runtime_capability",
+    "RUNTIME_CAPABILITY",
     "minimal_environment",
     "is_supported",
 ]
@@ -53,6 +59,8 @@ _JOB_LIMIT_KILL = 0x00002000
 _JOBOBJECT_BASIC_PROCESS_ID_LIST = 3
 _JOBOBJECT_EXTENDED_LIMIT_INFORMATION = 9
 _WAIT_TIMEOUT = 0x102
+_WAIT_ABANDONED = 0x80
+_SE_GROUP_ENABLED = 0x4
 _STILL_ACTIVE = 259
 _HANDLE_FLAG_INHERIT = 0x1
 _ERROR_ALREADY_EXISTS = 0x800700B7
@@ -65,9 +73,20 @@ _PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9.]{0,63}")
 
 # icacls rewrites a whole DACL (read, modify, write back). Two concurrent edits of
 # the same directory lose each other's ACEs: a grant vanishes, or a revoked ACE
-# survives. Every launch shares the runtime directory, so all ACL edits in this
-# process are serialized. Edits from another process are not covered.
+# survives. Concurrent calls of one plugin grant the same package directory, so
+# per-launch ACL edits in this process are serialized. Other PersonAI processes
+# never edit these directories: each has its own data directory (the instance
+# lock keeps two off the same one). The one directory they all share, the
+# runtime, is never edited per launch; see ensure_runtime_capability.
 _ACL_LOCK = threading.Lock()
+
+# Every PersonAI process derives the same SID from this name. The runtime
+# directory is granted to it once; each launch's token carries it.
+RUNTIME_CAPABILITY = "PersonAI.PluginRuntime"
+_RUNTIME_RIGHTS = "(OI)(CI)(RX)"
+# Serializes the runtime's check-then-grant across PersonAI processes in this
+# logon session.
+_RUNTIME_ACL_MUTEX = "Local\\PersonAI.SandboxRuntimeAcl"
 
 # The five launch stages 0008 requires reported distinctly on failure.
 STAGE_PIPE = "pipe"
@@ -154,6 +173,10 @@ class _SA(ctypes.Structure):
     _fields_ = [("nLength", w.DWORD), ("lpSecurityDescriptor", ctypes.c_void_p), ("bInheritHandle", w.BOOL)]
 
 
+class _SID_AND_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", w.DWORD)]
+
+
 class _SECURITY_CAPABILITIES(ctypes.Structure):
     _fields_ = [("AppContainerSid", ctypes.c_void_p), ("Capabilities", ctypes.c_void_p),
                 ("CapabilityCount", w.DWORD), ("Reserved", w.DWORD)]
@@ -197,6 +220,7 @@ class _Win:
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         adv = ctypes.WinDLL("advapi32", use_last_error=True)
         ue = ctypes.WinDLL("userenv", use_last_error=True)
+        kb = ctypes.WinDLL("kernelbase", use_last_error=True)
         p = ctypes.POINTER
         v = ctypes.c_void_p
 
@@ -225,9 +249,14 @@ class _Win:
         self.GetExitCode = sig(k32, "GetExitCodeProcess", w.BOOL, v, p(w.DWORD))
         self.OpenProcess = sig(k32, "OpenProcess", v, w.DWORD, w.BOOL, w.DWORD)
         self.CloseHandle = sig(k32, "CloseHandle", w.BOOL, v)
+        self.CreateMutexW = sig(k32, "CreateMutexW", v, v, w.BOOL, w.LPCWSTR)
+        self.ReleaseMutex = sig(k32, "ReleaseMutex", w.BOOL, v)
         self.LocalFree = sig(k32, "LocalFree", v, v)
         self.ConvertSidToStr = sig(adv, "ConvertSidToStringSidW", w.BOOL, v, p(w.LPWSTR))
         self.FreeSid = sig(adv, "FreeSid", v, v)
+        self.GetLengthSid = sig(adv, "GetLengthSid", w.DWORD, v)
+        self.DeriveCapSids = sig(kb, "DeriveCapabilitySidsFromName", w.BOOL, w.LPCWSTR, p(v), p(w.DWORD),
+                                 p(v), p(w.DWORD))
         self.CreateProfile = sig(ue, "CreateAppContainerProfile", ctypes.c_long,
                                  w.LPCWSTR, w.LPCWSTR, w.LPCWSTR, v, w.DWORD, p(v))
         self.DeriveSid = sig(ue, "DeriveAppContainerSidFromAppContainerName", ctypes.c_long, w.LPCWSTR, p(v))
@@ -336,24 +365,16 @@ class SandboxProfile:
         parent grant and that is exactly how an unrelated path can leak.
         """
         with _ACL_LOCK:
-            self._icacls(str(path), "/grant", f"*{self.sid_string}:{permissions}", "/T", "/C", what="grant")
+            _icacls(str(path), "/grant", f"*{self.sid_string}:{permissions}", "/T", "/C", what="grant")
 
     def revoke(self, path: Path | str) -> None:
         with _ACL_LOCK:
-            self._icacls(str(path), "/remove", f"*{self.sid_string}", "/T", "/C", what="revoke")
+            _icacls(str(path), "/remove", f"*{self.sid_string}", "/T", "/C", what="revoke")
 
     def granted(self, path: Path | str) -> bool:
         """True if the container SID still appears in ``path``'s ACL. Use it to
         confirm a revoke, mindful that inherited ``(I)`` ACEs survive /remove."""
-        result = subprocess.run(["icacls", str(path)], capture_output=True, encoding="utf-8",
-                                errors="replace", check=False)
-        return bool(self._sid_string) and self._sid_string in (result.stdout or "")
-
-    def _icacls(self, *args: str, what: str) -> None:
-        result = subprocess.run(["icacls", *args], capture_output=True, encoding="utf-8",
-                                errors="replace", check=False)
-        if result.returncode != 0:
-            raise SandboxError(what, f"icacls {what} 失败。", winerror=result.returncode)
+        return bool(self._sid_string) and self._sid_string in _acl_text(path)
 
     def close(self) -> None:
         if self._sid is not None:
@@ -368,6 +389,138 @@ class SandboxProfile:
             raise SandboxError("profile", "无法删除 AppContainer 档。", winerror=hr & 0xFFFFFFFF)
 
 
+def _icacls(*args: str, what: str) -> None:
+    result = subprocess.run(["icacls", *args], capture_output=True, encoding="utf-8",
+                            errors="replace", check=False)
+    if result.returncode != 0:
+        raise SandboxError(what, f"icacls {what} 失败。", winerror=result.returncode)
+
+
+def _acl_text(path: Path | str) -> str:
+    result = subprocess.run(["icacls", str(path)], capture_output=True, encoding="utf-8",
+                            errors="replace", check=False)
+    return result.stdout or ""
+
+
+# --- runtime capability -----------------------------------------------------
+
+@dataclass(frozen=True)
+class CapabilitySid:
+    """A capability SID derived from a name. The same name derives the same SID
+    in every process, so a directory granted to it once is reachable by every
+    AppContainer launched with it, and by nothing launched without it."""
+
+    name: str
+    sid_string: str
+    raw: bytes = field(repr=False)
+
+    @classmethod
+    def derive(cls, name: str) -> "CapabilitySid":
+        b = _win()
+        groups, group_count = ctypes.c_void_p(), w.DWORD()
+        caps, cap_count = ctypes.c_void_p(), w.DWORD()
+        if not b.DeriveCapSids(name, ctypes.byref(groups), ctypes.byref(group_count),
+                               ctypes.byref(caps), ctypes.byref(cap_count)):
+            raise SandboxError("capability", "无法派生能力 SID。", winerror=_last_error())
+        try:
+            if cap_count.value < 1:
+                raise SandboxError("capability", "没有派生出能力 SID。")
+            sid = ctypes.c_void_p.from_address(caps.value).value
+            raw = ctypes.string_at(sid, b.GetLengthSid(sid))
+            out = ctypes.c_wchar_p()
+            if not b.ConvertSidToStr(sid, ctypes.byref(out)):
+                raise SandboxError("capability", "无法读取能力 SID。", winerror=_last_error())
+            sid_string = out.value
+            b.LocalFree(out)
+        finally:
+            # Each SID and both arrays were allocated for the caller.
+            size = ctypes.sizeof(ctypes.c_void_p)
+            for array, count in ((groups, group_count.value), (caps, cap_count.value)):
+                if array.value:
+                    for i in range(count):
+                        b.LocalFree(ctypes.c_void_p.from_address(array.value + size * i).value)
+                    b.LocalFree(array.value)
+        return cls(name=name, sid_string=sid_string, raw=raw)
+
+
+@contextmanager
+def _named_mutex(name: str, timeout_ms: int = 30_000):
+    """Hold a named mutex. A mutex abandoned by a dead owner counts as acquired;
+    whatever that owner left half-done must be checked by the caller."""
+    b = _win()
+    handle = b.CreateMutexW(None, False, name)
+    if not handle:
+        raise SandboxError("runtime", "无法创建运行时授权互斥量。", winerror=_last_error())
+    try:
+        state = b.WaitForSingle(handle, timeout_ms)
+        if state == _WAIT_TIMEOUT:
+            raise SandboxError("runtime", "等待运行时授权超时。")
+        if state not in (0, _WAIT_ABANDONED):
+            raise SandboxError("runtime", "等待运行时授权失败。", winerror=_last_error())
+        try:
+            yield
+        finally:
+            b.ReleaseMutex(handle)
+    finally:
+        b.CloseHandle(handle)
+
+
+def ensure_runtime_capability(path: Path | str) -> CapabilitySid:
+    """Make the runtime directory readable through PersonAI's runtime capability.
+
+    Every launch, in every PersonAI process, shares the runtime. Granting it to
+    each launch's own SID and revoking afterwards meant processes rewriting the
+    same DACL at once, which loses ACEs. Instead the runtime is granted
+    read+execute to one fixed capability SID, once, and never revoked; launches
+    carry the capability and leave the runtime's ACL alone. The grant stays after
+    PersonAI exits. It adds nothing for ordinary processes, which can already
+    read the runtime; it lets AppContainer processes that carry the capability
+    read it too.
+
+    Check-then-grant runs under a named mutex, so another PersonAI process never
+    acts on a grant that has reached the directory but not yet the files below.
+    The check covers every entry in the tree, not only the root, so a grant cut
+    short (a crash, a power loss) or a file added without the inherited entry is
+    granted again rather than trusted.
+    """
+    capability = CapabilitySid.derive(RUNTIME_CAPABILITY)
+    with _named_mutex(_RUNTIME_ACL_MUTEX):
+        if not _runtime_granted(path, capability):
+            _icacls(str(path), "/grant", f"*{capability.sid_string}:{_RUNTIME_RIGHTS}", "/T", "/C", what="runtime")
+            if not _runtime_granted(path, capability):
+                _grant_stragglers(Path(path), capability)
+            if not _runtime_granted(path, capability):
+                raise SandboxError("runtime", "运行时目录授权后仍未生效。")
+    return capability
+
+
+def _grant_stragglers(root: Path, capability: CapabilitySid) -> None:
+    """Grant entries the directory grant did not reach: a file that does not
+    inherit from its folder keeps its own DACL, and ``/T`` leaves it alone. A
+    link is refused, never granted, because icacls would grant its target."""
+    for entry in sorted(root.rglob("*")):
+        if entry.is_symlink() or entry.is_junction():
+            raise SandboxError("runtime", f"运行时目录中有链接，无法授权：{entry.relative_to(root)}")
+        if capability.sid_string in _acl_text(entry):
+            continue
+        rights = _RUNTIME_RIGHTS if entry.is_dir() else "(RX)"
+        _icacls(str(entry), "/grant", f"*{capability.sid_string}:{rights}", what="runtime")
+
+
+def _runtime_granted(path: Path | str, capability: CapabilitySid) -> bool:
+    """True if the directory holds the capability's grant and every entry below
+    it carries the capability. icacls /T prints one blank-line-separated block
+    per entry; the trailing summary line has no ACE and is skipped."""
+    result = subprocess.run(["icacls", str(path), "/T", "/C"], capture_output=True, encoding="utf-8",
+                            errors="replace", check=False)
+    if result.returncode != 0:
+        return False
+    blocks = [b for b in (result.stdout or "").replace("\r\n", "\n").split("\n\n") if ":(" in b]
+    if not blocks or f"{capability.sid_string}:{_RUNTIME_RIGHTS}" not in blocks[0]:
+        return False
+    return all(f"{capability.sid_string}:" in block for block in blocks)
+
+
 # --- restricted process -----------------------------------------------------
 
 class SandboxedProcess:
@@ -378,10 +531,12 @@ class SandboxedProcess:
     is no window between running and being owned. ``stdin``/``stdout`` are binary
     streams; ``stderr`` is drained to a bounded tail. ``terminate()`` kills the
     whole Job tree and releases every handle, and is safe to call more than once.
+    ``capabilities`` are extra capability SIDs the token carries, such as the
+    runtime capability.
     """
 
     def __init__(self, command_line: str, profile: SandboxProfile, *, cwd: Path | str,
-                 env: dict[str, str] | None = None) -> None:
+                 env: dict[str, str] | None = None, capabilities: tuple[CapabilitySid, ...] = ()) -> None:
         b = _win()
         self._win = b
         self._profile = profile
@@ -409,7 +564,12 @@ class SandboxedProcess:
         for handle in (in_wr, out_rd, err_rd):
             b.SetHandleInformation(handle.value, _HANDLE_FLAG_INHERIT, 0)
 
-        caps = _SECURITY_CAPABILITIES(profile.sid, None, 0, 0)
+        # The SID buffers must outlive CreateProcessW, which reads them.
+        cap_buffers = [ctypes.create_string_buffer(c.raw, len(c.raw)) for c in capabilities]
+        cap_array = (_SID_AND_ATTRIBUTES * len(cap_buffers))(
+            *[_SID_AND_ATTRIBUTES(ctypes.addressof(buf), _SE_GROUP_ENABLED) for buf in cap_buffers])
+        caps = _SECURITY_CAPABILITIES(profile.sid, ctypes.addressof(cap_array) if cap_buffers else None,
+                                      len(cap_buffers), 0)
         size = ctypes.c_size_t(0)
         b.InitAttrList(None, 2, 0, ctypes.byref(size))
         attrs = ctypes.create_string_buffer(size.value)

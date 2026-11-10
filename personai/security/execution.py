@@ -76,8 +76,14 @@ class SandboxedHandle(Protocol):
 class SandboxSession(Protocol):
     """Owns one isolation scope: an AppContainer profile and its grants. The
     caller grants the read-only runtime and per-call input, and the writable
-    output, then launches, then closes to revoke grants and delete the profile."""
+    output, then launches, then closes to revoke grants and delete the profile.
 
+    ``allow_runtime`` is for a directory every launch shares (the interpreter).
+    A backend may grant it once for all launches and processes instead of per
+    session, so it is never revoked by close(); per-call paths use allow_read
+    and allow_write."""
+
+    def allow_runtime(self, path: Path | str) -> None: ...
     def allow_read(self, path: Path | str) -> None: ...
     def allow_write(self, path: Path | str) -> None: ...
     def launch(self, spec: ProcessSpec) -> SandboxedHandle: ...
@@ -136,6 +142,16 @@ class _WindowsSession:
         self._profile = profile
         self._granted: list[Path] = []
         self._procs: list[SandboxedHandle] = []
+        self._capabilities: tuple = ()
+
+    def allow_runtime(self, path: Path | str) -> None:
+        # Granted once to a fixed capability SID that this session's launches
+        # carry; the runtime's ACL is not edited per launch (see
+        # sandbox_windows.ensure_runtime_capability).
+        from personai.security import sandbox_windows
+        capability = sandbox_windows.ensure_runtime_capability(path)
+        if capability not in self._capabilities:
+            self._capabilities += (capability,)
 
     def allow_read(self, path: Path | str) -> None:
         self._profile.grant(path, '(OI)(CI)(RX)')
@@ -148,7 +164,7 @@ class _WindowsSession:
     def launch(self, spec: ProcessSpec) -> SandboxedHandle:
         from personai.security import sandbox_windows
         proc = sandbox_windows.SandboxedProcess(
-            spec.command_line, self._profile, cwd=spec.cwd, env=spec.env)
+            spec.command_line, self._profile, cwd=spec.cwd, env=spec.env, capabilities=self._capabilities)
         self._procs.append(proc)
         return proc
 
