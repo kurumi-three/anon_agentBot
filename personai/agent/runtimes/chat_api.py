@@ -599,8 +599,9 @@ class ChatApiRuntimeHandle:
 
     def _turn_model_location(self, config: Any, locate: Callable[[str], str]) -> str:
         """Where this turn's tool output can be sent. A turn with images may route
-        tool rounds to the vision model, so "local" only when every model this
-        turn can use is local; any cloud model makes it cloud."""
+        tool rounds to the vision model, so every model this turn can use is
+        checked: any cloud model makes it cloud, and "local" needs all of them to
+        be local; anything else is unknown."""
         configs = [config]
         if any(message.get("_attachments") for message in self._messages):
             configs.append(self._vision_config_for_turn())
