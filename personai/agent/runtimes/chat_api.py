@@ -499,6 +499,7 @@ class ChatApiRuntimeHandle:
     def _run_with_tools(self, config: Any, on_delta: Callable[[str], None]) -> str:
         from personai.tools.loop import run_tool_loop_with_fallback, without_tool_loop_prompts
         from personai.tools.policy import load_tools_config
+        from personai.security.injection import model_location
         from personai.tools.registry import get_default_registry, ToolRegistry
 
         tools_cfg = load_tools_config()
@@ -593,7 +594,22 @@ class ChatApiRuntimeHandle:
             log_tag="chat_api",
             pause_on_budget=self.request.pause_on_tool_budget,
             parallel_searches=self._is_group(),
+            model_location=self._turn_model_location(config, model_location),
         )
+
+    def _turn_model_location(self, config: Any, locate: Callable[[str], str]) -> str:
+        """Where this turn's tool output can be sent. A turn with images may route
+        tool rounds to the vision model, so "local" only when every model this
+        turn can use is local; any cloud model makes it cloud."""
+        configs = [config]
+        if any(message.get("_attachments") for message in self._messages):
+            configs.append(self._vision_config_for_turn())
+        places = {locate(str(getattr(item, "base_url", "") or "")) for item in configs if item is not None}
+        if "cloud" in places:
+            return "cloud"
+        if places == {"local"}:
+            return "local"
+        return "unknown"
 
 
 def _unassembled(*_args, **_kwargs):

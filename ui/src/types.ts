@@ -285,6 +285,8 @@ export type AgentPendingInteraction = {
   message: string;
   risk: string;
   action: Record<string, unknown>;
+  // Source, detection and destination notes; already appended to message.
+  notes?: string[];
   createdAt: string;
 };
 

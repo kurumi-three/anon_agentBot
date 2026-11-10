@@ -287,9 +287,7 @@ export function MemberRail(props: {
           <div className="warn-title">
             {waitingInteraction.title || 'Agent 正在等待你的确认'}
           </div>
-          <div className="warn-copy">
-            {waitingInteraction.message || '当前运行需要你确认后才能继续。'}
-          </div>
+          <div className="warn-copy interaction-message">{waitingInteraction.message || '当前运行需要你确认后才能继续。'}</div>
           <div className="interaction-facts">
             <span className={`risk-chip ${waitingInteraction.risk || 'medium'}`}>
               {waitingInteraction.risk === 'high'

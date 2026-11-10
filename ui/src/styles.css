@@ -1612,6 +1612,12 @@ button.topbar-stat.review {
   margin-bottom: 8px;
 }
 
+/* Confirmation messages carry source and destination notes on separate lines. */
+.warn-copy.interaction-message {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .interaction-facts {
   display: flex;
   align-items: center;

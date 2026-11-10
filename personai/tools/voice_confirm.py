@@ -316,6 +316,9 @@ def _question_body(interaction: dict[str, Any]) -> str:
         return f"我把内容存成新文档{tail}，放进工作区的 deliverables 文件夹，可以吗？"
 
     title = str(interaction.get("message") or interaction.get("title") or "").strip()
+    label = str(action.get("label") or "").strip()
+    if label:
+        return f"我想执行{label}，可以吗？"
     if name:
         return f"我想执行 {name}，可以吗？"
     return title or "我想执行一个需要你同意的操作，可以吗？"
@@ -334,6 +337,14 @@ def build_confirm_question(interaction: dict[str, Any], *, passphrase: bool = Tr
     reason = str(interaction.get("reason") or "").strip()
     if reason:
         question = f"{reason}{question}"
+
+    # 来源、检测结果与输出去向，按钮确认时一并显示在问题下方；不新增确认。
+    # 语音问题要念出来，这几句太长，只在按钮确认时附上。
+    notes = interaction.get("notes")
+    if not passphrase and isinstance(notes, list):
+        lines = [str(note).strip() for note in notes if str(note).strip()]
+        if lines:
+            question = question + "\n" + "\n".join(lines)
 
     # 强确认：光答「可以」不够，要跟念数字，证明是本人当场同意。
     if passphrase and requires_passphrase(interaction):
