@@ -31,7 +31,22 @@ class ToolRegistry:
         properties = spec.parameters.get('properties', {}) if isinstance(spec.parameters, dict) else {}
         if RESERVED.intersection(properties):
             raise ValueError(f'tool {name} uses reserved permission parameters')
+        # Keep the caller's spec object: approvals match it by identity
+        # (approval.is_authorized), so it is never replaced with a copy here.
+        if spec.untrusted_output is not None and type(spec.untrusted_output) is not bool:
+            raise ValueError(f'tool {name} has an invalid untrusted_output flag')
         self._tools[name] = spec
+
+    def output_untrusted(self, name: str) -> Optional[bool]:
+        """Whether a registered tool's output is external content. The tool's own
+        flag wins; an unset flag takes the built-in default name list."""
+        spec = self.get(name)
+        if spec is None:
+            return None
+        if spec.untrusted_output is not None:
+            return spec.untrusted_output
+        from personai.security.injection import UNTRUSTED_TOOLS
+        return spec.name in UNTRUSTED_TOOLS
 
     def get(self, name: str) -> Optional[ToolSpec]:
         return self._tools.get(str(name or "").strip())
@@ -88,6 +103,14 @@ class ToolRegistry:
                               ensure_ascii=False))
 
     def execute(self, call: ToolCall, *, should_stop: Optional[Callable[[], bool]] = None) -> ToolResult:
+        result = self._execute(call, should_stop=should_stop)
+        # Every exit, including policy rejections and handler errors, carries the
+        # tool's trust flag so as_tool_message treats success and error text alike.
+        if result.untrusted is None:
+            result.untrusted = self.output_untrusted(call.name)
+        return result
+
+    def _execute(self, call: ToolCall, *, should_stop: Optional[Callable[[], bool]] = None) -> ToolResult:
         name = str(call.name or "").strip()
         spec = self.get(name)
         if spec is None:
