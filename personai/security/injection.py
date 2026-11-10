@@ -325,16 +325,23 @@ MODEL_LOCATIONS = ("cloud", "local", "unknown")
 
 
 def model_location(base_url: str) -> str:
-    """Where the active model runs, judged only by its endpoint host: a loopback
-    host is local, any other host is cloud, an unparsable or empty URL is unknown."""
+    """Where tool output may go, judged from the model endpoint.
+
+    A non-loopback host means the text leaves this machine: ``cloud``. A loopback
+    host is NOT evidence of local inference, because a local service can forward
+    requests to a cloud provider, so it is ``unknown`` like an empty or unparsable
+    URL. Nothing derived from a URL is ever ``local``; that value is reserved for
+    an explicit statement that the model runs only on this machine, and no such
+    setting exists yet.
+    """
     from urllib.parse import urlsplit
     try:
         host = (urlsplit(str(base_url or "")).hostname or "").lower()
     except ValueError:
         return "unknown"
-    if not host:
+    if not host or host in ("localhost", "::1") or host.startswith("127."):
         return "unknown"
-    return "local" if host in ("127.0.0.1", "::1", "localhost") or host.startswith("127.") else "cloud"
+    return "cloud"
 
 
 def confirmation_notes(*, untrusted_output: bool, model_location: str) -> list[str]:
@@ -357,7 +364,7 @@ def confirmation_notes(*, untrusted_output: bool, model_location: str) -> list[s
         elif model_location == "cloud":
             notes.append("去向：这个操作返回的文本会加入对话，并发送给所配置的模型服务商，也可能用于后续对话和摘要。")
         else:
-            notes.append("去向：这个操作返回的文本会加入对话。无法确认当前模型是否在本机运行，按会发送给模型服务商对待，也可能用于后续对话和摘要。")
+            notes.append("去向：这个操作返回的文本会加入对话。无法确认当前模型只在本机运行（本机地址的服务也可能转发到云端），按可能发送给模型服务商对待，也可能用于后续对话和摘要。")
     return notes
 
 
