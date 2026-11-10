@@ -7,6 +7,10 @@ repository root with the project virtual environment.
 
 - `build_portable.ps1` synchronizes locked build dependencies with uv and builds
   the Windows portable distribution from `packaging/personai.spec`.
+- `bundle_runtime.py` is run by `build_portable.ps1` after PyInstaller. It unpacks
+  the pinned official Python embeddable archive from `build/vendor/python-runtime/`
+  into `dist/PersonAI/runtime/`, checking it against
+  `personai/plugins/bundled_runtime.py`. It never downloads the archive.
 - `diagnose_wake.py` checks speech wake-up configuration and local assets.
 - `probe_game_state.py` inspects state detected by the game automation pipeline.
 - `auto_play_galgame.py` runs the opt-in game automation loop.

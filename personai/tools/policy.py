@@ -335,8 +335,9 @@ class PluginIsolationSetting:
     """Host configuration for how python-stdio plugins run (decision 0008).
 
     ``mode`` comes from ``tools.pluginIsolation`` and is the only switch.
-    ``runtime`` is the configured runtime directory (``tools.isolatedRuntime``),
-    or None when unset. ``error`` is non-empty when the configuration is
+    ``runtime`` is the configured runtime directory (``tools.isolatedRuntime``);
+    in sandboxed mode without one, the runtime shipped with the portable build;
+    otherwise None. ``error`` is non-empty when the configuration is
     unusable; callers must refuse rather than fall back to the trusted launch.
     The model and plugin manifests never set any of this.
     """
@@ -379,7 +380,14 @@ def plugin_isolation_setting() -> PluginIsolationSetting:
         # Trusted mode does not use the runtime, so a bad runtime path does not block it.
         return PluginIsolationSetting("trusted", runtime)
     if not raw_runtime:
-        return PluginIsolationSetting("sandboxed", None, "受限模式需要受限运行时；当前未配置 tools.isolatedRuntime。")
+        # The shipped runtime only supplies an interpreter; the mode above is
+        # still the host's explicit choice.
+        from personai.plugins.bundled_runtime import bundled_runtime_dir
+        bundled = bundled_runtime_dir()
+        if bundled is not None:
+            return PluginIsolationSetting("sandboxed", bundled)
+        return PluginIsolationSetting(
+            "sandboxed", None, "受限模式需要受限运行时；当前版本没有内置运行时，也未配置 tools.isolatedRuntime。")
     return PluginIsolationSetting("sandboxed", runtime, runtime_error)
 
 

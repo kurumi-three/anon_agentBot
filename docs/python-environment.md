@@ -88,6 +88,12 @@ powershell -ExecutionPolicy Bypass -File tools/build_portable.ps1 -Features live
 再从 `.venv` 执行打包；`--inexact` 保留开发环境的其他能力，实际打包内容仍由 `-Features` 控制。
 传入 `-Python` 时使用指定解释器，不自动管理那个环境的依赖。
 
+打包后脚本把受限插件运行时放进 `dist/PersonAI/runtime/python-3.13.17/`（见 [0008](decisions/0008-windows-sandboxed-plugin-execution.md)）。
+构建不联网，需要事先把官方压缩包放到 `build/vendor/python-runtime/python-3.13.17-embed-amd64.zip`：
+下载地址 `https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-amd64.zip`，
+SHA-256 `9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38`。
+缺少压缩包，或压缩包、解压结果与 `personai/plugins/bundled_runtime.py` 中的清单不符时，构建停止。
+
 ## 维护依赖
 
 ```powershell

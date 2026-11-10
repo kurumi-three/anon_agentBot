@@ -7,7 +7,7 @@ type Manifest = { id: string; name: string; version: string; description: string
 type CatalogItem = Manifest & { author: string; category: string; format: string; compatible: boolean; builtin: boolean; homepage: string; sha256: string };
 type Catalog = { items: CatalogItem[]; revision: string; source: string; updatedAt: number | null };
 type Installed = { id: string; manifest: Manifest; enabled: boolean; digest: string; error: string; busy: boolean; python: string; tools: { name: string; description: string }[] };
-type Isolation = { mode: 'sandboxed' | 'trusted'; runtime: string; available: boolean; reason: string };
+type Isolation = { mode: 'sandboxed' | 'trusted'; runtime: string; available: boolean; reason: string; bundledRuntime?: string };
 type Job = { id?: string; state: string; error?: string; result?: { message?: string } };
 const JOB_KEY = 'personai-plugin-job';
 
@@ -90,7 +90,9 @@ export function PluginsPage({ client }: { client: AdminClient }) {
       ? <Notice error={!installed.data.isolation.available}>{installed.data.isolation.available
         ? 'Python 插件在受限环境中运行（tools.pluginIsolation = sandboxed）：不能联网，读不到配置、密钥和聊天记录。'
         : '受限模式当前不可用：' + installed.data.isolation.reason + ' Python 插件不会启动，也不会改按信任模式运行。'}</Notice>
-      : <Notice>Python 插件按信任模式运行，拥有当前用户的文件与网络权限。将 tools.pluginIsolation 设为 sandboxed 并配置 tools.isolatedRuntime 后改为受限运行。</Notice>)}
+      : <Notice>Python 插件按信任模式运行，拥有当前用户的文件与网络权限。{installed.data.isolation.bundledRuntime
+        ? '将 tools.pluginIsolation 设为 sandboxed 后改为受限运行，使用随程序提供的运行时。'
+        : '将 tools.pluginIsolation 设为 sandboxed 并配置 tools.isolatedRuntime 后改为受限运行。'}</Notice>)}
     <section className="panel market-summary"><div><strong>{catalog.data?.items.length ?? 0} 个目录插件</strong><span className="muted"> · 已安装 {rows.length} 个 · 已启用 {rows.filter(row => row.enabled).length} 个</span></div><p className="muted">{catalog.data?.source ? '内置目录 + 自定义插件源' : '当前使用内置目录，可添加 PersonAI 兼容插件源。'}{catalog.data?.updatedAt ? ' · 更新于 ' + new Date(catalog.data.updatedAt * 1000).toLocaleString() : ''}</p></section>
     <div className="toolbar plugin-toolbar"><div className="tabs"><button className={tab === 'market' ? 'active' : ''} onClick={() => setTab('market')}>发现插件</button><button className={tab === 'installed' ? 'active' : ''} onClick={() => setTab('installed')}>已安装</button></div><input aria-label="搜索插件" placeholder="搜索名称、ID 或用途" value={query} onChange={e => setQuery(e.target.value)} />{tab === 'market' && <><select aria-label="插件分类" value={category} onChange={e => setCategory(e.target.value)}><option value="">所有分类</option>{categories.map(value => <option key={value}>{value}</option>)}</select><label className="check"><input type="checkbox" checked={compatibleOnly} onChange={e => setCompatibleOnly(e.target.checked)} />仅兼容</label></>}<button disabled={busy} onClick={reload}>刷新状态</button></div>
     {tab === 'market' ? <div className="plugin-grid">{items.map(row => {

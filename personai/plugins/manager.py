@@ -5,7 +5,8 @@ sandbox. All plugin tool invocations require confirmation in the host.
 
 python-stdio plugins run in one of two host-wide modes (decision 0008), chosen
 by ``tools.pluginIsolation``: ``trusted`` (the user-chosen interpreter) or
-``sandboxed`` (the runtime in ``tools.isolatedRuntime`` inside the OS sandbox).
+``sandboxed`` (inside the OS sandbox, on the runtime in ``tools.isolatedRuntime``
+or else the one shipped with the portable build, checked against its pin).
 Any unusable sandboxed configuration refuses; nothing falls back to trusted.
 Each enable records its mode and runtime identity, and a call made after either
 changes is refused until the plugin is enabled again. command-stdio plugins
@@ -27,6 +28,7 @@ import uuid
 from pathlib import Path
 
 from ..config import atomic_write_json, get_personai_dir
+from . import bundled_runtime
 from .package import ID_RE, PluginError, inspect_package, manifest_from, reject_link, safe_relative
 from .stdio import MCPProcess
 
@@ -93,6 +95,11 @@ def _launch_mode() -> dict:
     interpreter = setting.runtime / "python.exe"
     if not interpreter.is_file():
         raise PluginError("受限运行时目录中没有 python.exe；插件未启动。")
+    if bundled_runtime.is_bundled(setting.runtime):
+        reason = bundled_runtime.check_bundled(setting.runtime)
+        if reason:
+            raise PluginError(f"内置受限运行时与发布清单不符（{reason}），可能已损坏或被改动；插件未启动。"
+                              "请重新解压便携包。")
     return {"mode": "sandboxed", "runtime": str(setting.runtime), "interpreter": interpreter,
             "fingerprint": runtime_fingerprint(setting.runtime)}
 
@@ -109,11 +116,14 @@ def isolation_status() -> dict:
     from ..tools.policy import plugin_isolation_setting
     setting = plugin_isolation_setting()
     runtime = str(setting.runtime) if setting.runtime else ""
+    bundled = str(bundled_runtime.bundled_runtime_dir() or "")
     try:
         launch = _launch_mode()
     except PluginError as exc:
-        return {"mode": setting.mode, "runtime": runtime, "available": False, "reason": str(exc)}
-    return {"mode": launch["mode"], "runtime": launch.get("runtime", ""), "available": True, "reason": ""}
+        return {"mode": setting.mode, "runtime": runtime, "available": False, "reason": str(exc),
+                "bundledRuntime": bundled}
+    return {"mode": launch["mode"], "runtime": launch.get("runtime", ""), "available": True, "reason": "",
+            "bundledRuntime": bundled}
 
 
 def _tool_name(plugin_id, tool):
