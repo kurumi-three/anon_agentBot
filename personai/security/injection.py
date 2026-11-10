@@ -39,6 +39,8 @@ _log = get_logger("security.injection")
 # 判断标准：内容由外部决定（网页、别人写的文件、屏幕上的东西），或可能被
 # 更早的注入污染（记忆、知识库、会话回溯）。纯本机指标（get_system_status）
 # 和纯结构化 ID 列表不算，包起来只是白涨 token。
+# 内置工具的判定以这份名单为准，注册表据此给 ToolSpec.untrusted_output 补默认值；
+# 动态注册的工具（插件等）在定义上直接声明，不靠名字。
 UNTRUSTED_TOOLS: frozenset[str] = frozenset({
     "get_group_members",
     "web_fetch",
@@ -252,11 +254,17 @@ def wrap_untrusted(text: str, source: str) -> str:
     return f'<untrusted source="{_attr(source)}">{cleaned}</untrusted>'
 
 
-def wrap_tool_output(name: str, body: str) -> str:
-    """工具输出 → 提示词文本。不可信工具的产出会被标记并扫描。"""
+def wrap_tool_output(name: str, body: str, *, untrusted: bool | None = None) -> str:
+    """工具输出 → 提示词文本。不可信工具的产出会被标记并扫描。
+
+    ``untrusted`` 来自宿主的工具定义（ToolSpec.untrusted_output，经注册表盖到
+    结果上）；动态注册的插件工具靠它被覆盖。None 表示调用方没有这一信息，
+    回落到内置工具名单。成功结果与错误文本都经这里，按同一规则处理。
+    """
     text = str(body or "")
-    if name not in UNTRUSTED_TOOLS:
+    if not (untrusted or name in UNTRUSTED_TOOLS):
         return text
+    mark_external_read()
     return wrap_untrusted(text, f"tool:{name}")
 
 
@@ -285,15 +293,28 @@ def untrusted_system_clause() -> str:
 # 用 ContextVar 而不是全局变量：工具环整轮跑在同一线程/上下文里，
 # 标记自然随这一轮结束而失效，不会把一个会话的污染带给另一个会话。
 _TAINT: ContextVar[bool] = ContextVar("personai_injection_taint", default=False)
+# 本轮是否把外部内容读进了提示词。与 _TAINT 分开：扫描没命中不代表内容可信，
+# 确认卡需要分别说明“读过外部内容”和“检测到疑似注入”。
+_EXTERNAL: ContextVar[bool] = ContextVar("personai_external_read", default=False)
 
 
 def reset_taint() -> None:
     """每轮工具环开始时调用，清掉上一轮的标记。"""
     _TAINT.set(False)
+    _EXTERNAL.set(False)
+
+
+def mark_external_read() -> None:
+    _EXTERNAL.set(True)
+
+
+def turn_read_external() -> bool:
+    return _EXTERNAL.get()
 
 
 def mark_tainted() -> None:
     _TAINT.set(True)
+    _EXTERNAL.set(True)  # 命中只可能来自外部内容
 
 
 def turn_tainted() -> bool:

@@ -29,17 +29,21 @@ class ToolResult:
     artifacts: list[dict[str, Any]] = field(default_factory=list)
     # Local execution fact, never part of the model transcript.
     handler_executed: bool = False
+    # Stamped by the registry from ToolSpec.untrusted_output. None when the
+    # result did not come through a registry (the name list is used instead).
+    untrusted: Optional[bool] = None
 
     def as_tool_message(self) -> dict[str, str]:
         """OpenAI-style tool role message."""
         body = self.content if self.ok else (self.error or self.content or "tool failed")
-        # 工具输出进提示词的唯一收口：外部内容（网页/文件/屏幕/记忆）在这里被包进
-        # <untrusted> 块并扫一遍注入话术，见 personai/security/injection.py。
+        # 工具输出进提示词的唯一收口：外部内容（网页/文件/屏幕/记忆/插件）在这里
+        # 被包进 <untrusted> 块并扫一遍注入话术，成功结果与错误文本同样处理，
+        # 见 personai/security/injection.py。
         from personai.security.injection import wrap_tool_output
 
         msg: dict[str, str] = {
             "role": "tool",
-            "content": wrap_tool_output(self.name, body),
+            "content": wrap_tool_output(self.name, body, untrusted=self.untrusted),
         }
         if self.call_id:
             msg["tool_call_id"] = self.call_id
@@ -72,6 +76,11 @@ class ToolSpec:
     # None means undeclared; registration fails closed. Pure tools explicitly use ToolCapabilities().
     capabilities: Optional[ToolCapabilities] = None
     file_targets: Optional[FileTargets] = None
+    # Output (success text and error text alike) is external content: wrapped in
+    # <untrusted> and scanned for injection before it reaches the model. None
+    # takes the built-in default from personai.security.injection.UNTRUSTED_TOOLS
+    # at registration; dynamically registered tools (plugins) set it explicitly.
+    untrusted_output: Optional[bool] = None
 
     def openai_tool(self) -> dict[str, Any]:
         from copy import deepcopy
