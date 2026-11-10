@@ -3,11 +3,13 @@
 Only trusted Python MCP packages are supported. Declarations are NOT an OS
 sandbox. All plugin tool invocations require confirmation in the host.
 
-python-stdio plugins run in one of two host-wide modes (decision 0008):
-``sandboxed`` when ``tools.isolatedRuntime`` names a runtime directory, else
-``trusted``. Sandboxed launches use that runtime inside the OS sandbox and
-refuse when the sandbox fails; they never fall back to the trusted launch.
-command-stdio plugins always use the trusted launch.
+python-stdio plugins run in one of two host-wide modes (decision 0008), chosen
+by ``tools.pluginIsolation``: ``trusted`` (the user-chosen interpreter) or
+``sandboxed`` (the runtime in ``tools.isolatedRuntime`` inside the OS sandbox).
+Any unusable sandboxed configuration refuses; nothing falls back to trusted.
+Each enable records its mode and runtime identity, and a call made after either
+changes is refused until the plugin is enabled again. command-stdio plugins
+always use the trusted launch.
 """
 from __future__ import annotations
 from personai.tools.capabilities import ToolCapabilities
@@ -46,31 +48,72 @@ def _invalidate():
     invalidate_default_registry()
 
 
+MAX_RUNTIME_FILES = 2000
+
+
+def runtime_fingerprint(runtime_dir: Path) -> str:
+    """Identity of a runtime directory: relative path and size of every file,
+    plus the full content of each ``._pth`` file (which fixes the module search
+    path). Changing, adding or removing a file changes the identity. Not a
+    content hash of every file: the plugin cannot write the runtime, and the
+    shipped runtime is hash-checked separately when it is unpacked."""
+    digest = hashlib.sha256()
+    count = 0
+    for path in sorted(p for p in runtime_dir.rglob("*") if p.is_file()):
+        count += 1
+        if count > MAX_RUNTIME_FILES:
+            raise PluginError("受限运行时目录文件过多，无法确认其内容。")
+        relative = path.relative_to(runtime_dir).as_posix()
+        digest.update(f"{relative}\0{path.stat().st_size}\0".encode("utf-8"))
+        if path.suffix == "._pth":
+            digest.update(path.read_bytes())
+    if count == 0:
+        raise PluginError("受限运行时目录为空。")
+    return digest.hexdigest()
+
+
+def _launch_mode() -> dict:
+    """The current host launch mode for python-stdio plugins.
+
+    Returns ``{"mode": "trusted"}`` or ``{"mode": "sandboxed", "runtime": str,
+    "interpreter": Path, "fingerprint": str}``. Raises PluginError for any
+    unusable sandboxed configuration; it never degrades to trusted.
+    """
+    from ..tools.policy import plugin_isolation_setting
+    from personai.security.execution import process_sandbox
+    setting = plugin_isolation_setting()
+    if setting.error:
+        raise PluginError(setting.error + " 插件未启动。")
+    if setting.mode == "trusted":
+        return {"mode": "trusted"}
+    sandbox = process_sandbox()
+    if not sandbox.available():
+        notes = "；".join(sandbox.guarantee().notes) or "当前平台不支持受限插件执行。"
+        raise PluginError(f"已选择受限模式，但{notes} 插件未启动。")
+    interpreter = setting.runtime / "python.exe"
+    if not interpreter.is_file():
+        raise PluginError("受限运行时目录中没有 python.exe；插件未启动。")
+    return {"mode": "sandboxed", "runtime": str(setting.runtime), "interpreter": interpreter,
+            "fingerprint": runtime_fingerprint(setting.runtime)}
+
+
+def _isolation_record(launch: dict) -> dict:
+    """The part of a launch mode stored with the plugin record at enable time."""
+    if launch["mode"] == "trusted":
+        return {"mode": "trusted"}
+    return {"mode": "sandboxed", "runtime": launch["runtime"], "fingerprint": launch["fingerprint"]}
+
+
 def isolation_status() -> dict:
     """Host-wide launch mode for python-stdio plugins, for the admin page."""
-    from ..tools.policy import isolated_runtime_dir
-    from personai.security.execution import process_sandbox
-    runtime_dir = isolated_runtime_dir()
-    if runtime_dir is None:
-        return {"mode": "trusted", "runtime": "", "available": False, "reason": ""}
-    sandbox = process_sandbox()
-    available = sandbox.available() and (runtime_dir / "python.exe").is_file()
-    reason = "" if available else ("运行时目录中没有 python.exe。" if sandbox.available()
-                                   else "；".join(sandbox.guarantee().notes))
-    return {"mode": "sandboxed", "runtime": str(runtime_dir), "available": available, "reason": reason}
-
-
-def _sandboxed_runtime() -> Path | None:
-    """The configured restricted interpreter, or None in trusted mode. A
-    configured directory without python.exe is refused rather than skipped."""
-    from ..tools.policy import isolated_runtime_dir
-    runtime_dir = isolated_runtime_dir()
-    if runtime_dir is None:
-        return None
-    interpreter = runtime_dir / "python.exe"
-    if not interpreter.is_file():
-        raise PluginError("已配置受限运行时，但目录中没有 python.exe；插件未启动。")
-    return interpreter
+    from ..tools.policy import plugin_isolation_setting
+    setting = plugin_isolation_setting()
+    runtime = str(setting.runtime) if setting.runtime else ""
+    try:
+        launch = _launch_mode()
+    except PluginError as exc:
+        return {"mode": setting.mode, "runtime": runtime, "available": False, "reason": str(exc)}
+    return {"mode": launch["mode"], "runtime": launch.get("runtime", ""), "available": True, "reason": ""}
 
 
 def _tool_name(plugin_id, tool):
@@ -163,6 +206,13 @@ class PluginManager:
                     manifest_from({"plugin.json": json.dumps(manifest).encode(), entry: b""})
                 if manifest["id"] != plugin_id:
                     raise ValueError("manifest identity mismatch")
+                isolation = record.get("isolation")
+                if isolation is not None and isolation != {"mode": "trusted"} and not (
+                        isinstance(isolation, dict) and set(isolation) == {"mode", "runtime", "fingerprint"}
+                        and isolation["mode"] == "sandboxed" and isinstance(isolation["runtime"], str)
+                        and isinstance(isolation["fingerprint"], str)
+                        and re.fullmatch(r"[a-f0-9]{64}", isolation["fingerprint"])):
+                    raise ValueError("invalid isolation")
                 tools = record.get("tools")
                 if not isinstance(tools, list) or len(tools) > MAX_TOOLS or (record["enabled"] and not tools):
                     raise ValueError("invalid tools")
@@ -293,7 +343,8 @@ class PluginManager:
             if expected_digest != record["digest"]:
                 raise PluginError("插件版本已变化，请重新查看后确认。")
             is_command = record["manifest"]["runtime"].get("kind") == "command-stdio"
-            sandboxed = None if is_command else _sandboxed_runtime()
+            launch = {"mode": "trusted"} if is_command else _launch_mode()
+            sandboxed = launch.get("interpreter")
             if sandboxed is not None:
                 # The host-configured runtime replaces the user-chosen interpreter.
                 interpreter = sandboxed
@@ -339,7 +390,8 @@ class PluginManager:
                 if total + len(tools) > MAX_ACTIVE_TOOLS:
                     raise PluginError("启用工具总数超过 48 项，请先停用不需要的插件。")
                 record.update(enabled=True, tools=tools,
-                              python=(str(interpreter) if interpreter else " ".join(argv)), error="")
+                              python=(str(interpreter) if interpreter else " ".join(argv)), error="",
+                              isolation=_isolation_record(launch))
                 self._write(state)
                 return copy.deepcopy(record)
         except Exception as exc:
@@ -407,9 +459,14 @@ class PluginManager:
             snapshot = copy.deepcopy(record)
         try:
             is_command = snapshot["manifest"]["runtime"].get("kind") == "command-stdio"
-            # Re-read the mode at call time: a plugin enabled in one mode must not
-            # silently run in the other after the host setting changes.
-            sandboxed = None if is_command else _sandboxed_runtime()
+            launch = {"mode": "trusted"} if is_command else _launch_mode()
+            # Records written before 0008 have no isolation field; they were
+            # enabled in trusted mode. A call may only run in the mode and with
+            # the runtime its enable recorded; anything else needs a new enable.
+            enabled_as = snapshot.get("isolation") or {"mode": "trusted"}
+            if not is_command and enabled_as != _isolation_record(launch):
+                raise PluginError("插件运行方式或受限运行时已变化，旧授权失效；请停用后重新启用。")
+            sandboxed = launch.get("interpreter")
             argv, fixed_env, entry = self._launch_argv(snapshot, snapshot.get("python") or "")
 
             def invoke(rpc):

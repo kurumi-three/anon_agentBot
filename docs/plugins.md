@@ -115,9 +115,13 @@ ID 只接受小写字母开头、字母/数字/连字符，最多 24 字符。�
 
 ### 两种运行模式（python-stdio）
 
-宿主按 `app-config.json` 的 `tools.isolatedRuntime` 决定 python-stdio 插件的运行方式，对全部插件统一生效。取舍见 [0008](decisions/0008-windows-sandboxed-plugin-execution.md)。
+宿主按 `app-config.json` 的 `tools.pluginIsolation` 决定 python-stdio 插件的运行方式，对全部插件统一生效。受限模式使用 `tools.isolatedRuntime` 指定的运行时目录。取舍见 [0008](decisions/0008-windows-sandboxed-plugin-execution.md)。
 
-| | 信任模式（未配置，默认） | 受限模式（已配置） |
+```json
+{ "tools": { "pluginIsolation": "sandboxed", "isolatedRuntime": "D:\\path\\to\\python-runtime" } }
+```
+
+| | 信任模式（`trusted`，未设置时默认） | 受限模式（`sandboxed`） |
 | --- | --- | --- |
 | 解释器 | 启用时选择的 Python，可用其中的第三方库 | 配置目录中的 `python.exe`（建议官方 Embeddable 包），不加载第三方库 |
 | 文件 | 当前用户能读写的都能读写 | 只读运行时目录与插件包目录；读不到 `.personai`、密钥和聊天记录 |
@@ -126,8 +130,9 @@ ID 只接受小写字母开头、字母/数字/连字符，最多 24 字符。�
 | 失败时 | — | 沙箱建立失败即拒绝启动，不退回信任模式 |
 
 - 受限模式目前只在 Windows 上实现（AppContainer＋Job Object）。其他平台配置后会拒绝启动 python-stdio 插件，并说明该平台暂不支持。
-- 每次调用都按当前配置重新判断模式。切换配置后，已启用的插件下一次调用即按新模式运行；不兼容新模式的插件会在调用时报错，可停用后重新启用。
-- 配置的目录中没有 `python.exe` 时拒绝启动，不会改用其他解释器。
+- 配置有误一律拒绝启动，不退回信任模式：`pluginIsolation` 取值不是 `trusted` 或 `sandboxed`；只设置了 `isolatedRuntime` 而没有设置 `pluginIsolation`；受限模式下运行时目录不存在、没有 `python.exe`，或当前平台没有沙箱后端。
+- 启用时记录运行模式；受限模式还记录运行时目录和运行时清单的指纹（文件相对路径、大小，以及 `._pth` 的内容）。调用时只要模式、目录或清单与启用时不同，就拒绝执行，需要停用后重新启用。这样切换配置不会让已授权的插件悄悄换一种方式运行。
+- 0008 之前启用的插件记录里没有运行模式，按信任模式处理。
 - command-stdio 插件不受此配置影响，始终按信任模式运行。
 - 受管 Agent 会话仍然拒绝插件进程，两种模式都一样。是否在受限模式下放开受管调用，另行决定。
 - 依赖第三方库或插件数据目录的插件不能在受限模式下运行。
