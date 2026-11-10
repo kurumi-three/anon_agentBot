@@ -443,6 +443,8 @@ class AgentHost:
                     if isinstance(payload.get("action"), dict)
                     else {}
                 ),
+                "notes": [str(note) for note in payload.get("notes") or [] if str(note).strip()][:6]
+                if isinstance(payload.get("notes"), list) else [],
                 "createdAt": str(payload.get("createdAt") or "")
                 or datetime.now(timezone.utc).isoformat(),
             }

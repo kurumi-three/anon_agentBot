@@ -81,6 +81,9 @@ class ToolSpec:
     # takes the built-in default from personai.security.injection.UNTRUSTED_TOOLS
     # at registration; dynamically registered tools (plugins) set it explicitly.
     untrusted_output: Optional[bool] = None
+    # Name shown to the user on confirmation cards. Empty means the tool name.
+    # Dynamic tools set it so the card never shows a generated identifier.
+    display_name: str = ""
 
     def openai_tool(self) -> dict[str, Any]:
         from copy import deepcopy

@@ -321,6 +321,46 @@ def turn_tainted() -> bool:
     return _TAINT.get()
 
 
+MODEL_LOCATIONS = ("cloud", "local", "unknown")
+
+
+def model_location(base_url: str) -> str:
+    """Where the active model runs, judged only by its endpoint host: a loopback
+    host is local, any other host is cloud, an unparsable or empty URL is unknown."""
+    from urllib.parse import urlsplit
+    try:
+        host = (urlsplit(str(base_url or "")).hostname or "").lower()
+    except ValueError:
+        return "unknown"
+    if not host:
+        return "unknown"
+    return "local" if host in ("127.0.0.1", "::1", "localhost") or host.startswith("127.") else "cloud"
+
+
+def confirmation_notes(*, untrusted_output: bool, model_location: str) -> list[str]:
+    """Plain-language notes for a confirmation card, one per fact.
+
+    The two turn marks are reported separately: reading external content does
+    not mean an injection was found, and finding none never means the content
+    is safe. The model-location note applies only to tools whose output is
+    external content; it states where that output will go once it joins the
+    conversation. Nothing here adds a second confirmation.
+    """
+    notes: list[str] = []
+    if turn_tainted():
+        notes.append("检测：本轮读到的外部内容里有疑似注入，已拦截可疑片段。")
+    elif turn_read_external():
+        notes.append("来源：本轮已经读过外部内容（网页、文件、屏幕等）。扫描没有发现已知的注入话术，但这不代表内容安全。")
+    if untrusted_output:
+        if model_location == "local":
+            notes.append("去向：这个操作返回的文本会加入对话，由本机模型处理，不发送到外部模型服务。")
+        elif model_location == "cloud":
+            notes.append("去向：这个操作返回的文本会加入对话，并发送给所配置的模型服务商，也可能用于后续对话和摘要。")
+        else:
+            notes.append("去向：这个操作返回的文本会加入对话。无法确认当前模型是否在本机运行，按会发送给模型服务商对待，也可能用于后续对话和摘要。")
+    return notes
+
+
 def should_escalate(name: str) -> bool:
     """本轮读到过注入尝试，且这个工具静默执行会造成外泄/污染 → 必须确认。"""
     return turn_tainted() and str(name or "") in SENSITIVE_TOOLS

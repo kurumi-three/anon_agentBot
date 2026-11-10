@@ -13,7 +13,7 @@ import re
 import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextvars import copy_context
+from contextvars import ContextVar, copy_context
 from typing import Any, Callable, Optional
 
 from personai.common.log import get_logger
@@ -335,6 +335,7 @@ def run_tool_loop_with_fallback(
     pause_on_budget: bool = False,
     parallel_searches: bool = False,
     approval_available: Optional[bool] = None,
+    model_location: str = "unknown",
 ) -> str:
     """工具环 + 统一兜底:chat_panel 与 chat_api runtime 共用的编排入口。
 
@@ -361,6 +362,7 @@ def run_tool_loop_with_fallback(
             pause_on_budget=pause_on_budget,
             parallel_searches=parallel_searches,
             approval_available=approval_available,
+            model_location=model_location,
         )
     except ToolLoopError as exc:
         if should_stop and should_stop():
@@ -414,6 +416,25 @@ def _assistant_tool_call_message(result: ChatCompletionResult) -> dict[str, Any]
     }
 
 
+_model_location: ContextVar[str] = ContextVar("tool_loop_model_location", default="unknown")
+
+
+def _confirmation_notes(spec: Any, registry: Optional[ToolRegistry] = None) -> list[str]:
+    from personai.security.injection import confirmation_notes
+    untrusted = (registry.output_untrusted(spec.name) if registry is not None
+                 else bool(getattr(spec, "untrusted_output", False)))
+    return confirmation_notes(untrusted_output=bool(untrusted), model_location=_model_location.get())
+
+
+def _with_notes(interaction: dict[str, Any], notes: list[str]) -> dict[str, Any]:
+    """Attach the notes as a list (for UIs that lay them out) and as text appended
+    to the message (for UIs that only show the message)."""
+    if notes:
+        interaction["notes"] = list(notes)
+        interaction["message"] = (str(interaction.get("message") or "").rstrip() + "\n\n" + "\n".join(notes)).strip()
+    return interaction
+
+
 def _confirmation_payload(call: ToolCall, spec: Any, round_idx: int) -> dict[str, Any]:
     message = str(spec.description or "This action needs confirmation.")
     # 确认弹窗只显示 message；需要用户看清具体授权对象（如目录路径）时，
@@ -426,17 +447,19 @@ def _confirmation_payload(call: ToolCall, spec: Any, round_idx: int) -> dict[str
                 message = dynamic.strip()
         except Exception:  # noqa: BLE001
             pass
+    label = str(getattr(spec, "display_name", "") or "").strip()
     return {
         "type": "confirmation",
         "status": "waiting",
         "interactionId": f"tool-confirm-{uuid.uuid4().hex}",
-        "title": f"Allow Agent to run {call.name}?",
+        "title": f"允许执行{label}？" if label else f"Allow Agent to run {call.name}?",
         "message": message,
         "risk": str(spec.risk or "medium"),
         "action": {
             "kind": "tool_call",
             "name": call.name,
             "arguments": deepcopy(call.arguments or {}),
+            **({"label": label} if label else {}),
         },
         "callId": call.id,
         "round": round_idx,
@@ -577,6 +600,11 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
             interaction['risk'] = 'high'
             interaction['reason'] = permission.message
             interaction['message'] = f"{permission.message}\n{interaction['message']}"
+        notes = _confirmation_notes(spec, registry)
+        if permission.tainted:
+            # The escalation reason above already reports the injection hit.
+            notes = [note for note in notes if not note.startswith("检测：")]
+        _with_notes(interaction, notes)
         interaction_id = str(interaction['interactionId'])
         evidence('waiting', executed=False)
         approval = request_tool_approval(interaction, request_approval,
@@ -716,6 +744,7 @@ def run_tool_loop(
     pause_on_budget: bool = False,
     parallel_searches: bool = False,
     approval_available: Optional[bool] = None,
+    model_location: str = "unknown",
 ) -> str:
     """Run tool rounds then return final assistant text.
 
@@ -728,9 +757,12 @@ def run_tool_loop(
     if max_rounds < 1:
         max_rounds = 1
     # 每轮清掉上一轮的污染标记：工具环整轮跑在同一上下文里，标记不该跨轮串味
-    from personai.security.injection import reset_taint
+    from personai.security.injection import reset_taint, MODEL_LOCATIONS
 
     reset_taint()
+    # Where the model runs, for the confirmation-card note on where tool output
+    # goes. Anything unexpected is treated as unknown, which reads as "may be sent".
+    _model_location.set(model_location if model_location in MODEL_LOCATIONS else "unknown")
     working: list[dict[str, Any]] = list(messages)
     schemas = registry.openai_tools()
     ckw = dict(complete_kwargs or {})
