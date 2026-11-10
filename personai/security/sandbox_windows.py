@@ -112,12 +112,17 @@ class Enforcement:
 def declared_enforcement() -> Enforcement:
     """The AppContainer backend's honest current guarantees.
 
-    These reflect what the 0008 probes verified, not an aspiration. ``network``
-    stays ``'partial'`` because only TCP (IPv4/IPv6 loopback and LAN) was proven;
-    UDP/DNS, outbound external traffic and named-pipe IPC are not yet verified and
-    are preconditions for 开放执行, not for接线. ``file_read`` is ``'partial'``
-    because system directories (e.g. ``C:/Windows``) stay readable even though the
-    host's secrets, config and chat databases do not.
+    These reflect what the 0008 probes verified, not an aspiration. The open
+    probe (2026-11-10, four runs) showed TCP to loopback/LAN/external, UDP, DNS,
+    the probe's named pipes and handles to the host process all denied for the
+    plugin and its child, and the process-count and memory limits trigger.
+    ``network`` stays ``'partial'`` because that is one machine and a finite
+    target list, and IPC was checked only for named pipes and process handles.
+    ``resource_limits`` stays ``'partial'`` because CPU time and total Job memory
+    are not capped.
+    ``file_read`` is ``'partial'`` because system directories (e.g.
+    ``C:/Windows``) stay readable even though the host's secrets, config and chat
+    databases do not.
     """
     return Enforcement(
         file_read="partial",
@@ -127,8 +132,8 @@ def declared_enforcement() -> Enforcement:
         resource_limits="partial",
         notes=(
             "系统目录（如 C:/Windows）对受限进程仍可读；宿主密钥、配置与聊天库不授权。",
-            "网络仅验证 TCP；UDP/DNS、外网与命名管道属于开放执行前置，未验证。",
-            "进程数与内存上限已设置，实际触发未验证。",
+            "网络与 IPC 只在一台机器上对有限目标实测：TCP、UDP、DNS、命名管道与宿主进程句柄均被拒绝。",
+            "进程数上限 8、单进程内存上限 512 MB，已实测触发；CPU 时间与 Job 总内存未设上限。",
         ),
     )
 
