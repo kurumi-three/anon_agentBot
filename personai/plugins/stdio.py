@@ -232,10 +232,11 @@ class MCPProcess:
                       session_name: str | None = None):
         """Run a python-stdio plugin inside the OS sandbox and execute action(rpc).
 
-        ``runtime`` is the host-configured restricted interpreter (its directory is
-        granted read+execute); ``entry`` is the verified package script. The plugin
-        reads only the granted read_paths (runtime, entry's package, per-call input
-        copies) and writes only write_paths (the per-call output dir). No plugin
+        ``runtime`` is the host-configured restricted interpreter; its directory
+        is made readable through the backend's shared runtime grant, never edited
+        per launch. ``entry`` is the verified package script. The plugin reads
+        only the runtime, entry's package and the per-call input copies in
+        read_paths, and writes only write_paths (the per-call output dir). No plugin
         data dir is passed and the host environment is not inherited. If no sandbox
         backend is available, this refuses — it never falls back to a bare Popen.
         """
@@ -257,8 +258,8 @@ class MCPProcess:
         name = session_name or f"PersonAI.Plugin.{uuid.uuid4().hex[:16]}"
         # The restricted process's working directory must be a directory the
         # container can access, never the plugin data dir. Prefer the per-call
-        # writable output dir; otherwise the runtime's own directory (granted
-        # read+execute below). runtime is python.exe, so use its parent.
+        # writable output dir; otherwise the runtime's own directory (readable
+        # through allow_runtime below). runtime is python.exe, so use its parent.
         runtime_dir = runtime.parent
         cwd = write_paths[0] if write_paths else runtime_dir
         command_line = _python_command_line(runtime, entry)
@@ -269,7 +270,8 @@ class MCPProcess:
                 session = sandbox.open_session(name)
                 self._sandbox_session = session
                 try:
-                    for path in (runtime_dir, entry.parent, *read_paths):
+                    session.allow_runtime(runtime_dir)
+                    for path in (entry.parent, *read_paths):
                         session.allow_read(path)
                     for path in write_paths:
                         session.allow_write(path)
