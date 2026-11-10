@@ -327,23 +327,60 @@ def locate_workspace_path(path, config, *, must_exist=False):
     return resolve_path(path, config, must_exist=must_exist)
 
 
-def isolated_runtime_dir() -> Optional[Path]:
-    """The restricted runtime directory for B4 plugins, from app-config
-    ``tools.isolatedRuntime``. Returns a resolved path only when it is an
-    existing directory; otherwise None so callers can refuse rather than guess.
-    The model and plugin manifests never set this — it is host configuration."""
+PLUGIN_ISOLATION_MODES = ("trusted", "sandboxed")
+
+
+@dataclass(frozen=True)
+class PluginIsolationSetting:
+    """Host configuration for how python-stdio plugins run (decision 0008).
+
+    ``mode`` comes from ``tools.pluginIsolation`` and is the only switch.
+    ``runtime`` is the configured runtime directory (``tools.isolatedRuntime``),
+    or None when unset. ``error`` is non-empty when the configuration is
+    unusable; callers must refuse rather than fall back to the trusted launch.
+    The model and plugin manifests never set any of this.
+    """
+    mode: str
+    runtime: Optional[Path]
+    error: str = ""
+
+
+def plugin_isolation_setting() -> PluginIsolationSetting:
     section = load_app_config().get("tools")
-    if not isinstance(section, dict):
-        return None
-    raw = str(section.get("isolatedRuntime") or "").strip()
-    if not raw:
-        return None
-    path = Path(raw).expanduser()
-    try:
-        resolved = path.resolve()
-    except OSError:
-        return None
-    return resolved if resolved.is_dir() else None
+    section = section if isinstance(section, dict) else {}
+    raw_mode = section.get("pluginIsolation")
+    raw_runtime = str(section.get("isolatedRuntime") or "").strip()
+    runtime = None
+    runtime_error = ""
+    if raw_runtime:
+        try:
+            runtime = Path(raw_runtime).expanduser().resolve()
+        except OSError:
+            runtime = Path(raw_runtime)
+            runtime_error = f"受限运行时路径无法解析：{raw_runtime}"
+        else:
+            if not runtime.is_dir():
+                runtime_error = f"受限运行时目录不存在：{runtime}"
+
+    mode = str(raw_mode).strip().lower() if raw_mode is not None else ""
+    if mode == "":
+        if raw_runtime:
+            # A runtime path alone never decides the mode. Ambiguous configuration
+            # is refused rather than guessed in either direction.
+            return PluginIsolationSetting(
+                "sandboxed", runtime,
+                "已配置受限运行时，但没有设置 tools.pluginIsolation；请设为 sandboxed 或 trusted。")
+        return PluginIsolationSetting("trusted", None)
+    if mode not in PLUGIN_ISOLATION_MODES:
+        # An unknown value fails closed: treated as sandboxed and refused.
+        return PluginIsolationSetting(
+            "sandboxed", runtime, f"tools.pluginIsolation 只能是 trusted 或 sandboxed，当前为 {raw_mode!r}。")
+    if mode == "trusted":
+        # Trusted mode does not use the runtime, so a bad runtime path does not block it.
+        return PluginIsolationSetting("trusted", runtime)
+    if not raw_runtime:
+        return PluginIsolationSetting("sandboxed", None, "受限模式需要受限运行时；当前未配置 tools.isolatedRuntime。")
+    return PluginIsolationSetting("sandboxed", runtime, runtime_error)
 
 
 def match_workspace_path(path: str | Path, config: ToolsConfig) -> Optional[tuple[Path, str, Path]]:
