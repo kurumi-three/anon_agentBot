@@ -58,6 +58,13 @@ if (-not (Test-Path -LiteralPath (Join-Path $PortableDir "PersonAI.exe"))) {
     throw "Portable executable was not produced: $PortableDir"
 }
 
+# Runtime for sandboxed plugins (decision 0008): the pinned official archive from
+# build/vendor/python-runtime/, checked by SHA-256 and file list. Never downloaded.
+& $Python (Join-Path $PSScriptRoot "bundle_runtime.py") $PortableDir
+if ($LASTEXITCODE -ne 0) {
+    throw "Plugin runtime bundling failed with exit code $LASTEXITCODE"
+}
+
 Set-Content -LiteralPath (Join-Path $PortableDir "portable.flag") -Value "" -Encoding Ascii
 Copy-Item -LiteralPath (Join-Path $Root "README.md") -Destination $PortableDir -Force
 

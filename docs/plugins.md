@@ -115,7 +115,15 @@ ID 只接受小写字母开头、字母/数字/连字符，最多 24 字符。�
 
 ### 两种运行模式（python-stdio）
 
-宿主按 `app-config.json` 的 `tools.pluginIsolation` 决定 python-stdio 插件的运行方式，对全部插件统一生效。受限模式使用 `tools.isolatedRuntime` 指定的运行时目录。取舍见 [0008](decisions/0008-windows-sandboxed-plugin-execution.md)。
+宿主按 `app-config.json` 的 `tools.pluginIsolation` 决定 python-stdio 插件的运行方式，对全部插件统一生效。取舍见 [0008](decisions/0008-windows-sandboxed-plugin-execution.md)。
+
+Windows 便携包自带受限运行时（`runtime\python-3.13.17\`，Python 官方 Embeddable 包，未改动），只需：
+
+```json
+{ "tools": { "pluginIsolation": "sandboxed" } }
+```
+
+源码运行或想换运行时，用 `tools.isolatedRuntime` 指定目录，它优先于内置运行时：
 
 ```json
 { "tools": { "pluginIsolation": "sandboxed", "isolatedRuntime": "D:\\path\\to\\python-runtime" } }
@@ -130,7 +138,8 @@ ID 只接受小写字母开头、字母/数字/连字符，最多 24 字符。�
 | 失败时 | — | 沙箱建立失败即拒绝启动，不退回信任模式 |
 
 - 受限模式目前只在 Windows 上实现（AppContainer＋Job Object）。其他平台配置后会拒绝启动 python-stdio 插件，并说明该平台暂不支持。
-- 配置有误一律拒绝启动，不退回信任模式：`pluginIsolation` 取值不是 `trusted` 或 `sandboxed`；只设置了 `isolatedRuntime` 而没有设置 `pluginIsolation`；受限模式下运行时目录不存在、没有 `python.exe`，或当前平台没有沙箱后端。
+- 配置有误一律拒绝启动，不退回信任模式：`pluginIsolation` 取值不是 `trusted` 或 `sandboxed`；只设置了 `isolatedRuntime` 而没有设置 `pluginIsolation`；受限模式下运行时目录不存在、没有 `python.exe`，既没有配置运行时、当前版本也没有内置运行时，或当前平台没有沙箱后端。
+- 内置运行时只解决“有没有运行时”，不替你选择模式：没有设置 `pluginIsolation` 时仍按信任模式运行。每次启动前按发布清单核对内置运行时的每个文件；文件被改动、多出或缺少时拒绝启动，需要重新解压便携包。不要往这个目录里放东西。
 - 启用时记录运行模式；受限模式还记录运行时目录和运行时清单的指纹（文件相对路径、大小，以及 `._pth` 的内容）。调用时只要模式、目录或清单与启用时不同，就拒绝执行，需要停用后重新启用。这样切换配置不会让已授权的插件悄悄换一种方式运行。
 - 0008 之前启用的插件记录里没有运行模式，按信任模式处理。
 - 首次以受限模式启动时，宿主给运行时目录加一条只读授权，对象是 PersonAI 专用的固定能力 SID；之后每次启动只带上这个能力，不再改写运行时目录的权限，多个 PersonAI 同时运行也不会互相覆盖。这条授权在退出后保留，删除运行时目录即一并删除。运行时目录里不能有符号链接或目录联接，否则拒绝授权。

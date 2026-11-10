@@ -389,16 +389,20 @@ class SandboxProfile:
             raise SandboxError("profile", "无法删除 AppContainer 档。", winerror=hr & 0xFFFFFFFF)
 
 
+# icacls is a console program; in the windowed app every call would flash a console.
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
 def _icacls(*args: str, what: str) -> None:
     result = subprocess.run(["icacls", *args], capture_output=True, encoding="utf-8",
-                            errors="replace", check=False)
+                            errors="replace", check=False, creationflags=_NO_WINDOW)
     if result.returncode != 0:
         raise SandboxError(what, f"icacls {what} 失败。", winerror=result.returncode)
 
 
 def _acl_text(path: Path | str) -> str:
     result = subprocess.run(["icacls", str(path)], capture_output=True, encoding="utf-8",
-                            errors="replace", check=False)
+                            errors="replace", check=False, creationflags=_NO_WINDOW)
     return result.stdout or ""
 
 
@@ -499,7 +503,7 @@ def _grant_stragglers(root: Path, capability: CapabilitySid) -> None:
     inherit from its folder keeps its own DACL, and ``/T`` leaves it alone. A
     link is refused, never granted, because icacls would grant its target."""
     for entry in sorted(root.rglob("*")):
-        if entry.is_symlink() or entry.is_junction():
+        if entry.is_symlink() or (hasattr(entry, "is_junction") and entry.is_junction()):
             raise SandboxError("runtime", f"运行时目录中有链接，无法授权：{entry.relative_to(root)}")
         if capability.sid_string in _acl_text(entry):
             continue
@@ -512,7 +516,7 @@ def _runtime_granted(path: Path | str, capability: CapabilitySid) -> bool:
     it carries the capability. icacls /T prints one blank-line-separated block
     per entry; the trailing summary line has no ACE and is skipped."""
     result = subprocess.run(["icacls", str(path), "/T", "/C"], capture_output=True, encoding="utf-8",
-                            errors="replace", check=False)
+                            errors="replace", check=False, creationflags=_NO_WINDOW)
     if result.returncode != 0:
         return False
     blocks = [b for b in (result.stdout or "").replace("\r\n", "\n").split("\n\n") if ":(" in b]
