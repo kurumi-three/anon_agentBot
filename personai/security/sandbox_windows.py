@@ -63,6 +63,12 @@ _SYNCHRONIZE = 0x00100000
 # AppContainer profile names: letters, digits and dots, up to 64 chars.
 _PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9.]{0,63}")
 
+# icacls rewrites a whole DACL (read, modify, write back). Two concurrent edits of
+# the same directory lose each other's ACEs: a grant vanishes, or a revoked ACE
+# survives. Every launch shares the runtime directory, so all ACL edits in this
+# process are serialized. Edits from another process are not covered.
+_ACL_LOCK = threading.Lock()
+
 # The five launch stages 0008 requires reported distinctly on failure.
 STAGE_PIPE = "pipe"
 STAGE_ATTR = "attr"
@@ -324,10 +330,12 @@ class SandboxProfile:
         output); never grant a parent, because a child directory inherits a
         parent grant and that is exactly how an unrelated path can leak.
         """
-        self._icacls(str(path), "/grant", f"*{self.sid_string}:{permissions}", "/T", "/C", what="grant")
+        with _ACL_LOCK:
+            self._icacls(str(path), "/grant", f"*{self.sid_string}:{permissions}", "/T", "/C", what="grant")
 
     def revoke(self, path: Path | str) -> None:
-        self._icacls(str(path), "/remove", f"*{self.sid_string}", "/T", "/C", what="revoke")
+        with _ACL_LOCK:
+            self._icacls(str(path), "/remove", f"*{self.sid_string}", "/T", "/C", what="revoke")
 
     def granted(self, path: Path | str) -> bool:
         """True if the container SID still appears in ``path``'s ACL. Use it to

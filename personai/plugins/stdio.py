@@ -17,7 +17,11 @@ import uuid
 from pathlib import Path
 from typing import Callable
 
+from personai.common.log import get_logger
+
 from .package import PluginError
+
+_log = get_logger("plugins.stdio")
 
 PROTOCOL_VERSION = "2024-11-05"
 MAX_MESSAGE_BYTES = 256_000
@@ -236,6 +240,7 @@ class MCPProcess:
         backend is available, this refuses — it never falls back to a bare Popen.
         """
         from personai.security.execution import ProcessSpec, process_sandbox
+        from personai.security.sandbox_windows import SandboxError
 
         if self._cancelled.is_set() or should_stop():
             raise PluginError("插件操作已取消，未启动。")
@@ -270,7 +275,10 @@ class MCPProcess:
                         session.allow_write(path)
                     handle = session.launch(ProcessSpec(command_line=command_line, cwd=Path(cwd)))
                 except Exception:
-                    session.close()
+                    try:
+                        session.close()
+                    except Exception as cleanup:  # noqa: BLE001 — keep the launch error
+                        _log.warning("受限插件启动失败后清理未完成：%s", cleanup)
                     self._sandbox_session = None
                     raise
                 self._sandbox_handle = handle
@@ -312,6 +320,8 @@ class MCPProcess:
                 return result
         except PluginError:
             raise
+        except SandboxError as exc:
+            raise PluginError(f"无法在受限环境中启动插件：{exc}") from exc
         except OSError as exc:
             raise PluginError(f"无法启动受限插件（{type(exc).__name__}）。") from exc
         finally:

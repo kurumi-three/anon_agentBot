@@ -16,7 +16,7 @@
 | [0005 会话内文件写入授权](0005-session-scoped-approval.md) | 暂缓，待使用证据 | B2；未实现，重新启动条件见记录 |
 | [0006 后台采集服务的单实例与停止归属](0006-background-capture-single-instance.md) | 已实现 | A3 第一步；本批提交 |
 | [0007 桌宠聊天的按钮确认、会话删除与消息可见时长](0007-pet-chat-buttons-delete-visibility.md) | 已实现，待真机验证 | 用户实测反馈；本批提交 |
-| [0008 Windows 受限进程执行后端（B4 候选）](0008-windows-sandboxed-plugin-execution.md) | 提议，探针已通过，接线未开始 | 公共接口加各平台原生后端；接线完成与开放执行分开判断 |
+| [0008 Windows 受限进程执行后端（B4 候选）](0008-windows-sandboxed-plugin-execution.md) | 提议，Windows 接线已完成，开放执行未开始 | 公共接口加各平台原生后端；接线完成与开放执行分开判断 |
 
 ## 记录与证据
 
