@@ -1,6 +1,6 @@
 # 0009：本人会话的不受限 shell 工具
 
-状态：提议，第一轮评审意见已并入，未实现。日期：2026-11-11（同日修订）。核对代码基线：`1bad5a3`。
+状态：已实现（Windows 首版，默认关闭），待真机验证。日期：2026-11-11（同日修订、同日实现）。设计核对基线：`1bad5a3`；实现见“实现记录”。
 来源：用户 2026-11-10 对 harness 是否需要 shell 的讨论，以及当天提出的四条边界；2026-11-11 用户调整顺序：本记录先供评审，评审通过后另开功能批次实现 Windows 首版。2026-11-11 用户评审：裁定四项待决事项，并修正文件能力声明与环境变量两处（见“修订记录”）。
 与 [0008](0008-windows-sandboxed-plugin-execution.md) 的关系：并列，不取代。0008 让第三方插件在 AppContainer 里运行；本记录给用户本人一个**不隔离**的命令工具，靠来源、确认与清理控制风险。两者的开放各自验收。
 
@@ -140,6 +140,25 @@
   - 环境变量：第一稿写“继承当前用户环境，去掉已知密钥变量”，不够明确。改为允许名单。
   - 手动任务：补充“来源须由宿主保存”。核对代码时另发现便签监视服务会读取文件自动建卡并开工，`approvalAvailable` 同样为 `true`，已列入拒绝来源。
   - PowerShell 执行细节：本机实测 5.1 的引号、编码、错误流与退出码（探针在仓库外 `D:\b4-probe\shell\`），据此写入 `-EncodedCommand`、单独解析的外壳、按 OEM 代码页解码、命令长度上限。
+- 2026-11-11 按用户实现指令完成 Windows 首版，状态改为“已实现，待真机验证”，见下节。
+
+## 实现记录
+
+用户 2026-11-11 指令：默认关闭；仅本人桌面会话和宿主确认来源的手动根任务可用；每条命令单次确认，批准的参数就是执行的参数；保留 QQ、定时任务、子会话与已封网会话的拒绝；按最终命令行的 UTF-16 长度限制；验证实际输出编码、取消、超时与进程树清理。分三次提交：
+
+1. `e13e649` 任务来源：任务记录保存宿主写入的来源（`manual` / `scheduler` / `desk` / `agent_api`，旧任务为 `unknown`），开工时写进会话规格 `taskOrigin`。
+2. `1e4fa7d` 启动器 `security/job_process.py`：挂起创建 → 加入 Job（`KILL_ON_JOB_CLOSE`）→ 恢复；关闭标准输入；stdout 与 stderr 并入同一管道并持续读取；正常结束、取消、超时、启动失败都 `TerminateJob` 并等到 Job 为空；退出码在结束 Job 之前读取；环境按允许名单；长度按最终命令行的 UTF-16 代码单元计，上限 32766；按 `GetOEMCP()` 解码。
+3. 本次提交 `run_shell`：
+   - `tools/shell.py`：工具定义、确认卡、外壳、开关 `tools.shell.enabled`（只读 `is True`，缺失即关；首版只能手改 `app-config.json`，管理页不加字段，`set_capability` 名单不含它）。非 Windows 不注册。
+   - 来源判定 `security/execution.py` 的 `owner_shell_source()`，经 `ApplicationBackend.check_owner_shell()` 调用。不放在 agent 包里，是为了不让 tools 新增对 agent 的依赖（import-linter 契约）。
+   - `PolicyEngine` 的进程分支：只有经 `register_owner_process_tool()` 登记、且与当前规格是**同一个对象**的工具，才用“开关 + 来源判定”替换 `check_process` 的拒绝；同名的其他工具仍被拒绝。来源判定失败在确认前 DENY，不出现确认卡。
+   - 授权绑定：命令在参数指纹里；工作目录的真实路径与 shell 路径由宿主解析，写进 `PermissionDecision.resources`，因而进入 `authorization_key()`。执行时 `registry.execute()` 重新评估，任一项变化即“原授权不再适用”；授权消费一次。
+   - 外壳的解析失败标记每次附带随机串，命令不能自己打印同样的标记冒充“什么也没执行”。
+
+与正文的差异：
+
+- 正文写“工具表按会话来源决定是否进入”。首版没有按来源从工具表里去掉它：开关打开后，桌面类会话（含定时任务、子会话）的工具表里都有 `run_shell`，非本人来源在确认前被拒绝，不出现确认卡。QQ 由 0010 的允许名单排除，看不到它。是否在工具表层面也去掉，留待评审。
+- 外壳的 `Out-String` 加了 `-Width 200`，避免表格输出按 80 列折行。
 
 ## 备选
 
@@ -162,7 +181,8 @@
 | 层级 | 记录 |
 | --- | --- |
 | CI 契约证据 | 无 |
-| 本地验证记录 | 本记录只做设计，没有实现代码。核对了 `policy_engine.py`、`execution.py`、`approval.py`、`route_manager.py`、`host.py`、`task_service.py`、`desk_watcher_service.py` 的现状。PowerShell 5.1 行为由仓库外探针 `D:\b4-probe\shell\ps_probe.py`、`ps_stderr.py`、`ps_wrap.py` 在本机（Windows 11 家庭中文版，代码页 936）实测，2026-11-11。本机会话数据只读统计（2026-11-11）：`chat` 10 个（QQ 8 个，其中好友 6、主人 2；`desktop` 1；`pet` 1），没有 `task` 会话，没有子会话，另有 32 个无会话规格的 `discussion` 会话。手动任务、定时任务与子会话的判定因此没有真实数据可核对，只能用合成会话测试 |
-| 真机验收 | 未开始 |
+| 本地验证记录（实现） | 2026-11-11，Windows 11 家庭中文版（OEM 代码页 936），被验证代码为本次提交（父提交 `1e4fa7d`）。本地测试均在 gitignore 的 `tests/` 下，用临时数据目录，不读写 `.personai/`。<br>`tests/test_shell_tool.py` 29 例全过：通过真实 `run_tool_loop`、真实会话库与真实 PowerShell 进程验证验收表各行——三种允许来源能执行，九种拒绝来源（QQ 主人 / 群、定时、便签、本机接口、无来源旧任务、不能确认的手动任务、未知渠道、无规格会话）与子会话都不出确认卡；确认后把会话改成 QQ 被执行时判定拒绝；拒绝不执行、两条相同命令各确认一次、同一授权第二次执行被拒绝；确认后改命令、把工作目录换成指向别处的目录联接（junction）、改 `SystemRoot` 都得到“原授权不再适用”；子进程内回读的映像路径与工作目录与确认卡一致；取消在 15 秒内结束；封网会话确认前拒绝、执行后不封网、只读会话照常确认；同名工具仍被拒绝；输出包进 `<untrusted>`；读过外部内容未命中 / 命中时卡上分别出现“来源”/“检测”且只单次确认；环境只含允许名单；双引号、换行、中文原样到达；含 `}` 的命令只得到解析错误且未执行；命令不能冒充解析失败标记；原生退出码 3 原样返回；超长命令确认前拒绝；开关关闭不注册，`set_capability` 名单不含它，QQ 三种档案的工具表都没有它。<br>`tests/test_job_process.py` 18 例全过（启动器：各 10 MB 的 stdout 与 stderr 不卡住并按 32000 字截断、超时 / 取消 / 正常结束后孙进程都已结束、启动失败不残留、UTF-16 长度、真实输出按 OEM 代码页解码）。<br>改坏检查（仓库外 `D:\b4-probe\gal\mutate_shell.py`，在内存中改代码后跑对应测试）23 个全部被测试发现：放行 QQ / 子会话 / 任意任务 / 不能确认的任务 / 未知渠道、去掉来源判定、按名字匹配放行工具、不绑定目录与 shell、不要求确认、不声明联网、改为声明 `read-write`、输出视为可信、继承整份环境、开关关闭仍注册、忽略取消、卡上不显示 shell、授权可重复使用、授权键不含参数指纹、把命令直接拼进外壳、按命令原文而非最终命令行计长度、丢掉原生退出码、固定解析失败标记、去掉“来源”说明。启动器的 12 个改坏检查（`mutate_job.py`）在 `1e4fa7d` 时全部被发现，其中“既不 `TerminateJob` 也不靠关闭即结束”的对照会失败。<br>全量回归：`tools/run_tests.py` 逐模块独立进程，最终代码上 194 个模块 2645 例全过（中途另跑过一次 2635 例，也全过）。`tools/check.py`：import-linter 3 条契约保持，最大导入环 15（上限 15） |
+| 本地验证记录（设计） | 设计阶段核对了 `policy_engine.py`、`execution.py`、`approval.py`、`route_manager.py`、`host.py`、`task_service.py`、`desk_watcher_service.py` 的现状。PowerShell 5.1 行为由仓库外探针 `D:\b4-probe\shell\ps_probe.py`、`ps_stderr.py`、`ps_wrap.py` 在本机（Windows 11 家庭中文版，代码页 936）实测，2026-11-11。本机会话数据只读统计（2026-11-11）：`chat` 10 个（QQ 8 个，其中好友 6、主人 2；`desktop` 1；`pet` 1），没有 `task` 会话，没有子会话，另有 32 个无会话规格的 `discussion` 会话。手动任务、定时任务与子会话的判定因此没有真实数据可核对，只能用合成会话测试 |
+| 真机验收 | 未开始。待用户在桌宠里打开 `tools.shell.enabled` 后，用 `Get-Date` 等简单命令实看：拒绝不执行、允许才执行、下一条重新确认、取消能停止；确认卡在桌宠聊天里的显示 |
 
 相关：[0002 审批与执行隔离分别验收](0002-approval-and-isolation.md)、[0005 会话内文件写入授权](0005-session-scoped-approval.md)、[0007 桌宠聊天的按钮确认](0007-pet-chat-buttons-delete-visibility.md)、[0008 Windows 受限进程执行后端](0008-windows-sandboxed-plugin-execution.md)、[提示注入防护](../prompt-injection-defense.md)。
