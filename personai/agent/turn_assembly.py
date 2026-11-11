@@ -1,0 +1,154 @@
+"""Per-turn assembly: which tools a turn gets and how its tool loop runs.
+
+The chat runtime does not decide channel policy. For each turn it asks the
+assembler of the turn's channel for a ``TurnAssembly`` and only reads that.
+Channels register their own assembler here; the default assembler serves the
+desktop, the pet and plain tasks (turns without a conversation channel: tasks,
+delegations, child sessions).
+
+Two stages, at the points where the runtime has always decided each thing:
+
+- At turn start, on the worker thread after the context is prepared:
+  ``use_tools`` and ``preflight``. ``preflight`` checks this turn's message
+  copy, may return a rewritten copy and may switch tools off. It can never
+  switch tools on, and it does not replace use-point checks
+  (``tool_context.current()``) inside tools.
+- Each time the tool loop starts: ``tool_loop(tools_config)`` builds the tool
+  table, the round limit, parallel searches and whether a confirmation can be
+  shown. A turn that ends up without tools never builds the global table.
+
+Read-only includes ownership. An assembler builds its own ``ToolRegistry`` from
+spec objects of the global table, or from ``dataclasses.replace()`` copies. It
+never modifies the global table, a spec or a shared schema, and it never gets
+the runtime handle. ``AssemblyInput`` holds copies of the request's mappings.
+
+``approval_available`` only says a confirmation can be shown. It is not an
+authorization: ``PolicyEngine`` still decides, and ``consume_authorization()``
+still consumes each approval once.
+"""
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Protocol
+
+from personai.common.log import get_logger
+
+if TYPE_CHECKING:
+    from personai.tools.policy import ToolsConfig
+    from personai.tools.registry import ToolRegistry
+
+_log = get_logger("agent.turn_assembly")
+
+# Served by the default assembler. "" is a turn without a conversation channel.
+DEFAULT_CHANNELS = frozenset({"", "desktop", "pet"})
+
+
+@dataclass(frozen=True)
+class AssemblyInput:
+    """Everything an assembler may look at for one turn."""
+
+    conversation: Mapping[str, Any]
+    target: Any
+    approval_available: bool
+    # A runtime-level override (None: decide from settings).
+    tools_enabled: Optional[bool]
+    load_registry: Callable[[], "ToolRegistry"]
+    load_tools_config: Callable[[], "ToolsConfig"]
+
+    @property
+    def channel(self) -> str:
+        return str(self.conversation.get("channel") or "")
+
+
+@dataclass(frozen=True)
+class PreflightResult:
+    """This turn's message copy after the check; ``reason`` is for logs."""
+
+    messages: list
+    disable_tools: bool = False
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class ToolLoopPlan:
+    registry: "ToolRegistry"
+    max_rounds: int
+    parallel_searches: bool
+    approval_available: bool
+
+
+def no_preflight(messages: list, should_stop: Callable[[], bool]) -> PreflightResult:
+    return PreflightResult(messages)
+
+
+@dataclass(frozen=True)
+class TurnAssembly:
+    use_tools: bool
+    tool_loop: Callable[["ToolsConfig"], ToolLoopPlan]
+    preflight: Callable[[list, Callable[[], bool]], PreflightResult] = no_preflight
+    # Why the assembler decided as it did; the runtime only logs them.
+    reasons: tuple[str, ...] = ()
+
+
+class TurnAssembler(Protocol):
+    def __call__(self, inp: AssemblyInput) -> TurnAssembly: ...
+
+
+def default_use_tools(inp: AssemblyInput) -> tuple[bool, str]:
+    """Runtime override first, then the global switch and the target's capability."""
+    if inp.tools_enabled is not None:
+        return bool(inp.tools_enabled), "工具开关由运行时指定"
+    try:
+        from personai.tools.policy import is_tools_enabled_for_target
+
+        return is_tools_enabled_for_target(inp.target, inp.load_tools_config()), "按全局工具开关与目标能力"
+    except Exception:
+        return False, "工具设置读取失败，本轮不带工具"
+
+
+def default_assembler(inp: AssemblyInput) -> TurnAssembly:
+    use, why = default_use_tools(inp)
+
+    def tool_loop(tools_config: "ToolsConfig") -> ToolLoopPlan:
+        return ToolLoopPlan(registry=inp.load_registry().copy(), max_rounds=tools_config.max_rounds,
+                            parallel_searches=False, approval_available=inp.approval_available)
+    return TurnAssembly(use_tools=use, tool_loop=tool_loop, reasons=(why,))
+
+
+_assemblers: dict[str, TurnAssembler] = {}
+_lock = threading.Lock()
+
+
+def register_assembler(channel: str, assembler: TurnAssembler, *, replace: bool = False) -> None:
+    """Register the assembler for a conversation channel. The default channels
+    cannot be taken over."""
+    name = str(channel or "").strip()
+    if not name or name in DEFAULT_CHANNELS:
+        raise ValueError(f"channel {name!r} uses the default assembler")
+    if not callable(assembler):
+        raise TypeError("assembler must be callable")
+    with _lock:
+        if name in _assemblers and not replace:
+            raise ValueError(f"assembler already registered for channel {name!r}")
+        _assemblers[name] = assembler
+
+
+def assemble(inp: AssemblyInput) -> TurnAssembly:
+    channel = inp.channel
+    with _lock:
+        assembler = _assemblers.get(channel)
+    if assembler is not None:
+        result = assembler(inp)
+    elif channel in DEFAULT_CHANNELS:
+        result = default_assembler(inp)
+    else:
+        # RouteManager rejects unknown channels before a turn exists, so this is
+        # not reached in normal use. Today such a turn gets the default
+        # assembly; whether it should get no tools instead is still open.
+        _log.warning("渠道 %r 没有注册装配器，本轮按默认装配", channel)
+        result = default_assembler(inp)
+        result = replace(result, reasons=result.reasons + (f"渠道 {channel!r} 没有注册装配器，按默认装配",))
+    if not isinstance(result, TurnAssembly):
+        raise TypeError(f"assembler for channel {channel!r} returned {type(result).__name__}")
+    return result
