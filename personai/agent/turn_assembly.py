@@ -29,7 +29,7 @@ still consumes each approval once.
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Protocol
 
 from personai.common.log import get_logger
@@ -116,6 +116,17 @@ def default_assembler(inp: AssemblyInput) -> TurnAssembly:
     return TurnAssembly(use_tools=use, tool_loop=tool_loop, reasons=(why,))
 
 
+def no_tools_assembly(reason: str) -> TurnAssembly:
+    """A turn without tools. Should the tool loop be entered anyway, it gets an
+    empty table and cannot show confirmations."""
+    from personai.tools.registry import ToolRegistry
+
+    def tool_loop(tools_config: "ToolsConfig") -> ToolLoopPlan:
+        return ToolLoopPlan(registry=ToolRegistry(), max_rounds=tools_config.max_rounds,
+                            parallel_searches=False, approval_available=False)
+    return TurnAssembly(use_tools=False, tool_loop=tool_loop, reasons=(reason,))
+
+
 _assemblers: dict[str, TurnAssembler] = {}
 _lock = threading.Lock()
 
@@ -157,11 +168,11 @@ def assemble(inp: AssemblyInput) -> TurnAssembly:
         result = default_assembler(inp)
     else:
         # RouteManager rejects unknown channels before a turn exists, so this is
-        # not reached in normal use. Today such a turn gets the default
-        # assembly; whether it should get no tools instead is still open.
-        _log.warning("渠道 %r 没有注册装配器，本轮按默认装配", channel)
-        result = default_assembler(inp)
-        result = replace(result, reasons=result.reasons + (f"渠道 {channel!r} 没有注册装配器，按默认装配",))
+        # not reached in normal use. Should one get here, it gets no tools: a
+        # channel nobody assembled has no reviewed tool policy.
+        reason = f"渠道 {channel!r} 没有注册装配器，本轮不带工具"
+        _log.warning(reason)
+        result = no_tools_assembly(reason)
     if not isinstance(result, TurnAssembly):
         raise TypeError(f"assembler for channel {channel!r} returned {type(result).__name__}")
     return result
