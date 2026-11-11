@@ -119,6 +119,12 @@ def default_assembler(inp: AssemblyInput) -> TurnAssembly:
 _assemblers: dict[str, TurnAssembler] = {}
 _lock = threading.Lock()
 
+# Channels whose assembler ships with PersonAI, and the module that registers it.
+# assemble() imports the module before looking the channel up, so such a turn
+# can never be assembled without its own policy, whatever was imported first.
+# A failed import raises; it never falls back to the default assembly.
+BUILTIN_ASSEMBLERS = {"qq": "personai.channels.qq_tools"}
+
 
 def register_assembler(channel: str, assembler: TurnAssembler, *, replace: bool = False) -> None:
     """Register the assembler for a conversation channel. The default channels
@@ -136,8 +142,15 @@ def register_assembler(channel: str, assembler: TurnAssembler, *, replace: bool 
 
 def assemble(inp: AssemblyInput) -> TurnAssembly:
     channel = inp.channel
+    module = BUILTIN_ASSEMBLERS.get(channel)
+    if module is not None:
+        import importlib
+
+        importlib.import_module(module)
     with _lock:
         assembler = _assemblers.get(channel)
+    if module is not None and assembler is None:
+        raise RuntimeError(f"channel {channel!r} has no assembler after loading {module}")
     if assembler is not None:
         result = assembler(inp)
     elif channel in DEFAULT_CHANNELS:
