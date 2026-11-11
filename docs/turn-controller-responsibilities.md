@@ -116,18 +116,22 @@
 - 运行中、暂停中、已暂停的会话状态只由 `RuntimeControls` 写（单助手路径）。
 - 外移的装配器与渠道模块不写任何会话状态，不发 `on_finished`。
 
-## 5. 装配结果（第 5 步固定前的草案）
+## 5. 装配结果（第 5 步验收后固定）
 
-控制器从装配器拿到一份只读的本轮配置，代替现在散在各处的 `_is_group()` 判断。控制器不再知道 QQ、群、好友这些概念，只读字段：
+控制器从装配器拿到一份只读的本轮配置（`personai/agent/turn_assembly.py`）。控制器不知道 QQ、群、好友这些概念，只读下面的字段。字段分两个时点读取，与原来做决定的时点一致：
 
-| 字段 | 含义 | 当前来源 |
+| 类型与字段 | 何时读 | 含义 |
 | --- | --- | --- |
-| `registry` | 本轮工具表（已过滤、已替换） | `_restrict_registry_for_friend` |
-| `use_tools` | 本轮是否带工具 | `_use_tools` |
-| `max_rounds` | 工具环轮数上限 | `_run_with_tools` 里的群聊判断 |
-| `parallel_searches` | 是否并行搜索 | 同上 |
-| `approval_available` | 本轮**能否展示确认**（为假时确认通道直接拒绝）。它不是授权：为真也只说明可以问，授权仍由 `PolicyEngine` 判定、由 `consume_authorization()` 一次性消费 | 请求字段与群聊判断 |
-| `preflight` | 对本轮消息副本的检查，见下文 | `_run_turn` 里的群聊分支 |
+| `TurnAssembly.use_tools` | 开工时 | 本轮是否带工具 |
+| `TurnAssembly.preflight(messages, should_stop)` → `PreflightResult(messages, disable_tools, reason)` | 开工时，上下文准备好之后 | 对本轮消息副本的检查，见下文 |
+| `TurnAssembly.tool_loop(tools_config)` → `ToolLoopPlan` | 每次进入工具环时 | 下面四项。不带工具的轮次不会构建工具表 |
+| `ToolLoopPlan.registry` | 同上 | 本轮自己的工具表（已过滤、已替换；与全局表共享工具对象、不共享表） |
+| `ToolLoopPlan.max_rounds` | 同上 | 工具环轮数上限 |
+| `ToolLoopPlan.parallel_searches` | 同上 | 是否并行搜索 |
+| `ToolLoopPlan.approval_available` | 同上 | 本轮**能否展示确认**（为假时确认通道直接拒绝）。它不是授权：为真也只说明可以问，授权仍由 `PolicyEngine` 判定、由 `consume_authorization()` 一次性消费 |
+| `TurnAssembly.reasons` | 只用于日志 | 装配器做出这些决定的原因；控制器只透传，不解释 |
+
+装配器的输入是 `AssemblyInput`：会话档案的副本、目标、请求能否确认、运行时的工具开关覆盖、读取全局工具表与工具设置的函数。
 
 **`preflight` 的执行阶段与返回值**
 
@@ -148,6 +152,16 @@
 - 0009 的 shell 工具在这里按会话来源决定是否进入工具表；执行时的来源判定仍在权限服务里，装配不能代替它。
 
 ## 6. 进度与第 3、4 步的验收方法
+
+- **第 5 步（验收控制器边界）**：已完成，未改产品代码。逐条核对第 4 节：
+  - 取消：等待确认时取消会唤醒等待、工具不执行、只结束一次且不报错、迟到的应答被拒绝；确认通道在取消后回答“取消”而不是已收到的批准；开工前取消也只结束一次。
+  - 使用点校验：群记忆工具在没有群上下文时拒绝，既不读主人事实记忆也不读对话记录；工具环拿到的是本轮自己的工具表。
+  - 群记忆隔离、工具表只缩不扩：由装配快照（17 种轮次）与行为测试覆盖。
+  - 失败收敛：工具预算用尽为 `interrupted`、空回复为 `failed`、没有消息的异常补上类型名，每条路径只结束一次。
+  - 状态唯一权威：控制器在完成、失败两条路径上都不写轮次、会话、消息或指令状态。
+  - 运行时选择：`codex_cli` 不读装配结果，所以确认对话轮次不会落到它上面：内置助手目标固定为 `chat_api`，渠道路由的目标都是内置助手，对话服务不指定运行时。只有显式选择 `codex_cli` 的任务会用它，它有自己的文件权限门槛。
+  - 本地测试 `tests/test_controller_invariants.py` 14 例；在内存中改坏 10 处（取消不唤醒等待、等待不看取消、确认可应答两次、空回复算完成、预算用尽算失败、空异常消息直通、开工前取消算完成、控制器写轮次状态、群记忆在群外读私人记忆、工具环拿到全局表），全部被发现。
+  - 全量测试中 `test_desktop_chat_ui` 的一个计时用例出现过一次超时（等待 5 秒后断言），单独重跑与改动前后各 10 次均通过，判定为偶发，与本次无关。
 
 - **PR D（QQ 策略）**：已完成。QQ 的工具表、是否带工具、轮数上限、并行搜索、能否确认与群聊历史预检移到 `personai/channels/qq_tools.py`，向 `qq` 渠道注册装配器。`turn_assembly.BUILTIN_ASSEMBLERS` 规定 `qq` 由该模块提供：`assemble()` 先导入它再查表，导入失败或没注册就报错，QQ 轮次不会落到默认装配。`chat_api.py` 删除 `_is_group`、`_use_tools`、`_restrict_registry_for_friend` 与过渡函数，不再导入任何渠道模块。装配快照 17 种轮次（新增“群聊 + 关闭工具”，基线在搬动前的代码上录得）搬动前后全等；本地 AST 门禁 `tests/test_controller_boundary.py` 检查控制器不导入渠道模块、不读 `senderId`/`groupId`/`channel`、不比较渠道值、不点名场景工具，并在新进程中确认 QQ 轮次能找到自己的装配器；内存中改坏 24 处均被发现。
 - **PR C（装配入口）**：已完成。`personai/agent/turn_assembly.py` 定义 `AssemblyInput`、`TurnAssembly`、`ToolLoopPlan`、`PreflightResult`、默认装配器与注册入口；`chat_api.py` 在原来的两个时点（开工时、每次进入工具环时）读取装配结果。当时 QQ 由 `chat_api.py` 内的过渡函数生成同样的装配结果。装配快照 16 种轮次搬动前后全等；本地契约与行为测试在内存中改坏 20 处均被发现。两处细微差别：控制器自己的确认兜底拒绝改为按 `approval_available` 判断、文字不再提群聊（这条路径在 `PolicyEngine` 先拒绝时到不了）；群聊历史扫描在取消后立即停止（原先扫完全部，轮次同样以取消结束）。
