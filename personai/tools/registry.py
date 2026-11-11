@@ -221,6 +221,16 @@ def get_default_registry() -> ToolRegistry:
 
         reg = ToolRegistry()
         register_builtin_tools(reg)
+        # 场景识别（detect_game_state / ocr_extract_text）常驻注册：只截自己的窗口做
+        # OCR，没有系统副作用，与 tools.uiAutomation 写操作开关无关。
+        # 写工具紧随其后按配置注册。两者都放在这里，因为 automation 依赖
+        # tools.policy/types，顶层 import 会形成包级环。
+        from ..automation.tools import (
+            maybe_register_uiautomation_tools,
+            register_read_only_automation_tools,
+        )
+
+        register_read_only_automation_tools(reg)
         from .documents import register_document_tool
         register_document_tool(reg)
         from personai.learning.tools import register_learning_tools
@@ -228,8 +238,6 @@ def get_default_registry() -> ToolRegistry:
         from personai.tools.delivery import register_delivery_tools
         register_delivery_tools(reg)
         try:
-            from ..automation.tools import maybe_register_uiautomation_tools
-
             maybe_register_uiautomation_tools(reg)
         except Exception:  # noqa: BLE001
             _log.warning("uiAutomation 工具注册失败", exc_info=True)
