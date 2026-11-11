@@ -36,6 +36,11 @@ _EDITABLE_FIELDS = {
     "lodgePos",
 }
 _RUNNERS = {"chat_api", "codex_cli"}
+# Who created a task. Recorded by the host at creation and never editable: only
+# "manual" (created by the user in the pet space) counts as the owner's own
+# task (decision 0009). Anything else, and tasks saved before this field
+# existed, are "unknown" unless the creator said otherwise.
+TASK_ORIGINS = {"manual", "scheduler", "desk", "agent_api", "unknown"}
 _FILE_PRESETS = {"read-only", "workspace-write"}
 _store_lock = threading.RLock()
 
@@ -96,6 +101,7 @@ def _normalize(task) -> Optional[dict]:
         **({"taskContract": normalize_contract(task["taskContract"])} if task.get("taskContract") else {}),
         "runtimeKind": runtime_kind,
         "approvalAvailable": task.get("approvalAvailable", True) is True,
+        "origin": task.get("origin") if task.get("origin") in TASK_ORIGINS else "unknown",
         "workspaceRoot": str(task.get("workspaceRoot") or ""),
         "filePreset": file_preset,
         "status": status,
@@ -135,7 +141,8 @@ def list_tasks() -> list[dict]:
 
 
 def add_task(title: str = "", desc: str = "", pos: Optional[list] = None, *, task_contract: Optional[dict] = None, plan_first: bool = False,
-             runtime_kind: str = "chat_api", workspace_root: str = "", file_preset: str = "read-only", approval_available: bool = True) -> dict:
+             runtime_kind: str = "chat_api", workspace_root: str = "", file_preset: str = "read-only", approval_available: bool = True,
+             origin: str = "unknown") -> dict:
     """新建任务,返回完整条目。标题可以为空(用户先摆卡后填内容)。"""
     now = _now_iso()
     contract = normalize_contract(task_contract)
@@ -145,6 +152,8 @@ def add_task(title: str = "", desc: str = "", pos: Optional[list] = None, *, tas
         raise ValueError("plan_first must be a boolean")
     if runtime_kind not in _RUNNERS or file_preset not in _FILE_PRESETS:
         raise ValueError("Unsupported task runtime or file permission")
+    if origin not in TASK_ORIGINS:
+        raise ValueError("Unsupported task origin")
     normalized_root = str(workspace_root or "").strip()
     if len(normalized_root) > 2048:
         raise ValueError("工作区路径过长")
@@ -155,6 +164,7 @@ def add_task(title: str = "", desc: str = "", pos: Optional[list] = None, *, tas
         **({"taskContract": contract} if contract else {}),
         "runtimeKind": runtime_kind,
         "approvalAvailable": approval_available,
+        "origin": origin,
         "workspaceRoot": normalized_root,
         "filePreset": file_preset,
         **({"planReview": {"status": "pending", "revision": 0}} if plan_first else {}),

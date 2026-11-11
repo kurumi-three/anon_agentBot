@@ -47,10 +47,16 @@ class HarnessSpec:
     runtime_kind: str = "chat_api"
     file_policy: Optional[dict] = None
     approval_available: bool = True
+    # The task's recorded origin, copied from the task record by the host
+    # (decision 0009). Never taken from a request or a model.
+    task_origin: str = "unknown"
 
     def __post_init__(self) -> None:
         if type(self.approval_available) is not bool:
             raise ValueError("approval_available must be a boolean")
+        from personai.workspace.workspace_tasks import TASK_ORIGINS
+        if self.task_origin not in TASK_ORIGINS:
+            raise ValueError("Unsupported task origin")
         from personai.agent.contract import normalize_contract
         object.__setattr__(self, "task_contract", normalize_contract(self.task_contract))
         if self.approved_plan is not None:
@@ -117,6 +123,7 @@ class HarnessSpec:
             "systemPrompt": self.system_prompt,
             "runtimeKind": self.runtime_kind,
             "approvalAvailable": self.approval_available,
+            "taskOrigin": self.task_origin,
             **({"taskContract": normalize_contract(self.task_contract)} if self.task_contract else {}),
             **({'approvedPlan': self.approved_plan} if self.approved_plan else {}),
             **({'filePolicy': self.file_policy} if self.file_policy else {}),

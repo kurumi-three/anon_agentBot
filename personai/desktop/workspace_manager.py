@@ -74,6 +74,7 @@ class _TaskRunBridge(QObject):
                                 approved_plan=task_planning.approved_snapshot(task) if plan else None,
                                 runtime_kind=str(task.get("runtimeKind") or "chat_api"),
                                 approval_available=task.get("approvalAvailable", True) is True,
+                                task_origin=str(task.get("origin") or "unknown"),
                                 file_policy={"root": str(task.get("workspaceRoot") or ""),
                                              "preset": str(task.get("filePreset") or "read-only")}),
                     runtime_events=RuntimeEvents(
@@ -134,6 +135,7 @@ class _TaskRunBridge(QObject):
                     title=title,
                     workspace_id=str(task.get("id") or ""),
                     approval_available=task.get("approvalAvailable", True) is True,
+                    task_origin=str(task.get("origin") or "unknown"),
                 ),
                 runtime_events=runtime_events,
             )

@@ -20,6 +20,11 @@ def get_task(task_id: str) -> Optional[dict]:
     return next((task for task in list_tasks() if task.get("id") == task_id), None)
 
 
+# The event-bus source of each creator, and the origin recorded on the task.
+# Only the pet space's own creation entry is "manual" (decision 0009).
+_ORIGINS = {"desktop": "manual", "scheduler": "scheduler", "desk": "desk", "agent_api": "agent_api"}
+
+
 def create_task(
     title: str = "",
     desc: str = "",
@@ -34,7 +39,8 @@ def create_task(
 ) -> dict:
     task = workspace_tasks.add_task(title, desc, pos=pos, task_contract=task_contract, plan_first=plan_first,
                                     runtime_kind=runtime_kind, workspace_root=workspace_root,
-                                    file_preset=file_preset, approval_available=source != "scheduler")
+                                    file_preset=file_preset, approval_available=source != "scheduler",
+                                    origin=_ORIGINS.get(source, "unknown"))
     event_bus.publish(
         "task.created",
         {"task": dict(task)},
