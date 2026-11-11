@@ -9,6 +9,7 @@ operation.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from typing import Callable
 from enum import Enum
 import hashlib
 import json
@@ -145,11 +146,27 @@ class PolicyEngine:
 
         caps = spec.capabilities
         if caps.process:
-            try:
-                execution.backend().check_process(execution.current_world())
-            except PermissionError as exc:
-                return replace(decision, outcome=PermissionOutcome.DENY,
-                               code='uncontained-process', message=str(exc))
+            owner_tool = _owner_process_tools.get(id(spec))
+            if owner_tool is not None and owner_tool.spec is spec:
+                # Decision 0009: a registered owner tool (the owner shell)
+                # replaces the process refusal with its own checks, for that
+                # exact spec object only.
+                refusal = self._owner_tool_refusal(decision, owner_tool)
+                if refusal is not None:
+                    return refusal
+                try:
+                    bound = owner_tool.bound_resources(call.arguments)
+                except (OSError, ValueError) as exc:
+                    return replace(decision, outcome=PermissionOutcome.DENY,
+                                   code='shell-arguments', message=f'工作目录不可用：{exc}')
+                # Values the host resolved (directory, shell) join the approval.
+                decision = replace(decision, resources=tuple(ResourceAccess(path, kind) for path, kind in bound))
+            else:
+                try:
+                    execution.backend().check_process(execution.current_world())
+                except PermissionError as exc:
+                    return replace(decision, outcome=PermissionOutcome.DENY,
+                                   code='uncontained-process', message=str(exc))
         if caps.network:
             try:
                 execution.require_network()
@@ -199,6 +216,41 @@ class PolicyEngine:
                            required_mode=required, message=UNAVAILABLE)
         return replace(decision, outcome=PermissionOutcome.ASK, code='file-escalation',
                        required_mode=required, strong_confirm=True, message=message)
+
+    @staticmethod
+    def _owner_tool_refusal(decision, owner_tool):
+        """Refuse an owner process tool when switched off or outside the
+        owner's own sessions (0009)."""
+        from personai.security import execution
+        if not owner_tool.enabled():
+            return replace(decision, outcome=PermissionOutcome.DENY, code='shell-disabled',
+                           message='命令工具没有开启；操作没有执行')
+        try:
+            execution.backend().check_owner_shell(execution.current_world())
+        except PermissionError as exc:
+            return replace(decision, outcome=PermissionOutcome.DENY, code='shell-source', message=str(exc))
+        return None
+
+
+@dataclass(frozen=True)
+class OwnerProcessTool:
+    """A built-in tool allowed to start an unisolated process in the owner's
+    own sessions (decision 0009). Registered by its own module, so the policy
+    engine does not import it."""
+    spec: ToolSpec
+    enabled: Callable[[], bool]
+    # (path, kind) pairs resolved by the host for these arguments; they become
+    # part of the approval. Raises OSError/ValueError when they cannot resolve.
+    bound_resources: Callable[[dict], tuple]
+
+
+_owner_process_tools: dict[int, OwnerProcessTool] = {}
+
+
+def register_owner_process_tool(tool: OwnerProcessTool) -> None:
+    """Allow exactly this spec object; any other object, even with the same
+    name, keeps the managed-session process refusal."""
+    _owner_process_tools[id(tool.spec)] = tool
 
 
 _engine = PolicyEngine()

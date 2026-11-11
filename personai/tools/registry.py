@@ -249,6 +249,14 @@ def get_default_registry() -> ToolRegistry:
         except Exception:  # noqa: BLE001
             _log.warning("uiAutomation 工具注册失败", exc_info=True)
         try:
+            import importlib
+
+            # Imported by name so the registry does not depend on the shell
+            # module (it stays outside the tools/agent import cycle).
+            importlib.import_module("personai.tools.shell").maybe_register_shell_tool(reg)
+        except Exception:  # noqa: BLE001
+            _log.warning("命令工具注册失败", exc_info=True)
+        try:
             from .web import maybe_register_web_tools
 
             maybe_register_web_tools(reg)

@@ -219,6 +219,7 @@ class ExecutionBackend(Protocol):
     def resolve_path(self, world: ExecutionWorld, path, config, *, must_exist=False): ...
     def check_network(self, world: ExecutionWorld) -> None: ...
     def check_process(self, world: ExecutionWorld) -> None: ...
+    def check_owner_shell(self, world: ExecutionWorld) -> None: ...
     def prepare_process(self, world: ExecutionWorld, argv: tuple[str, ...], cwd: Path) -> ProcessLaunch: ...
 
 
@@ -237,11 +238,72 @@ class ApplicationBackend:
         if world.session_id:
             raise PermissionError('插件进程尚无文件和网络隔离；受管会话不能执行该插件。请使用内置工具。')
 
+    def check_owner_shell(self, world):
+        """Decision 0009: the owner shell runs only in the owner's own sessions,
+        judged from the host's records. Library calls (no session) are refused
+        too: there is nobody to confirm."""
+        if not world.session_id:
+            raise PermissionError('命令工具只能在本人会话中使用；操作没有执行')
+        allowed, label = owner_shell_source(world.session_id)
+        if not allowed:
+            raise PermissionError(f'{label}；操作没有执行')
+
     def prepare_process(self, world, argv, cwd):
         self.check_process(world)
         if not argv or any(not isinstance(arg, str) or '\0' in arg for arg in argv):
             raise ValueError('Invalid process arguments')
         return ProcessLaunch(tuple(argv), Path(cwd))
+
+
+def owner_shell_source(session_id: str) -> tuple[bool, str]:
+    """Which sessions may run the owner shell (decision 0009, boundary one).
+
+    Answers from the host's own records only: the stored session row and its
+    harness spec, never from a model argument, a tool table, or what a channel
+    says about itself in a request. Returns (allowed, label): the label is
+    "pet", "desktop" or "manual-task" when allowed, otherwise the reason.
+
+    Allowed, and only as a root session (no parent): the pet chat and the
+    desktop chat; a task the owner created in the pet space (``taskOrigin`` is
+    ``manual``) that can show confirmations. Everything else is refused: QQ
+    (including the owner's private chat), scheduled tasks, desk-note tasks,
+    tasks created through the local API, child sessions, sessions without a
+    spec, and any other kind or channel.
+    """
+    from personai.agent import sessions
+
+    sid = str(session_id or '').strip()
+    session = sessions.get_session(sid) if sid else None
+    if not session:
+        return False, '会话不存在'
+    if str(session.get('parent_session_id') or '').strip():
+        return False, '子会话不能执行命令'
+    if str(session.get('workspace_id') or '').startswith('qq:'):
+        return False, 'QQ 会话不能执行命令'
+    spec = sessions.get_harness_spec(sid)
+    if not isinstance(spec, dict):
+        return False, '会话来源不明'
+    kind = str(session.get('kind') or '')
+    if kind == 'chat':
+        conversation = spec.get('conversation')
+        channel = str(conversation.get('channel') or '') if isinstance(conversation, dict) else ''
+        if channel in ('pet', 'desktop'):
+            return True, channel
+        if channel == 'qq':
+            return False, 'QQ 会话不能执行命令'
+        return False, '会话来源不明'
+    if kind == 'task':
+        origin = spec.get('taskOrigin')
+        if origin != 'manual':
+            return False, {
+                'scheduler': '定时任务不能执行命令',
+                'desk': '便签任务不能执行命令',
+                'agent_api': '通过本机接口创建的任务不能执行命令',
+            }.get(str(origin or ''), '任务来源不明，不能执行命令')
+        if spec.get('approvalAvailable') is not True:
+            return False, '这个任务不能接收确认'
+        return True, 'manual-task'
+    return False, '会话来源不明'
 
 
 _BACKEND: ExecutionBackend = ApplicationBackend()
