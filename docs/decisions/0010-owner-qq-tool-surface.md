@@ -1,6 +1,6 @@
 # 0010：主人 QQ 私聊的工具范围
 
-状态：提议，待评审，未实现。日期：2026-11-11。核对代码基线：`1b5bfd0`。
+状态：已实现，待真机验证。日期：2026-11-11（同日实现）。核对代码基线：`b6cff7a`。
 来源：用户 2026-11-11 裁定（控制器拆分结项时）。实现另作代码提交；[0009](0009-unrestricted-shell-tool.md) 对所有 QQ 来源拒绝 shell 的规则独立执行，不由本记录放宽或收紧。
 
 ## 问题
@@ -92,5 +92,13 @@ QQ 主人私聊现在拿到的是全局工具表，只把表情工具换成规�
 | CI 契约证据 | 无 |
 | 本地验证记录 | 本记录只做设计。核对了 `channels/qq_tools.py`、`tools/capabilities.remote_safe`、`agent/session_identity.py`、`memory/facts.py` 的现状；用默认配置加 UI 自动化与联网开关列出了全局工具表（30 个工具）。本机会话数据只读统计（2026-11-11）：主人 QQ 会话 2 个、33 轮；工具调用 `list_files` 11、`web_search` 3、`search_study` 2、`read_file` 2、`send_emoji` 1，未读取调用参数与结果 |
 | 真机验收 | 未开始 |
+
+## 实现记录（2026-11-11）
+
+- `personai/channels/qq_tools.py`：`OWNER_TOOLS` 为名单；主人分支 `_owner_table()` 只取全局表中**存在**的名单工具（所以 `web_search` 只在联网开启时出现），每个工具都从内置定义重新取得（`_owner_builtin()`），不用全局表里的对象，同名插件既换不了处理函数，也换不了描述、参数和能力声明。第二层 `_local_capability()` 拒绝声明了文件、进程或桌面能力的工具。
+- `web_search` 换成不抓正文的实现（`allow_fetch=False`），描述改为“只返回标题、链接和摘要”，不再提示模型使用 `web_fetch`。为此把 `web_search` 的内置定义抽成 `tools/web.web_search_spec()`，全局表里注册的定义逐字不变。
+- 装配快照只有两个主人条目变化：去掉 23 个工具（文件、屏幕、桌面、学习、交付、知识库），新增为 0；保留的 `recall_memory`、`save_memory`、`get_system_status` 与全局定义逐项相同；`web_search` 的描述与处理函数按上条变化。其余 15 种轮次全等。
+- 本地测试 `tests/test_owner_qq_tools.py` 13 例覆盖验收表；在内存中改坏 8 处（改回继承全局表、去掉第二层、第二层改用 `remote_safe()`、改从全局表取对象、搜索允许抓正文、联网关闭仍给搜索、表情不看开关、名单误加工具），全部被发现。控制器拆分的 26 处改坏检查仍全部发现。
+- 用户可见的说明：`docs/qq-channel.md` 增加一段主人私聊的工具范围。提示词里主人 QQ 的渠道说明本来就提醒“涉及文件时回电脑看”，未改。
 
 相关：[0008 Windows 受限进程执行后端](0008-windows-sandboxed-plugin-execution.md)、[0009 本人会话的不受限 shell 工具](0009-unrestricted-shell-tool.md)、[单轮控制器职责划分](../turn-controller-responsibilities.md)、[QQ 渠道](../qq-channel.md)。

@@ -547,6 +547,31 @@ def tool_web_search(args: dict[str, Any], *, allow_fetch: bool = True) -> ToolRe
 # ── 注册 ──
 
 
+def web_search_spec() -> ToolSpec:
+    """The built-in web_search definition. A new object each call."""
+    return ToolSpec(capabilities=ToolCapabilities(network=True),
+        name="web_search",
+        description=(
+            "联网搜索关键词，返回标题 / 链接 / 摘要列表。"
+            "适合回答需要新信息或你不确定的问题；拿到链接后可用 web_fetch 读正文。"
+            "此工具出现即代表用户已开启联网；受域名黑白名单限制、拒绝内网地址。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "搜索关键词"},
+                "max_results": {
+                    "type": "integer",
+                    "description": "最多返回条数（受配置上限约束）",
+                },
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+        handler=tool_web_search,
+    )
+
+
 def maybe_register_web_tools(registry: Any) -> None:
     """仅当 tools.webAccess.enabled 时注册联网工具。"""
     try:
@@ -555,30 +580,7 @@ def maybe_register_web_tools(registry: Any) -> None:
     except Exception:  # noqa: BLE001
         return
 
-    registry.register(
-        ToolSpec(capabilities=ToolCapabilities(network=True),
-            name="web_search",
-            description=(
-                "联网搜索关键词，返回标题 / 链接 / 摘要列表。"
-                "适合回答需要新信息或你不确定的问题；拿到链接后可用 web_fetch 读正文。"
-                "此工具出现即代表用户已开启联网；受域名黑白名单限制、拒绝内网地址。"
-            ),
-            parameters={
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "搜索关键词"},
-                    "max_results": {
-                        "type": "integer",
-                        "description": "最多返回条数（受配置上限约束）",
-                    },
-                },
-                "required": ["query"],
-                "additionalProperties": False,
-            },
-            handler=tool_web_search,
-        ),
-        replace=True,
-    )
+    registry.register(web_search_spec(), replace=True)
     registry.register(
         ToolSpec(capabilities=ToolCapabilities(network=True),
             name="web_fetch",
