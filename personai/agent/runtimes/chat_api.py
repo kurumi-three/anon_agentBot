@@ -407,11 +407,6 @@ class ChatApiRuntimeHandle:
         except Exception:
             return False
 
-    def _usage_source(self) -> str:
-        from personai.agent.context_service import usage_source_for_request
-
-        return usage_source_for_request(self.request)
-
     def _run(self) -> None:
         from personai.agent.context_service import turn_runtime_context
 
