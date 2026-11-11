@@ -67,6 +67,7 @@ export default defineConfig({
           { text: 'Agent 任务体系', link: '/agent-harness-architecture' },
           { text: '架构对照与演进', link: '/architecture-reference' },
           { text: '后续架构实施档案', link: '/architecture-next-steps' },
+          { text: '单轮控制器职责划分', link: '/turn-controller-responsibilities' },
           { text: '架构决策记录', link: '/decisions/' },
           { text: '内置服务插件', link: '/service-plugins' },
           { text: '会话路由', link: '/conversation-routing' }
