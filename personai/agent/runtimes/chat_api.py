@@ -305,21 +305,12 @@ class ChatApiRuntimeHandle:
             return config
         return self._resolve_default(self.request.mode)
 
-    def _is_group(self) -> bool:
-        from personai.agent.conversation import is_group_profile
-
-        return is_group_profile(self.request.conversation)
-
     def _assemble(self):
         """This turn's assembly from the channel's assembler (agent/turn_assembly)."""
         from personai.agent.turn_assembly import AssemblyInput, assemble
         from personai.tools.policy import load_tools_config
         from personai.tools.registry import get_default_registry
 
-        if str((self.request.conversation or {}).get("channel") or "") == "qq":
-            # Transitional: QQ policy still lives in this class until it moves to
-            # channels/qq_tools.py and registers an assembler (controller split, PR D).
-            return self._legacy_qq_assembly()
         return assemble(AssemblyInput(
             conversation=dict(self.request.conversation or {}),
             target=getattr(self.request, "target", None),
@@ -328,138 +319,6 @@ class ChatApiRuntimeHandle:
             load_registry=get_default_registry,
             load_tools_config=load_tools_config,
         ))
-
-    def _legacy_qq_assembly(self):
-        """The QQ decisions this class has always made, as a TurnAssembly."""
-        from personai.agent.turn_assembly import PreflightResult, ToolLoopPlan, TurnAssembly
-        from personai.tools.registry import get_default_registry
-
-        group = self._is_group()
-
-        def tool_loop(tools_cfg):
-            return ToolLoopPlan(
-                registry=self._restrict_registry_for_friend(get_default_registry()),
-                max_rounds=min(3, tools_cfg.max_rounds) if group else tools_cfg.max_rounds,
-                parallel_searches=group,
-                approval_available=self.request.approval_available and not group,
-            )
-
-        def preflight(messages, should_stop):
-            if not group:
-                return PreflightResult(messages)
-            from personai.security.injection import inspect_untrusted
-            # Scan history as well: a later innocent message must not activate
-            # tools over an earlier injected group instruction. Rewrites this
-            # turn's copy only (prepare_context returns copies).
-            suspicious = False
-            for message in messages:
-                if should_stop():
-                    return PreflightResult(messages, True, "本轮已取消")
-                if message.get('role') != 'system' and isinstance(message.get('content'), str):
-                    cleaned, scan = inspect_untrusted(message['content'])
-                    message['content'] = cleaned
-                    suspicious = suspicious or scan.suspicious
-            return PreflightResult(messages, suspicious, "群聊历史中有疑似注入" if suspicious else "")
-
-        return TurnAssembly(use_tools=self._use_tools(), tool_loop=tool_loop, preflight=preflight,
-                            reasons=("QQ 渠道（过渡期，策略仍在 chat_api）",))
-
-    def _restrict_registry_for_friend(self, registry: Any) -> Any:
-        """Project the global registry into separate friend/group allowlists.
-
-        与 _use_tools 分工：那边决定「有没有工具」，这里决定「有哪些」。
-        文件/命令/自动化/屏幕/写入类工具硬排除——即使主人误填进 friendTools
-        也不生效，这类能力永远不面向远程好友。
-        """
-        conversation = self.request.conversation or {}
-        sender = str(conversation.get("senderId") or "")
-        is_group = self._is_group()
-        if str(conversation.get("channel") or "") != "qq":
-            return registry
-        if not (sender or is_group):
-            from personai.tools.registry import ToolRegistry
-            from personai.channels.qq_channel import load_qq_settings
-            from personai.tools.qq_emoji import emoji_spec, emoji_search_spec
-            owned = ToolRegistry()
-            for spec in registry.list_specs():
-                if spec.name not in {'send_emoji', 'search_emojis'}:
-                    owned.register(spec)
-            settings = load_qq_settings(with_token=False)
-            if settings.enabled and settings.emoji_enabled:
-                owned.register(emoji_search_spec())
-                owned.register(emoji_spec())
-            return owned
-        from personai.tools.capabilities import remote_safe
-        from personai.channels.qq_channel import load_qq_settings, GROUP_SAFE_TOOLS
-        try:
-            settings = load_qq_settings(with_token=False)
-            allowed = set(settings.group_tools if is_group else settings.friend_tools)
-        except Exception:
-            allowed = set()
-        # 硬排除：本地文件系统、外部命令、屏幕、写入、自动化
-        allowed -= {"external_command", "external_file_change", "external_tool",
-                    "external_plan", "get_screen_summary", "save_document",
-                    "click_game_window", "send_game_key"}
-        if is_group:
-            allowed &= GROUP_SAFE_TOOLS
-        from personai.tools.registry import ToolRegistry
-        filtered = ToolRegistry()
-        for spec in registry.list_specs():
-            if spec.name in {'send_emoji', 'search_emojis'} or (is_group and spec.name == 'get_group_members'):
-                continue  # Install canonical, scope-bound implementations below.
-            # Groups cannot reach the desktop confirmation UI. Keep the group
-            # allowlist bounded even when a stale config contains a risky name.
-            if spec.name in allowed and remote_safe(spec):
-                if is_group:
-                    # Bind known implementations, including preflight/cancellation:
-                    # a same-named plugin cannot expand the group's capabilities.
-                    from dataclasses import replace
-                    from functools import partial
-                    from personai.tools.builtin import tool_recall_group_memory
-                    from personai.tools.web import tool_web_search
-                    handler = (tool_recall_group_memory if spec.name == 'recall_memory'
-                               else partial(tool_web_search, allow_fetch=False))
-                    spec = replace(spec, handler=handler, cancellable_handler=None,
-                                   argument_error=None, confirmation_message=None)
-                    if spec.name == 'recall_memory':
-                        spec = replace(spec, description='仅回忆当前 QQ 群里聊过的内容，不访问私人记忆。')
-                    else:
-                        spec = replace(spec, description=(
-                            '联网搜索关键词，返回公开网页的标题、链接和摘要，不读取网页全文。'
-                            '优先合并相关关键词；资料足够时直接汇总并附来源，不重复检索。'
-                            '需要补充时仅调用本轮实际提供的工具，并明确未核实的信息。'))
-                filtered.register(spec, replace=True)
-        if 'send_emoji' in allowed and settings.enabled and settings.emoji_enabled:
-            from personai.tools.qq_emoji import emoji_spec, emoji_search_spec
-            filtered.register(emoji_search_spec())
-            filtered.register(emoji_spec())
-        if is_group and 'get_group_members' in allowed:
-            from personai.tools.qq_members import group_members_spec
-            filtered.register(group_members_spec())
-        return filtered
-
-    def _use_tools(self) -> bool:
-        if self._tools_enabled_override is False:
-            return False
-        # QQ 好友（非主人）：默认纯聊天。若主人配置了好友可用工具
-        # （friendTools），仅开放其中的安全工具（见 _restrict_registry_for_friend）。
-        conversation = self.request.conversation or {}
-        if (str(conversation.get("channel") or "") == "qq"
-                and (str(conversation.get("senderId") or "") or self._is_group())):
-            from personai.channels.qq_channel import load_qq_settings
-            try:
-                settings = load_qq_settings(with_token=False)
-                return bool(settings.group_tools if self._is_group() else settings.friend_tools)
-            except Exception:
-                return False
-        if self._tools_enabled_override is not None:
-            return bool(self._tools_enabled_override)
-        try:
-            from personai.tools.policy import is_tools_enabled_for_target, load_tools_config
-
-            return is_tools_enabled_for_target(self.request.target, load_tools_config())
-        except Exception:
-            return False
 
     def _run(self) -> None:
         from personai.agent.context_service import turn_runtime_context

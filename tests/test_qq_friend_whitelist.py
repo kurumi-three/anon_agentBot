@@ -9,9 +9,19 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+from personai.channels import qq_tools
 from personai.channels.qq_channel import (
     QQSettings, QQStore, QQRouter, parse_private_message, _parse_friend_ids,
 )
+
+
+def _assembly_input(conversation, *, tools_enabled=None):
+    from personai.agent.turn_assembly import AssemblyInput
+    from personai.tools.policy import ToolsConfig
+    from personai.tools.registry import ToolRegistry
+    return AssemblyInput(conversation=conversation, target=None, approval_available=True,
+                         tools_enabled=tools_enabled, load_registry=ToolRegistry,
+                         load_tools_config=lambda: ToolsConfig(enabled=True))
 
 
 def settings_with_friends(*friends: str) -> QQSettings:
@@ -80,24 +90,15 @@ class FriendRestrictionTests(unittest.TestCase):
         self.assertEqual(scope, 'qq-friend:1111111')
 
     def test_friend_tools_disabled_at_runtime(self):
-        from personai.agent.runtimes.chat_api import ChatApiRuntimeHandle
         from personai.channels import qq_channel
         from personai.channels.qq_channel import QQSettings
 
-        class _Req:
-            conversation = {'channel': 'qq', 'senderId': '1111111'}
-        handle = ChatApiRuntimeHandle.__new__(ChatApiRuntimeHandle)
-        handle._tools_enabled_override = True  # 即使全局工具开着
-        handle.request = _Req()
-        # 未配置 friendTools：好友纯聊天（不受全局开关影响）
+        # 即使全局工具开着，未配置 friendTools 的好友也是纯聊天。
+        friend = _assembly_input({'channel': 'qq', 'senderId': '1111111'}, tools_enabled=True)
         empty = QQSettings(True, 'ws://127.0.0.1:3001', '1', '2', '', (), ())
         with unittest.mock.patch.object(qq_channel, 'load_qq_settings', return_value=empty):
-            self.assertFalse(handle._use_tools())
-
-        class _ReqOwner:
-            conversation = {'channel': 'qq'}
-        handle.request = _ReqOwner()
-        self.assertTrue(handle._use_tools())
+            self.assertFalse(qq_tools.use_tools(friend))
+        self.assertTrue(qq_tools.use_tools(_assembly_input({'channel': 'qq'}, tools_enabled=True)))
 
     def test_friend_prompt_has_restricted_identity(self):
         from personai.prompts.prompt_builder import build_system_prompt
@@ -112,7 +113,6 @@ class FriendRestrictionTests(unittest.TestCase):
 
     def test_friend_with_tools_gets_restricted_registry(self):
         """friendTools 配了安全工具时：好友能用它们，硬排除类仍不可见。"""
-        from personai.agent.runtimes.chat_api import ChatApiRuntimeHandle
         from personai.tools.registry import ToolRegistry, ToolSpec
         from personai.channels import qq_channel
 
@@ -123,28 +123,24 @@ class FriendRestrictionTests(unittest.TestCase):
         registry.register(spec('read_file'), replace=True)
         registry.register(spec('external_command'), replace=True)
 
-        class _Req:
-            conversation = {'channel': 'qq', 'senderId': '1111111'}
-        handle = ChatApiRuntimeHandle.__new__(ChatApiRuntimeHandle)
-        handle.request = _Req()
+        profile = {'channel': 'qq', 'senderId': '1111111'}
 
         # 未配置 friendTools：即使进入工具环也必须关闭所有工具。
-        handle._tools_enabled_override = None
         with unittest.mock.patch.object(qq_channel, 'load_qq_settings',
                 return_value=unittest.mock.Mock(friend_tools=())):
-            self.assertEqual(handle._restrict_registry_for_friend(registry).list_specs(), [])
+            self.assertEqual(qq_tools.tool_table(profile, registry).list_specs(), [])
 
         # 配置了 web_search：只有它可见；read_file/external_command 被硬排除
         from personai.channels.qq_channel import QQSettings
         cfg = QQSettings(True, 'ws://127.0.0.1:3001', '1', '2', '', (), ('web_search', 'read_file', 'external_command'))
         with unittest.mock.patch.object(qq_channel, 'load_qq_settings', return_value=cfg):
-            filtered = handle._restrict_registry_for_friend(registry)
+            filtered = qq_tools.tool_table(profile, registry)
             names = [s.name for s in filtered.list_specs()]
             self.assertEqual(names, ['web_search'])
 
-        # _use_tools 也随 friendTools 打开
+        # use_tools 也随 friendTools 打开
         with unittest.mock.patch.object(qq_channel, 'load_qq_settings', return_value=cfg):
-            self.assertTrue(handle._use_tools())
+            self.assertTrue(qq_tools.use_tools(_assembly_input(profile)))
 
     def test_learning_scope_isolated_for_friends(self):
         from personai.memory.recall import _scope

@@ -2,7 +2,7 @@
 
 状态：职责说明，第一轮评审意见已并入；尚未改动控制器代码。日期：2026-11-11（同日修订）。核对代码基线：`263456a`。
 来源：用户 2026-11-11 的计划第 2 步——控制器只负责轮次推进、模型与工具调度、调用权限服务、取消和失败收敛；渠道、场景实现及能力装配由外部模块提供。
-后续：第 3 步拆 Gal 工具（已完成，`263456a`）、第 4 步拆 QQ 策略（PR A `aae7d33`、PR C 已完成，PR D 待做）、第 5 步验收边界，再固定接口。本文是这几步的依据，按职责划分而不是按方法名搬文件。
+后续：第 3 步拆 Gal 工具（已完成，`263456a`）、第 4 步拆 QQ 策略（PR A `aae7d33`、PR C `be95b05`、PR D 已完成）、第 5 步验收边界，再固定接口。本文是这几步的依据，按职责划分而不是按方法名搬文件。
 
 ## 1. 范围
 
@@ -52,9 +52,9 @@
 | `respond_interaction` | 记录某个确认的应答 | 保留 | 确认 ID、决定、批注 → 受理结果 | 只接受仍在等待的确认 ID；同一确认不能应答两次（`interaction_stale`） |
 | `is_alive`、`wait` | 线程状态 | 保留 | — | — |
 | `_config` | 按目标的 `providerId` 或默认模式解析模型配置 | 保留 | 目标 → 模型配置 | 指定的模型服务不可用时抛错，不悄悄换成默认 |
-| `_is_group` | 是否 QQ 群 | **外移**到装配结果 | 会话档案 → 布尔 | 群判定与 `conversation.is_group_profile` 一致；控制器只读装配结果里的字段，不自行判断 |
-| `_restrict_registry_for_friend` | 按 QQ 主人、好友、群装配工具表：表情工具替换、好友与群的允许名单、硬排除、群的 `recall_memory` 与 `web_search` 换成受限实现 | **外移**到 QQ 渠道模块 `channels/qq_tools.py`（用户 2026-11-11 确认） | 全局工具表、会话档案、QQ 设置 → 本轮工具表 | 见第 4 节“群记忆隔离”与“工具表只缩不扩” |
-| `_use_tools` | 决定本轮是否带工具：QQ 好友与群看设置，其余看全局开关与目标能力 | 拆分：QQ 部分外移到 QQ 渠道模块；通用部分（全局开关、目标能力）移到装配器 | 目标、会话档案、设置 → 布尔 | 好友与群在设置为空时纯聊天；`tools.enabled=false` 时一律无工具 |
+| `_is_group` | 是否 QQ 群 | **已外移**（PR D）：`channels/qq_tools.is_group` | 会话档案 → 布尔 | 群判定与 `conversation.is_group_profile` 一致；控制器只读装配结果里的字段，不自行判断 |
+| `_restrict_registry_for_friend` | 按 QQ 主人、好友、群装配工具表：表情工具替换、好友与群的允许名单、硬排除、群的 `recall_memory` 与 `web_search` 换成受限实现 | **已外移**（PR D）：`channels/qq_tools.tool_table`（按职责改名） | 全局工具表、会话档案、QQ 设置 → 本轮工具表 | 见第 4 节“群记忆隔离”与“工具表只缩不扩” |
+| `_use_tools` | 决定本轮是否带工具：QQ 好友与群看设置，其余看全局开关与目标能力 | **已拆分**：QQ 部分为 `channels/qq_tools.use_tools`；通用部分为 `turn_assembly.default_use_tools` | 目标、会话档案、设置 → 布尔 | 好友与群在设置为空时纯聊天；`tools.enabled=false` 时一律无工具 |
 | `_usage_source` | 计算用量来源 | **删除**：无调用方，`turn_runtime_context()` 已负责 | — | — |
 | `_run` | 在工作线程入口绑定本轮上下文后执行 | 保留 | — | 上下文绑定必须在工作线程内建立（ContextVar 不随线程传递）；`should_stop` 传入每一层 |
 | `_run_turn` | 开工事件；准备上下文；群聊历史注入预检；主循环（检查点 → 模型或工具环 → 结束检查点）；结束与失败收敛 | 保留主循环与收敛；**群聊注入预检的规则外移**为装配结果中的 `preflight`，**调用时机留在这里**（见第 5 节） | 请求 → `on_started`、`on_delta`、`on_message`、`on_error`、`on_finished` 事件 | 见第 4 节“取消”“失败收敛”“状态唯一权威” |
@@ -149,7 +149,8 @@
 
 ## 6. 进度与第 3、4 步的验收方法
 
-- **PR C（装配入口）**：已完成。`personai/agent/turn_assembly.py` 定义 `AssemblyInput`、`TurnAssembly`、`ToolLoopPlan`、`PreflightResult`、默认装配器与注册入口；`chat_api.py` 在原来的两个时点（开工时、每次进入工具环时）读取装配结果。QQ 仍由 `chat_api.py` 内的过渡函数 `_legacy_qq_assembly()` 生成同样的装配结果，PR D 把它移到 `channels/qq_tools.py` 并注册。装配快照 16 种轮次搬动前后全等；本地契约与行为测试在内存中改坏 20 处均被发现。两处细微差别：控制器自己的确认兜底拒绝改为按 `approval_available` 判断、文字不再提群聊（这条路径在 `PolicyEngine` 先拒绝时到不了）；群聊历史扫描在取消后立即停止（原先扫完全部，轮次同样以取消结束）。
+- **PR D（QQ 策略）**：已完成。QQ 的工具表、是否带工具、轮数上限、并行搜索、能否确认与群聊历史预检移到 `personai/channels/qq_tools.py`，向 `qq` 渠道注册装配器。`turn_assembly.BUILTIN_ASSEMBLERS` 规定 `qq` 由该模块提供：`assemble()` 先导入它再查表，导入失败或没注册就报错，QQ 轮次不会落到默认装配。`chat_api.py` 删除 `_is_group`、`_use_tools`、`_restrict_registry_for_friend` 与过渡函数，不再导入任何渠道模块。装配快照 17 种轮次（新增“群聊 + 关闭工具”，基线在搬动前的代码上录得）搬动前后全等；本地 AST 门禁 `tests/test_controller_boundary.py` 检查控制器不导入渠道模块、不读 `senderId`/`groupId`/`channel`、不比较渠道值、不点名场景工具，并在新进程中确认 QQ 轮次能找到自己的装配器；内存中改坏 24 处均被发现。
+- **PR C（装配入口）**：已完成。`personai/agent/turn_assembly.py` 定义 `AssemblyInput`、`TurnAssembly`、`ToolLoopPlan`、`PreflightResult`、默认装配器与注册入口；`chat_api.py` 在原来的两个时点（开工时、每次进入工具环时）读取装配结果。当时 QQ 由 `chat_api.py` 内的过渡函数生成同样的装配结果。装配快照 16 种轮次搬动前后全等；本地契约与行为测试在内存中改坏 20 处均被发现。两处细微差别：控制器自己的确认兜底拒绝改为按 `approval_available` 判断、文字不再提群聊（这条路径在 `PolicyEngine` 先拒绝时到不了）；群聊历史扫描在取消后立即停止（原先扫完全部，轮次同样以取消结束）。
 
 - **第 3 步（Gal 工具）**：已完成（`263456a`）。两个只读工具、只读窗口查找与注册移到 `automation/tools.py`，`get_default_registry()` 在原位置无条件注册。名称、描述、schema、能力声明、不可信标记、确认字段与插入顺序逐项与上一提交相同；写工具的窗口查找、点击、按键与开关注册逐字不变。本地测试 `tests/test_gal_tools_move.py` 12 例，内存中改坏 7 处均被发现。
 - **第 4 步（QQ 策略）**：
