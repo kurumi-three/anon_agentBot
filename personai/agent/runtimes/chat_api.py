@@ -310,6 +310,60 @@ class ChatApiRuntimeHandle:
 
         return is_group_profile(self.request.conversation)
 
+    def _assemble(self):
+        """This turn's assembly from the channel's assembler (agent/turn_assembly)."""
+        from personai.agent.turn_assembly import AssemblyInput, assemble
+        from personai.tools.policy import load_tools_config
+        from personai.tools.registry import get_default_registry
+
+        if str((self.request.conversation or {}).get("channel") or "") == "qq":
+            # Transitional: QQ policy still lives in this class until it moves to
+            # channels/qq_tools.py and registers an assembler (controller split, PR D).
+            return self._legacy_qq_assembly()
+        return assemble(AssemblyInput(
+            conversation=dict(self.request.conversation or {}),
+            target=getattr(self.request, "target", None),
+            approval_available=bool(self.request.approval_available),
+            tools_enabled=self._tools_enabled_override,
+            load_registry=get_default_registry,
+            load_tools_config=load_tools_config,
+        ))
+
+    def _legacy_qq_assembly(self):
+        """The QQ decisions this class has always made, as a TurnAssembly."""
+        from personai.agent.turn_assembly import PreflightResult, ToolLoopPlan, TurnAssembly
+        from personai.tools.registry import get_default_registry
+
+        group = self._is_group()
+
+        def tool_loop(tools_cfg):
+            return ToolLoopPlan(
+                registry=self._restrict_registry_for_friend(get_default_registry()),
+                max_rounds=min(3, tools_cfg.max_rounds) if group else tools_cfg.max_rounds,
+                parallel_searches=group,
+                approval_available=self.request.approval_available and not group,
+            )
+
+        def preflight(messages, should_stop):
+            if not group:
+                return PreflightResult(messages)
+            from personai.security.injection import inspect_untrusted
+            # Scan history as well: a later innocent message must not activate
+            # tools over an earlier injected group instruction. Rewrites this
+            # turn's copy only (prepare_context returns copies).
+            suspicious = False
+            for message in messages:
+                if should_stop():
+                    return PreflightResult(messages, True, "本轮已取消")
+                if message.get('role') != 'system' and isinstance(message.get('content'), str):
+                    cleaned, scan = inspect_untrusted(message['content'])
+                    message['content'] = cleaned
+                    suspicious = suspicious or scan.suspicious
+            return PreflightResult(messages, suspicious, "群聊历史中有疑似注入" if suspicious else "")
+
+        return TurnAssembly(use_tools=self._use_tools(), tool_loop=tool_loop, preflight=preflight,
+                            reasons=("QQ 渠道（过渡期，策略仍在 chat_api）",))
+
     def _restrict_registry_for_friend(self, registry: Any) -> Any:
         """Project the global registry into separate friend/group allowlists.
 
@@ -428,23 +482,19 @@ class ChatApiRuntimeHandle:
             config = self._config()
             prepared = self.request.prepare_context(self._messages, config=config, should_stop=self._stop.is_set)
             self._messages = prepared.messages
-            use_tools = self._use_tools()
-            if self._is_group():
-                from personai.security.injection import inspect_untrusted
-                # Scan history as well: a later innocent message must not activate
-                # tools over an earlier injected group instruction.
-                for message in self._messages:
-                    if message.get('role') != 'system' and isinstance(message.get('content'), str):
-                        cleaned, scan = inspect_untrusted(message['content'])
-                        message['content'] = cleaned
-                        if scan.suspicious:
-                            use_tools = False
+            assembly = self._assemble()
+            use_tools = assembly.use_tools
+            checked = assembly.preflight(self._messages, self._stop.is_set)
+            self._messages = checked.messages
+            if checked.disable_tools:
+                use_tools = False
+                _log.info("本轮不带工具：%s", checked.reason)
             while not self._stop.is_set():
                 self._messages.extend(self._checkpoint())
                 if self._stop.is_set():
                     break
                 if use_tools:
-                    full = self._run_with_tools(config, on_delta)
+                    full = self._run_with_tools(config, on_delta, assembly)
                 else:
                     projected, call_config, _ = self._project(self._messages)
                     full = self._stream_fn(
@@ -491,14 +541,14 @@ class ChatApiRuntimeHandle:
             return
         _safe_emit(self.events.on_finished, "completed")
 
-    def _run_with_tools(self, config: Any, on_delta: Callable[[str], None]) -> str:
+    def _run_with_tools(self, config: Any, on_delta: Callable[[str], None], assembly: Any = None) -> str:
         from personai.tools.loop import run_tool_loop_with_fallback, without_tool_loop_prompts
         from personai.tools.policy import load_tools_config
         from personai.security.injection import model_location
-        from personai.tools.registry import get_default_registry, ToolRegistry
 
         tools_cfg = load_tools_config()
-        registry = self._restrict_registry_for_friend(get_default_registry())
+        plan = (assembly or self._assemble()).tool_loop(tools_cfg)
+        registry = plan.registry
 
         def complete_fn(messages, **kwargs):
             self._messages = without_tool_loop_prompts(messages, registry)
@@ -547,8 +597,8 @@ class ChatApiRuntimeHandle:
                 self.events.on_tool_evidence(safe)
 
         def request_approval(interaction: dict[str, Any]) -> dict[str, Any]:
-            if self._is_group():
-                return {'decision': 'reject', 'content': '群聊不支持工具授权，此操作未执行。'}
+            if not plan.approval_available:
+                return {'decision': 'reject', 'content': '本轮不能展示确认，此操作未执行。'}
             interaction_id = str(interaction.get("interactionId") or "").strip()
             if not interaction_id:
                 return {"decision": "reject", "content": "missing interaction id"}
@@ -578,17 +628,17 @@ class ChatApiRuntimeHandle:
             complete_fn=complete_fn,
             stream_fn=stream_fn,
             plain_stream=lambda msgs: stream_fn(msgs, on_delta=lambda _text: None),
-            max_rounds=min(3, tools_cfg.max_rounds) if self._is_group() else tools_cfg.max_rounds,
+            max_rounds=plan.max_rounds,
             on_delta=on_delta,
             on_tool_event=on_tool_event,
             on_tool_evidence=on_tool_evidence,
             request_approval=request_approval,
-            approval_available=self.request.approval_available and not self._is_group(),
+            approval_available=plan.approval_available,
             should_stop=self._stop.is_set,
             on_checkpoint=self._checkpoint if self._controls else None,
             log_tag="chat_api",
             pause_on_budget=self.request.pause_on_tool_budget,
-            parallel_searches=self._is_group(),
+            parallel_searches=plan.parallel_searches,
             model_location=self._turn_model_location(config, model_location),
         )
 

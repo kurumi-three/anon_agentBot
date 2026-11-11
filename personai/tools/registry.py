@@ -48,6 +48,13 @@ class ToolRegistry:
         from personai.security.injection import UNTRUSTED_TOOLS
         return spec.name in UNTRUSTED_TOOLS
 
+    def copy(self) -> "ToolRegistry":
+        """A new registry with the same spec objects in the same order. The specs
+        are shared, not copied: approvals match a spec by identity."""
+        other = ToolRegistry()
+        other._tools = dict(self._tools)
+        return other
+
     def get(self, name: str) -> Optional[ToolSpec]:
         return self._tools.get(str(name or "").strip())
 
