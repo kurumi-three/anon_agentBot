@@ -8,8 +8,9 @@ owners, friends or groups.
 Three kinds of QQ turn, told apart by the conversation profile the router
 stored:
 
-- owner (no ``senderId``, not a group): the global tool table, with the QQ
-  emoji tools installed from their canonical implementation;
+- owner (no ``senderId``, not a group): a fixed allowlist (decision 0010):
+  emoji tools, the owner's own memory, public web search when it is switched
+  on, and system status. New global tools never join it automatically;
 - friend (``senderId`` set): only the tools in ``friendTools`` that are remote
   safe; plain chat when the list is empty;
 - group (``groupId``, or a ``senderId`` starting with ``group:``): the
@@ -48,6 +49,11 @@ HARD_EXCLUDED = frozenset({
 _EMOJI_TOOLS = frozenset({"send_emoji", "search_emojis"})
 GROUP_ROUND_LIMIT = 3
 
+# The owner's QQ chat (decision 0010). The owner's identity decides whose memory
+# it is; the channel decides what may be done, and a QQ message is remote. Fixed
+# in code: a tool joins only by changing this set and the decision record.
+OWNER_TOOLS = frozenset({"recall_memory", "save_memory", "web_search", "get_system_status"})
+
 
 def is_group(profile: Mapping[str, Any] | None) -> bool:
     data = profile or {}
@@ -83,16 +89,7 @@ def tool_table(profile: Mapping[str, Any], registry: Any) -> Any:
     sender = str(profile.get("senderId") or "")
     group = is_group(profile)
     if not (sender or group):
-        from personai.tools.qq_emoji import emoji_search_spec, emoji_spec
-        owned = ToolRegistry()
-        for spec in registry.list_specs():
-            if spec.name not in _EMOJI_TOOLS:
-                owned.register(spec)
-        settings = qq_channel.load_qq_settings(with_token=False)
-        if settings.enabled and settings.emoji_enabled:
-            owned.register(emoji_search_spec())
-            owned.register(emoji_spec())
-        return owned
+        return _owner_table(registry)
     from personai.tools.capabilities import remote_safe
     try:
         settings = qq_channel.load_qq_settings(with_token=False)
@@ -120,6 +117,59 @@ def tool_table(profile: Mapping[str, Any], registry: Any) -> Any:
         from personai.tools.qq_members import group_members_spec
         filtered.register(group_members_spec())
     return filtered
+
+
+def _owner_table(registry: Any) -> Any:
+    """The owner's allowlist, built from the built-in tool definitions.
+
+    The global table only says which listed tools exist this turn (web_search
+    only while web access is on). Each one is then taken from its built-in
+    definition, not from the global table, so a same-named plugin can replace
+    neither the handler nor the description, schema or declared capability. A
+    second layer refuses anything that declares file, process or desktop
+    capability, should the list ever name one by mistake.
+    """
+    from personai.channels import qq_channel
+    from personai.tools.registry import ToolRegistry
+
+    present = {spec.name for spec in registry.list_specs()} & OWNER_TOOLS
+    owned = ToolRegistry()
+    for name in sorted(present):
+        spec = _owner_builtin(name)
+        if spec is None or _local_capability(spec):
+            continue
+        owned.register(spec)
+    settings = qq_channel.load_qq_settings(with_token=False)
+    if settings.enabled and settings.emoji_enabled:
+        from personai.tools.qq_emoji import emoji_search_spec, emoji_spec
+        owned.register(emoji_search_spec())
+        owned.register(emoji_spec())
+    return owned
+
+
+def _owner_builtin(name: str) -> Any:
+    """The built-in definition of a listed tool, or None when there is none."""
+    from personai.tools.builtin import register_builtin_tools
+    from personai.tools.registry import ToolRegistry
+
+    if name == "web_search":
+        from personai.tools.web import tool_web_search, web_search_spec
+
+        # web_fetch is not offered; do not tell the model it can read pages.
+        return replace(web_search_spec(), handler=partial(tool_web_search, allow_fetch=False), description=(
+            "联网搜索关键词，返回公开网页的标题、链接和摘要，不读取网页全文。"
+            "适合回答需要新信息或你不确定的问题；资料足够时直接汇总并附来源。"))
+    builtins = ToolRegistry()
+    register_builtin_tools(builtins)
+    return builtins.get(name)
+
+
+def _local_capability(spec: Any) -> bool:
+    """File, process or desktop capability: never offered over QQ."""
+    from personai.tools.capabilities import file_tool
+
+    caps = spec.capabilities
+    return caps is None or file_tool(spec) or caps.process or caps.desktop
 
 
 def _group_bound(spec: Any) -> Any:
