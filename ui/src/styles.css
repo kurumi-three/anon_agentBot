@@ -2934,6 +2934,12 @@ button.inspector-participant:hover { color: var(--brand-ink); }
 
 /* Compact, factual activity timeline; detailed receipts remain available on demand. */
 .chat-stream > details.processing-panel { display:block; border:0; background:transparent; padding:0; }
+/* A live reply: "已处理 3s · 思考中" right after sending, until the answer arrives. */
+.live-progress { display:flex; align-items:center; gap:10px; font-size:12px; color:var(--muted); }
+.live-activity { opacity:.75; animation:live-breathe 1.6s ease-in-out infinite; }
+@keyframes live-breathe { 50% { opacity:.4; } }
+@media (prefers-reduced-motion: reduce) { .live-activity { animation:none; } }
+.bubble.streaming:empty { display:none; }
 /* One line per turn under the message it answers: "aono · 已完成 42s · 运行命令 1 次 ›". */
 .turn-process { font-size:12px; color:var(--muted); }
 .turn-process > summary, .turn-process.empty { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:2px 0; list-style:none; cursor:pointer; }

@@ -9,12 +9,37 @@ import { MessageContent } from './MessageContent';
 import { MessageImages } from './MessageImages';
 import type { LoadMessageImage } from '../bridge/types';
 
+function elapsedSince(iso: string | undefined, now: number): string {
+  const start = iso ? new Date(iso).getTime() : NaN;
+  if (Number.isNaN(start)) return '';
+  const seconds = Math.max(0, Math.floor((now - start) / 1000));
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, '0')}s`;
+}
+
+// A live reply says right away that it is working, and for how long:
+// "已处理 3s · 思考中", "已处理 12s · 正在运行命令…", "已处理 9s · 等待你确认".
+export function LiveProgress({ startedAt, activity, now }: { startedAt?: string; activity?: string; now?: number }) {
+  const [tick, setTick] = useState(() => Date.now());
+  useEffect(() => {
+    if (now !== undefined) return;
+    const timer = setInterval(() => setTick(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [now]);
+  const elapsed = elapsedSince(startedAt, now ?? tick);
+  return <div className="live-progress" role="status">
+    <span>{elapsed ? `已处理 ${elapsed}` : '已收到'}</span>
+    {activity && <span className="live-activity">{activity}</span>}
+  </div>;
+}
+
 const AssistantMessage = memo(function AssistantMessage(item: ChatMemberItem & { assistantName: string }) {
   return <div className={`msg-row assistant-message${item.failed ? ' failed' : ''}`}>
     <div className="msg-col">
       <div className="msg-name">{item.agentId === 'pet' ? item.assistantName : item.name || item.assistantName}</div>
+      {item.streaming && <LiveProgress startedAt={item.startedAt} activity={item.activity} />}
       <div className={`bubble${item.streaming ? ' streaming' : ''}${item.failed ? ' failed' : ''}`}>
-        {item.toolText && !item.text ? <span className="tool-call" aria-label="正在调用工具">{item.toolText}</span>
+        {item.streaming && !item.text ? null
+          : item.toolText && !item.text ? <span className="tool-call" aria-label="正在调用工具">{item.toolText}</span>
           : item.thinking && !item.text ? <span className="typing-dots" aria-label="正在处理"><i /><i /><i /></span>
           : <><MessageContent text={item.text} />{item.streaming && <span className="caret">▌</span>}</>}
       </div>
