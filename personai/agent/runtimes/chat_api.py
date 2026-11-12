@@ -318,6 +318,7 @@ class ChatApiRuntimeHandle:
             tools_enabled=self._tools_enabled_override,
             load_registry=get_default_registry,
             load_tools_config=load_tools_config,
+            session_id=str(self.request.session_id or ""),
         ))
 
     def _run(self) -> None:

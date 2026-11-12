@@ -146,8 +146,8 @@ class PolicyEngine:
 
         caps = spec.capabilities
         if caps.process:
-            owner_tool = _owner_process_tools.get(id(spec))
-            if owner_tool is not None and owner_tool.spec is spec:
+            owner_tool = owner_process_tool(spec)
+            if owner_tool is not None:
                 # Decision 0009: a registered owner tool (the owner shell)
                 # replaces the process refusal with its own checks, for that
                 # exact spec object only.
@@ -251,6 +251,35 @@ def register_owner_process_tool(tool: OwnerProcessTool) -> None:
     """Allow exactly this spec object; any other object, even with the same
     name, keeps the managed-session process refusal."""
     _owner_process_tools[id(tool.spec)] = tool
+
+
+def owner_process_tool(spec) -> OwnerProcessTool | None:
+    """The registration for exactly this spec object, or None."""
+    tool = _owner_process_tools.get(id(spec))
+    return tool if tool is not None and tool.spec is spec else None
+
+
+def refused_owner_tools(registry, session_id: str) -> dict[str, str]:
+    """Owner process tools in this table that the session may not use, with
+    the reason. The turn assembly leaves them out so the model is not offered
+    a tool that would be refused before any card (0009). Not an authorization:
+    evaluate() checks the switch and the source again, before the card and at
+    execution."""
+    owned = [spec for spec in registry.list_specs() if owner_process_tool(spec) is not None]
+    if not owned:
+        return {}
+    from personai.security.execution import owner_shell_source
+    try:
+        allowed, label = owner_shell_source(session_id)
+    except Exception:  # noqa: BLE001 - leave the tool out rather than fail the turn
+        allowed, label = False, '会话来源读取失败'
+    refused = {}
+    for spec in owned:
+        if not owner_process_tool(spec).enabled():
+            refused[spec.name] = '命令工具没有开启'
+        elif not allowed:
+            refused[spec.name] = label
+    return refused
 
 
 _engine = PolicyEngine()

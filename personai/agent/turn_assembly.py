@@ -25,6 +25,11 @@ the runtime handle. ``AssemblyInput`` holds copies of the request's mappings.
 ``approval_available`` only says a confirmation can be shown. It is not an
 authorization: ``PolicyEngine`` still decides, and ``consume_authorization()``
 still consumes each approval once.
+
+After any assembler, ``assemble()`` leaves out owner process tools (the owner
+shell, decision 0009) that the turn's session may not use. That only trims
+what the model sees; the policy engine still checks before the card and at
+execution.
 """
 from __future__ import annotations
 
@@ -55,6 +60,8 @@ class AssemblyInput:
     tools_enabled: Optional[bool]
     load_registry: Callable[[], "ToolRegistry"]
     load_tools_config: Callable[[], "ToolsConfig"]
+    # The turn's session; empty outside a managed turn.
+    session_id: str = ""
 
     @property
     def channel(self) -> str:
@@ -175,4 +182,25 @@ def assemble(inp: AssemblyInput) -> TurnAssembly:
         result = no_tools_assembly(reason)
     if not isinstance(result, TurnAssembly):
         raise TypeError(f"assembler for channel {channel!r} returned {type(result).__name__}")
-    return result
+    return _without_refused_owner_tools(result, inp.session_id)
+
+
+def _without_refused_owner_tools(result: TurnAssembly, session_id: str) -> TurnAssembly:
+    """Whatever the assembler, leave out owner process tools (the owner shell,
+    0009) that this session may not use, so the model never sees them. The
+    policy engine still refuses them on its own; this only trims the table."""
+    from dataclasses import replace
+
+    inner = result.tool_loop
+
+    def tool_loop(tools_config: "ToolsConfig") -> ToolLoopPlan:
+        plan = inner(tools_config)
+        from personai.tools.policy_engine import refused_owner_tools
+
+        refused = refused_owner_tools(plan.registry, session_id)
+        if not refused:
+            return plan
+        for name, why in refused.items():
+            _log.info("本轮工具表不含 %s：%s", name, why)
+        return replace(plan, registry=plan.registry.without(refused))
+    return replace(result, tool_loop=tool_loop)
