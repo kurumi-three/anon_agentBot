@@ -3,9 +3,10 @@ from __future__ import annotations
 from personai.tools.capabilities import ToolCapabilities, path_read, study_read, study_import
 
 import json
+import os
 import re
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from personai.perception import context_provider
 from personai.memory import decision_cards
@@ -35,6 +36,32 @@ _SKIP_DIR_NAMES = {
     "cdp-shots",
     "cdp-art-shots",
 }
+
+# 搜索遍历时不进入的目录：上面这些名字，加上任何 Python 虚拟环境（目录里有
+# pyvenv.cfg，例如 venv-mineru 这类不叫 venv 的环境，几万个库文件）。
+_BINARY_SUFFIXES = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".exe", ".dll",
+    ".pyd", ".so", ".dylib", ".bin", ".vrm", ".obj", ".mtl", ".fbx", ".wasm",
+}
+
+
+def _skip_dir(path: Path) -> bool:
+    return path.name in _SKIP_DIR_NAMES or (path / "pyvenv.cfg").is_file()
+
+
+def _search_files(root: Path, should_stop: Callable[[], bool]) -> Iterator[Path]:
+    """Text files under ``root`` for search_workspace. Skipped directories are
+    pruned, never entered; the walk stops as soon as the turn is cancelled.
+    Same entries as rglob otherwise (junctions are followed as before)."""
+    for current, dirs, files in os.walk(root):
+        if should_stop():
+            return
+        base = Path(current)
+        dirs[:] = sorted(name for name in dirs if not _skip_dir(base / name))
+        for name in sorted(files):
+            item = base / name
+            if item.suffix.lower() not in _BINARY_SUFFIXES:
+                yield item
 
 _SEARCH_PER_FILE_DEFAULT = 3
 _STUDY_DIR_NAME = "study"
@@ -186,6 +213,7 @@ def tool_search_workspace(
     args: dict[str, Any],
     *,
     config: Optional[ToolsConfig] = None,
+    should_stop: Callable[[], bool] = lambda: False,
 ) -> ToolResult:
     cfg = _cfg(config)
     query = str(args.get("query") or "").strip()
@@ -202,38 +230,12 @@ def tool_search_workspace(
     if root.is_file():
         roots = [root]
     else:
-        roots = []
         try:
-            for item in root.rglob("*"):
-                if not item.is_file():
-                    continue
-                if set(item.parts) & _SKIP_DIR_NAMES:
-                    continue
-                if item.suffix.lower() in {
-                    ".png",
-                    ".jpg",
-                    ".jpeg",
-                    ".gif",
-                    ".webp",
-                    ".ico",
-                    ".pdf",
-                    ".zip",
-                    ".exe",
-                    ".dll",
-                    ".pyd",
-                    ".so",
-                    ".dylib",
-                    ".bin",
-                    ".vrm",
-                    ".obj",
-                    ".mtl",
-                    ".fbx",
-                    ".wasm",
-                }:
-                    continue
-                roots.append(item)
+            roots = list(_search_files(root, should_stop))
         except OSError as exc:
             return _err(f"walk failed: {exc}")
+    if should_stop():
+        return _err("搜索已取消")
 
     # 多词查询:空格分隔,每个词独立匹配(大小写不敏感)。原先只认整句子串,
     # 「洛必达 条件」这种两个词就查不到。
@@ -249,6 +251,8 @@ def tool_search_workspace(
     ranked: list[tuple[int, int, str, list[tuple[int, int, str]]]] = []
     primary_root = cfg.workspace_root.resolve()
     for file_path in roots:
+        if should_stop():
+            return _err("搜索已取消")
         matched = match_workspace_path(file_path, cfg)
         if matched is None:
             continue
@@ -783,6 +787,8 @@ def register_builtin_tools(
                 "additionalProperties": False,
             },
             handler=lambda args: tool_search_workspace(args, config=config),
+            cancellable_handler=lambda args, should_stop: tool_search_workspace(
+                args, config=config, should_stop=should_stop),
         ),
         replace=True,
     )
