@@ -1,7 +1,8 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { AgentPendingInteraction, AgentSessionCard, InteractionDecision } from '../types';
 import { InteractionCard } from './InteractionCard';
-import { groupConversationItems, executionSlotIndex, type ChatItem, type ChatMemberItem, type ProcessRecord } from '../lib/chat';
+import { groupConversationItems, turnSlots, type ChatItem, type ChatMemberItem, type ProcessRecord } from '../lib/chat';
+import type { TurnRecords } from './ToolExecutionPanel';
 import { acceptanceLabel, acceptanceState, acceptanceTone, clockTime, sessionStatusLabel, sessionTone } from '../lib/derive';
 import { stageActivityLabel, type StageSync } from '../lib/stage';
 import { MessageContent } from './MessageContent';
@@ -43,7 +44,8 @@ function ExecutionTrace({ records }: { records: ProcessRecord[] }) {
 
 export function ChatView(props: {
   loadImage?: LoadMessageImage;
-  executionPanel?: ReactNode;
+  // Each turn's steps, placed right under the message that started it.
+  turnRecords?: TurnRecords;
   deliveryPanel?: ReactNode;
   card: AgentSessionCard | null;
   items: ChatItem[];
@@ -76,8 +78,8 @@ export function ChatView(props: {
     onOpenComposer, bridgeReady, unreadCount, readThroughVersion, onMarkSeen } = props;
   const latestErrorId = [...items].reverse().find(item => item.type === 'error')?.id;
   const conversation = useMemo(() => groupConversationItems(items), [items]);
-  // 工具执行记录锚在「本轮答复」之前（工具先跑、答复后写），规则见 executionSlotIndex。
-  const executionSlot = useMemo(() => executionSlotIndex(conversation), [conversation]);
+  // 每条消息那一轮的处理过程跟在这条消息后面、回复前面，规则见 turnSlots。
+  const slots = useMemo(() => turnSlots(conversation), [conversation]);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const stickBottomRef = useRef(true);
   const previousCardIdRef = useRef<string | null>(null);
@@ -135,17 +137,20 @@ export function ChatView(props: {
     </header>
     <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
       {!atBottom && unreadCount > 0 && <button className="new-message-jump" onClick={scrollToLatest}>{unreadCount > 99 ? '99+' : unreadCount} 条新消息</button>}
-      <div className="chat-stream">{conversation.map((item, index) => {
-        const record = index === executionSlot ? props.executionPanel : null;
-        if (item.type === 'time') return <Fragment key={item.id}>{record}<div className="time-divider"><span>{item.label}</span></div></Fragment>;
-        if (item.type === 'process') return <Fragment key={item.id}>{record}<ExecutionTrace records={item.records} /></Fragment>;
-        if (item.type === 'mine') return <Fragment key={item.id}>{record}<div className="msg-row mine"><div className="msg-col">{Boolean(item.attachments?.length) && <MessageImages sessionId={item.sessionId || card.id} messageId={item.id} attachments={item.attachments || []} loadImage={props.loadImage} />}{item.text && <div className="bubble mine">{item.text}</div>}<div className="msg-time right">{clockTime(item.time)}</div></div></div></Fragment>;
-        if (item.type === 'summary') return <Fragment key={item.id}>{record}<div className="msg-row assistant-message"><div className="msg-col"><div className="msg-name">{assistantName}</div><div className="bubble"><MessageContent text={item.raw} /></div><div className="msg-time">{clockTime(item.time)}</div></div></div></Fragment>;
+      <div className="chat-stream">{props.turnRecords?.header}{conversation.map((item, index) => {
+        if (item.type === 'time') return <Fragment key={item.id}><div className="time-divider"><span>{item.label}</span></div></Fragment>;
+        if (item.type === 'process') return <Fragment key={item.id}><ExecutionTrace records={item.records} /></Fragment>;
+        if (item.type === 'mine') {
+          const turnId = slots.get(index);
+          return <Fragment key={item.id}><div className="msg-row mine"><div className="msg-col">{Boolean(item.attachments?.length) && <MessageImages sessionId={item.sessionId || card.id} messageId={item.id} attachments={item.attachments || []} loadImage={props.loadImage} />}{item.text && <div className="bubble mine">{item.text}</div>}<div className="msg-time right">{clockTime(item.time)}</div></div></div>
+            {turnId && props.turnRecords?.render(turnId)}</Fragment>;
+        }
+        if (item.type === 'summary') return <Fragment key={item.id}><div className="msg-row assistant-message"><div className="msg-col"><div className="msg-name">{assistantName}</div><div className="bubble"><MessageContent text={item.raw} /></div><div className="msg-time">{clockTime(item.time)}</div></div></div></Fragment>;
         if (item.type === 'error') {
           const current = item.turnId && card.latestTurnId ? item.turnId === card.latestTurnId : item.id === latestErrorId;
           const terminal = ['failed', 'interrupted', 'cancelled'].includes(card.status);
           const retryHere = Boolean(card.agent_target_id) && ['agent', 'task', 'chat'].includes(card.kind);
-          return <Fragment key={item.id}>{record}<div className={'msg-row task-error' + (item.budget ? ' budget-boundary' : '') + (!current || !terminal ? ' historical-error' : '')}>
+          return <Fragment key={item.id}><div className={'msg-row task-error' + (item.budget ? ' budget-boundary' : '') + (!current || !terminal ? ' historical-error' : '')}>
             <div className="error-msg" role={current && terminal && !item.budget ? 'alert' : 'status'}>
               {!current || !terminal ? <details className="attempt-history"><summary>{item.budget ? '上次读取暂停 · 记录已保留' : '上次尝试未完成 · 记录已保留'}</summary>
                 <div className="error-msg-body">{item.text}</div>
@@ -160,10 +165,9 @@ export function ChatView(props: {
             </div>
           </div></Fragment>;
         }
-        if (item.type === 'member') return <Fragment key={item.id}>{record}<AssistantMessage {...item} assistantName={assistantName} /></Fragment>;
+        if (item.type === 'member') return <Fragment key={item.id}><AssistantMessage {...item} assistantName={assistantName} /></Fragment>;
         return null;
       })}
-        {executionSlot >= conversation.length && props.executionPanel}
         {props.waitingInteraction && props.onRespondInteraction && <InteractionCard
           interaction={props.waitingInteraction} busy={props.interactionBusy || null}
           bridgeReady={bridgeReady} onRespond={props.onRespondInteraction} />}

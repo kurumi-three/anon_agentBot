@@ -38,7 +38,7 @@ import {
 } from './lib/session-read-state';
 import { SessionList } from './components/SessionList';
 import { ChatView } from './components/ChatView';
-import { ToolExecutionPanel } from './components/ToolExecutionPanel';
+import { WithTurnRecords } from './components/ToolExecutionPanel';
 import { Composer } from './components/Composer';
 import { NewConversationComposer } from './components/NewConversationComposer';
 import { useImagePaste } from './lib/image-paste';
@@ -891,40 +891,43 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
 
   const conversationBody = <ConversationLayout
     empty={!focusedCard} detailsOpen={detailsOpen} onCloseDetails={() => setDetailsOpen(false)}
-    chat={<ChatView
-            loadImage={bridge?.messageImage}
-            executionPanel={focusedCard && <ToolExecutionPanel key={focusedCard.id} sessionId={focusedCard.id} bridge={bridge} sessionStatus={focusedCard.status} turns={focusedDetail?.turns || []} />}
-            deliveryPanel={focusedCard && <ArtifactPanel key={`artifacts-${focusedCard.id}`} bridge={bridge} {...artifacts} />}
-            card={focusedCard}
-            items={chatItems}
-            waitingInteraction={waitingInteraction}
-            interactionBusy={interactionBusy}
-            onRespondInteraction={(decision, content) => void respondInteraction(decision, content)}
-            stage={stageState}
-            assistantName={assistant.name}
-            detailLoading={detailLoading}
-            pinned={!followLatest && Boolean(pinnedSessionId)}
-            followLatest={followLatest}
-            onToggleFollow={toggleFollowLatest}
-            hasRunningElsewhere={runningSessions.some((s) => s.id !== focusedSessionId)}
-            onBackToLive={() => {
-              setNewConversation(false); setFollowLatest(true);
-              setPinnedSessionId(null);
-            }}
-            onStop={() => focusedCard && void cancelSession(focusedCard.id)}
-            stopBusy={cancelBusyId === focusedCard?.id}
-            cancellable={canStop}
-            onRetryAsTask={retryAsTask}
-            onRetryTurn={turnId => void retryInSession(turnId)}
-            retryBusy={retryBusyId === focusedCard?.id}
-            onOpenComposer={() => focusComposer()}
-            bridgeReady={Boolean(bridge)}
-            unreadCount={
-              focusedSessionId ? Number(unreadBySession[focusedSessionId] || 0) : 0
-            }
-            readThroughVersion={Number(focusedDetail?.paging.nextVersion || 0)}
-            onMarkSeen={markFocusedSessionSeen}
-          />}
+    chat={<WithTurnRecords key={focusedCard?.id || 'none'} sessionId={focusedCard?.id || ''} bridge={focusedCard ? bridge : null}
+          sessionStatus={focusedCard?.status || ''} turns={focusedDetail?.turns || []} assistantName={assistant.name}>
+          {turnRecords => <ChatView
+              loadImage={bridge?.messageImage}
+              turnRecords={turnRecords}
+              deliveryPanel={focusedCard && <ArtifactPanel key={`artifacts-${focusedCard.id}`} bridge={bridge} {...artifacts} />}
+              card={focusedCard}
+              items={chatItems}
+              waitingInteraction={waitingInteraction}
+              interactionBusy={interactionBusy}
+              onRespondInteraction={(decision, content) => void respondInteraction(decision, content)}
+              stage={stageState}
+              assistantName={assistant.name}
+              detailLoading={detailLoading}
+              pinned={!followLatest && Boolean(pinnedSessionId)}
+              followLatest={followLatest}
+              onToggleFollow={toggleFollowLatest}
+              hasRunningElsewhere={runningSessions.some((s) => s.id !== focusedSessionId)}
+              onBackToLive={() => {
+                setNewConversation(false); setFollowLatest(true);
+                setPinnedSessionId(null);
+              }}
+              onStop={() => focusedCard && void cancelSession(focusedCard.id)}
+              stopBusy={cancelBusyId === focusedCard?.id}
+              cancellable={canStop}
+              onRetryAsTask={retryAsTask}
+              onRetryTurn={turnId => void retryInSession(turnId)}
+              retryBusy={retryBusyId === focusedCard?.id}
+              onOpenComposer={() => focusComposer()}
+              bridgeReady={Boolean(bridge)}
+              unreadCount={
+                focusedSessionId ? Number(unreadBySession[focusedSessionId] || 0) : 0
+              }
+              readThroughVersion={Number(focusedDetail?.paging.nextVersion || 0)}
+              onMarkSeen={markFocusedSessionSeen}
+            />}
+        </WithTurnRecords>}
     composer={!focusedCard ? <NewConversationComposer
             draft={chatDraft} onDraft={setChatDraft} onSend={() => void sendChat()}
             busy={chatBusy} error={chatError} bridgeReady={Boolean(bridge)}
