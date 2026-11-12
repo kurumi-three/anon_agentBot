@@ -940,6 +940,8 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
             onDiscussionDraft={setDiscussionDraft}
             onSendInstruction={() => void appendDiscussionInstruction()}
             onTogglePause={() => void toggleDiscussionPause()}
+            onStop={canStop ? () => void cancelSession(focusedCard.id) : undefined}
+            stopBusy={cancelBusyId === focusedCard.id}
             controlBusy={controlBusy}
             pendingControlCount={pendingControlCount}
             continueDraft={continueDraft}

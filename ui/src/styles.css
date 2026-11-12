@@ -1520,6 +1520,12 @@ button.topbar-stat.review {
   border-radius: 12px;
 }
 
+/* A running chat reply: the send button turns into ■ and stops it. */
+.send-btn.stop-btn {
+  min-width: 52px;
+  font-size: 14px;
+}
+
 .composer-hint {
   display: flex;
   align-items: center;

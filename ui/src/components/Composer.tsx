@@ -11,6 +11,9 @@ export function Composer(props: {
   onDiscussionDraft: (value: string) => void;
   onSendInstruction: () => void;
   onTogglePause: () => void;
+  // Chat while a reply runs: the send button becomes ■ and stops it.
+  onStop?: () => void;
+  stopBusy?: boolean;
   controlBusy: string | null;
   pendingControlCount: number;
   continueDraft: string;
@@ -42,6 +45,11 @@ export function Composer(props: {
   const images = props.images || [];
   const canSend = Boolean(value.trim()) || images.length > 0;
   const submit = () => { if (!busy && canSend) send(); };
+  // A running chat reply: with nothing typed, the send button is ■ and stops
+  // the reply (like the pet chat). Typed text still sends as an added request.
+  // Tasks and multi-helper sessions keep the separate pause control instead.
+  const chatReply = live && card.kind === 'chat';
+  const stopMode = chatReply && !canSend && Boolean(props.onStop) && !['pausing', 'paused'].includes(card.status);
   return <footer className="composer">
     {props.filePolicy && <div className="session-file-policy">
       <span className="session-workspace-root" title={`普通文件读取与工作区写入使用此目录：${props.filePolicy.root}`}>工作区 · {props.filePolicy.root}</span>
@@ -57,16 +65,16 @@ export function Composer(props: {
     {props.policyError && <p className="composer-error" role="alert">{props.policyError}</p>}
     {props.policyLoading && <div className="composer-hint" role="status">正在读取会话文件权限…</div>}
     {!props.filePolicy && !props.policyLoading && !props.policyError && card.kind === 'chat' && <div className="composer-hint warning">此旧会话没有固定工作区，文件工具已关闭。请选择工作区并新建会话。</div>}
-    {live && <div className="composer-tools">
-      <button className="tool-chip" type="button" onClick={onTogglePause} disabled={busy}>
+    {live && (!chatReply || paused || pendingControlCount > 0) && <div className="composer-tools">
+      {(!chatReply || paused) && <button className="tool-chip" type="button" onClick={onTogglePause} disabled={busy}>
         {controlBusy === 'pause' || controlBusy === 'resume' ? '请求中…' : paused ? '继续执行' : '暂停'}
-      </button>
+      </button>}
       {pendingControlCount > 0 && <span className="pending-chip">已收到 {pendingControlCount} 条指令，等待处理</span>}
     </div>}
     {live && <div className="composer-hint" role="status">
       {card.status === 'paused' ? '已暂停。可以先补充要求，点击继续后处理。'
         : card.status === 'pausing' ? '准备暂停：等待当前模型请求或工具操作结束，已执行的操作会保留。'
-        : card.kind === 'chat' ? '可以继续发送消息，当前回复结束后接着处理。'
+        : chatReply ? '回复中。点 ■ 停止；也可以继续输入，当前回复结束后接着处理。'
         : '可以继续补充要求，当前步骤结束后处理。'}
     </div>}
     {mode === 'archived' && <div className="composer-hint continuation-note">将带上原要求和已有结果创建后续任务，原记录保留；需要确认计划的任务仍先确认。</div>}
@@ -83,7 +91,11 @@ export function Composer(props: {
             event.preventDefault(); submit();
           }
         }} />
-      <button className="toolbar-btn primary send-btn" type="submit" disabled={busy || !canSend}>{busy ? '处理中…' : mode === 'archived' ? '继续处理' : '发送'}</button>
+      {stopMode
+        ? <button className="toolbar-btn danger send-btn stop-btn" type="button" aria-label="停止本次回复" title="停止本次回复"
+            onClick={() => props.onStop?.()} disabled={props.bridgeReady === false || Boolean(props.stopBusy)}>
+            {props.stopBusy ? '停止中…' : '■'}</button>
+        : <button className="toolbar-btn primary send-btn" type="submit" disabled={busy || !canSend}>{busy ? '处理中…' : mode === 'archived' ? '继续处理' : '发送'}</button>}
     </form>
     <div className="composer-shortcut">Enter 发送 · Shift + Enter 换行 · 可直接粘贴图片</div>
   </footer>;
