@@ -26,6 +26,7 @@ export function registerBuiltinToolDisplays(): void {
   registerToolDisplay({ name: 'get_code_context', label: '查看代码' });
   registerToolDisplay({ name: 'get_screen_summary', label: '查看屏幕' });
   registerToolDisplay({ name: 'external_command', label: '运行命令', kind: 'command' });
+  registerToolDisplay({ name: 'run_shell', label: 'PowerShell 命令', kind: 'command' });
   registerToolDisplay({
     name: 'external_file_change',
     label: '修改项目文件',

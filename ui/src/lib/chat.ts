@@ -64,7 +64,7 @@ export type ChatActivityItem = {
 export type ChatItem =
   | { type: 'time'; id: string; label: string }
   | ChatMemberItem
-  | { type: 'mine'; id: string; text: string; time: string; sessionId?: string; attachments?: AttachmentRefJson[] }
+  | { type: 'mine'; id: string; text: string; time: string; sessionId?: string; attachments?: AttachmentRefJson[]; turnId?: string }
   | { type: 'system'; id: string; text: string; time: string }
   | ChatActivityItem
   | { type: 'summary'; id: string; sections: SummarySection[]; raw: string; time: string }
@@ -189,6 +189,7 @@ export function buildChatItems(args: {
       });
     } else if (m.kind === 'instruction' || m.role === 'user') {
       durableItems.push({ type: 'mine', id: m.id, text: content, time: m.created_at,
+        ...(m.kind === 'prompt' && m.turn_id ? { turnId: m.turn_id } : {}),
         ...(m.attachments?.length ? { sessionId: m.session_id, attachments: m.attachments } : {}) });
     } else if (m.kind === 'speaker' && m.agent_id) {
       durableItems.push({
@@ -423,16 +424,15 @@ export function buildChatItems(args: {
 export type ProcessRecord = Extract<ChatItem, { type: 'member' | 'system' | 'activity' }>;
 export type ConversationItem = ChatItem | { type: 'process'; id: string; records: ProcessRecord[] };
 
-// 工具执行记录应该落在「本轮答复」之前：工具是先跑的，答复是后写的。
-// 会话级面板只有一个，所以锚到最后一条答复上；末尾不是答复（还在跑、或只有
-// 报错）就返回长度，由调用方落到末尾，不要把记录插到半截里。
-export function executionSlotIndex(conversation: ConversationItem[]): number {
-  for (let index = conversation.length - 1; index >= 0; index -= 1) {
-    const item = conversation[index];
-    if (item.type === 'time') continue;
-    return item.type === 'summary' || item.type === 'member' || item.type === 'error' ? index : conversation.length;
-  }
-  return conversation.length;
+// 每条消息自己那一轮的处理过程，紧跟在这条消息后面、它的回复前面
+// （工具先跑，回复后写）。返回 conversation 下标 → 那一轮的 turn id；
+// 只有带 turn id 的用户提问才有，补充要求与确认回答不单独成轮。
+export function turnSlots(conversation: ConversationItem[]): Map<number, string> {
+  const slots = new Map<number, string>();
+  conversation.forEach((item, index) => {
+    if (item.type === 'mine' && item.turnId) slots.set(index, item.turnId);
+  });
+  return slots;
 }
 
 // Keep source authors and ordering intact. Only the presentation is grouped.

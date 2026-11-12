@@ -2934,6 +2934,18 @@ button.inspector-participant:hover { color: var(--brand-ink); }
 
 /* Compact, factual activity timeline; detailed receipts remain available on demand. */
 .chat-stream > details.processing-panel { display:block; border:0; background:transparent; padding:0; }
+/* One line per turn under the message it answers: "aono · 已完成 42s · 运行命令 1 次 ›". */
+.turn-process { font-size:12px; color:var(--muted); }
+.turn-process > summary, .turn-process.empty { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:2px 0; list-style:none; cursor:pointer; }
+.turn-process.empty { cursor:default; }
+.turn-process > summary::-webkit-details-marker { display:none; }
+.turn-process > summary::after { content:'\203A'; font-size:15px; line-height:1; }
+.turn-process[open] > summary::after { transform:rotate(90deg); }
+.turn-process-name { color:var(--ink); font-weight:600; }
+.turn-process-overview { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.turn-process > .process-steps { margin:6px 0 2px 3px; padding-left:14px; border-left:1px solid var(--line); }
+.turn-process.cancelled .turn-process-name + span, .turn-process.failed .turn-process-name + span { color:var(--red-ink); }
+.turn-records-status { font-size:12px; color:var(--muted); }
 .processing-panel > .tool-evidence-toggle { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:8px 0; list-style:none; }
 .processing-panel > .tool-evidence-toggle::before { content:'\203A'; font-size:16px; }
 .processing-panel[open] > .tool-evidence-toggle::before { transform:rotate(90deg); }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { TaskBridgeClient } from '../bridge';
 import type { AgentSessionTurn, ToolExecution } from '../types';
 import { clockTime } from '../lib/derive';
@@ -28,10 +28,62 @@ export function ToolExecutionCard({ item }: { item: ToolExecution }) {
   );
 }
 
-// Mounted with a session key: no stale requests or pages cross conversations.
-export function ToolExecutionPanel({ sessionId, bridge, sessionStatus = '', turns = [] }: {
-  sessionId: string; bridge: TaskBridgeClient | null; sessionStatus?: string; turns?: AgentSessionTurn[];
+export type TurnRecords = {
+  // The steps of one turn, keyed by turn id; empty when that turn ran no tools.
+  render: (turnId: string) => ReactNode;
+  // Paging and read errors, shown once at the top of the conversation.
+  header: ReactNode;
+};
+
+// Only for a finished reply: a stopped or interrupted turn's end time is when
+// it was settled (possibly at the next start-up), not how long it worked.
+function elapsed(turn?: AgentSessionTurn): string {
+  if (turn?.status !== 'completed' || !turn.started_at || !turn.completed_at) return '';
+  const ms = new Date(turn.completed_at).getTime() - new Date(turn.started_at).getTime();
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  const seconds = Math.round(ms / 1000);
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, '0')}s`;
+}
+
+function turnLabel(status: string): string {
+  return status === 'completed' ? '已完成' : status === 'running' ? '处理中' : status === 'paused' || status === 'pausing' ? '已暂停'
+    : status === 'interrupted' ? '已中断' : status === 'failed' ? '未完成' : status === 'cancelled' ? '已停止' : '已记录';
+}
+
+// One turn's header line under the message it answers, like "aono · 已完成 32s ›";
+// opening it shows that turn's steps. A stopped turn that never ran a tool
+// says so, so a message is never left without any outcome.
+export function TurnProcess({ turn, items, assistantName, running }: {
+  turn?: AgentSessionTurn; items: ToolExecution[]; assistantName: string; running: boolean;
 }) {
+  const status = running ? 'running' : turn?.status || '';
+  const [open, setOpen] = useState(running);
+  useEffect(() => { if (running) setOpen(true); }, [running]);
+  if (!items.length) {
+    if (status !== 'cancelled' && status !== 'interrupted') return null;
+    return <div className="turn-process empty"><span className="turn-process-name">{assistantName}</span>
+      <span>{turnLabel(status)}</span><span>没有执行任何操作</span></div>;
+  }
+  const time = elapsed(turn);
+  return <details className={`turn-process ${status}`} open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>
+      <span className={'process-state-dot ' + (running ? 'active' : '')} />
+      <span className="turn-process-name">{assistantName}</span>
+      <span>{turnLabel(status)}{time ? ` ${time}` : ''}</span>
+      <span className="turn-process-overview">{toolActivitySummary(items) || `${items.length} 步`}</span>
+      {!open && <ProcessPreview items={items} running={running} />}
+    </summary>
+    {open && <div className="process-steps">{groupToolActivities(items).map(group => <ActivityGroup key={group.id} group={group} />)}</div>}
+  </details>;
+}
+
+// Loads the session's tool records once (with paging and live updates) and
+// hands each turn its own steps. Mounted with a session key: no stale
+// requests or pages cross conversations.
+export function useTurnRecords({ sessionId, bridge, sessionStatus = '', turns = [], assistantName }: {
+  sessionId: string; bridge: TaskBridgeClient | null; sessionStatus?: string; turns?: AgentSessionTurn[];
+  assistantName: string;
+}): TurnRecords {
   const [page, setPage] = useState(() => emptyToolPage(sessionId));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -82,28 +134,31 @@ export function ToolExecutionPanel({ sessionId, bridge, sessionStatus = '', turn
     }
   };
 
-  if (!page.total && !page.items.length && !error) return null;
+  const byTurn = new Map<string, ToolExecution[]>();
+  for (const item of page.items) {
+    const key = item.turn_id || '';
+    byTurn.set(key, [...(byTurn.get(key) || []), item]);
+  }
+  const turnById = new Map(turns.map(turn => [turn.id, turn]));
+  const latestTurnId = turns.length ? turns[turns.length - 1].id : '';
+  const render = (turnId: string) => <TurnProcess key={`turn-process-${turnId}`} turn={turnById.get(turnId)}
+    items={byTurn.get(turnId) || []} assistantName={assistantName}
+    running={sessionStatus === 'running' && turnId === latestTurnId} />;
+  const header = (error || page.hasMore) ? <div className="turn-records-status">
+    {error && <p role="alert">{error} <button className="toolbar-btn tiny" disabled={loading}
+      onClick={() => initialized.current ? void loadOlder() : setRevision(v => v + 1)}>重试读取</button></p>}
+    {page.hasMore && <button className="toolbar-btn tiny" disabled={loading} onClick={() => void loadOlder()}>
+      {loading ? '读取中…' : '加载更早的处理记录'}</button>}
+  </div> : null;
+  return { render, header };
+}
 
-  return (
-    <details className="tool-evidence-panel processing-panel">
-      <summary className="tool-evidence-toggle">
-        <span className={'process-state-dot ' + (sessionStatus === 'running' ? 'active' : '')} />
-        <span className="process-title">处理过程</span>
-        <span>{sessionStatus === 'running' ? '处理中' : sessionStatus === 'paused' ? '已暂停' : sessionStatus === 'interrupted' ? '等待继续' : sessionStatus === 'failed' ? '本轮中断' : '处理完成'}</span>
-        {error && <span role="alert">记录读取失败</span>}
-        <span className="process-overview">{page.hasMore ? '最近记录：' : ''}{toolActivitySummary(page.items)} · 共 {page.total} 步</span>
-        <ProcessPreview items={page.items} running={sessionStatus === 'running'} />
-      </summary>
-      <div className="tool-evidence-list">
-        <p className="tool-evidence-note">读取、检索和工具结果按实际执行顺序展示。{page.hasMore ? '更早的步骤可按需加载。' : ''}</p>
-        {error && <p role="alert">{error} <button className="toolbar-btn tiny" disabled={loading}
-          onClick={() => initialized.current ? void loadOlder() : setRevision(v => v + 1)}>重试读取</button></p>}
-        {page.hasMore && <button className="toolbar-btn tiny" disabled={loading} onClick={() => void loadOlder()}>
-          {loading ? '读取中…' : '加载更早的步骤'}</button>}
-        <ToolExecutionTimeline items={page.items} turns={turns} sessionStatus={sessionStatus} />
-      </div>
-    </details>
-  );
+// Owns one session's records and hands them to the chat. Mount it with the
+// session id as key so a new conversation never shows the previous one's steps.
+export function WithTurnRecords({ children, ...args }: Parameters<typeof useTurnRecords>[0] & {
+  children: (records: TurnRecords) => ReactNode;
+}) {
+  return <>{children(useTurnRecords(args))}</>;
 }
 
 function ProcessPreview({items, running}: {items: ToolExecution[]; running: boolean}) {
@@ -134,35 +189,4 @@ function ActivityGroup({group}: {group: ToolActivityGroup}) {
       {limit < group.items.length && <button className="toolbar-btn tiny" onClick={() => setLimit(value => value + 20)}>再显示 {Math.min(20,group.items.length-limit)} 步</button>}
     </div>}
   </details>;
-}
-
-function ProcessTurn({items, turn, latest, index, sessionStatus}: {
-  items: ToolExecution[]; turn?: AgentSessionTurn; latest: boolean; index: number; sessionStatus: string;
-}) {
-  const [open, setOpen] = useState(latest);
-  useEffect(() => setOpen(latest), [latest]);
-  const status = latest ? sessionStatus : turn?.status || '';
-  const label = status === 'completed' ? '已完成' : status === 'running' ? '进行中'
-    : status === 'interrupted' ? '已保留进度' : status === 'failed' ? '已中断' : status === 'cancelled' ? '已停止' : '历史记录';
-  return <details className="process-turn" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary><strong>{turn ? (turn.retry_of_turn_id ? '继续处理' : '处理记录') + ' · 第 ' + (index+1) + ' 次尝试' : '处理记录'}</strong>
-      <span>{label}</span><span>{items.length} 步</span></summary>
-    {open && <div className="process-steps">{groupToolActivities(items).map(group => <ActivityGroup key={group.id} group={group} />)}</div>}
-  </details>;
-}
-
-export function ToolExecutionTimeline({items, turns = [], sessionStatus}: {
-  items: ToolExecution[]; turns?: AgentSessionTurn[]; sessionStatus: string;
-}) {
-  const byTurn = new Map<string, ToolExecution[]>();
-  for (const item of [...items].sort((a,b) => a.sequence-b.sequence)) {
-    const group = byTurn.get(item.turn_id || '') || [];
-    group.push(item); byTurn.set(item.turn_id || '', group);
-  }
-  const entries = [...byTurn.entries()];
-  return <div className="process-timeline">{entries.map(([id, rows], index) => {
-    const turnIndex = turns.findIndex(turn => turn.id === id);
-    return <ProcessTurn key={id} items={rows} turn={turns[turnIndex]} index={turnIndex >= 0 ? turnIndex : index}
-      latest={turns.length && turnIndex >= 0 ? turnIndex === turns.length-1 : index === entries.length-1} sessionStatus={sessionStatus} />;
-  })}</div>;
 }
