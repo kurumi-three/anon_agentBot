@@ -332,6 +332,12 @@ def build_confirm_question(interaction: dict[str, Any], *, passphrase: bool = Tr
     interaction = interaction if isinstance(interaction, dict) else {}
     question = _question_body(interaction)
 
+    # 工具按本次参数写的确认正文（例如命令原文、工作目录）：按钮确认时原样附上，
+    # 用户点之前要看得到授权的是什么（0009）。语音太长念不了，不附。
+    detail = str(interaction.get("detail") or "").strip()
+    if detail and not passphrase:
+        question = f"{question}\n{detail}"
+
     # 升格确认（本轮读到过注入尝试）：先把理由说清楚，再问要不要做。
     # 不解释原因的话，用户会觉得「刚才没问现在怎么突然问了」。
     reason = str(interaction.get("reason") or "").strip()

@@ -1,5 +1,6 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { AgentSessionCard } from '../types';
+import type { AgentPendingInteraction, AgentSessionCard, InteractionDecision } from '../types';
+import { InteractionCard } from './InteractionCard';
 import { groupConversationItems, executionSlotIndex, type ChatItem, type ChatMemberItem, type ProcessRecord } from '../lib/chat';
 import { acceptanceLabel, acceptanceState, acceptanceTone, clockTime, sessionStatusLabel, sessionTone } from '../lib/derive';
 import { stageActivityLabel, type StageSync } from '../lib/stage';
@@ -46,6 +47,10 @@ export function ChatView(props: {
   deliveryPanel?: ReactNode;
   card: AgentSessionCard | null;
   items: ChatItem[];
+  // The confirmation this session is waiting for, shown at the end of the chat.
+  waitingInteraction?: AgentPendingInteraction | null;
+  interactionBusy?: InteractionDecision | null;
+  onRespondInteraction?: (decision: InteractionDecision, content: string) => void;
   stage: StageSync;
   assistantName: string;
   detailLoading: boolean;
@@ -92,7 +97,7 @@ export function ChatView(props: {
       setAtBottom(true);
       onMarkSeen(readThroughVersion);
     }
-  }, [items, card?.id, onMarkSeen, readThroughVersion]);
+  }, [items, card?.id, onMarkSeen, readThroughVersion, props.waitingInteraction?.interactionId]);
 
   const onScroll = () => {
     const el = scrollRef.current;
@@ -159,6 +164,9 @@ export function ChatView(props: {
         return null;
       })}
         {executionSlot >= conversation.length && props.executionPanel}
+        {props.waitingInteraction && props.onRespondInteraction && <InteractionCard
+          interaction={props.waitingInteraction} busy={props.interactionBusy || null}
+          bridgeReady={bridgeReady} onRespond={props.onRespondInteraction} />}
         {!items.length && <div className="empty-copy chat-empty">{detailLoading ? '正在读取任务记录…' : '还没有消息，执行进度会在这里更新。'}</div>}
         {props.deliveryPanel}
       </div>

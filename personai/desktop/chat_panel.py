@@ -8,12 +8,14 @@
 """
 from __future__ import annotations
 
+import re
 import threading
 from datetime import datetime
 
 from PySide6.QtCore import QBuffer, QEasingCurve, QEvent, QIODevice, QPropertyAnimation, Qt, Signal, QObject, QTimer
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QImage, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QHBoxLayout,
     QGraphicsOpacityEffect,
     QLayout,
@@ -205,6 +207,25 @@ class _Composer(QPlainTextEdit):
         super().keyPressEvent(event)
 
 
+_ZWSP = "\u200b"
+
+
+# CJK text already breaks between characters; only other runs need help.
+_CJK_RANGES = "".join(f"{chr(first)}-{chr(last)}" for first, last in (
+    (0x2E80, 0x9FFF), (0xAC00, 0xD7AF), (0xF900, 0xFAFF), (0xFF00, 0xFFEF)))
+# More than 16 characters with no whitespace and no CJK: a path or a command.
+_UNBREAKABLE_RUN = re.compile(r"[^\s" + _CJK_RANGES + r"]{17,}")
+
+
+def _breakable(text: str) -> str:
+    """Let a word-wrapped label break a long run with no break point (a path or
+    a command) after any character, by inserting zero-width spaces for display
+    only. A label never breaks inside such a run, so it would otherwise widen
+    the bubble past its maximum and be cut off. Other text is left as is.
+    Copying from the bubble strips them again (_Bubble.copy_selection)."""
+    return _UNBREAKABLE_RUN.sub(lambda match: _ZWSP.join(match.group()), text)
+
+
 class _Bubble(QLabel):
     """单条消息气泡。role: 'user' | 'assistant'。
 
@@ -212,11 +233,13 @@ class _Bubble(QLabel):
     否则落在浅色壁纸上会糊成一片。
     """
 
-    def __init__(self, text: str, role: str) -> None:
+    def __init__(self, text: str, role: str, *, verbatim: bool = False) -> None:
         # 先以空文本初始化:下面的 setText override 要用到 _role,
         # 而 super().__init__(text) 会在它赋值前就触发一次 setText。
         super().__init__("")
         self._role = role
+        # verbatim：确认问题，内容是要授权的原文（命令、路径），一个字都不剥。
+        self._verbatim = verbatim
         self._raw = ""
         self.setWordWrap(True)
         self.setTextFormat(Qt.TextFormat.PlainText)
@@ -248,7 +271,10 @@ class _Bubble(QLabel):
         """
         self._raw = str(text or "")
         self.setTextFormat(Qt.TextFormat.PlainText)
-        if self._role == "assistant":
+        if self._verbatim:
+            # 不剥 markdown；长命令、长路径没有空格也要能折行，否则撑出气泡外
+            super().setText(_breakable(self._raw))
+        elif self._role == "assistant":
             super().setText(clean_markdown_for_display(self._raw))
         else:
             # 用户自己打的字原样保留，剥掉等于改了他的输入
@@ -269,9 +295,33 @@ class _Bubble(QLabel):
 
     def plain_text(self) -> str:
         """气泡内容的纯文本投影（供测试/复制，与显示无关）。"""
-        if self._role == "assistant":
+        if self._role == "assistant" and not self._verbatim:
             return clean_markdown_for_display(self._raw)
         return self._raw
+
+    def copy_selection(self) -> None:
+        """复制选中的文字，去掉为折行插入的零宽空格：粘进终端的命令必须和原文一致。"""
+        if self.hasSelectedText():
+            QApplication.clipboard().setText(self.selectedText().replace(_ZWSP, ""))
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if self._verbatim and event.matches(QKeySequence.StandardKey.Copy):
+            self.copy_selection()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        if not self._verbatim:
+            super().contextMenuEvent(event)
+            return
+        menu = QMenu(self)
+        copy = menu.addAction("复制")
+        copy.setEnabled(self.hasSelectedText())
+        copy.triggered.connect(self.copy_selection)
+        select_all = menu.addAction("全选")
+        select_all.triggered.connect(lambda: self.setSelection(0, len(self.text())))
+        menu.exec(event.globalPos())
 
 
 class ChatPanel(QWidget):
@@ -628,7 +678,7 @@ class ChatPanel(QWidget):
         self._voice.begin_confirm(interaction, box, evt)
 
     def _show_confirm_question(self, question: str) -> None:
-        self._add_bubble(question, "assistant")
+        self._add_bubble(question, "assistant", verbatim=True)
         self._add_confirm_actions()
         # 回复占位气泡「▍」在发消息时就建好了,排在问题上面;工具跑完最终回复
         # 会填进那个占位——用户看到的顺序就成了「结果 → 可以吗? → 可以」,
@@ -737,12 +787,12 @@ class ChatPanel(QWidget):
             else "点击开始说话；停顿约 1 秒自动识别，再点可提前结束"
         )
 
-    def _add_bubble(self, text: str, role: str) -> _Bubble:
+    def _add_bubble(self, text: str, role: str, *, verbatim: bool = False) -> _Bubble:
         # 浮动形态不放「你 / AI」标签:气泡靠左右对齐和配色区分就够了,
         # 多一行小字会让浮在桌面上的气泡显得杂乱。
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
-        bubble = _Bubble(text, role)
+        bubble = _Bubble(text, role, verbatim=verbatim)
         if role == "user":
             row.addStretch(1)
             row.addWidget(bubble)

@@ -280,6 +280,9 @@ export type LiveRun = {
   interactionTitle: string;
   interactionRisk: string;
   interactionAction: Record<string, unknown>;
+  // The waiting confirmation as received (message with notes, action label),
+  // for a card that shows it in full; null when nothing is waiting.
+  interaction?: Record<string, unknown> | null;
   toolText: string;
   messageId: string;
   revision: number;
@@ -370,6 +373,7 @@ export function runtimeEventReducer(state: LiveRuns, event: AgentEvent): LiveRun
     interactionTitle: prior?.interactionTitle || '',
     interactionRisk: prior?.interactionRisk || '',
     interactionAction: prior?.interactionAction || {},
+    interaction: prior?.interaction || null,
     toolText: prior?.toolText || '',
     messageId: `runtime:${sessionId}:${turnId || sessionId}`,
     revision,
@@ -384,6 +388,7 @@ export function runtimeEventReducer(state: LiveRuns, event: AgentEvent): LiveRun
     base.interactionTitle = '';
     base.interactionRisk = '';
     base.interactionAction = {};
+    base.interaction = null;
     base.toolText = '';
   } else if (event.type === 'agent.runtime.delta') {
     const chunk = eventText(payload, 'text');
@@ -396,6 +401,7 @@ export function runtimeEventReducer(state: LiveRuns, event: AgentEvent): LiveRun
     base.interactionTitle = '';
     base.interactionRisk = '';
     base.interactionAction = {};
+    base.interaction = null;
     base.toolText = '';
   } else if (event.type === 'agent.runtime.interaction') {
     if ((payload.interaction as Record<string, unknown> | undefined)?.type === 'response_reset') {
@@ -426,6 +432,7 @@ export function runtimeEventReducer(state: LiveRuns, event: AgentEvent): LiveRun
           confirmation.action && typeof confirmation.action === 'object'
             ? (confirmation.action as Record<string, unknown>)
             : {};
+        base.interaction = { ...confirmation };
         base.toolText = '';
       } else if (prior?.interactionId === interactionId) {
         base.status = 'running';
@@ -435,6 +442,7 @@ export function runtimeEventReducer(state: LiveRuns, event: AgentEvent): LiveRun
         base.interactionTitle = '';
         base.interactionRisk = '';
         base.interactionAction = {};
+        base.interaction = null;
         base.toolText = '';
       } else {
         return state;
@@ -452,6 +460,7 @@ export function runtimeEventReducer(state: LiveRuns, event: AgentEvent): LiveRun
     base.interactionTitle = '';
     base.interactionRisk = '';
     base.interactionAction = {};
+    base.interaction = null;
     base.toolText = '';
   } else {
     return state;

@@ -439,12 +439,15 @@ def _confirmation_payload(call: ToolCall, spec: Any, round_idx: int) -> dict[str
     message = str(spec.description or "This action needs confirmation.")
     # 确认弹窗只显示 message；需要用户看清具体授权对象（如目录路径）时，
     # 工具可以按本次参数生成正文。生成失败不影响确认流程，退回静态描述。
+    # 生成的正文另存一份在 detail：message 之后会追加来源/去向说明，
+    # detail 保持工具原文，供只显示一句问话的界面（桌宠气泡）原样附上。
+    detail = ""
     resolver = getattr(spec, "confirmation_message", None)
     if callable(resolver):
         try:
             dynamic = resolver(dict(call.arguments or {}))
             if isinstance(dynamic, str) and dynamic.strip():
-                message = dynamic.strip()
+                message = detail = dynamic.strip()
         except Exception:  # noqa: BLE001
             pass
     label = str(getattr(spec, "display_name", "") or "").strip()
@@ -454,6 +457,7 @@ def _confirmation_payload(call: ToolCall, spec: Any, round_idx: int) -> dict[str
         "interactionId": f"tool-confirm-{uuid.uuid4().hex}",
         "title": f"允许执行{label}？" if label else f"Allow Agent to run {call.name}?",
         "message": message,
+        **({"detail": detail} if detail else {}),
         "risk": str(spec.risk or "medium"),
         "action": {
             "kind": "tool_call",
