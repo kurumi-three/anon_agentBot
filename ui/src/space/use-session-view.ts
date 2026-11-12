@@ -106,6 +106,7 @@ export function useSessionView({ detail, focusedCard, agentTargets, liveRuns, sn
       )
       .sort((a, b) => b.revision - a.revision)[0];
     if (live) {
+      const notes = live.interaction?.notes;
       return {
         interactionId: live.interactionId,
         sessionId: live.sessionId,
@@ -119,6 +120,7 @@ export function useSessionView({ detail, focusedCard, agentTargets, liveRuns, sn
         message: live.interactionText || '当前操作需要确认后才能继续。',
         risk: live.interactionRisk || 'medium',
         action: live.interactionAction,
+        ...(Array.isArray(notes) ? { notes: notes.map(String) } : {}),
         createdAt: '',
       };
     }

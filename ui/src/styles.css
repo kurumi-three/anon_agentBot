@@ -2778,6 +2778,10 @@ button.topbar-stat.review {
 .trace-record-content { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; }
 .trace-record-uri { margin-top: 4px; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
 .chat-stream > .tool-evidence-panel { border: 1px solid var(--line); border-radius: 9px; max-height: none; }
+/* The waiting confirmation in the chat itself: the full text the tool wrote (command, directory, rights) and the answer buttons. */
+.chat-stream > .interaction-card { border: 1px solid var(--blue-line); border-radius: 9px; padding: 14px 16px; background: var(--blue-fill); }
+.chat-stream > .interaction-card .warn-title { font-size: 13px; }
+.chat-stream > .interaction-card .interaction-message { font-size: 12px; color: var(--ink); font-family: inherit; }
 .chat-stream .tool-evidence-list { max-height: 440px; }
 .chat-stream > .artifact-panel { max-height: none; overflow: visible; border-bottom: 0; }
 .chat-stream .artifact-list { padding: 0; }

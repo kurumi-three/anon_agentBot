@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { type ReactNode } from 'react';
 import type {
   AgentPendingInteraction,
   AgentSessionCard,
@@ -6,7 +6,6 @@ import type {
   AgentTarget,
   Helper,
   KnowledgeCard,
-  InteractionDecision,
   SessionEvaluation,
 } from '../types';
 import {
@@ -77,9 +76,8 @@ export function MemberRail(props: {
   onDeleteSession: (id: string) => void;
   deleteBusy: boolean;
   controllerUnavailable: boolean;
+  // Answered in the chat (InteractionCard); the rail only points there.
   waitingInteraction: AgentPendingInteraction | null;
-  interactionBusy: InteractionDecision | null;
-  onRespondInteraction: (decision: InteractionDecision, content: string) => void;
   onRetryAsTask: () => void;
   retryBusy: boolean;
   // 验收
@@ -122,8 +120,6 @@ export function MemberRail(props: {
     knowledgeBusyId,
     controllerUnavailable,
     waitingInteraction,
-    interactionBusy,
-    onRespondInteraction,
     onRetryAsTask,
     retryBusy,
     evaluation,
@@ -146,22 +142,10 @@ export function MemberRail(props: {
   } = props;
 
   const helperById = new Map(helpers.map((h) => [h.id, h]));
-  const [interactionNote, setInteractionNote] = useState('');
-  useEffect(() => {
-    setInteractionNote('');
-  }, [waitingInteraction?.interactionId]);
   const singleAgentSession = Boolean(card && ['agent', 'task', 'chat'].includes(card.kind));
   const activityLabel = card ? (sessionIsActive(card.status) ? stageActivityLabel(card.kind, stage) : sessionStatusLabel(card.status, card.kind)) : '';
   const taskKnowledge = card ? knowledge.filter(item => item.sessionId === card.id) : [];
   const historicalMembers = members.filter(member => member.id !== coordinator.id);
-  const interactionArguments =
-    waitingInteraction?.action.arguments &&
-    typeof waitingInteraction.action.arguments === 'object'
-      ? (waitingInteraction.action.arguments as Record<string, unknown>)
-      : {};
-  const interactionTarget = ['filename', 'path', 'task', 'uri', 'command']
-    .map((key) => interactionArguments[key])
-    .find((value) => typeof value === 'string' && value.trim());
 
   // ── 能力帮手资料卡 ──
   if (profileHelper && !waitingInteraction) {
@@ -287,55 +271,7 @@ export function MemberRail(props: {
           <div className="warn-title">
             {waitingInteraction.title || 'Agent 正在等待你的确认'}
           </div>
-          <div className="warn-copy interaction-message">{waitingInteraction.message || '当前运行需要你确认后才能继续。'}</div>
-          <div className="interaction-facts">
-            <span className={`risk-chip ${waitingInteraction.risk || 'medium'}`}>
-              {waitingInteraction.risk === 'high'
-                ? '高风险'
-                : waitingInteraction.risk === 'low'
-                  ? '低风险'
-                  : '需审查'}
-            </span>
-            <span className="interaction-action">
-              {String(waitingInteraction.action.name || '受控操作')}
-              {interactionTarget ? ` · ${String(interactionTarget)}` : ''}
-            </span>
-          </div>
-          {waitingInteraction.action.name === 'save_document' && <details className="eval-artifact-links">
-            <summary>查看待保存文档（deliverables 目录，仅新建）</summary>
-            <pre className="document-approval-preview">{String(interactionArguments.content || '').slice(0, 4000)}</pre>
-            {String(interactionArguments.content || '').length > 4000 && <small>这里只预览前 4000 字；授权将保存完整正文。不符合要求可点“要求修改”。</small>}
-          </details>}
-          <textarea
-            className="interaction-note"
-            value={interactionNote}
-            onChange={(event) => setInteractionNote(event.target.value)}
-            placeholder="需要调整时，在这里写下修改要求"
-            disabled={Boolean(interactionBusy)}
-          />
-          <div className="interaction-actions">
-            <button
-              className="toolbar-btn tiny primary"
-              onClick={() => onRespondInteraction('approve', '')}
-              disabled={Boolean(interactionBusy) || !bridgeReady}
-            >
-              {interactionBusy === 'approve' ? '允许中…' : '允许'}
-            </button>
-            <button
-              className="toolbar-btn tiny"
-              onClick={() => onRespondInteraction('revise', interactionNote.trim())}
-              disabled={Boolean(interactionBusy) || !interactionNote.trim() || !bridgeReady}
-            >
-              {interactionBusy === 'revise' ? '发送中…' : '要求修改'}
-            </button>
-            <button
-              className="toolbar-btn tiny danger"
-              onClick={() => onRespondInteraction('reject', interactionNote.trim())}
-              disabled={Boolean(interactionBusy) || !bridgeReady}
-            >
-              {interactionBusy === 'reject' ? '拒绝中…' : '拒绝'}
-            </button>
-          </div>
+          <div className="warn-copy">确认卡在左侧对话的最下方，请在那里查看完整内容并选择允许或拒绝。</div>
         </section>
       )}
 

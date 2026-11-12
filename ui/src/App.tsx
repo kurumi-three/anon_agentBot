@@ -230,15 +230,13 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
   const { stageState, chatItems, members, selectedHelper, selectedHelperSessions, latestErrorMessage, waitingInteraction, pendingInteractionKey, canContinueFocusedSession, focusedMultiAgentActive, focusedDetail, focusedEvaluation, focusedEvaluationHistory, focusedDeliverable, focusedControllerAvailable, pendingControlCount, composerMode } = useSessionView({
     detail, focusedCard, agentTargets, liveRuns, snapshot, selection, sessions,
   });
+  // The confirmation card is in the chat itself (InteractionCard), so the
+  // details panel no longer opens for it. A panel opened for one by an older
+  // build state still closes once nothing is waiting.
   useEffect(() => {
-    setDetailsState(current => {
-      if (conversationVisible && pendingInteractionKey) {
-        return current.open ? current : { open: true, automatic: true };
-      }
-      // Restore space after a temporary confirmation; preserve manual expansion.
-      return current.automatic ? { open: false, automatic: false } : current;
-    });
-  }, [conversationVisible, pendingInteractionKey]);
+    if (pendingInteractionKey) return;
+    setDetailsState(current => current.automatic ? { open: false, automatic: false } : current);
+  }, [pendingInteractionKey]);
 
   const focusStartedTask = useCallback(() => {
     setNewConversation(false); setFollowLatest(true); setPinnedSessionId(null);
@@ -899,6 +897,9 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
             deliveryPanel={focusedCard && <ArtifactPanel key={`artifacts-${focusedCard.id}`} bridge={bridge} {...artifacts} />}
             card={focusedCard}
             items={chatItems}
+            waitingInteraction={waitingInteraction}
+            interactionBusy={interactionBusy}
+            onRespondInteraction={(decision, content) => void respondInteraction(decision, content)}
             stage={stageState}
             assistantName={assistant.name}
             detailLoading={detailLoading}
@@ -988,10 +989,6 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
           deleteBusy={deleteBusyId !== null}
           controllerUnavailable={Boolean(focusedMultiAgentActive && !focusedControllerAvailable)}
           waitingInteraction={waitingInteraction}
-          interactionBusy={interactionBusy}
-          onRespondInteraction={(decision, content) =>
-            void respondInteraction(decision, content)
-          }
           onRetryAsTask={() => void retryAsTask()}
           retryBusy={retryBusyId === focusedCard?.id}
           evaluation={focusedEvaluation}
