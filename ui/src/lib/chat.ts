@@ -46,6 +46,10 @@ export type ChatMemberItem = {
   failed: boolean;
   toolText: string;
   internal: boolean;
+  // A live reply: when its turn started, and what it is doing right now
+  // ("思考中", "正在运行命令…", "等待你确认"), shown above the text.
+  startedAt?: string;
+  activity?: string;
 };
 
 export type ChatActivityItem = {
@@ -362,8 +366,10 @@ export function buildChatItems(args: {
     });
 
   // ── 流式追加:仅当会话仍在推进时把 live run 渲染成「正在输入」气泡 ──
+  // 只看助手这边落库的消息：用户的提问一发出就带着同一个 turn id 落库，
+  // 拿它判断会让「正在回复」在发出后立刻消失，界面毫无反馈。
   const persistedTurnIds = new Set(
-    messages.map((m) => m.turn_id || '').filter(Boolean),
+    messages.filter((m) => m.role !== 'user').map((m) => m.turn_id || '').filter(Boolean),
   );
 
   const liveCandidates = Object.values(liveRuns.bySession)
@@ -399,8 +405,13 @@ export function buildChatItems(args: {
   const streams = Array.from(byMember.entries()).sort(
     (a, b) => a[1].revision - b[1].revision,
   );
+  const turnStarts = new Map((detail.turns || []).map((turn) => [turn.id, turn.started_at]));
+  const promptTimes = new Map(messages.filter((m) => m.kind === 'prompt' && m.turn_id)
+    .map((m) => [m.turn_id as string, m.created_at]));
   for (const [memberId, run] of streams) {
     const text = run.status === 'running' ? assistantMessageText(run.text, true) : '';
+    const activity = run.status === 'waiting' ? '等待你确认'
+      : run.toolText ? run.toolText : !text ? '思考中' : '';
     items.push({
       type: 'member',
       id: run.messageId,
@@ -414,6 +425,8 @@ export function buildChatItems(args: {
       failed: false,
       toolText: run.toolText || '',
       internal: !singleAgent || run.sessionId !== detail.session.id,
+      startedAt: turnStarts.get(run.turnId) || promptTimes.get(run.turnId) || '',
+      activity,
     });
   }
 
