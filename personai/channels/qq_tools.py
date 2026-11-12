@@ -24,6 +24,11 @@ the global table and its spec objects are never modified. Group tools still
 check the current context when they run (``is_group_conversation()``,
 ``tool_context.current()``); assembly does not replace those checks.
 
+At execution, independently of the table: the policy engine asks
+``refuse_local_capability`` (listed in ``policy_engine.BUILTIN_CHANNEL_RULES``)
+for every call, so a file, process, desktop or screen-reading tool is refused
+in any QQ session even if a table were built wrong. It can only add a refusal.
+
 QQ settings are read through ``qq_channel.load_qq_settings`` at call time.
 """
 from __future__ import annotations
@@ -170,6 +175,40 @@ def _local_capability(spec: Any) -> bool:
 
     caps = spec.capabilities
     return caps is None or file_tool(spec) or caps.process or caps.desktop
+
+
+def qq_session(session_id: str) -> bool:
+    """A QQ session by the host's own records: the stored workspace or the
+    conversation channel saved when the session was created."""
+    from personai.agent import sessions
+
+    session = sessions.get_session(str(session_id or "")) if session_id else None
+    if not session:
+        return False
+    if str(session.get("workspace_id") or "").startswith("qq:"):
+        return True
+    spec = sessions.get_harness_spec(session["id"]) or {}
+    conversation = spec.get("conversation") if isinstance(spec, dict) else None
+    return isinstance(conversation, dict) and conversation.get("channel") == "qq"
+
+
+def _reads_this_computer(spec: Any) -> bool:
+    """File, process or desktop capability, or reading the screen or the code
+    watcher (``perception.read``, which ``get_screen_summary`` declares without
+    any desktop flag). Decision 0010 keeps all of these off QQ."""
+    caps = spec.capabilities
+    return _local_capability(spec) or "perception.read" in caps.data
+
+
+def refuse_local_capability(session_id: str, spec: Any) -> str:
+    """Execution-time check for QQ sessions, independent of the turn's tool
+    table: a file, process, desktop or screen-reading tool is refused in any QQ
+    conversation (owner, friend or group), even if a table were built wrong.
+    Returns the reason, or "" to add no refusal. Never allows anything: the
+    policy engine still decides everything else."""
+    if spec is None or not qq_session(session_id) or not _reads_this_computer(spec):
+        return ""
+    return "QQ 会话不能读取这台电脑的文件、屏幕，也不能运行程序或操作桌面；请在电脑上的桌宠里做。操作没有执行"
 
 
 def _group_bound(spec: Any) -> Any:
