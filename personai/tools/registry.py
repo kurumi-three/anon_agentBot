@@ -55,6 +55,12 @@ class ToolRegistry:
         other._tools = dict(self._tools)
         return other
 
+    def without(self, names) -> "ToolRegistry":
+        """Like copy(), leaving out these names."""
+        other = ToolRegistry()
+        other._tools = {name: spec for name, spec in self._tools.items() if name not in names}
+        return other
+
     def get(self, name: str) -> Optional[ToolSpec]:
         return self._tools.get(str(name or "").strip())
 
