@@ -227,65 +227,88 @@ def tool_models() -> Any:
     return _models()
 
 
+class _Contribution:
+    """One start of one plugin's tools. A new start is a new object, so tools
+    from an earlier start never count as live again (decision 0014 step 0)."""
+
+    __slots__ = ('owner', 'register', 'live')
+
+    def __init__(self, owner: str, register: Callable[[ToolRegistry], None]) -> None:
+        self.owner, self.register, self.live = owner, register, True
+
+
 # Tool contributions from running first-party plugins (decision 0013): owner ->
-# a function that registers that plugin's tools into a registry being built.
-# Kept as builders, not spec objects, so each rebuild reads current settings.
-_contributions: dict[str, Callable[[ToolRegistry], None]] = {}
-# id(spec) -> (owner, weak reference) for every spec a contribution registered.
-# A turn may still hold a spec after its plugin stopped; contributed_owner()
-# lets the policy engine refuse it. Weak, so rebuilt tables do not accumulate;
-# the reference also makes the id check exact.
-_contributed_specs: dict[int, tuple[str, "weakref.ref[ToolSpec]"]] = {}
+# the current start, whose builder registers that plugin's tools into a
+# registry being built. Builders, not spec objects, so each rebuild reads
+# current settings.
+_contributions: dict[str, _Contribution] = {}
+# id(spec) -> (start that registered it, weak reference) for every contributed
+# spec. A turn may still hold a spec after its plugin stopped, or after it
+# stopped and started again; contributed_owner() lets the policy engine refuse
+# it. Weak, so rebuilt tables do not accumulate; the reference also makes the
+# id check exact.
+_contributed_specs: dict[int, tuple[_Contribution, "weakref.ref[ToolSpec]"]] = {}
 _contributions_lock = threading.Lock()
 
 
 def contribute_tools(owner: str, register: Callable[[ToolRegistry], None]) -> Callable[[], None]:
     """Add a plugin's tools to the default table until the returned function is
-    called (on plugin stop). The table is rebuilt on either change."""
+    called (on plugin stop). The table is rebuilt on either change. Each call
+    is a new start: tools registered under an earlier start stay refused."""
     if not owner or not callable(register):
         raise ValueError('工具贡献需要所属插件和注册函数')
+    start = _Contribution(owner, register)
     with _contributions_lock:
         if owner in _contributions:
             raise ValueError(f'插件 {owner} 已登记工具')
-        _contributions[owner] = register
+        _contributions[owner] = start
     invalidate_default_registry()
 
     def withdraw() -> None:
         with _contributions_lock:
-            if _contributions.get(owner) is register:
+            start.live = False
+            if _contributions.get(owner) is start:
                 del _contributions[owner]
         invalidate_default_registry()
     return withdraw
 
 
 def contributed_owner(spec: ToolSpec) -> tuple[str, bool]:
-    """(owning plugin, still contributing) for a contributed spec object;
-    ("", True) for anything else."""
+    """(owning plugin, registered by its current start) for a contributed spec
+    object; ("", True) for anything else."""
     with _contributions_lock:
         entry = _contributed_specs.get(id(spec))
         if entry is None or entry[1]() is not spec:
             return '', True
-        return entry[0], entry[0] in _contributions
+        return entry[0].owner, entry[0].live
 
 
 def _register_contributions(reg: ToolRegistry) -> None:
     with _contributions_lock:
-        builders = list(_contributions.items())
-    for owner, register in builders:
+        starts = list(_contributions.values())
+    for start in starts:
         part = ToolRegistry()
         try:
-            register(part)
+            start.register(part)
         except Exception:  # noqa: BLE001 - one plugin's tools must not break the table
-            _log.warning("插件 %s 的工具注册失败", owner, exc_info=True)
+            _log.warning("插件 %s 的工具注册失败", start.owner, exc_info=True)
             continue
+        accepted = []
         with _contributions_lock:
-            if _contributions.get(owner) is not register:
+            if not start.live:
                 continue  # withdrawn meanwhile
-            for key in [k for k, (_o, ref) in _contributed_specs.items() if ref() is None]:
+            for key in [k for k, (_s, ref) in _contributed_specs.items() if ref() is None]:
                 del _contributed_specs[key]
             for spec in part._tools.values():
-                _contributed_specs[id(spec)] = (owner, weakref.ref(spec))
-        for spec in part._tools.values():
+                entry = _contributed_specs.get(id(spec))
+                if entry is not None and entry[1]() is spec and entry[0] is not start:
+                    # A builder handing back an object from an earlier start:
+                    # it stays bound to that start and is not offered again.
+                    _log.warning("插件 %s 复用了上一次启动的工具对象 %s，已忽略", start.owner, spec.name)
+                    continue
+                _contributed_specs[id(spec)] = (start, weakref.ref(spec))
+                accepted.append(spec)
+        for spec in accepted:
             reg.register(spec, replace=True)
 
 
