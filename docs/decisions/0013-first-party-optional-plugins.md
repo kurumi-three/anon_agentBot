@@ -145,7 +145,7 @@ QQ 的“启用”就是现在 QQ 设置里的开关，管理页的插件列表�
 - `tests/test_plugin_contributions.py` 10 例、`tests/test_gal_plugin.py` 7 例；`tests/test_qq_execution_guard.py` 改为按渠道失败即拒的用例（缺席时 QQ 会话被拒而桌面、桌宠、任务不受影响；规则异常只拒 QQ；插件对好友、群、子会话回答“完整”无效）。依赖完整工具表或 QQ 渠道的既有测试改为像应用一样启动 `builtin.gal` 或登记 QQ 渠道（`tests/plugin_support.py`）。
 - 装配快照全等（Gal 启用时模型看到的工具表不变）。全量回归、`tools/check.py`（导入环 15）、前端测试与构建、文档构建见提交说明。
 
-未做：分发方式（第 6 条，构建时选择或运行时安装）；QQ、Gal 的真机验证（停用 Gal 后工具消失、停用 QQ 后旧会话被拒）。
+未做：分发方式（第 6 条）——运行时安装另立 [0014](0014-official-plugin-packages.md) 提议；QQ、Gal 的真机验证（停用 Gal 后工具消失、停用 QQ 后旧会话被拒）。
 
 ## 调查中发现的问题（不属于本记录，建议单独处理）
 
