@@ -168,6 +168,10 @@ def capability_argument_error(
         return ""
     try:
         current = cfg if cfg is not None else _read_app_config()
+        # Decision 0013: the window tools come from the Gal plugin.
+        gal = (current.get("plugins") or {}).get("gal") if isinstance(current, dict) else None
+        if isinstance(gal, dict) and gal.get("enabled") is False:
+            return "Gal 陪玩插件已关闭，界面自动化没有可用的工具；请先在设置里开启该插件。未开启能力。"
         if not load_uiautomation_config(current).allowed_processes:
             return UI_AUTOMATION_ALLOWLIST_REQUIRED
     except Exception:  # noqa: BLE001 — 无法验证白名单时不申请授权、不启用

@@ -5,6 +5,7 @@ import threading
 
 from personai.common.event_bus import get_event_bus
 from personai.common.log import get_logger
+from personai.plugins.builtins.gal import GalPlugin, GAL_MANIFEST, GAL_PLUGIN_ID
 from personai.plugins.builtins.qq import QQPlugin, QQ_MANIFEST, QQ_PLUGIN_ID
 from personai.plugins.core_services import AGENT_HOST, CONTEXT, POLICY, MODELS, MEMORY
 from personai.plugins.builtins.model_providers import ModelProvidersPlugin, MODEL_MANIFEST, MODEL_PLUGIN_ID
@@ -47,7 +48,7 @@ def _host_services() -> ServiceRegistry:
 
 
 class ApplicationPluginService:
-    def __init__(self, *, qq_plugin=None, services=None, events=None):
+    def __init__(self, *, qq_plugin=None, gal_plugin=None, services=None, events=None):
         services = services if services is not None else _host_services()
         self._qq = qq_plugin if qq_plugin is not None else QQPlugin()
         self.host = PluginHost(services, events if events is not None else get_event_bus())
@@ -62,6 +63,8 @@ class ApplicationPluginService:
         self.host.register(MODEL_MANIFEST, ModelProvidersPlugin())
         self.host.register(MEMORY_MANIFEST, MemoryPlugin(owner_namespace=_owner_namespace))
         self.host.register(QQ_MANIFEST, self._qq, enabled=self._qq.enabled)
+        self._gal = gal_plugin if gal_plugin is not None else GalPlugin()
+        self.host.register(GAL_MANIFEST, self._gal, enabled=self._gal.enabled)
         self._condition = threading.Condition()
         self._pending: set[str] = set()
         self._closed = False
@@ -69,14 +72,18 @@ class ApplicationPluginService:
         self._thread = None
 
     def start_background(self) -> bool:
-        return self.restart_qq()
+        return self.restart(QQ_PLUGIN_ID, GAL_PLUGIN_ID)
 
     def restart_qq(self) -> bool:
-        """Coalesce settings changes; never join a QQ worker on the Qt thread."""
+        return self.restart(QQ_PLUGIN_ID)
+
+    def restart(self, *plugin_ids: str) -> bool:
+        """Coalesce settings changes; never join a plugin worker on the Qt thread.
+        A restart reads the plugin's enabled setting again (start or stop)."""
         with self._condition:
             if self._closed:
                 return False
-            self._pending.add(QQ_PLUGIN_ID)
+            self._pending.update(plugin_ids)
             if self._thread is None:
                 self._thread = threading.Thread(target=self._run, name='builtin-plugins', daemon=True)
                 self._thread.start()

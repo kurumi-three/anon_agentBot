@@ -334,7 +334,7 @@ PersonAI 可以把单助手项目任务交给独立的 `codex_cli` Runtime。Per
 - **识别效果**：使用同一套 PP-OCR 权重的 ONNX 导出，中英混合识别能力不变。
 - **性能配置**：构造时传入 `EngineConfig.onnxruntime.intra_op_num_threads=2`，
   限制单次推理的 CPU 并行度，保持现有线程控制策略。
-- **API 兼容**：`automation/ocr_service.py` 同时支持 rapidocr 3.x（返回
+- **API 兼容**：`perception/ocr_service.py`（2026-11-13 从 `automation/` 移入核心，屏幕感知与 Gal 共用）同时支持 rapidocr 3.x（返回
   RapidOCROutput 对象）和旧的 rapidocr_onnxruntime 1.x（返回列表），
   parse_ocr_output 统一为 OCRResult 结构。
 - **测试覆盖**：单元测试覆盖两代返回结构解析、模型加载、缓存、置信度过滤、

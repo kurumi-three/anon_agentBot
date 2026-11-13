@@ -21,7 +21,9 @@ FIELDS = {
     ],
     'permissions': [
         field('tools.webAccess.enabled', '联网搜索与网页读取', False),
-        field('tools.uiAutomation.enabled', '界面自动化', False, hint='允许对白名单窗口点击和按键；白名单为空时拒绝所有操作。'),
+        field('plugins.gal.enabled', 'Gal 陪玩插件', True,
+              hint='识别游戏窗口文字与状态的工具；关闭后这些工具和下面的界面自动化都不再提供。'),
+        field('tools.uiAutomation.enabled', '界面自动化', False, hint='允许对白名单窗口点击和按键；白名单为空时拒绝所有操作。需要 Gal 陪玩插件开启。'),
         field('tools.uiAutomation.allowedProcesses', '允许操作的进程（每行一个进程名）', [], kind='lines',
               hint='例如 notes.exe。留空会拒绝所有自动化操作，也不能通过对话开启；支持名称前缀加 *，请填写需要操作的应用。'),
         field('tools.selfConfig.enabled', '允许桌宠申请调整权限', False),
@@ -372,6 +374,10 @@ def save(section, expected, values):
     if section == 'qq':
         from personai.services.plugin_host_service import get_application_plugins
         get_application_plugins().restart_qq()
+    elif section == 'permissions':
+        from personai.plugins.builtins.gal import GAL_PLUGIN_ID
+        from personai.services.plugin_host_service import get_application_plugins
+        get_application_plugins().restart(GAL_PLUGIN_ID)
     elif section == 'recall':
         from personai.services.local_embedding_service import get_local_embedding_service
         get_local_embedding_service().restart()

@@ -241,8 +241,8 @@ personai/
   admin/                 Web 管理接口与窗口承载
   services/              常驻服务启动、停止和接线
   tools/                 工具注册、执行循环和权限
-  plugins/               可执行插件与领域 Pack 加载
-  automation/            窗口、输入、截图和 OCR
+  plugins/               内置与可选插件（QQ、Gal）、可执行插件与领域 Pack 加载
+  automation/            Gal 陪玩插件的窗口、输入、截图与游戏状态识别
   backups/               备份、恢复预检和回退
   assets/、skills/        内置素材和技能资源
 ui/                      React/TypeScript 桌宠空间与管理后台
