@@ -141,7 +141,14 @@ FIELDS = {
         field('bot_id', '机器人 QQ 号', ''),
         field('token', 'Access Token', '', kind='password', hint='留空保留已存口令。'),
         field('owner_id', '允许使用的 QQ 号', '',
-              hint='主人账号：完全权限，可用工具和完整记忆。'),
+              hint='主人账号：完整记忆；可用工具由下面的“QQ 主人权限”决定。'),
+        field('owner_access', 'QQ 主人权限', 'read-only',
+              choices=[{'id': 'read-only', 'label': '受限（默认）：记忆、表情、联网搜索、系统状态'},
+                       {'id': 'full', 'label': '完整：与电脑上的桌宠相同，可在 QQ 里确认操作'}],
+              hint='只作用于你的 QQ 私聊，好友和群不变。完整档下：拿到你 QQ 号的人就能操作这台电脑；'
+                   '命令输出和文件内容会经过 QQ 的服务器；批准的命令无法撤销，也能修改包括本设置在内的任何应用文件。'
+                   '确认时请长按那条确认消息选“回复”，再回“确认”或“拒绝”。QQ 里没有切换指令，但完整档下批准的命令仍能改写保存本设置的文件；'
+                   '切回受限会作废待确认项并停止正在运行的操作。'),
         field('friend_ids', '好友白名单（每行一个 QQ 号）', [], kind='lines',
               hint='好友可以私聊机器人：会话和记忆独立，不共享你的内容。'),
         field('group_ids', '允许接入的群号（每行一个）', [], kind='lines',
@@ -327,7 +334,8 @@ def save(section, expected, values):
                                         group_tools=tuple(values.get('group_tools') or ()),
                                         group_at_only=values['group_at_only'],
                                         group_cooldown_seconds=values['group_cooldown_seconds'],
-                                        emoji_enabled=values['emoji_enabled']),
+                                        emoji_enabled=values['emoji_enabled'],
+                                        owner_access=values['owner_access']),
                              new_token=values['token'])
         else:
             if section == 'speech':

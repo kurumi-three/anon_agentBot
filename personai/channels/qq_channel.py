@@ -59,6 +59,9 @@ class QQSettings:
     group_at_only: bool = True
     group_cooldown_seconds: int = 3
     emoji_enabled: bool = False
+    # The owner's private-chat tier (decision 0012): "read-only" or "full".
+    # Set on the computer only; QQ has no command to change it.
+    owner_access: str = "read-only"
 
     @property
     def allowed_peers(self) -> tuple[str, ...]:
@@ -135,12 +138,26 @@ def load_qq_settings(*, with_token: bool = True) -> QQSettings:
                             if name in GROUP_SAFE_TOOLS) if "groupTools" in raw else GROUP_DEFAULT_TOOLS,
                       raw.get("groupAtOnly") is not False,
                       _parse_cooldown(raw.get("groupCooldownSeconds", 3)),
-                      raw.get("emojiEnabled") is True)
+                      raw.get("emojiEnabled") is True,
+                      "full" if raw.get("ownerAccess") == "full" else "read-only")
 
 
 def save_qq_settings(settings: QQSettings, *, new_token: str = "") -> None:
     with json_transaction(get_personai_dir() / 'qq-channel.json'):
+        before = load_qq_settings(with_token=False)
         _save_qq_settings(settings, new_token=new_token)
+    # Decision 0012: leaving the full tier, or changing who the owner or bot
+    # is, withdraws what the full tier handed out to the previous accounts.
+    after = load_qq_settings(with_token=False)
+    if before.owner_access == "full" and (
+            after.owner_access != "full" or not after.enabled
+            or (after.bot_id, after.owner_id) != (before.bot_id, before.owner_id)):
+        import importlib
+        try:
+            importlib.import_module('personai.channels.qq_owner_access').revoke_owner_full_access(
+                before.bot_id, before.owner_id)
+        except Exception:  # noqa: BLE001 - the recheck at execution still refuses
+            _log.warning('收回 QQ 主人完整权限时出错；执行前的再次检查仍会拒绝旧授权', exc_info=True)
 
 
 def _save_qq_settings(settings: QQSettings, *, new_token: str = "") -> None:
@@ -156,7 +173,8 @@ def _save_qq_settings(settings: QQSettings, *, new_token: str = "") -> None:
                            tuple(name for name in _parse_name_list(settings.group_tools)
                                  if name in GROUP_SAFE_TOOLS),
                            settings.group_at_only,
-                           _parse_cooldown(settings.group_cooldown_seconds), settings.emoji_enabled)
+                           _parse_cooldown(settings.group_cooldown_seconds), settings.emoji_enabled,
+                           "full" if settings.owner_access == "full" else "read-only")
     if settings.enabled:
         effective.validate()
     protected = str(raw.get("tokenProtected") or "")
@@ -173,6 +191,7 @@ def _save_qq_settings(settings: QQSettings, *, new_token: str = "") -> None:
         "groupAtOnly": effective.group_at_only,
         "groupCooldownSeconds": effective.group_cooldown_seconds,
         "emojiEnabled": effective.emoji_enabled,
+        "ownerAccess": effective.owner_access,
         "tokenProtected": protected})
 
 
@@ -392,6 +411,11 @@ class QQStore:
                     reply_to TEXT NOT NULL DEFAULT '');
                 CREATE TABLE IF NOT EXISTS group_cooldowns (
                     group_id TEXT PRIMARY KEY, last_at REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS approvals (
+                    outbox_id TEXT PRIMARY KEY, bot TEXT NOT NULL, peer TEXT NOT NULL,
+                    session TEXT NOT NULL, turn TEXT NOT NULL, interaction TEXT NOT NULL,
+                    created REAL NOT NULL, expires REAL NOT NULL,
+                    state TEXT NOT NULL DEFAULT 'waiting');
                 CREATE INDEX IF NOT EXISTS qq_outbox_pending ON outbox(bot,peer,state,seq);
             """)
             columns = {row[1] for row in conn.execute('PRAGMA table_info(outbox)')}
@@ -446,6 +470,37 @@ class QQStore:
                 prefix = f"[{index + 1}/{len(parts)}] " if len(parts) > 1 else ""
                 conn.execute("INSERT OR IGNORE INTO outbox(id,bot,peer,content,created,reply_to) VALUES(?,?,?,?,?,?)",
                     (f"{key}:{index}", bot, peer, prefix + part, time.time(), reply_to))
+
+    def record_approval(self, outbox_id: str, *, bot: str, peer: str, session: str, turn: str,
+                        interaction: str, ttl: float) -> None:
+        """Tie an approval message (decision 0012) to the one item it asks about."""
+        stamp = time.time()
+        with self.connect() as conn:
+            conn.execute("INSERT OR IGNORE INTO approvals(outbox_id,bot,peer,session,turn,interaction,created,expires) "
+                         "VALUES(?,?,?,?,?,?,?,?)", (outbox_id, bot, peer, session, turn, interaction, stamp, stamp + ttl))
+
+    def approval_for_receipt(self, bot: str, peer: str, receipt: str) -> dict | None:
+        """The approval whose sent message carries this QQ receipt id, if any."""
+        if not receipt:
+            return None
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT a.*, o.state AS delivery FROM approvals a JOIN outbox o ON o.id = a.outbox_id "
+                "WHERE a.bot=? AND a.peer=? AND o.receipt_id=? AND o.receipt_id <> ''",
+                (bot, peer, str(receipt))).fetchone()
+            return dict(row) if row else None
+
+    def settle_approval(self, outbox_id: str, state: str, *, only_if: str = 'waiting') -> bool:
+        """Move one approval out of 'waiting' exactly once."""
+        with self.connect() as conn:
+            return bool(conn.execute("UPDATE approvals SET state=? WHERE outbox_id=? AND state=?",
+                                     (state, outbox_id, only_if)).rowcount)
+
+    def expire_approvals(self, bot: str, peer: str, state: str = 'revoked') -> int:
+        """Every still-waiting approval of this peer stops being answerable."""
+        with self.connect() as conn:
+            return conn.execute("UPDATE approvals SET state=? WHERE bot=? AND peer=? AND state='waiting'",
+                                (state, bot, peer)).rowcount
 
     def recent_emoji_ids(self, bot: str, peer: str) -> tuple[str, ...]:
         with self.connect() as conn:
@@ -522,6 +577,8 @@ class QQStore:
             conn.execute("UPDATE outbox SET state='uncertain', delivery_detail='连接中断，发送回执未确认。' WHERE state='sending'")
             conn.execute("UPDATE inbox SET state='interrupted' WHERE state IN ('received','running')")
             conn.execute("UPDATE inbox SET state='interrupted' WHERE state='queued'")
+            # Approvals never survive a restart: the run that asked is gone.
+            conn.execute("UPDATE approvals SET state='expired' WHERE state='waiting'")
             cutoff = time.time() - 30 * 86400
             conn.execute("DELETE FROM inbox WHERE created < ?", (cutoff,))
             conn.execute("DELETE FROM outbox WHERE created < ?", (cutoff,))
@@ -529,7 +586,8 @@ class QQStore:
 
 HELP = ("直接发文字即可与桌宠继续对话。\n/状态 查看当前进度\n/结果 重发当前会话最近的回复\n"
         "/停止 取消当前执行\n/新对话 开始独立会话（旧记录保留）\n"
-        "需要工具授权时，请在电脑的桌宠空间确认；QQ 暂不接受授权指令。")
+        "需要工具授权时，请在电脑的桌宠空间确认。\n"
+        "（若电脑上把 QQ 主人权限设为“完整”，可长按那条确认消息选“回复”，再回“确认”或“拒绝”。）")
 
 # 一条 QQ 消息最多带的图片数；与附件库的 LIMITS 对齐（那边是 8，
 # QQ 场景收紧到 4：私聊连发 8 张图的场景罕见，小上限能更早拦异常消息）。
@@ -599,6 +657,23 @@ _BUSY_REPLIES = (
 )
 
 
+# Decision 0012: answers to an approval message, matched exactly after trimming
+# punctuation. Anything else in reply to it is not an answer.
+_APPROVE_WORDS = frozenset({'确认', '同意', '允许', '可以', '好', 'y', 'yes', 'ok'})
+_REJECT_WORDS = frozenset({'拒绝', '不同意', '不允许', '不行', '不', 'n', 'no', '取消'})
+APPROVAL_TTL_SECONDS = 60.0
+
+
+def approval_answer(text: str) -> str:
+    """'approve', 'reject', or '' for anything that is not a plain answer."""
+    word = re.sub(r"[\s。！!，,.~～]+", "", str(text or "")).lower()
+    if word in _APPROVE_WORDS:
+        return 'approve'
+    if word in _REJECT_WORDS:
+        return 'reject'
+    return ''
+
+
 def _busy_reply() -> str:
     """随机忙碌提示；末尾附上可用的命令提示，不想看的用户可以忽略。"""
     from random import choice
@@ -629,6 +704,10 @@ class QQRouter:
         self._group_image_cache: dict[str, deque[tuple[tuple[str, ...], float]]] = defaultdict(deque)
         self._group_image_cache_limit = 4  # 每群最多缓存 4 条带图消息
         self._group_image_cache_ttl = 300.0  # 5 分钟内有效
+        # Decision 0012: one timer per approval message; on expiry the item is
+        # answered "reject" in the host, not only ignored on the QQ side.
+        self.approval_ttl = APPROVAL_TTL_SECONDS
+        self._approval_timers: dict[str, threading.Timer] = {}
 
     def _peer_lock(self, peer: str):
         with self._lock:
@@ -677,6 +756,8 @@ class QQRouter:
                 _log.info('群 %s 消息 %s 冷却期内被忽略', message.group_id, message.message_id)
                 self.store.record(message.key, 'cooldown')
                 self.cache_group_images(message)
+                return
+            if self._answer_approval(message):
                 return
             if message.image_error:
                 self.reply(message, 'notice', message.image_error)
@@ -783,8 +864,7 @@ class QQRouter:
                             state['search_announced'] = True
                 return
             if interaction.get('status') == 'waiting' and interaction.get('type') == 'confirmation':
-                self.reply(message, 'approval:' + str(interaction.get('interactionId') or ''),
-                    '这一步需要你确认，请打开电脑上的桌宠空间查看具体操作并允许或拒绝。也可发 /停止 取消。')
+                self._ask_approval(message, interaction)
 
         events = ConversationEvents(on_message=on_message, on_finished=on_finished,
                                     on_interaction=on_interaction)
@@ -803,6 +883,154 @@ class QQRouter:
             sid = result['sessionId']
             self.store.bind(message, sid)
         self.store.record(message.key, 'submitted', sid, result['turnId'])
+
+    # —— Decision 0012: confirmations answered in the owner's private chat ——
+
+    def _owner_full(self, message: PrivateMessage, session_id: str) -> bool:
+        """The owner's private chat in the full tier, by host records."""
+        if message.is_group or message.peer_id != self.settings.owner_id:
+            return False
+        import importlib
+        access = importlib.import_module('personai.channels.qq_owner_access')
+        return bool(session_id) and access.full_owner_session(session_id)
+
+    def _ask_approval(self, message: PrivateMessage, interaction: dict) -> None:
+        """Send the approval message. Outside the owner's full tier, point to
+        the computer as before; inside it, send what will be done and bind the
+        message to this one item, answered by quoting it."""
+        interaction_id = str(interaction.get('interactionId') or '')
+        # A new conversation is bound only after submit returns; the host fills
+        # the payload's session id, and the host's own records are checked next.
+        session_id = (str(interaction.get('sessionId') or '')
+                      or self.store.binding(message.bot_id, message.peer_id))
+        key = 'approval:' + interaction_id
+        pending = None
+        if interaction_id and self._owner_full(message, session_id):
+            # The item as the host recorded it, not as the callback describes it.
+            try:
+                items = self._bridge(message.peer_id).pending(session_id)
+            except (ValueError, SessionScopeMismatch):
+                items = []  # not this peer's session
+            pending = next((item for item in items if item.get('interactionId') == interaction_id
+                            and item.get('status') == 'waiting'), None)
+        if pending is None:
+            self.reply(message, key, '这一步需要你确认，请打开电脑上的桌宠空间查看具体操作并允许或拒绝。也可发 /停止 取消。')
+            return
+        question = self._bridge(message.peer_id).confirmation_question(interaction)
+        ttl = self.approval_ttl
+        text = (f'{question}\n\n请长按这条消息选“回复”，回“确认”执行或“拒绝”取消；'
+                f'{int(ttl)} 秒内不回按拒绝处理。直接发“确认”不算数。也可在电脑上处理。')
+        # Command text is sent as is: QQ markdown conversion would change it.
+        self.store.enqueue(message.bot_id, message.peer_id, message.key + ':' + key, text)
+        outbox_id = f'{message.key}:{key}:0'
+        self.store.record_approval(outbox_id, bot=message.bot_id, peer=message.peer_id,
+                                   session=session_id, turn=str(pending.get('turnId') or ''),
+                                   interaction=interaction_id, ttl=ttl)
+        timer = threading.Timer(ttl, self._expire_approval, args=(message, outbox_id, session_id, interaction_id))
+        timer.daemon = True
+        with self._lock:
+            if not self._closed:
+                self._approval_timers[outbox_id] = timer
+                timer.start()
+        self.wake()
+
+    def _drop_approval_timer(self, outbox_id: str) -> None:
+        with self._lock:
+            timer = self._approval_timers.pop(outbox_id, None)
+        if timer:
+            timer.cancel()
+
+    def _expire_approval(self, message: PrivateMessage, outbox_id: str, session_id: str,
+                         interaction_id: str, *, notify: bool = True) -> None:
+        """No answer in time: the item is rejected in the host, once. Marking
+        it expired only on the QQ side would leave the run waiting forever."""
+        self._drop_approval_timer(outbox_id)
+        if self._closed or not self.store.settle_approval(outbox_id, 'expired'):
+            return  # answered, revoked, or already handled
+        try:
+            result = self._bridge(message.peer_id).respond_interaction(
+                session_id, interaction_id, 'reject', content='QQ 确认超时，按拒绝处理',
+                client_submit_id='qq-timeout:' + outbox_id)
+        except PermissionError:
+            # The tier dropped without going through the settings save (the
+            # file was edited directly): end the run, as revocation would.
+            self._cancel_quietly(message, session_id)
+            return
+        except (ValueError, SessionScopeMismatch):
+            return  # the session is gone
+        if result.get('ok') and notify:
+            self.reply(message, 'approval-timeout:' + interaction_id,
+                       f'刚才那条确认 {int(self.approval_ttl)} 秒内没有回答，已按拒绝处理，没有执行。')
+
+    def _cancel_quietly(self, message: PrivateMessage, session_id: str) -> None:
+        try:
+            self._bridge(message.peer_id).cancel(session_id)
+        except (ValueError, SessionScopeMismatch):
+            pass
+
+    def _answer_approval(self, message: PrivateMessage) -> bool:
+        """Handle an owner's answer to an approval message. Returns True when the
+        message was an answer (handled here, never passed to the model)."""
+        if message.is_group or message.peer_id != self.settings.owner_id:
+            return False
+        answer = approval_answer(message.text)
+        if not answer or message.image_urls:
+            return False
+        if not message.reply_id:
+            pending = self.store.binding(message.bot_id, message.peer_id)
+            if pending and self._owner_full(message, pending) and self._has_waiting_approval(message):
+                self.reply(message, 'approval-howto', '请长按那条确认消息选“回复”再回“确认”或“拒绝”；直接发的“确认”不会批准任何操作。')
+                self.store.record(message.key, 'done', pending)
+                return True
+            return False
+        approval = self.store.approval_for_receipt(message.bot_id, message.peer_id, message.reply_id)
+        if approval is None:
+            return False  # quoting something else: an ordinary message
+        session_id = approval['session']
+        text = self._settle_answer(message, approval, answer)
+        self.reply(message, 'approval-result', text)
+        self.store.record(message.key, 'done', session_id)
+        return True
+
+    def _has_waiting_approval(self, message: PrivateMessage) -> bool:
+        with self.store.connect() as conn:
+            return conn.execute("SELECT 1 FROM approvals WHERE bot=? AND peer=? AND state='waiting' AND expires>?",
+                                (message.bot_id, message.peer_id, time.time())).fetchone() is not None
+
+    def _settle_answer(self, message: PrivateMessage, approval: dict, answer: str) -> str:
+        """Check the answer against the item it quotes, then answer it once."""
+        outbox_id, session_id = approval['outbox_id'], approval['session']
+        if approval['state'] != 'waiting':
+            return '这条确认已经处理过或已失效，没有执行任何操作。'
+        if approval['expires'] <= time.time():
+            # The record's deadline holds even when the timer is late.
+            self._expire_approval(message, outbox_id, session_id, approval['interaction'], notify=False)
+            return '这条确认已超时，按拒绝处理，没有执行。'
+        if not self._owner_full(message, session_id):
+            # Tier dropped without the settings save: void the item and end
+            # the run, as revocation does.
+            if self.store.settle_approval(outbox_id, 'revoked'):
+                self._drop_approval_timer(outbox_id)
+                self._cancel_quietly(message, session_id)
+            return '主人 QQ 现在不是完整权限档，这条确认已失效，没有执行。'
+        if session_id != self.store.binding(message.bot_id, message.peer_id):
+            self.store.settle_approval(outbox_id, 'revoked')
+            return '这条确认属于之前的会话，已失效，没有执行。'
+        if not self.store.settle_approval(outbox_id, 'answering'):
+            return '这条确认已经处理过，没有重复执行。'
+        self._drop_approval_timer(outbox_id)
+        bridge = self._bridge(message.peer_id)
+        try:
+            result = bridge.respond_interaction(session_id, approval['interaction'], answer,
+                content='主人在 QQ 回复：' + ('确认' if answer == 'approve' else '拒绝'),
+                client_submit_id='qq:' + message.key)
+        except (PermissionError, ValueError):
+            self.store.settle_approval(outbox_id, 'failed', only_if='answering')
+            return '这条确认没能提交，没有执行；请在电脑上的桌宠空间处理。'
+        self.store.settle_approval(outbox_id, 'answered' if result.get('ok') else 'stale', only_if='answering')
+        if not result.get('ok'):
+            return '这条确认已经在电脑上处理过或已失效，没有重复执行。'
+        return '好，这就去做。' if answer == 'approve' else '好，不做这一步。'
 
     def _schedule_group_drain(self, peer: str) -> None:
         with self._peer_lock(peer):
@@ -923,6 +1151,10 @@ class QQRouter:
         with self._lock:
             self._closed = True
             peers = list(self._peer_locks)
+            approval_timers = list(self._approval_timers.values())
+            self._approval_timers.clear()
+        for timer in approval_timers:
+            timer.cancel()
         for peer in peers:
             with self._peer_lock(peer):
                 timer = self._group_timers.pop(peer, None)

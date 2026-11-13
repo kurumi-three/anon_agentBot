@@ -86,7 +86,7 @@ def use_tools(inp: AssemblyInput) -> bool:
     return default_use_tools(inp)[0]
 
 
-def tool_table(profile: Mapping[str, Any], registry: Any) -> Any:
+def tool_table(profile: Mapping[str, Any], registry: Any, *, owner_full: bool = False) -> Any:
     """The QQ projection of ``registry`` for this conversation, as a new registry."""
     from personai.channels import qq_channel
     from personai.tools.registry import ToolRegistry
@@ -94,7 +94,10 @@ def tool_table(profile: Mapping[str, Any], registry: Any) -> Any:
     sender = str(profile.get("senderId") or "")
     group = is_group(profile)
     if not (sender or group):
-        return _owner_table(registry)
+        # Decision 0012: in the full tier the owner's private chat gets the
+        # desktop pet's table; owner_full is decided by the caller from host
+        # records (qq_owner_access.full_owner_session), never from the profile.
+        return registry.copy() if owner_full else _owner_table(registry)
     from personai.tools.capabilities import remote_safe
     try:
         settings = qq_channel.load_qq_settings(with_token=False)
@@ -208,6 +211,9 @@ def refuse_local_capability(session_id: str, spec: Any) -> str:
     policy engine still decides everything else."""
     if spec is None or not qq_session(session_id) or not _reads_this_computer(spec):
         return ""
+    import importlib
+    if importlib.import_module("personai.channels.qq_owner_access").full_owner_session(session_id):
+        return ""  # decision 0012: the owner's private chat in the full tier
     return "QQ 会话不能读取这台电脑的文件、屏幕，也不能运行程序或操作桌面；请在电脑上的桌宠里做。操作没有执行"
 
 
@@ -251,15 +257,20 @@ def assemble_qq(inp: AssemblyInput) -> TurnAssembly:
     profile = inp.conversation
     group = is_group(profile)
     kind = "群聊" if group else "好友" if str(profile.get("senderId") or "") else "主人私聊"
+    import importlib
+    access = importlib.import_module("personai.channels.qq_owner_access")
+    owner_full = not group and not str(profile.get("senderId") or "") and access.full_owner_session(inp.session_id)
 
     def tool_loop(tools_cfg) -> ToolLoopPlan:
         return ToolLoopPlan(
-            registry=tool_table(profile, inp.load_registry()),
+            registry=tool_table(profile, inp.load_registry(), owner_full=owner_full),
             max_rounds=min(GROUP_ROUND_LIMIT, tools_cfg.max_rounds) if group else tools_cfg.max_rounds,
             parallel_searches=group,
             approval_available=inp.approval_available and not group,
         )
-    reasons = (f"QQ {kind}",)
+    reasons = (f"QQ {kind}" + ("（完整权限档）" if owner_full else ""),)
+    if owner_full:
+        return TurnAssembly(use_tools=default_use_tools(inp)[0], tool_loop=tool_loop, reasons=reasons)
     if group:
         return TurnAssembly(use_tools=use_tools(inp), tool_loop=tool_loop, preflight=group_preflight,
                             reasons=reasons + ("群聊：最多 3 轮工具、并行搜索、不能确认、开工前扫描历史",))

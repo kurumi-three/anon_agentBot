@@ -255,6 +255,16 @@ class ApplicationBackend:
         return ProcessLaunch(tuple(argv), Path(cwd))
 
 
+def spec_confirms_owner(session_id: str) -> bool:
+    """The saved conversation of a QQ session names the qq channel with no
+    sender and no group: the owner's own private chat as stored at creation."""
+    from personai.agent import sessions
+    spec = sessions.get_harness_spec(session_id)
+    conversation = spec.get('conversation') if isinstance(spec, dict) else None
+    return (isinstance(conversation, dict) and conversation.get('channel') == 'qq'
+            and not conversation.get('senderId') and not conversation.get('groupId'))
+
+
 def owner_shell_source(session_id: str) -> tuple[bool, str]:
     """Which sessions may run the owner shell (decision 0009, boundary one).
 
@@ -265,10 +275,11 @@ def owner_shell_source(session_id: str) -> tuple[bool, str]:
 
     Allowed, and only as a root session (no parent): the pet chat and the
     desktop chat; a task the owner created in the pet space (``taskOrigin`` is
-    ``manual``) that can show confirmations. Everything else is refused: QQ
-    (including the owner's private chat), scheduled tasks, desk-note tasks,
-    tasks created through the local API, child sessions, sessions without a
-    spec, and any other kind or channel.
+    ``manual``) that can show confirmations; the owner's private QQ chat while
+    the owner access tier is ``full`` (decision 0012). Everything else is
+    refused: other QQ sessions (friends, groups, the owner in the limited
+    tier), scheduled tasks, desk-note tasks, tasks created through the local
+    API, child sessions, sessions without a spec, and any other kind or channel.
     """
     from personai.agent import sessions
 
@@ -279,6 +290,16 @@ def owner_shell_source(session_id: str) -> tuple[bool, str]:
     if str(session.get('parent_session_id') or '').strip():
         return False, '子会话不能执行命令'
     if str(session.get('workspace_id') or '').startswith('qq:'):
+        # Decision 0012: the one exception is the owner's private QQ chat, as a
+        # root session, while the owner access tier is full. Friends, groups
+        # and the owner in the limited tier stay refused.
+        import importlib
+        try:
+            full = importlib.import_module('personai.channels.qq_owner_access').full_owner_session(sid)
+        except Exception:  # noqa: BLE001 - a rule that cannot load refuses
+            full = False
+        if full and spec_confirms_owner(sid):
+            return True, 'qq-owner'
         return False, 'QQ 会话不能执行命令'
     spec = sessions.get_harness_spec(sid)
     if not isinstance(spec, dict):
