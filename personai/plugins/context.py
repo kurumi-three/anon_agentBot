@@ -64,6 +64,28 @@ class PluginContext:
             release = self._services.register(key, value, owner=self.manifest.plugin_id)
             self._resources.append(('service:' + key.name, release))
 
+    def contribute_tools(self, register: Callable[[object], None]) -> None:
+        """Add this plugin's tools to the default tool table (decision 0013).
+
+        ``register(registry)`` is called on every rebuild of the table, so it
+        reads current settings. Closing withdraws the contribution; a turn that
+        still holds one of these tools is refused at execution from then on.
+        """
+        from personai.tools.registry import contribute_tools
+        with self._condition:
+            self._check_open()
+            withdraw = contribute_tools(self.manifest.plugin_id, register)
+            self._resources.append(('tools', withdraw))
+
+    def contribute_channel(self, channel: object) -> None:
+        """Register this plugin's conversation channel rules (decision 0013)
+        until closing. Sessions of the channel are refused while it is absent."""
+        from personai.channels.plugin_channels import register_channel
+        with self._condition:
+            self._check_open()
+            release = register_channel(channel)
+            self._resources.append(('channel:' + str(getattr(channel, 'name', '')), release))
+
     def subscribe(self, callback: Callable[[dict], None], *, event_types: set[str] | None = None) -> None:
         """Short synchronous observers only. Hook execution is a separate contract."""
         if not callable(callback):
