@@ -291,11 +291,13 @@ def owner_shell_source(session_id: str) -> tuple[bool, str]:
         return False, '子会话不能执行命令'
     if str(session.get('workspace_id') or '').startswith('qq:'):
         # Decision 0012: the one exception is the owner's private QQ chat, as a
-        # root session, while the owner access tier is full. Friends, groups
-        # and the owner in the limited tier stay refused.
+        # root session, while the owner access tier is full. The core finds the
+        # candidate from its records (plugin_channels.owner_candidate); the QQ
+        # plugin, when running, may only narrow (0013). Friends, groups, the
+        # owner in the limited tier and an absent plugin stay refused.
         import importlib
         try:
-            full = importlib.import_module('personai.channels.qq_owner_access').full_owner_session(sid)
+            full = importlib.import_module('personai.channels.plugin_channels').owner_full(sid)
         except Exception:  # noqa: BLE001 - a rule that cannot load refuses
             full = False
         if full and spec_confirms_owner(sid):
