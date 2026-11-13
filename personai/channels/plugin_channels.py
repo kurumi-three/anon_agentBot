@@ -12,9 +12,10 @@ of a known plugin channel whose plugin is not running gets every tool call
 refused, while desktop, pet and task sessions never consult a plugin and are
 unaffected.
 
-First-party channels are listed in ``KNOWN_CHANNELS`` with the module that
-provides them, so a session of such a channel is recognised even when the
-plugin was never started in this process.
+First-party channels are listed in ``KNOWN_CHANNELS`` with the workspace
+prefix of their sessions, so a session of such a channel is recognised (and
+refused) even when its plugin is disabled, failed to start or is not
+installed.
 """
 from __future__ import annotations
 
@@ -23,13 +24,9 @@ import threading
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from personai.common.log import get_logger
-
-_log = get_logger("channels.plugin_channels")
-
-# channel -> (workspace prefix that marks its sessions, module that registers it)
-KNOWN_CHANNELS: dict[str, tuple[str, str]] = {
-    "qq": ("qq:", "personai.channels.qq_tools"),
+# channel -> workspace prefix that marks its sessions
+KNOWN_CHANNELS: dict[str, str] = {
+    "qq": "qq:",
 }
 
 ChannelRule = Callable[[str, object], str]
@@ -73,20 +70,6 @@ def registered(name: str) -> Optional[PluginChannel]:
         return _channels.get(name)
 
 
-def _load(name: str) -> Optional[PluginChannel]:
-    """The registered channel, importing its first-party module once if it was
-    never loaded in this process. None when it cannot be loaded."""
-    channel = registered(name)
-    if channel is not None:
-        return channel
-    try:
-        importlib.import_module(KNOWN_CHANNELS[name][1])
-    except Exception:  # noqa: BLE001 - absent or broken plugin: fail closed for this channel
-        _log.warning("渠道 %s 的插件不可用", name, exc_info=True)
-        return None
-    return registered(name)
-
-
 def session_channel(session_id: str) -> str:
     """The plugin channel this session belongs to by host records, or ""."""
     sessions = importlib.import_module("personai.agent.sessions")
@@ -94,7 +77,7 @@ def session_channel(session_id: str) -> str:
     if not session:
         return ""
     workspace = str(session.get("workspace_id") or "")
-    for name, (prefix, _module) in KNOWN_CHANNELS.items():
+    for name, prefix in KNOWN_CHANNELS.items():
         if workspace.startswith(prefix):
             return name
     spec = sessions.get_harness_spec(session["id"]) or {}
@@ -112,7 +95,7 @@ def refusal(session_id: str, spec: object) -> str:
     name = session_channel(session_id)
     if not name:
         return ""
-    channel = _load(name)
+    channel = registered(name)
     if channel is None:
         return f"{name} 渠道的插件没有启用；这个会话的操作没有执行"
     try:
@@ -145,7 +128,7 @@ def owner_full(session_id: str) -> bool:
     plugin is unavailable, gives no answer, or fails."""
     if not owner_candidate(session_id):
         return False
-    channel = _load(session_channel(session_id))
+    channel = registered(session_channel(session_id))
     if channel is None or channel.owner_full is None:
         return False
     try:

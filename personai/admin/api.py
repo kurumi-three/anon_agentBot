@@ -209,8 +209,12 @@ def register_admin_routes(app, *, require_auth, success, sanitizer, tasks):
     def memory_source(turn_id: str, request: Request):
         return success(request, sanitizer(operation(admin_experience.memory_source, turn_id)))
 
-    from personai.admin.qq_emoji import register as register_emoji
-    register_emoji(router, success, operation)
+    try:  # the QQ plugin's emoji library; absent when QQ is not installed (0013)
+        from personai.admin.qq_emoji import register as register_emoji
+    except ImportError:
+        pass
+    else:
+        register_emoji(router, success, operation)
     from personai.admin.live2d import register as register_live2d
     register_live2d(router, success, operation)
 

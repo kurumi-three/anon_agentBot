@@ -137,10 +137,11 @@ def no_tools_assembly(reason: str) -> TurnAssembly:
 _assemblers: dict[str, TurnAssembler] = {}
 _lock = threading.Lock()
 
-# Channels whose assembler ships with PersonAI, and the module that registers it.
-# assemble() imports the module before looking the channel up, so such a turn
-# can never be assembled without its own policy, whatever was imported first.
-# A failed import raises; it never falls back to the default assembly.
+# Channels whose assembler ships with PersonAI, and the module that registers it
+# (the first-party plugin channels, decision 0013). assemble() imports the
+# module before looking the channel up, so such a turn can never be assembled
+# without its own policy, whatever was imported first. A failed import (the
+# plugin's code is absent) raises; it never falls back to the default assembly.
 BUILTIN_ASSEMBLERS = {"qq": "personai.channels.qq_tools"}
 
 

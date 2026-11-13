@@ -39,7 +39,7 @@
 | A4 | 拒绝型守卫（原“最小 HookManager”） | 冻结，契约已提议（[0011](decisions/0011-tool-guards.md)） | 守卫只能增加拒绝；授权层与底线检查不迁移 |
 | A5 | 宿主管理的最小 Subagent | 冻结 | 先验证单子任务、权限继承与恢复 |
 | A6 | React 页面及安全 Qt 扩展点 | 冻结 | 业务服务契约稳定后开放展示扩展 |
-| A7 | 第三方服务插件与 Agent Pack | 冻结；拆为 A7a 声明式 Pack、A7b 可执行插件；第一方可选插件（QQ、Gal）申请解冻（[0013](decisions/0013-first-party-optional-plugins.md)，提议） | A7a 按具体需求推进；A7b 等 B4 开放执行验收 |
+| A7 | 第三方服务插件与 Agent Pack | 冻结；拆为 A7a 声明式 Pack、A7b 可执行插件；第一方可选插件（QQ、Gal）第一阶段已实现（[0013](decisions/0013-first-party-optional-plugins.md)），分发方式待定 | A7a 按具体需求推进；A7b 等 B4 开放执行验收 |
 | C0 | A2 收尾与确定 bug | 已提交 | 最终工作区全量回归 |
 | C1 | 静态检查：ruff 缺陷规则、分层约定、最大导入环上限 | 已提交 | 只拦新增问题，基线只减不加 |
 | C2 | 拆主导入环 | 已完成，79 → 31 → 22 → 15（最后一步随 C4） | 每批调低 `tools/check.py` 上限 |

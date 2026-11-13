@@ -219,7 +219,10 @@ def snapshot(section):
             extra['status'] = memory_embeddings.status_text()
             extra['memory'] = memory_embeddings.diagnostics()
     elif section == 'qq':
-        from personai.channels.qq_channel import load_qq_settings
+        try:
+            from personai.channels.qq_channel import load_qq_settings
+        except ImportError:
+            raise ValueError('QQ 连接插件未安装') from None
         from personai.services.plugin_host_service import get_application_plugins
         raw = asdict(load_qq_settings(with_token=False))
         raw['token'] = ''

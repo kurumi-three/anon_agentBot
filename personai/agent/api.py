@@ -54,7 +54,10 @@ def _upload_limit(method: str, path: str) -> tuple[int, bool] | None:
     if method != "POST":
         return None
     if path == API_PREFIX + "/admin/qq/emojis/import":
-        from personai.channels.qq_emoji import MAX_IMPORT_BYTES
+        try:
+            from personai.channels.qq_emoji import MAX_IMPORT_BYTES
+        except ImportError:  # QQ not installed (0013): no such route, default limit
+            return None
         return MAX_IMPORT_BYTES, False
     if path == API_PREFIX + "/admin/restore/preview":
         from personai.backups.archive import MAX_UPLOAD

@@ -22,6 +22,7 @@ const ERRORS: Record<string, string> = {
   delivery_unconfirmed: '有消息发出后没有收到回执，未自动重发。',
   stop_timeout: '旧连接仍在退出，暂不启动新连接。',
   plugin_lifecycle: 'QQ 插件启停异常，请查看日志。',
+  not_installed: '插件未随本程序安装。',
   memory_lifecycle: '记忆服务启停异常，召回和后台学习暂不可用。请查看日志，重启应用可重试。',
 };
 

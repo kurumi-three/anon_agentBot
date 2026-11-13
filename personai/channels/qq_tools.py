@@ -284,10 +284,12 @@ def _owner_full(session_id: str) -> bool:
     return importlib.import_module("personai.channels.qq_owner_access").full_owner_session(session_id)
 
 
-register_assembler("qq", assemble_qq, replace=True)
-# The channel rule and the owner-tier answer. Step 2 of decision 0013 keeps the
-# registration at import, like the assembler; step 4 moves both into the
-# plugin's start so stopping QQ withdraws them.
-from personai.channels.plugin_channels import PluginChannel, register_channel  # noqa: E402
+def plugin_channel():
+    """The channel rules the QQ plugin registers while it runs (decision 0013).
+    While it is not running, every tool call in a QQ session is refused and
+    QQ sessions cannot answer confirmations."""
+    from personai.channels.plugin_channels import PluginChannel
+    return PluginChannel("qq", refuse=refuse_local_capability, owner_full=_owner_full)
 
-register_channel(PluginChannel("qq", refuse=refuse_local_capability, owner_full=_owner_full))
+
+register_assembler("qq", assemble_qq, replace=True)

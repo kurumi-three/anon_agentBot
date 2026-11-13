@@ -40,6 +40,10 @@ class QQPlugin:
             from personai.services.qq_channel_service import QQChannelService
             factory = QQChannelService
         service = factory(settings_loader=self._settings_loader, host=context.require(AGENT_HOST))
+        # Channel rules for QQ sessions (0010 execution check, 0012 owner tier),
+        # withdrawn when the plugin stops (decision 0013).
+        from personai.channels.qq_tools import plugin_channel
+        context.contribute_channel(plugin_channel())
         # Register stop before starting the thread, so exceptions cannot orphan it.
         context.own('qq-channel', service.stop)
         with self._lock:
