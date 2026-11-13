@@ -25,9 +25,11 @@ check the current context when they run (``is_group_conversation()``,
 ``tool_context.current()``); assembly does not replace those checks.
 
 At execution, independently of the table: the policy engine asks
-``refuse_local_capability`` (listed in ``policy_engine.BUILTIN_CHANNEL_RULES``)
-for every call, so a file, process, desktop or screen-reading tool is refused
-in any QQ session even if a table were built wrong. It can only add a refusal.
+``refuse_local_capability`` (registered as the qq plugin channel, see
+``channels.plugin_channels``) for every call in a QQ session, so a file,
+process, desktop or screen-reading tool is refused in any QQ session even if a
+table were built wrong. It can only add a refusal. Should the QQ code be
+absent, every tool call of a QQ session is refused instead (decision 0013).
 
 QQ settings are read through ``qq_channel.load_qq_settings`` at call time.
 """
@@ -277,4 +279,15 @@ def assemble_qq(inp: AssemblyInput) -> TurnAssembly:
     return TurnAssembly(use_tools=use_tools(inp), tool_loop=tool_loop, reasons=reasons)
 
 
+def _owner_full(session_id: str) -> bool:
+    import importlib
+    return importlib.import_module("personai.channels.qq_owner_access").full_owner_session(session_id)
+
+
 register_assembler("qq", assemble_qq, replace=True)
+# The channel rule and the owner-tier answer. Step 2 of decision 0013 keeps the
+# registration at import, like the assembler; step 4 moves both into the
+# plugin's start so stopping QQ withdraws them.
+from personai.channels.plugin_channels import PluginChannel, register_channel  # noqa: E402
+
+register_channel(PluginChannel("qq", refuse=refuse_local_capability, owner_full=_owner_full))

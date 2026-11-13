@@ -105,17 +105,14 @@ class ConversationChannel:
 
     def _accepts_confirmation(self, session_id):
         """The channel policy, plus one per-session exception (decision 0012):
-        the owner's private QQ chat in the full tier. The shared QQ policy stays
-        closed, so friends, groups and child sessions never answer."""
+        the owner's private chat of a plugin channel, judged from host records
+        first and then narrowed by the running plugin (0013). The shared
+        channel policy stays closed, so friends, groups and child sessions
+        never answer, and an absent plugin answers nothing."""
         if self._policy.accepts_confirmation:
             return True
-        if self.channel != 'qq':
-            return False
-        import importlib
-        try:
-            return importlib.import_module('personai.channels.qq_owner_access').full_owner_session(session_id)
-        except Exception:  # noqa: BLE001 - a rule that cannot load refuses
-            return False
+        from personai.channels.plugin_channels import owner_full
+        return owner_full(session_id)
 
     def pending(self, session_id):
         self._require_session(session_id)

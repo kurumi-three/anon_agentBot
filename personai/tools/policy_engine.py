@@ -259,38 +259,21 @@ def register_owner_process_tool(tool: OwnerProcessTool) -> None:
 # Channel rules checked at execution, independently of the turn's tool table.
 # Each is the channel's own code; the engine only asks it. A rule can add a
 # refusal and nothing else: it does not allow, approve or grant an exception.
-ChannelRefusal = Callable[[str, ToolSpec], str]
-# Channels whose rule ships with PersonAI: (module, function). Resolved from
-# the module on every evaluation, never from registration state, so a QQ
-# session is checked even when no QQ turn was assembled in this process and a
-# rule cannot silently drop out. A rule that cannot be loaded refuses the call.
-BUILTIN_CHANNEL_RULES = {'qq': ('personai.channels.qq_tools', 'refuse_local_capability')}
-
-
+# Only sessions of a plugin channel (decision 0013) consult a rule: such a
+# session whose plugin is absent or broken is refused, and other sessions
+# never depend on a plugin being present.
 def _channel_refusal(spec: ToolSpec) -> str:
-    """The first refusal from a channel rule for the current session, or ""."""
+    """The channel rule's refusal for the current session, or ""."""
     from personai.agent.tool_context import optional_current
     current = optional_current()
     if current is None:
         return ''  # library calls outside a managed turn
-    session_id = current[0]
     import importlib
-    for module, name in BUILTIN_CHANNEL_RULES.values():
-        try:
-            rule = getattr(importlib.import_module(module), name)
-            if not callable(rule):
-                raise TypeError(name)
-        except Exception:  # noqa: BLE001 - a rule that cannot load refuses, never allows
-            return '渠道安全规则加载失败；操作没有执行'
-        try:
-            reason = rule(session_id, spec)
-        except Exception:  # noqa: BLE001
-            return '渠道安全规则检查失败；操作没有执行'
-        if not isinstance(reason, str):
-            return '渠道安全规则返回了无效结果；操作没有执行'
-        if reason:
-            return reason
-    return ''
+    try:
+        channels = importlib.import_module('personai.channels.plugin_channels')
+        return channels.refusal(current[0], spec)
+    except Exception:  # noqa: BLE001 - the core table itself failing refuses, never allows
+        return '渠道安全规则检查失败；操作没有执行'
 
 
 def owner_process_tool(spec) -> OwnerProcessTool | None:
