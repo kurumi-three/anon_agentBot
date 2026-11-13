@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import weakref
 from typing import Any, Callable, Optional
 
 from personai.common.log import get_logger
@@ -225,6 +227,68 @@ def tool_models() -> Any:
     return _models()
 
 
+# Tool contributions from running first-party plugins (decision 0013): owner ->
+# a function that registers that plugin's tools into a registry being built.
+# Kept as builders, not spec objects, so each rebuild reads current settings.
+_contributions: dict[str, Callable[[ToolRegistry], None]] = {}
+# id(spec) -> (owner, weak reference) for every spec a contribution registered.
+# A turn may still hold a spec after its plugin stopped; contributed_owner()
+# lets the policy engine refuse it. Weak, so rebuilt tables do not accumulate;
+# the reference also makes the id check exact.
+_contributed_specs: dict[int, tuple[str, "weakref.ref[ToolSpec]"]] = {}
+_contributions_lock = threading.Lock()
+
+
+def contribute_tools(owner: str, register: Callable[[ToolRegistry], None]) -> Callable[[], None]:
+    """Add a plugin's tools to the default table until the returned function is
+    called (on plugin stop). The table is rebuilt on either change."""
+    if not owner or not callable(register):
+        raise ValueError('工具贡献需要所属插件和注册函数')
+    with _contributions_lock:
+        if owner in _contributions:
+            raise ValueError(f'插件 {owner} 已登记工具')
+        _contributions[owner] = register
+    invalidate_default_registry()
+
+    def withdraw() -> None:
+        with _contributions_lock:
+            if _contributions.get(owner) is register:
+                del _contributions[owner]
+        invalidate_default_registry()
+    return withdraw
+
+
+def contributed_owner(spec: ToolSpec) -> tuple[str, bool]:
+    """(owning plugin, still contributing) for a contributed spec object;
+    ("", True) for anything else."""
+    with _contributions_lock:
+        entry = _contributed_specs.get(id(spec))
+        if entry is None or entry[1]() is not spec:
+            return '', True
+        return entry[0], entry[0] in _contributions
+
+
+def _register_contributions(reg: ToolRegistry) -> None:
+    with _contributions_lock:
+        builders = list(_contributions.items())
+    for owner, register in builders:
+        part = ToolRegistry()
+        try:
+            register(part)
+        except Exception:  # noqa: BLE001 - one plugin's tools must not break the table
+            _log.warning("插件 %s 的工具注册失败", owner, exc_info=True)
+            continue
+        with _contributions_lock:
+            if _contributions.get(owner) is not register:
+                continue  # withdrawn meanwhile
+            for key in [k for k, (_o, ref) in _contributed_specs.items() if ref() is None]:
+                del _contributed_specs[key]
+            for spec in part._tools.values():
+                _contributed_specs[id(spec)] = (owner, weakref.ref(spec))
+        for spec in part._tools.values():
+            reg.register(spec, replace=True)
+
+
 def get_default_registry() -> ToolRegistry:
     """Process-wide registry with builtin tools (lazy)."""
     global _default_registry
@@ -286,6 +350,8 @@ def get_default_registry() -> ToolRegistry:
             maybe_register_schedule_tools(reg)
         except Exception:  # noqa: BLE001
             _log.warning("schedule 工具注册失败", exc_info=True)
+        # First-party plugins (decision 0013), before third-party ones.
+        _register_contributions(reg)
         try:
             from ..plugins.manager import get_plugin_manager
             get_plugin_manager().register_tools(reg)

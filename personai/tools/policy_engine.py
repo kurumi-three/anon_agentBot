@@ -90,6 +90,14 @@ class PolicyEngine:
         if not isinstance(spec.capabilities, ToolCapabilities):
             return replace(decision, outcome=PermissionOutcome.DENY,
                            code='undeclared-capability', message='工具未声明能力，操作没有执行')
+        import importlib
+        # By name: the registry imports this engine, a static edge back would
+        # join both into the large import cycle (tools/check.py).
+        owner, contributing = importlib.import_module('personai.tools.registry').contributed_owner(spec)
+        if not contributing:
+            # Decision 0013: a turn may still hold a tool whose plugin stopped.
+            return replace(decision, outcome=PermissionOutcome.DENY, code='plugin-stopped',
+                           message=f'提供这个工具的插件（{owner}）已停用，操作没有执行')
         refusal = _channel_refusal(spec)
         if refusal:
             return replace(decision, outcome=PermissionOutcome.DENY, code='channel-refusal', message=refusal)
