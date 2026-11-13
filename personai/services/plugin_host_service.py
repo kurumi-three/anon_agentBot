@@ -6,7 +6,7 @@ import threading
 from personai.common.event_bus import get_event_bus
 from personai.common.log import get_logger
 from personai.plugins.builtins.gal import GalPlugin, GAL_MANIFEST, GAL_PLUGIN_ID
-from personai.plugins.builtins.qq import QQPlugin, QQ_MANIFEST, QQ_PLUGIN_ID
+from personai.plugins.contracts import PluginDependency, PluginManifest
 from personai.plugins.core_services import AGENT_HOST, CONTEXT, POLICY, MODELS, MEMORY
 from personai.plugins.builtins.model_providers import ModelProvidersPlugin, MODEL_MANIFEST, MODEL_PLUGIN_ID
 from personai.plugins.builtins.memory import MemoryPlugin, MEMORY_MANIFEST, MEMORY_PLUGIN_ID
@@ -32,9 +32,49 @@ def _model_service():
 
 
 def _owner_namespace():
-    from personai.channels.qq_channel import load_qq_settings
+    """The owner's QQ namespace for memory eligibility; "" without the QQ code
+    (decision 0013), so no QQ conversation counts as the owner's."""
+    try:
+        from personai.channels.qq_channel import load_qq_settings
+    except ImportError:
+        return ''
     qq = load_qq_settings(with_token=False)
     return f'qq:{qq.bot_id}:{qq.owner_id}' if qq.bot_id and qq.owner_id and qq.bot_id != qq.owner_id else ''
+
+
+QQ_PLUGIN_ID = 'builtin.qq'
+_QQ_MODULE = 'personai.plugins.builtins.qq'
+
+
+class _AbsentPlugin:
+    """Stands in for a first-party plugin whose code is not installed (0013):
+    never enabled, so the catalog, diagnostics and settings keep working."""
+
+    def enabled(self) -> bool:
+        return False
+
+    def status(self) -> dict:
+        return {'state': 'disabled', 'error': 'not_installed', 'running': False}
+
+    def start(self, context) -> None:
+        raise RuntimeError('插件未安装')
+
+    def stop(self, context) -> None:
+        pass
+
+
+def _qq_plugin():
+    """(manifest, plugin, installed). Loaded by name: the core does not import
+    the QQ code, which may be absent."""
+    import importlib
+    try:
+        module = importlib.import_module(_QQ_MODULE)
+    except ImportError:
+        _log.info('QQ 插件未安装，跳过')
+        manifest = PluginManifest(QQ_PLUGIN_ID, dependencies=(PluginDependency('builtin.model-providers'),),
+                                  requires_services=(AGENT_HOST.name,))
+        return manifest, _AbsentPlugin(), False
+    return module.QQ_MANIFEST, module.QQPlugin(), True
 
 
 def _host_services() -> ServiceRegistry:
@@ -50,7 +90,8 @@ def _host_services() -> ServiceRegistry:
 class ApplicationPluginService:
     def __init__(self, *, qq_plugin=None, gal_plugin=None, services=None, events=None):
         services = services if services is not None else _host_services()
-        self._qq = qq_plugin if qq_plugin is not None else QQPlugin()
+        qq_manifest, default_qq, self.qq_installed = _qq_plugin()
+        self._qq = qq_plugin if qq_plugin is not None else default_qq
         self.host = PluginHost(services, events if events is not None else get_event_bus())
         try:
             services.owner(MODELS)
@@ -62,7 +103,7 @@ class ApplicationPluginService:
             services.register_factory(MEMORY, lambda: services.get(AGENT_HOST).memory_service)
         self.host.register(MODEL_MANIFEST, ModelProvidersPlugin())
         self.host.register(MEMORY_MANIFEST, MemoryPlugin(owner_namespace=_owner_namespace))
-        self.host.register(QQ_MANIFEST, self._qq, enabled=self._qq.enabled)
+        self.host.register(qq_manifest, self._qq, enabled=self._qq.enabled)
         self._gal = gal_plugin if gal_plugin is not None else GalPlugin()
         self.host.register(GAL_MANIFEST, self._gal, enabled=self._gal.enabled)
         self._condition = threading.Condition()
@@ -147,10 +188,19 @@ class ApplicationPluginService:
         with self._condition:
             pending = QQ_PLUGIN_ID in self._pending
         if lifecycle['state'] == 'disabled':
-            status = {'state': 'disabled', 'error': '', 'running': False}
+            status = {'state': 'disabled', 'error': '' if self.qq_installed else 'not_installed', 'running': False}
         elif lifecycle['state'] == 'failed' and not status.get('error'):
             status = {**status, 'state': 'failed', 'error': 'plugin_lifecycle'}
-        return {**status, 'plugin': lifecycle, 'restartPending': pending}
+        return {**status, 'plugin': lifecycle, 'restartPending': pending, 'installed': self.qq_installed}
+
+    def plugins_status(self) -> list[dict]:
+        """The optional first-party plugins (decision 0013) for the admin page."""
+        return [
+            {'id': QQ_PLUGIN_ID, 'name': 'QQ 连接', 'installed': self.qq_installed,
+             'lifecycle': self.host.status(QQ_PLUGIN_ID)},
+            {'id': GAL_PLUGIN_ID, 'name': 'Gal 陪玩', 'installed': True,
+             'lifecycle': self.host.status(GAL_PLUGIN_ID)},
+        ]
 
     def memory_status(self) -> dict:
         """Lifecycle and job counts for diagnostics; no session ids or content."""

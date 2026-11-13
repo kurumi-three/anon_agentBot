@@ -1,6 +1,6 @@
 # 0013：QQ 与 Gal 拆成可选的第一方插件
 
-状态：提议，未实现。日期：2026-11-13。核对代码基线：`e3c0ca4`。
+状态：第一阶段已实现（用户 2026-11-13 批准），分发方式（第 6 条）待定。日期：2026-11-13。核对代码基线：`e3c0ca4`；实现见“实现记录”。
 来源：用户 2026-11-13 对照 DSH 的插件管理（安装、启用、停用、卸载分开）后要求：把功能分成内置和外置，QQ 连接和 Gal 先分出来。
 与 [0001](0001-modular-monolith.md) 的关系：0001 冻结 A7，解冻要有真实需求并提交契约、资源归属和验证方案。本记录以用户的这项需求申请**部分解冻 A7**，只针对第一方可选插件；A6（界面扩展）与 A7b（第三方可执行插件）仍冻结。
 
@@ -122,6 +122,31 @@ QQ 的“启用”就是现在 QQ 设置里的开关，管理页的插件列表�
 | 启用后行为不变 | QQ、Gal 启用时装配快照与现在全等，0010、0012 与执行时加固的测试全部通过 | — |
 | 数据保留 | 卸载后 QQ 会话、记忆、学习记录仍可在桌宠空间查看，群与好友的隔离不变 | — |
 
+## 实现记录（2026-11-13，第一阶段）
+
+| 步骤 | 提交 | 内容 |
+| --- | --- | --- |
+| 1 | `531e39f`、`119e4b9` | OCR 服务与 `OCRResult` 移到 `perception/ocr_service.py`；Gal 直接从那里导入，不留旧路径转发 |
+| 2a | `11ae866` | `channels/plugin_channels.py` 取代 `policy_engine.BUILTIN_CHANNEL_RULES`：会话属于哪个插件渠道只看宿主记录；只有插件渠道的会话询问规则；规则缺席、抛异常或返回非字符串时只拒绝该渠道的会话。0012 的 shell 例外与 QQ 确认改为核心先按记录认定候选（`owner_candidate`），插件只能缩小 |
+| 2b | `e0f2a7e` | `tools.registry.contribute_tools` 与 `PluginContext.contribute_tools / contribute_channel`：插件运行时登记，停用或启动失败时撤回；插件贡献的工具对象按弱引用记录，插件停用后仍握在某一轮里的旧对象在 `PolicyEngine.evaluate` 被拒（`plugin-stopped`） |
+| 3 | `0030d82` | Gal 成为插件 `builtin.gal`，开关 `plugins.gal.enabled`（只认明确的 false，默认开启）；核心不再导入 `personai.automation`；关闭时 `set_capability` 不能开启界面自动化 |
+| 4 | 本批 | QQ 成为可选插件：插件服务按名字加载 QQ 插件，缺失时登记一个永不启用的占位并在诊断里标“未安装”；QQ 的渠道规则改在插件启动时登记，插件未运行（停用、启动失败、未安装）时 QQ 会话的工具调用一律被拒、不能回答确认；管理接口的表情路由、QQ 设置页、上传限额、好友提示词、记忆的主人命名空间都在 QQ 缺失时降级；诊断页新增“可选插件” |
+
+与提议的出入：
+
+- QQ 的装配器仍按模块名加载（`turn_assembly.BUILTIN_ASSEMBLERS`），QQ 代码缺失时 QQ 轮次报错、不回落到默认装配。轮次只会从 QQ 渠道进入，而渠道本身随插件消失，所以没有改成登记式。
+- 好友与群的提示词段落仍在核心的 `prompt_builder`（随旧 QQ 会话的数据格式一起保留，第 2 条）；只把读取 QQ 设置的那一处改为缺失时降级。
+- 管理页的 QQ 部分在未安装时由接口返回“插件未安装”，导航入口仍在；按插件隐藏导航属于 A6。
+- `plugins.gal.enabled` 放在“工具权限”页，没有单独的插件列表页；诊断页列出两个可选插件的安装与运行状态。
+
+验证（2026-11-13，本地）：
+
+- 本地 `tests/test_core_without_optional_plugins.py` 5 例，每例在新进程里让全部 QQ 模块与 `personai.automation` 无法导入，再跑真实核心：插件服务装配、记忆插件照常启动、诊断报告“未安装”；管理接口与诊断页 200、QQ 设置页 422、表情路由 404；默认工具表无 Gal 工具，桌面会话工具照常执行，旧的 QQ 私聊与群会话工具调用被拒、shell 来源被拒；QQ 轮次装配报错；好友提示词与主人命名空间降级。在内存中改回 6 处写死依赖（插件服务顶层导入 QQ、管理接口无保护导入表情路由、插件缺席时放行 QQ 会话、工具表重新导入 automation、主人命名空间无保护导入、QQ 设置页缺失时 500），全部被发现。
+- `tests/test_plugin_contributions.py` 10 例、`tests/test_gal_plugin.py` 7 例；`tests/test_qq_execution_guard.py` 改为按渠道失败即拒的用例（缺席时 QQ 会话被拒而桌面、桌宠、任务不受影响；规则异常只拒 QQ；插件对好友、群、子会话回答“完整”无效）。依赖完整工具表或 QQ 渠道的既有测试改为像应用一样启动 `builtin.gal` 或登记 QQ 渠道（`tests/plugin_support.py`）。
+- 装配快照全等（Gal 启用时模型看到的工具表不变）。全量回归、`tools/check.py`（导入环 15）、前端测试与构建、文档构建见提交说明。
+
+未做：分发方式（第 6 条，构建时选择或运行时安装）；QQ、Gal 的真机验证（停用 Gal 后工具消失、停用 QQ 后旧会话被拒）。
+
 ## 调查中发现的问题（不属于本记录，建议单独处理）
 
 - `prompts/prompt_builder.py:233` 在 `try` 之外导入 QQ 设置；QQ 模块不可用时好友轮次会失败（第一阶段搬迁时自然消失）。
@@ -150,7 +175,7 @@ QQ 的“启用”就是现在 QQ 设置里的开关，管理页的插件列表�
 | 层级 | 记录 |
 | --- | --- |
 | CI 契约证据 | 无 |
-| 本地验证记录 | 本记录只做设计，未改代码。2026-11-13 在 `e3c0ca4` 上只读调查 QQ 与 Gal 在核心中的全部引用（含 `ui/src` 与本地测试），关键位置逐一复核：`app.py:160`、`services/model_access.py:17`、`services/plugin_host_service.py:8`、`tools/policy_engine.py:267`、`admin/api.py:212`、`prompts/prompt_builder.py:233`、`tools/registry.py:241`、`services/vision_watcher_service.py:163`、`pyproject.toml:98` |
+| 本地验证记录 | 第一阶段实现与验证见“实现记录”。设计阶段：2026-11-13 在 `e3c0ca4` 上只读调查 QQ 与 Gal 在核心中的全部引用（含 `ui/src` 与本地测试），关键位置逐一复核：`app.py:160`、`services/model_access.py:17`、`services/plugin_host_service.py:8`、`tools/policy_engine.py:267`、`admin/api.py:212`、`prompts/prompt_builder.py:233`、`tools/registry.py:241`、`services/vision_watcher_service.py:163`、`pyproject.toml:98` |
 | 真机验收 | 不适用 |
 
 相关：[0001 模块化单体与扩展边界](0001-modular-monolith.md)、[0008 Windows 受限进程执行后端](0008-windows-sandboxed-plugin-execution.md)、[0010 主人 QQ 私聊的工具范围](0010-owner-qq-tool-surface.md)、[0011 工具执行前的拒绝型守卫](0011-tool-guards.md)、[0012 主人 QQ 私聊的完整权限档](0012-owner-qq-full-access.md)、[实施档案](../architecture-next-steps.md)。
