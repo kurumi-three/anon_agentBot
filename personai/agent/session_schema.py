@@ -1,5 +1,66 @@
 """Idempotent session database schema and migrations, separated from queries."""
+import json
 import sqlite3
+from pathlib import PureWindowsPath
+
+# PRAGMA user_version marks one-off data migrations that must run once only.
+_PRESUMED_BLOCKS_RELEASED = 1
+_FILE_TOOLS = ("read_file", "list_files", "search_workspace", "search_study", "import_study_material",
+               "save_document")
+
+
+def _outside_root(arguments_json: str, root: str) -> bool:
+    """A file-tool call whose path is absolute and not under the session root,
+    or climbs with '..': evidence the session read beyond its workspace."""
+    try:
+        path = str(json.loads(arguments_json or "{}").get("path") or "")
+    except (ValueError, AttributeError):
+        return True  # unreadable record: keep the block
+    if ".." in path.replace("\\", "/").split("/"):
+        return True
+    candidate = PureWindowsPath(path)
+    if not candidate.is_absolute():
+        return False
+    try:
+        candidate.relative_to(PureWindowsPath(root))
+        return False
+    except ValueError:
+        return True
+
+
+def _release_presumed_network_blocks(conn) -> None:
+    """Undo the 11-05 migration default for sessions with no evidence.
+
+    Adding ``network_blocked`` gave every existing session the value 1,
+    presuming each had once read the whole computer. Only release a block
+    when the session shows none of that: still at revision 1 (never changed
+    by ``block_network``, which bumps the revision, nor by a preset change),
+    not in full access, no permission event at all, no child session, and no
+    file-tool call outside its own root. Anything else keeps its block. Runs
+    once, marked by ``PRAGMA user_version``.
+    """
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= _PRESUMED_BLOCKS_RELEASED:
+        return
+    candidates = conn.execute(
+        """SELECT p.session_id, p.root FROM agent_file_policies p JOIN agent_sessions s ON s.id = p.session_id
+           WHERE p.network_blocked = 1 AND p.revision = 1 AND p.mode <> 'danger-full-access'
+             AND s.parent_session_id = ''
+             AND NOT EXISTS (SELECT 1 FROM agent_permission_events e WHERE e.session_id = p.session_id)"""
+    ).fetchall()
+    placeholders = ",".join("?" * len(_FILE_TOOLS))
+    for row in candidates:
+        calls = conn.execute(
+            f"SELECT arguments_json FROM agent_tool_executions WHERE session_id = ? AND tool_name IN ({placeholders})",
+            (row["session_id"], *_FILE_TOOLS),
+        ).fetchall()
+        if any(_outside_root(call["arguments_json"], row["root"]) for call in calls):
+            continue
+        conn.execute(
+            "UPDATE agent_file_policies SET network_blocked = 0, revision = revision + 1 "
+            "WHERE session_id = ? AND network_blocked = 1 AND revision = 1",
+            (row["session_id"],),
+        )
+    conn.execute(f"PRAGMA user_version = {_PRESUMED_BLOCKS_RELEASED}")
 
 
 def initialize(conn):
@@ -307,6 +368,8 @@ def initialize(conn):
         WHERE client_submit_id <> ''
         """
     )
+    # Data migrations last: they read columns the schema steps above add.
+    _release_presumed_network_blocks(conn)
     # Schema/data migrations above may open an implicit transaction. Callers
     # such as append_message() intentionally begin their own IMMEDIATE
     # transaction, so hand them a clean connection.
