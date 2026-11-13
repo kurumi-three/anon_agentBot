@@ -10,8 +10,15 @@ _FILE_TOOLS = ("read_file", "list_files", "search_workspace", "search_study", "i
 
 
 def _outside_root(arguments_json: str, root: str) -> bool:
-    """A file-tool call whose path is absolute and not under the session root,
-    or climbs with '..': evidence the session read beyond its workspace."""
+    """Whether a file-tool call may have reached beyond the session root.
+
+    Returns False only when the path is provably inside: a plain relative path
+    (no drive, no leading separator), or a full path (drive and root) under
+    the session root. Everything else counts as possibly outside and keeps the
+    block: '..', a rooted path without a drive (``\\outside`` is the root of
+    the current drive), a drive-relative path (``D:outside``), a UNC or device
+    path, and an unreadable record. Paths are only compared, never resolved.
+    """
     try:
         path = str(json.loads(arguments_json or "{}").get("path") or "")
     except (ValueError, AttributeError):
@@ -19,8 +26,10 @@ def _outside_root(arguments_json: str, root: str) -> bool:
     if ".." in path.replace("\\", "/").split("/"):
         return True
     candidate = PureWindowsPath(path)
-    if not candidate.is_absolute():
-        return False
+    if not candidate.drive and not candidate.root:
+        return False  # plain relative: resolved under the session root
+    if not (candidate.drive and candidate.root) or candidate.drive.startswith("\\\\"):
+        return True  # rooted without a drive, drive-relative, UNC or device
     try:
         candidate.relative_to(PureWindowsPath(root))
         return False
