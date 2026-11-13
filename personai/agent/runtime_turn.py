@@ -160,7 +160,10 @@ class RuntimeTurn:
             root_session_id=self.root_session_id,
         )
         self._publish("agent.runtime.interaction", interaction=payload)
-        _safe_callback(self.downstream.on_interaction, payload)
+        # Channels answer confirmations by session; a new conversation is bound
+        # only after submit returns, so say which session and turn asked.
+        _safe_callback(self.downstream.on_interaction,
+                       {**payload, "sessionId": self.session_id, "turnId": self.turn_id})
 
     def on_tool_evidence(self, evidence: dict[str, Any]) -> None:
         # Serialize with settlement so a late callback cannot insert a new

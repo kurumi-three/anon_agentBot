@@ -312,8 +312,7 @@ class QQChannelService:
                 self._status('connected', 'delivery_unconfirmed')
                 raise
             else:
-                if kind == 'emoji':
-                    await _worker_call(store.delivery, row['seq'], 'sent', '', str(result['message_id']))
-                else:
-                    await _worker_call(store.delivery, row['seq'], 'sent')
+                # Keep the QQ receipt id for every message: an owner's reply that
+                # quotes an approval message is matched by it (decision 0012).
+                await _worker_call(store.delivery, row['seq'], 'sent', '', str(result['message_id']))
             await asyncio.sleep(0.5)

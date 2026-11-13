@@ -103,13 +103,27 @@ class ConversationChannel:
             raise ValueError('轮次不属于当前会话')
         return self._service.host.cancel_turn(turn_id)
 
+    def _accepts_confirmation(self, session_id):
+        """The channel policy, plus one per-session exception (decision 0012):
+        the owner's private QQ chat in the full tier. The shared QQ policy stays
+        closed, so friends, groups and child sessions never answer."""
+        if self._policy.accepts_confirmation:
+            return True
+        if self.channel != 'qq':
+            return False
+        import importlib
+        try:
+            return importlib.import_module('personai.channels.qq_owner_access').full_owner_session(session_id)
+        except Exception:  # noqa: BLE001 - a rule that cannot load refuses
+            return False
+
     def pending(self, session_id):
         self._require_session(session_id)
         return self._service.host.list_pending_interactions(session_id=session_id)
 
     def respond_interaction(self, session_id, interaction_id, decision, *, content='', client_submit_id=''):
         self._require_session(session_id)
-        if not self._policy.accepts_confirmation:
+        if not self._accepts_confirmation(session_id):
             raise PermissionError('此渠道不接受工具授权，请在桌宠空间确认')
         payload = next((item for item in self.pending(session_id)
                         if item.get('interactionId') == interaction_id and item.get('status') == 'waiting'), None)
