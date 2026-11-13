@@ -54,7 +54,7 @@ personai-qq-0.3.0.zip
 `plugin.json` 写明：插件 ID（`builtin.qq`）、版本（等于主程序版本）、入口（`personai_plugin_qq:QQPlugin`）、需要的主程序版本、包内文件清单及各自的 SHA-256。
 
 - 不用 wheel：wheel 安装要 pip，便携包里没有；zip 解压即可导入，和现有 MCP 包的检查代码（`plugins/package.py`：路径安全、大小上限、拒绝符号链接）可以复用。
-- 第三方依赖（`websockets`、`httpx`、`PIL`、`rapidocr`、`onnxruntime` 等）**随主程序带**，包里只有本项目的代码。QQ 用到的第三方库主程序本来就带着；Gal 的 `rapidocr` 与屏幕感知共用。这样安装不需要 pip，也不会改动主程序的依赖。
+- 第三方依赖**随主程序带**，包里只有本项目的代码，安装不需要 pip，也不改动主程序的依赖。QQ 用到的 `websockets`、`httpx`、`fastapi`、`pydantic`、`starlette` 是主程序的核心依赖；表情库用到的 `pillow` 只在 `vision`、`automation` 可选依赖里，所以“打包时带上 pillow”是提供 QQ 官方包的前提（第 7 条第 3 步核对）。Gal 的 `mss`、`pillow`、`rapidocr`、`onnxruntime` 在 `automation` 可选依赖里，其中 OCR 与屏幕感知共用。主程序构建时没带某个插件需要的依赖，官方目录就不对它提供该插件，管理页说明原因。
 
 ### 3. 官方目录与版本
 
@@ -94,7 +94,7 @@ Python 卸不掉已导入的模块：停用立即生效（工具与渠道撤回�
 
 1. 六处改为登记（第 6 条），行为不变，QQ 仍在原位置。
 2. QQ、Gal 的代码搬进各自的包目录（`personai_plugin_qq/`、`personai_plugin_gal/`，仍在仓库内），核心对它们没有任何导入。本地测试同步改导入路径。
-3. 打包脚本生成两个 zip 与官方目录；构建时可选择主程序是否带它们。
+3. 打包脚本生成两个 zip 与官方目录；构建时可选择主程序是否带它们。目录只列出本次构建带齐了依赖的插件（QQ 需要 `pillow`，Gal 需要 `automation` 的依赖）。
 4. 管理页“插件”增加“官方插件”分组：安装、更新、卸载、删除数据。
 5. 验收（下节）。
 
@@ -113,7 +113,7 @@ Python 卸不掉已导入的模块：停用立即生效（工具与渠道撤回�
 - **照搬 DSH：pip / wheel 安装到主程序环境**：不采用。便携包里没有 pip；装进主程序环境会改动共享依赖，卸载也难干净。
 - **第三方也能装进程内插件**：否决，理由同 0001、0008。DSH 自己也写明进程内插件不受沙箱限制、索引没有签名。
 - **只做构建时选择（0013 方案 A）**：保留为打包选项，但不能满足“单独安装和删除”。
-- **插件自带第三方依赖**：暂不采用。要在没有 pip 的环境装二进制依赖（`onnxruntime`、`PIL`），复杂度与风险都高；现在这些依赖主程序本来就带。
+- **插件自带第三方依赖**：暂不采用。要在没有 pip 的环境装二进制依赖（`onnxruntime`、`PIL`），复杂度与风险都高；改为由主程序按构建选项带齐，缺少时不提供该插件（第 2 条）。
 
 ## 后果
 
@@ -127,7 +127,7 @@ Python 卸不掉已导入的模块：停用立即生效（工具与渠道撤回�
 | 层级 | 记录 |
 | --- | --- |
 | CI 契约证据 | 无 |
-| 本地验证记录 | 本记录只做设计，未改代码。2026-11-13 在 `c65630d` 上核对：QQ 代码 17 个文件约 3500 行，第三方依赖为 `websockets`、`httpx`、`PIL`、`fastapi`、`pydantic`、`starlette`，主程序均已依赖；Gal 约 2400 行，`rapidocr`、`onnxruntime` 在 `automation` 可选依赖中；核心里写有 QQ 模块路径的文件 6 个；引用 QQ、Gal 模块路径的本地测试文件 33 个。DSH 部分见“DSH 的做法”的出处列 |
+| 本地验证记录 | 本记录只做设计，未改代码。2026-11-13 在 `c65630d` 上核对：QQ 代码 17 个文件约 3500 行，第三方依赖为 `websockets`、`httpx`、`fastapi`、`pydantic`、`starlette`（核心依赖）与 `pillow`（仅 `vision`、`automation` 可选依赖，表情库用）；Gal 约 2400 行，依赖在 `automation` 可选依赖中；核心里写有 QQ 模块路径的文件 6 个；引用 QQ、Gal 模块路径的本地测试文件 33 个。DSH 部分见“DSH 的做法”的出处列 |
 | 真机验收 | 不适用 |
 
 相关：[0013 QQ 与 Gal 拆成可选的第一方插件](0013-first-party-optional-plugins.md)、[0001 模块化单体与扩展边界](0001-modular-monolith.md)、[0008 Windows 受限进程执行后端](0008-windows-sandboxed-plugin-execution.md)、[插件（MCP 工具）](../plugins.md)、[服务插件宿主](../service-plugins.md)。
