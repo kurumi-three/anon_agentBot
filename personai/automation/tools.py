@@ -69,7 +69,7 @@ def tool_detect_game_state(args: dict[str, Any]) -> ToolResult:
     from personai.perception import context_provider
 
     from . import galgame_detector
-    from .ocr_service import get_ocr_service
+    from personai.perception.ocr_service import get_ocr_service
     from .screen_capture import CaptureExcludedError, capture_window
 
     window, error = _resolve_game_window(args.get("window_title", ""))
@@ -132,7 +132,7 @@ def tool_detect_game_state(args: dict[str, Any]) -> ToolResult:
 
 def tool_ocr_extract_text(args: dict[str, Any]) -> ToolResult:
     """OCR 提取窗口（或其中一块区域）的文字，坐标以窗口左上角为原点。"""
-    from .ocr_service import get_ocr_service
+    from personai.perception.ocr_service import get_ocr_service
     from .screen_capture import CaptureExcludedError, capture_window, region_offset
 
     window, error = _resolve_game_window(args.get("window_title", ""))
@@ -151,7 +151,7 @@ def tool_ocr_extract_text(args: dict[str, Any]) -> ToolResult:
     if not results:
         return _ok(
             f"窗口 {window.title!r} 未识别到文字。"
-            "（可能画面无文字，或 RapidOCR 不可用——见日志 automation.ocr_service）"
+            "（可能画面无文字，或 RapidOCR 不可用——见日志 perception.ocr_service）"
         )
 
     off_x, off_y = region_offset(region)

@@ -328,7 +328,7 @@ class GalgamePlayer:
 
     def _observe(self, window) -> Optional[tuple[GameState, dict]]:
         """截图 + OCR + 状态判定；任一步失败返回 None。"""
-        from .ocr_service import get_ocr_service
+        from personai.perception.ocr_service import get_ocr_service
         from .screen_capture import capture_window
 
         image = capture_window(window)

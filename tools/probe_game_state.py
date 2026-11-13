@@ -66,7 +66,7 @@ def _list_windows() -> None:
 
 def _probe(title: str, save: str) -> int:
     from personai.automation import window_control, galgame_detector
-    from personai.automation.ocr_service import get_ocr_service
+    from personai.perception.ocr_service import get_ocr_service
     from personai.automation.screen_capture import capture_window
 
     if title:

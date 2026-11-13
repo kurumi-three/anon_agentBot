@@ -4,6 +4,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal, Optional
 
+# The OCR service is core (screen sensing uses it too); its result type is
+# re-exported here so Gal code keeps one import place.
+from personai.perception.ocr_service import OCRResult  # noqa: F401
+
 
 @dataclass(frozen=True)
 class WindowHandle:
@@ -37,15 +41,6 @@ class ClickTarget:
     x: int  # 窗口客户区内的 x 坐标
     y: int  # 窗口客户区内的 y 坐标
     description: str = ""  # 人类可读描述（如"继续按钮"）
-
-
-@dataclass(frozen=True)
-class OCRResult:
-    """OCR 识别结果（单个文本块）。"""
-
-    text: str
-    confidence: float
-    bbox: tuple[int, int, int, int]  # (x, y, width, height)
 
 
 GameState = Literal["dialogue", "choice", "cg", "menu", "stuck", "unknown"]

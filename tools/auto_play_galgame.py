@@ -136,7 +136,7 @@ def _run_dry(window, args) -> int:
     """只观察：截图 → OCR → 判定 → 打印该做什么，但不动手。"""
     import time
 
-    from personai.automation.ocr_service import get_ocr_service
+    from personai.perception.ocr_service import get_ocr_service
     from personai.automation.player import decide_action
     from personai.automation.screen_capture import capture_window
     from personai.automation import galgame_detector, window_control

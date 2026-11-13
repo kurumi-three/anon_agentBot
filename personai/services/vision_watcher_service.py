@@ -160,7 +160,7 @@ class VisionWatcherService:
     def _resolve_ocr():
         """本地 OCR 可用则返回服务实例;未装 rapidocr/加载失败返回 None。"""
         try:
-            from ..automation.ocr_service import get_ocr_service
+            from ..perception.ocr_service import get_ocr_service
         except Exception:  # noqa: BLE001
             return None
         service = get_ocr_service()
