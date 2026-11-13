@@ -4,10 +4,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal, Optional
 
-# The OCR service is core (screen sensing uses it too); its result type is
-# re-exported here so Gal code keeps one import place.
-from personai.perception.ocr_service import OCRResult  # noqa: F401
-
 
 @dataclass(frozen=True)
 class WindowHandle:

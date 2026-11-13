@@ -14,7 +14,9 @@ from __future__ import annotations
 from typing import Optional
 
 from personai.common.log import get_logger
-from .types import ClickTarget, GameState, OCRResult
+from personai.perception.ocr_service import OCRResult
+
+from .types import ClickTarget, GameState
 
 _log = get_logger("automation.galgame_detector")
 

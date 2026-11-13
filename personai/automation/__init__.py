@@ -13,13 +13,11 @@ from __future__ import annotations
 from .types import (
     ClickTarget,
     GameState,
-    OCRResult,
     WindowHandle,
 )
 
 __all__ = [
     "ClickTarget",
     "GameState",
-    "OCRResult",
     "WindowHandle",
 ]

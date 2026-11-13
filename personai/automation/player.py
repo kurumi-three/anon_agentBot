@@ -27,7 +27,9 @@ from typing import Callable, Optional
 from personai.common.log import get_logger
 from . import galgame_detector, window_control
 from .safety_guard import SafetyError, get_safety_guard
-from .types import ClickTarget, GameState, OCRResult
+from personai.perception.ocr_service import OCRResult
+
+from .types import ClickTarget, GameState
 
 _log = get_logger("automation.player")
 
