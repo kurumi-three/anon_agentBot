@@ -41,7 +41,9 @@ from dataclasses import dataclass
 from typing import Optional
 
 from personai.common.log import get_logger
-from .types import ClickTarget, OCRResult
+from personai.perception.ocr_service import OCRResult
+
+from .types import ClickTarget
 
 _log = get_logger("automation.gal_commentary_agent")
 
