@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 import math
-from dataclasses import asdict
 
 from personai.admin import store as admin_store
 from personai.common import event_bus, settings_store
-from personai.config import atomic_write_json, get_personai_dir, load_app_config
+from personai.config import atomic_write_json, load_app_config
 
 
 def field(key, label, default, *, kind=None, choices=None, minimum=None, maximum=None, hint='', advanced=False):
@@ -134,39 +133,6 @@ FIELDS = {
         field('summaryInputChars', '摘要原文预算（字符）', 12000, minimum=2000, maximum=32000),
         field('summaryMaxChars', '摘要长度上限（字符）', 2400, minimum=400, maximum=2400),
     ],
-    'qq': [
-        # 排版约定：连接与「谁能用」（主人/好友/群）放前面，两个工具
-        # 白名单是大控件放最后，避免把白名单隔开。
-        field('enabled', '启用 QQ 接入', False),
-        field('url', 'OneBot v11 WebSocket 地址', 'ws://127.0.0.1:3001',
-              hint='兼容 NapCat、LLOneBot 等提供 OneBot v11 正向 WebSocket 的 QQ 接入端。'),
-        field('bot_id', '机器人 QQ 号', ''),
-        field('token', 'Access Token', '', kind='password', hint='留空保留已存口令。'),
-        field('owner_id', '允许使用的 QQ 号', '',
-              hint='主人账号：完整记忆；可用工具由下面的“QQ 主人权限”决定。'),
-        field('owner_access', 'QQ 主人权限', 'read-only',
-              choices=[{'id': 'read-only', 'label': '受限（默认）：记忆、表情、联网搜索、系统状态'},
-                       {'id': 'full', 'label': '完整：与电脑上的桌宠相同，可在 QQ 里确认操作'}],
-              hint='只作用于你的 QQ 私聊，好友和群不变。完整档下：拿到你 QQ 号的人就能操作这台电脑；'
-                   '命令输出和文件内容会经过 QQ 的服务器；批准的命令无法撤销，也能修改包括本设置在内的任何应用文件。'
-                   '确认时请长按那条确认消息选“回复”，再回“确认”或“拒绝”。QQ 里没有切换指令，但完整档下批准的命令仍能改写保存本设置的文件；'
-                   '切回受限会作废待确认项并停止正在运行的操作。'),
-        field('friend_ids', '好友白名单（每行一个 QQ 号）', [], kind='lines',
-              hint='好友可以私聊机器人：会话和记忆独立，不共享你的内容。'),
-        field('group_ids', '允许接入的群号（每行一个）', [], kind='lines',
-              hint='只有列表中的群可以调用机器人；请先在小范围测试群验证。'),
-        field('group_at_only', '群内仅响应 @机器人', True,
-              hint='在 QQ 输入 @ 后从成员列表点选机器人；手打 @昵称 不会触发。关闭后群内任何普通消息都会进入机器人。'),
-        field('group_cooldown_seconds', '群消息冷却时间（秒）', 3, minimum=0, maximum=30,
-              hint='同一群内短时间重复 @ 会被静默忽略。'),
-        field('emoji_enabled', '允许发送表情包', False,
-              hint='这是表情发送总开关，开启后需保存。仅勾选群/好友工具或同步收藏不会自动开启。每轮最多一张，同会话冷却 30 秒。'),
-        field('friend_tools', '好友可用的工具', [], kind='tool-choices',
-              hint='勾选好友能用的安全工具（如联网检索）。灰色不可选的涉及本地文件、命令或屏幕，'
-                   '无论是否勾选都不会对好友开放。不勾则好友只能纯聊天。'),
-        field('group_tools', '群内可用工具', ['web_search', 'recall_memory', 'get_group_members'], kind='tool-choices',
-              hint='可选联网搜索、本群历史、成员查询和受控表情发送；本机操作、保存记忆及需要确认的工具始终禁用。'),
-    ],
 }
 
 APPLY_HINTS = {
@@ -181,7 +147,6 @@ APPLY_HINTS = {
     'appearance': '桌面主题会更新；更换 Live2D 形象需重启桌宠。',
     'recall': '后续召回使用新配置；切换向量模型后需重新建立索引。',
     'conversation-memory': '后续会话使用新的压缩策略；原始对话记录不会被删除。',
-    'qq': '保存后重新建立 QQ 连接。',
 }
 
 
@@ -200,12 +165,31 @@ def _set(raw, key, value):
     raw[parts[-1]] = value
 
 
+def _plugin_section(section):
+    """A settings page owned by an installed plugin package (decision 0014),
+    registered when the plugin service loads the packages."""
+    from personai.plugins import package_hooks
+    from personai.services.plugin_host_service import get_application_plugins
+    get_application_plugins()
+    return package_hooks.section(section)
+
+
 def snapshot(section):
-    if section not in FIELDS:
-        raise ValueError('未知配置页')
-    fields = [dict(f) for f in FIELDS[section]]
+    owned = _plugin_section(section)
+    if section not in FIELDS and owned is None:
+        # A page of a plugin package that is not installed answers like any
+        # unknown page; the diagnostics page says which plugins are missing.
+        raise ValueError('未知配置页，或提供它的插件未安装')
+    if owned is not None:
+        fields = [field(f['key'], f['label'], f['default'], kind=f.get('kind'), choices=f.get('choices'),
+                        minimum=f.get('minimum'), maximum=f.get('maximum'), hint=f.get('hint', ''),
+                        advanced=f.get('advanced', False)) for f in owned.fields]
+    else:
+        fields = [dict(f) for f in FIELDS[section]]
     raw = load_app_config()
     extra = {}
+    if owned is not None:
+        raw, extra = owned.load()
     if section == 'vision':
         raw = {**settings_store.load_vision_settings(),
                'visionProviderId': raw.get('visionProviderId', '')}
@@ -218,35 +202,6 @@ def snapshot(section):
         if section == 'recall':
             extra['status'] = memory_embeddings.status_text()
             extra['memory'] = memory_embeddings.diagnostics()
-    elif section == 'qq':
-        try:
-            from personai.channels.qq_channel import load_qq_settings
-        except ImportError:
-            raise ValueError('QQ 连接插件未安装') from None
-        from personai.services.plugin_host_service import get_application_plugins
-        raw = asdict(load_qq_settings(with_token=False))
-        raw['token'] = ''
-        extra['status'] = get_application_plugins().qq_status()
-        # 好友工具勾选列表：枚举当前注册的全部工具；本地能力标记不可选
-        try:
-            from personai.tools.registry import get_default_registry
-            from personai.tools.capabilities import remote_safe
-            extra['toolChoices'] = sorted(
-                ({'id': spec.name, 'label': spec.name, 'disabled': True} if not remote_safe(spec)
-                 else {'id': spec.name, 'label': spec.name}
-                 for spec in get_default_registry().list_specs()),
-                key=lambda c: (c.get('disabled', False), c['id']))
-        except Exception:
-            extra['toolChoices'] = []
-        extra['toolChoices'] = [choice for choice in extra['toolChoices'] if choice['id'] != 'send_emoji']
-        extra['toolChoices'].append({'id': 'send_emoji', 'label': '发送表情（需开启表情发送）'})
-        # Keep selectable preferences stable when global web access is disabled.
-        extra['groupToolChoices'] = [
-            {'id': 'web_search', 'label': '联网搜索（需同时开启联网工具）'},
-            {'id': 'recall_memory', 'label': '回忆当前群聊历史'},
-            {'id': 'get_group_members', 'label': '查询本群成员（昵称、群名片、群角色）'},
-            {'id': 'send_emoji', 'label': '发送表情（需开启表情发送）'},
-        ]
     elif section == 'appearance':
         from personai.desktop import theme_presets
         raw['uiTheme'] = theme_presets.load_ui_theme()
@@ -259,15 +214,14 @@ def snapshot(section):
             f['choices'] = [{'id': '', 'label': '跟随默认 / 未配置'}] + [
                 {'id': p['id'], 'label': p.get('name') or p['id']} for p in providers if p.get('enabled', True)]
         elif f['kind'] == 'tool-choices':
-            # extra 里已枚举好（qq 段）；其它段用不到这种控件，防御性留空
-            f['choices'] = extra.get('groupToolChoices' if f['key'] == 'group_tools' else 'toolChoices', [])
-    # Include the encrypted QQ credential marker, never its value in a response.
+            # Only plugin sections use this control; others get no choices.
+            f['choices'] = owned.tool_choices(extra, f['key']) if owned and owned.tool_choices else []
+    # A section may hash stored state (e.g. a credential marker), never a secret value.
     version = values
-    if section == 'qq':
-        from personai.config import load_json_guarded
-        version = [values, load_json_guarded(get_personai_dir() / 'qq-channel.json', {})]
+    if owned is not None and owned.revision_extra is not None:
+        version = [values, owned.revision_extra()]
     return {'section': section, 'revision': admin_store.revision(version), 'fields': fields, 'values': values,
-            'applyHint': APPLY_HINTS[section], **extra}
+            'applyHint': owned.apply_hint if owned else APPLY_HINTS[section], **extra}
 
 
 def _validate(fields, values):
@@ -309,13 +263,17 @@ def save(section, expected, values):
         current = snapshot(section)
         if current['revision'] != expected:
             raise admin_store.EditConflict('配置已变化，请刷新后重试。')
-        # Public responses omit credential-shaped keys. An untouched QQ password
+        # Public responses omit credential-shaped keys. An untouched password
         # field therefore arrives absent and means "keep the saved credential".
         values = dict(values)
-        if section == 'qq':
-            values.setdefault('token', '')
+        owned = _plugin_section(section)
+        if owned is not None:
+            for key, value in owned.absent_defaults.items():
+                values.setdefault(key, value)
         _validate(current['fields'], values)
-        if section == 'vision':
+        if owned is not None:
+            owned.save(values)
+        elif section == 'vision':
             vision = {key: value for key, value in values.items() if key != 'visionProviderId'}
             settings_store.save_vision_settings(vision)
             cfg = load_app_config()
@@ -330,18 +288,6 @@ def save(section, expected, values):
         elif section == 'conversation-memory':
             from personai.memory import embeddings as memory_embeddings
             memory_embeddings.save_settings(**values)
-        elif section == 'qq':
-            from personai.channels.qq_channel import QQSettings, save_qq_settings
-            save_qq_settings(QQSettings(values['enabled'], values['url'], values['bot_id'], values['owner_id'],
-                                        friend_ids=tuple(values.get('friend_ids') or ()),
-                                        friend_tools=tuple(values.get('friend_tools') or ()),
-                                        group_ids=tuple(values.get('group_ids') or ()),
-                                        group_tools=tuple(values.get('group_tools') or ()),
-                                        group_at_only=values['group_at_only'],
-                                        group_cooldown_seconds=values['group_cooldown_seconds'],
-                                        emoji_enabled=values['emoji_enabled'],
-                                        owner_access=values['owner_access']),
-                             new_token=values['token'])
         else:
             if section == 'speech':
                 from personai.speech.tts_engines import validate_tts_config
@@ -374,13 +320,12 @@ def save(section, expected, values):
                 from personai.tools.registry import invalidate_default_registry
                 invalidate_default_registry()
         event_bus.publish('admin.settings_changed', {'section': section}, source='admin')
-    if section == 'qq':
-        from personai.services.plugin_host_service import get_application_plugins
-        get_application_plugins().restart_qq()
+    if owned is not None and owned.after_save is not None:
+        owned.after_save()
     elif section == 'permissions':
-        from personai.plugins.builtins.gal import GAL_PLUGIN_ID
+        # The page holds optional plugins' switches (e.g. plugins.gal.enabled).
         from personai.services.plugin_host_service import get_application_plugins
-        get_application_plugins().restart(GAL_PLUGIN_ID)
+        get_application_plugins().reload_app_config_plugins()
     elif section == 'recall':
         from personai.services.local_embedding_service import get_local_embedding_service
         get_local_embedding_service().restart()

@@ -45,7 +45,6 @@ from personai.agent.turn_assembly import (
     ToolLoopPlan,
     TurnAssembly,
     default_use_tools,
-    register_assembler,
 )
 
 # Never offered to friends or groups, whatever the settings say.
@@ -289,7 +288,10 @@ def plugin_channel():
     While it is not running, every tool call in a QQ session is refused and
     QQ sessions cannot answer confirmations."""
     from personai.channels.plugin_channels import PluginChannel
-    return PluginChannel("qq", refuse=refuse_local_capability, owner_full=_owner_full)
+    return PluginChannel("qq", refuse=refuse_local_capability, owner_full=_owner_full, assembler=assemble_qq,
+                         friend_tools=_friend_tools)
 
 
-register_assembler("qq", assemble_qq, replace=True)
+def _friend_tools() -> tuple:
+    from personai.channels import qq_channel
+    return tuple(qq_channel.load_qq_settings().friend_tools)

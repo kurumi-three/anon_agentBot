@@ -43,6 +43,11 @@ class PluginChannel:
     # Only consulted after the core has found the session eligible from its own
     # records; it can narrow, never widen.
     owner_full: Optional[Callable[[str], bool]] = None
+    # The channel's turn assembler (agent.turn_assembly.TurnAssembler), present
+    # only while the plugin runs (decision 0014).
+    assembler: Optional[Callable[[object], object]] = None
+    # () -> the tool names a friend may use, for the friend prompt line.
+    friend_tools: Optional[Callable[[], tuple]] = None
 
 
 _channels: dict[str, PluginChannel] = {}
@@ -105,6 +110,19 @@ def refusal(session_id: str, spec: object) -> str:
     if not isinstance(reason, str):
         return "渠道安全规则返回了无效结果；操作没有执行"
     return reason
+
+
+def friend_tools(name: str) -> tuple:
+    """The running channel's friend tool names; () when it is not running
+    or cannot say (the prompt then says no tools, the safe reading)."""
+    channel = registered(name)
+    if channel is None or channel.friend_tools is None:
+        return ()
+    try:
+        value = channel.friend_tools()
+    except Exception:  # noqa: BLE001
+        return ()
+    return tuple(str(item) for item in value) if isinstance(value, (tuple, list)) else ()
 
 
 def owner_candidate(session_id: str) -> bool:

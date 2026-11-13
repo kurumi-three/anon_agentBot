@@ -137,12 +137,20 @@ def no_tools_assembly(reason: str) -> TurnAssembly:
 _assemblers: dict[str, TurnAssembler] = {}
 _lock = threading.Lock()
 
-# Channels whose assembler ships with PersonAI, and the module that registers it
-# (the first-party plugin channels, decision 0013). assemble() imports the
-# module before looking the channel up, so such a turn can never be assembled
-# without its own policy, whatever was imported first. A failed import (the
-# plugin's code is absent) raises; it never falls back to the default assembly.
-BUILTIN_ASSEMBLERS = {"qq": "personai.channels.qq_tools"}
+def _plugin_assembler(channel: str):
+    """(is a plugin channel, its running plugin's assembler or None).
+
+    Plugin channels (decisions 0013, 0014) get their assembler from the running
+    plugin. Without it a turn of such a channel is an error, never the default
+    assembly: the channel has no reviewed tool policy while its plugin is off.
+    """
+    import importlib
+
+    channels = importlib.import_module("personai.channels.plugin_channels")
+    if channel not in channels.KNOWN_CHANNELS:
+        return False, None
+    running = channels.registered(channel)
+    return True, (running.assembler if running is not None else None)
 
 
 def register_assembler(channel: str, assembler: TurnAssembler, *, replace: bool = False) -> None:
@@ -161,15 +169,12 @@ def register_assembler(channel: str, assembler: TurnAssembler, *, replace: bool 
 
 def assemble(inp: AssemblyInput) -> TurnAssembly:
     channel = inp.channel
-    module = BUILTIN_ASSEMBLERS.get(channel)
-    if module is not None:
-        import importlib
-
-        importlib.import_module(module)
-    with _lock:
-        assembler = _assemblers.get(channel)
-    if module is not None and assembler is None:
-        raise RuntimeError(f"channel {channel!r} has no assembler after loading {module}")
+    plugin_channel, assembler = _plugin_assembler(channel)
+    if plugin_channel and assembler is None:
+        raise RuntimeError(f"channel {channel!r} has no running plugin to assemble its turn")
+    if assembler is None:
+        with _lock:
+            assembler = _assemblers.get(channel)
     if assembler is not None:
         result = assembler(inp)
     elif channel in DEFAULT_CHANNELS:

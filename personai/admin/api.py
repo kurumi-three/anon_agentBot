@@ -209,12 +209,13 @@ def register_admin_routes(app, *, require_auth, success, sanitizer, tasks):
     def memory_source(turn_id: str, request: Request):
         return success(request, sanitizer(operation(admin_experience.memory_source, turn_id)))
 
-    try:  # the QQ plugin's emoji library; absent when QQ is not installed (0013)
-        from personai.admin.qq_emoji import register as register_emoji
-    except ImportError:
-        pass
-    else:
-        register_emoji(router, success, operation)
+    # Routes for installed plugin packages' own data (decision 0014). The
+    # plugin service registers them when it loads the packages.
+    from personai.plugins import package_hooks
+    from personai.services.plugin_host_service import get_application_plugins
+    get_application_plugins()
+    for routes in package_hooks.all_routes():
+        routes.register(router, success, operation)
     from personai.admin.live2d import register as register_live2d
     register_live2d(router, success, operation)
 
