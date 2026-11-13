@@ -1,0 +1,130 @@
+"""What the installed QQ package provides to the core (decision 0014).
+
+Registered when the plugin service loads the QQ package, whether or not QQ is
+enabled or connected: the settings page, the emoji library routes and the
+owner's namespace for memory eligibility. ``register_package()`` returns the
+functions that remove them.
+
+It lives on the admin side because it carries the QQ admin pages and routes;
+step 2 of decision 0014 moves all QQ code into one package directory.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict
+
+# Settings page fields. Layout: connection and who may use it (owner, friends,
+# groups) first, the two tool allowlists (large controls) last.
+FIELDS = (
+    dict(key='enabled', label='启用 QQ 接入', default=False),
+    dict(key='url', label='OneBot v11 WebSocket 地址', default='ws://127.0.0.1:3001',
+         hint='兼容 NapCat、LLOneBot 等提供 OneBot v11 正向 WebSocket 的 QQ 接入端。'),
+    dict(key='bot_id', label='机器人 QQ 号', default=''),
+    dict(key='token', label='Access Token', default='', kind='password', hint='留空保留已存口令。'),
+    dict(key='owner_id', label='允许使用的 QQ 号', default='',
+         hint='主人账号：完整记忆；可用工具由下面的“QQ 主人权限”决定。'),
+    dict(key='owner_access', label='QQ 主人权限', default='read-only',
+         choices=[{'id': 'read-only', 'label': '受限（默认）：记忆、表情、联网搜索、系统状态'},
+                  {'id': 'full', 'label': '完整：与电脑上的桌宠相同，可在 QQ 里确认操作'}],
+         hint='只作用于你的 QQ 私聊，好友和群不变。完整档下：拿到你 QQ 号的人就能操作这台电脑；'
+              '命令输出和文件内容会经过 QQ 的服务器；批准的命令无法撤销，也能修改包括本设置在内的任何应用文件。'
+              '确认时请长按那条确认消息选“回复”，再回“确认”或“拒绝”。QQ 里没有切换指令，但完整档下批准的命令仍能改写保存本设置的文件；'
+              '切回受限会作废待确认项并停止正在运行的操作。'),
+    dict(key='friend_ids', label='好友白名单（每行一个 QQ 号）', default=[], kind='lines',
+         hint='好友可以私聊机器人：会话和记忆独立，不共享你的内容。'),
+    dict(key='group_ids', label='允许接入的群号（每行一个）', default=[], kind='lines',
+         hint='只有列表中的群可以调用机器人；请先在小范围测试群验证。'),
+    dict(key='group_at_only', label='群内仅响应 @机器人', default=True,
+         hint='在 QQ 输入 @ 后从成员列表点选机器人；手打 @昵称 不会触发。关闭后群内任何普通消息都会进入机器人。'),
+    dict(key='group_cooldown_seconds', label='群消息冷却时间（秒）', default=3, minimum=0, maximum=30,
+         hint='同一群内短时间重复 @ 会被静默忽略。'),
+    dict(key='emoji_enabled', label='允许发送表情包', default=False,
+         hint='这是表情发送总开关，开启后需保存。仅勾选群/好友工具或同步收藏不会自动开启。每轮最多一张，同会话冷却 30 秒。'),
+    dict(key='friend_tools', label='好友可用的工具', default=[], kind='tool-choices',
+         hint='勾选好友能用的安全工具（如联网检索）。灰色不可选的涉及本地文件、命令或屏幕，'
+              '无论是否勾选都不会对好友开放。不勾则好友只能纯聊天。'),
+    dict(key='group_tools', label='群内可用工具', default=['web_search', 'recall_memory', 'get_group_members'],
+         kind='tool-choices',
+         hint='可选联网搜索、本群历史、成员查询和受控表情发送；本机操作、保存记忆及需要确认的工具始终禁用。'),
+)
+APPLY_HINT = '保存后重新建立 QQ 连接。'
+GROUP_TOOL_CHOICES = (
+    {'id': 'web_search', 'label': '联网搜索（需同时开启联网工具）'},
+    {'id': 'recall_memory', 'label': '回忆当前群聊历史'},
+    {'id': 'get_group_members', 'label': '查询本群成员（昵称、群名片、群角色）'},
+    {'id': 'send_emoji', 'label': '发送表情（需开启表情发送）'},
+)
+
+
+def _load(status):
+    from personai.channels.qq_channel import load_qq_settings
+    raw = asdict(load_qq_settings(with_token=False))
+    raw['token'] = ''
+    extra = {'status': status()}
+    # Friend tools: every registered tool; local capabilities are shown but not selectable.
+    try:
+        from personai.tools.capabilities import remote_safe
+        from personai.tools.registry import get_default_registry
+        choices = sorted(
+            ({'id': spec.name, 'label': spec.name, 'disabled': True} if not remote_safe(spec)
+             else {'id': spec.name, 'label': spec.name}
+             for spec in get_default_registry().list_specs()),
+            key=lambda c: (c.get('disabled', False), c['id']))
+    except Exception:  # noqa: BLE001 - the page still loads without tool choices
+        choices = []
+    choices = [choice for choice in choices if choice['id'] != 'send_emoji']
+    choices.append({'id': 'send_emoji', 'label': '发送表情（需开启表情发送）'})
+    extra['toolChoices'] = choices
+    # Keep selectable preferences stable when global web access is disabled.
+    extra['groupToolChoices'] = [dict(choice) for choice in GROUP_TOOL_CHOICES]
+    return raw, extra
+
+
+def _save(values):
+    from personai.channels.qq_channel import QQSettings, save_qq_settings
+    save_qq_settings(QQSettings(values['enabled'], values['url'], values['bot_id'], values['owner_id'],
+                                friend_ids=tuple(values.get('friend_ids') or ()),
+                                friend_tools=tuple(values.get('friend_tools') or ()),
+                                group_ids=tuple(values.get('group_ids') or ()),
+                                group_tools=tuple(values.get('group_tools') or ()),
+                                group_at_only=values['group_at_only'],
+                                group_cooldown_seconds=values['group_cooldown_seconds'],
+                                emoji_enabled=values['emoji_enabled'],
+                                owner_access=values['owner_access']),
+                     new_token=values['token'])
+
+
+def _revision_extra():
+    # The encrypted credential marker, never its value.
+    from personai.config import get_personai_dir, load_json_guarded
+    return load_json_guarded(get_personai_dir() / 'qq-channel.json', {})
+
+
+def _tool_choices(extra, key):
+    return extra.get('groupToolChoices' if key == 'group_tools' else 'toolChoices', [])
+
+
+def _owner_namespace():
+    from personai.channels.qq_channel import load_qq_settings
+    qq = load_qq_settings(with_token=False)
+    return f'qq:{qq.bot_id}:{qq.owner_id}' if qq.bot_id and qq.owner_id and qq.bot_id != qq.owner_id else ''
+
+
+def _register_emoji_routes(router, success, operation):
+    from personai.admin.qq_emoji import register
+    register(router, success, operation)
+
+
+def register_package(*, status, restart):
+    """Register the installed QQ package's hooks. ``status()`` reports the QQ
+    connection for the settings page; ``restart()`` re-reads the enabled
+    setting after a save. Returns the removal functions."""
+    from personai.channels.qq_emoji import MAX_IMPORT_BYTES
+    from personai.plugins import package_hooks as hooks
+    section = hooks.SettingsSection(
+        name='qq', fields=FIELDS, apply_hint=APPLY_HINT, load=lambda: _load(status), save=_save,
+        absent_defaults={'token': ''}, revision_extra=_revision_extra, tool_choices=_tool_choices,
+        after_save=restart)
+    routes = hooks.AdminRoutes(owner='builtin.qq', register=_register_emoji_routes,
+                               upload_limits={'/api/v1/admin/qq/emojis/import': (MAX_IMPORT_BYTES, False)})
+    return [hooks.register_section(section), hooks.register_routes(routes),
+            hooks.register_owner_namespace('qq', _owner_namespace)]

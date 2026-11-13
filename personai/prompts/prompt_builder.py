@@ -230,12 +230,9 @@ def channel_clause(channel: str, sender_id: str = "") -> str:
             "事实和准确性优先于聊天效果，不确定就说不确定，不许编造事实。"
         )
         if str(sender_id or "").strip():
-            try:
-                from personai.channels.qq_channel import load_qq_settings
-
-                friend_tools = load_qq_settings().friend_tools
-            except Exception:  # unreadable settings or QQ not installed (0013)
-                friend_tools = ()
+            # From the running QQ plugin (decision 0014); () when it is not running.
+            from personai.channels.plugin_channels import friend_tools as running_friend_tools
+            friend_tools = running_friend_tools("qq")
             if friend_tools:
                 tools_note = ("本轮可用的工具只有：" + "、".join(friend_tools)
                               + "（联网检索类）；不能读取本地文件、执行命令或操作主人的电脑。")

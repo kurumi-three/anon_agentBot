@@ -32,6 +32,11 @@ class QQChannelTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
+        # QQ turns are assembled and checked by the running builtin.qq plugin
+        # (decisions 0013, 0014); register its channel as the plugin's start does.
+        from personai.channels import plugin_channels
+        from personai.channels.qq_tools import plugin_channel
+        self.addCleanup(plugin_channels.register_channel(plugin_channel()))
         self.env = patch.dict(os.environ, {'PERSONAI_DATA_DIR':self.temp.name})
         self.env.start()
         self.addCleanup(self.env.stop)

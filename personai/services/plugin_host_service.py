@@ -32,18 +32,18 @@ def _model_service():
 
 
 def _owner_namespace():
-    """The owner's QQ namespace for memory eligibility; "" without the QQ code
-    (decision 0013), so no QQ conversation counts as the owner's."""
-    try:
-        from personai.channels.qq_channel import load_qq_settings
-    except ImportError:
-        return ''
-    qq = load_qq_settings(with_token=False)
-    return f'qq:{qq.bot_id}:{qq.owner_id}' if qq.bot_id and qq.owner_id and qq.bot_id != qq.owner_id else ''
+    """The owner's QQ namespace for memory eligibility, from the installed QQ
+    package; "" without it (decisions 0013, 0014), so no QQ conversation
+    counts as the owner's."""
+    from personai.plugins import package_hooks
+    return package_hooks.owner_namespace('qq')
 
 
 QQ_PLUGIN_ID = 'builtin.qq'
+# Where the QQ package's code lives. The only place the core names it; decision
+# 0014 step 2 replaces it with the official catalog's entry point.
 _QQ_MODULE = 'personai.plugins.builtins.qq'
+_QQ_PACKAGE_HOOKS = 'personai.admin.qq_package'
 
 
 class _AbsentPlugin:
@@ -104,6 +104,10 @@ class ApplicationPluginService:
         self.host.register(MODEL_MANIFEST, ModelProvidersPlugin())
         self.host.register(MEMORY_MANIFEST, MemoryPlugin(owner_namespace=_owner_namespace))
         self.host.register(qq_manifest, self._qq, enabled=self._qq.enabled)
+        # Settings, data routes and the owner namespace follow the installed
+        # package, not the running plugin (decision 0014): they stay available
+        # while QQ is off or cannot connect.
+        self._package_hooks = self._register_qq_package() if self.qq_installed else []
         self._gal = gal_plugin if gal_plugin is not None else GalPlugin()
         self.host.register(GAL_MANIFEST, self._gal, enabled=self._gal.enabled)
         self._condition = threading.Condition()
@@ -112,11 +116,25 @@ class ApplicationPluginService:
         self._shutdown_requested = False
         self._thread = None
 
+    def _register_qq_package(self) -> list:
+        import importlib
+        try:
+            hooks = importlib.import_module(_QQ_PACKAGE_HOOKS)
+            # Late-bound: looked up on the service at call time.
+            return hooks.register_package(status=lambda: self.qq_status(), restart=lambda: self.restart_qq())
+        except Exception:  # noqa: BLE001 - a broken package leaves the core running
+            _log.warning('QQ 插件包的设置与管理接口登记失败', exc_info=True)
+            return []
+
     def start_background(self) -> bool:
         return self.restart(QQ_PLUGIN_ID, GAL_PLUGIN_ID)
 
     def restart_qq(self) -> bool:
         return self.restart(QQ_PLUGIN_ID)
+
+    def reload_app_config_plugins(self) -> bool:
+        """Re-read the switches kept in app-config (the permissions page)."""
+        return self.restart(GAL_PLUGIN_ID)
 
     def restart(self, *plugin_ids: str) -> bool:
         """Coalesce settings changes; never join a plugin worker on the Qt thread.
@@ -221,6 +239,9 @@ class ApplicationPluginService:
             self._closed = True
             self._pending.clear()
         success = self.host.shutdown()
+        for remove in reversed(self._package_hooks):
+            remove()
+        self._package_hooks = []
         if not success:
             _log.warning('内置插件仍有资源等待退出；已禁止重新启动')
         return success
