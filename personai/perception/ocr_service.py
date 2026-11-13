@@ -15,13 +15,22 @@ from __future__ import annotations
 
 import hashlib
 from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
 from personai.common.log import get_logger
-from .types import OCRResult
 
-_log = get_logger("automation.ocr_service")
+_log = get_logger("perception.ocr_service")
+
+
+@dataclass(frozen=True)
+class OCRResult:
+    """OCR 识别结果（单个文本块）。"""
+
+    text: str
+    confidence: float
+    bbox: tuple[int, int, int, int]  # (x, y, width, height)
 
 _instance: Optional["OCRService"] = None
 

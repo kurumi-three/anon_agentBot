@@ -33,7 +33,7 @@ Python 主模块与 Rust workspace 各自构建、各自管理依赖，不互相
 | `channels/` | 桌面/QQ 公共会话入口、渠道绑定、路由与协议传输适配器 | `conversation_bridge.py`、`conversation_contracts.py`、`route_manager.py`、`qq_channel.py`、`transports/` |
 | `providers/` | 统一模型服务、配置选择、协议注册和传输 | `model_service.py`、`model_config.py`、`registry.py`、`adapters.py`、`requests.py`、`provider_transport.py` |
 | `speech/` | 识别、语音合成、播放与取消 | `speech_input.py`、`tts_engines.py`、`voice.py` |
-| `perception/` | 代码/视觉监听、窗口识别、隐私与免打扰和上下文读取 | `code_watcher/`、`vision_watcher/`、`context_provider.py` |
+| `perception/` | 代码/视觉监听、窗口识别、隐私与免打扰、上下文读取和本地 OCR | `code_watcher/`、`vision_watcher/`、`context_provider.py`、`ocr_service.py` |
 | `prompts/` | 主桌宠身份、角色/知识加载、提示词与协作协议 | `assistant_identity.py`、`prompt_builder.py`、`protocols/` |
 | `workspace/` | 项目登记、帮手配置、任务卡、书桌笺和定时任务 | `workspaces.py`、`members.py`、`task_service.py`、`scheduled_tasks.py` |
 | `learning/` | 学习工作流、资料导入与检索、项目精读和成长记录 | `workflow.py`、`study_ingest.py`、`study_index.py`、`growth.py` |
@@ -45,7 +45,7 @@ Python 主模块与 Rust workspace 各自构建、各自管理依赖，不互相
 | `services/` | 常驻服务的启动、停止和业务接线 | `plugin_host_service.py`、`agent_api_service.py`、`qq_channel_service.py`、`vision_watcher_service.py` |
 | `tools/` | 模型可调用工具、执行循环和权限 | `registry.py`、`capabilities.py`、`loop.py`、`policy.py` |
 | `plugins/` | 内置服务生命周期、MCP 工具插件与声明式 Pack | `host.py`、`context.py`、`services.py`、`builtins/`、`manager.py`、`pack_loader.py` |
-| `automation/` | 窗口控制、输入、截图与 OCR | `window_control.py`、`input_sender.py`、`ocr_service.py` |
+| `automation/` | Gal：窗口控制、输入、截图与游戏状态识别（OCR 用核心的 `perception/ocr_service.py`） | `window_control.py`、`input_sender.py`、`galgame_detector.py` |
 | `backups/` | 归档检查、恢复预检、启动恢复和回退 | `archive.py`、`restore.py` |
 
 根目录 `tools/` 是命令行开发工具，`personai/tools/` 是应用内工具能力，两者用途不同。
