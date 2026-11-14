@@ -59,12 +59,17 @@ class CatalogEntry:
     entry: str         # "module:object", module relative to the package
     files: dict[str, str]  # relative POSIX path -> SHA-256 of the file
     requires: tuple[str, ...] = ()  # importable modules the app build must include
+    archive: str = ""  # package zip file name
+    sha256: str = ""   # SHA-256 of the whole package zip
+    data: tuple[str, ...] = ()      # data paths it owns under the data directory
+    auto_install: str = ""          # upgrade rule: "if-data" or "unless-disabled"
+    channels: tuple[str, ...] = ()  # conversation channels it provides
 
 
 @dataclass
 class LoadResult:
     entry: CatalogEntry
-    state: str                 # "loaded", "not-installed", "rejected", "unavailable"
+    state: str                 # "loaded", "not-installed", "outdated", "rejected", "unavailable"
     reason: str = ""
     source: str = ""           # "installed" or "dev-source"
     plugin: Any = None
@@ -95,7 +100,7 @@ def load_catalog(path: Optional[Path] = None) -> dict[str, CatalogEntry]:
                 raise ValueError("files")
             for rel, digest in files.items():
                 _check_relative(rel)
-                if not (isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest)):
+                if not _is_digest(digest):
                     raise ValueError("digest")
             module, _, obj = str(item["entry"]).partition(":")
             if not module or not obj or module.replace(".", "/") + ".py" not in files:
@@ -103,8 +108,19 @@ def load_catalog(path: Optional[Path] = None) -> dict[str, CatalogEntry]:
             name = str(item["name"])
             if not name.isidentifier():
                 raise ValueError("name")
+            archive, sha256 = str(item.get("archive") or ""), str(item.get("sha256") or "")
+            if archive != archive_name(name, str(item["version"])) or not _is_digest(sha256):
+                raise ValueError("archive")
+            data = tuple(str(value) for value in item.get("data") or ())
+            for value in data:
+                _check_data_path(value)
+            auto_install = str(item.get("autoInstall") or "")
+            if auto_install not in AUTO_INSTALL_RULES:
+                raise ValueError("autoInstall")
             entry = CatalogEntry(str(item["id"]), name, str(item["title"]), str(item["version"]),
-                                 str(item["entry"]), dict(files), tuple(item.get("requires") or ()))
+                                 str(item["entry"]), dict(files), tuple(item.get("requires") or ()),
+                                 archive, sha256, data, auto_install,
+                                 tuple(str(value) for value in item.get("channels") or ()))
             if entry.plugin_id in entries:
                 raise ValueError("duplicate")
             entries[entry.plugin_id] = entry
@@ -114,11 +130,31 @@ def load_catalog(path: Optional[Path] = None) -> dict[str, CatalogEntry]:
         return {}
 
 
+AUTO_INSTALL_RULES = ("if-data", "unless-disabled")
+
+
+def archive_name(name: str, version: str) -> str:
+    """The package zip's file name; the catalog must use exactly this."""
+    return f"personai-plugin-{name}-{version}.zip"
+
+
+def _is_digest(value: object) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
 def _check_relative(rel: str) -> None:
     path = PurePosixPath(rel)
     if (not rel or path.is_absolute() or any(part in ("", ".", "..") for part in rel.split("/"))
             or "\\" in rel or ":" in rel or not rel.endswith(".py")):
         raise ValueError("path")
+
+
+def _check_data_path(rel: str) -> None:
+    """A data path the plugin owns, relative to the data directory, inside it."""
+    path = PurePosixPath(rel)
+    if (not rel or path.is_absolute() or any(part in ("", ".", "..") for part in rel.split("/"))
+            or "\\" in rel or ":" in rel or rel.split("/")[0] in ("plugins", "agent-sessions.db", "app-config.json")):
+        raise ValueError("data")
 
 
 def normalized(data: bytes) -> bytes:
@@ -371,6 +407,14 @@ def load(entry: CatalogEntry) -> LoadResult:
             files, source = read_source(source_dir(entry)), "dev-source"
             label = f"dev:{entry.name}"
         else:
+            # Only what the install record names counts as installed, so a
+            # half-finished install or update is never picked up.
+            from personai.plugins.official_install import installed_version
+            recorded = installed_version(entry.plugin_id)
+            if not recorded:
+                raise OfficialPackageError("未安装")
+            if recorded != entry.version:
+                return LoadResult(entry, "outdated", f"已安装 {recorded}，本程序需要 {entry.version}；请更新插件")
             files, source = read_checked(installed_dir(entry), entry, get_personai_dir() / "plugins" / "official"), "installed"
             label = f"official:{entry.plugin_id}@{entry.version}"
     except OfficialPackageError as exc:
