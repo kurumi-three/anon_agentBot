@@ -66,6 +66,8 @@ export function OfficialPlugins({ client }: { client: AdminClient }) {
         {!row.onDisk && !row.bundled && <p className="muted">本程序没有随附这个插件包，可选择单独下载的 {row.archive} 安装。</p>}
         {row.data.length > 0 && !row.onDisk && <p className="muted">保留的插件数据：{row.data.join('、')}</p>}
         <div className="form-actions">
+          {row.onDisk && row.load === 'rejected' && !row.restartPending && row.bundled
+            && <button className="primary" disabled={busy} onClick={() => void run({ action: 'official.install', id: row.id })}>重新安装</button>}
           {row.onDisk
             ? <button className="danger" disabled={busy} onClick={() => { if (window.confirm('卸载“' + row.title + '”？插件会先停止；插件文件移除，设置与数据保留，重启后完全生效。')) void run({ action: 'official.uninstall', id: row.id, confirmed: true }); }}>卸载</button>
             : <button className="primary" disabled={busy || !row.bundled || row.load === 'unavailable'} onClick={() => void run({ action: 'official.install', id: row.id })}>{row.load === 'outdated' ? '更新' : '安装'}</button>}

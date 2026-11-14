@@ -208,6 +208,55 @@ def _capture_via_mss(window: WindowHandle, region: Optional[dict]):
         return None
 
 
+class CaptureNeedsForegroundError(RuntimeError):
+    """只读截图不切换窗口；目标被遮挡且后台截取不可用时由调用方提示用户。"""
+
+
+def capture_window_read_only(window: WindowHandle, *, region: Optional[dict] = None):
+    """给只读工具用的截图：不切换前台、不抢焦点（决定 0013 的顺带问题）。
+
+    目标已在前台时直接抓屏幕区域；否则用 PrintWindow 从窗口缓冲抓（窗口
+    被遮挡也能截到）。两条路都不行——典型是 DirectX 游戏在后台、或缺 MFC
+    运行库——时抛 CaptureNeedsForegroundError，由工具请用户把窗口切到前台，
+    而不是替用户切换。
+    """
+    from . import window_control
+
+    check_window_capture(window.process)
+    if window_control.is_window_foreground(window.hwnd):
+        image = _capture_via_mss(window, region)
+        check_window_capture(window.process)
+        return image
+    image = _capture_via_printwindow(window)
+    check_window_capture(window.process)
+    if image is None:
+        raise CaptureNeedsForegroundError(
+            f"窗口 {window.title!r} 不在前台，且无法在后台截取（DirectX 画面或缺少 MFC 运行库）。"
+            "请把它切到前台后再试；只读识别不会替你切换窗口。")
+    if region:
+        image = _crop_region(image, window, region)
+    return image
+
+
+def _crop_region(image, window: WindowHandle, region: dict):
+    """PrintWindow 截的是整窗；按窗口坐标裁出子区域（与 mss 路径的取值一致）。"""
+    off_x = max(0, int(region.get("x") or 0))
+    off_y = max(0, int(region.get("y") or 0))
+    req_w = int(region.get("width") or 0)
+    req_h = int(region.get("height") or 0)
+    # PrintWindow 的位图可能是逻辑像素，按位图与窗口的比例换算。
+    scale_x = image.width / window.width if window.width > 0 else 1.0
+    scale_y = image.height / window.height if window.height > 0 else 1.0
+    width = req_w if req_w > 0 else window.width - off_x
+    height = req_h if req_h > 0 else window.height - off_y
+    width = min(width, window.width - off_x)
+    height = min(height, window.height - off_y)
+    if width <= 0 or height <= 0:
+        return None
+    left, top = int(off_x * scale_x), int(off_y * scale_y)
+    return image.crop((left, top, left + int(width * scale_x), top + int(height * scale_y)))
+
+
 def capture_window(
     window: WindowHandle,
     *,
@@ -218,7 +267,8 @@ def capture_window(
 
     默认 mss + 切前台：截前把窗口切到最前，再用 mss 抓屏幕区域。
     galgame 多用 DirectX 渲染，PrintWindow 会黑屏；mss 抓屏幕能拿到真实画面，
-    但要求窗口不被盖住，所以要先切前台。
+    但要求窗口不被盖住，所以要先切前台。只给自动游玩循环用（它本来就要
+    点击这个窗口）；模型调用的只读工具用 capture_window_read_only。
 
     Args:
         window: 目标窗口

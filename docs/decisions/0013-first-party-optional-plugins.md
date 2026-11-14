@@ -149,11 +149,13 @@ QQ 的“启用”就是现在 QQ 设置里的开关，管理页的插件列表�
 
 ## 调查中发现的问题（不属于本记录，建议单独处理）
 
-- `prompts/prompt_builder.py:233` 在 `try` 之外导入 QQ 设置；QQ 模块不可用时好友轮次会失败（第一阶段搬迁时自然消失）。
-- `detect_game_state` 的输出含 OCR 文字和屏幕摘要，却不在不可信名单里，不会被包起来做注入检查。
-- 两个“只读”工具截图前默认把游戏窗口切到前台（`automation/screen_capture.py` 的 `bring_to_front=True`），会抢走焦点，与“没有系统副作用”的说明不符。
-- `automation/ocr_service.py` 的单例与缓存没有加锁，屏幕感知线程和对话线程可能同时使用。
-- `tools/auto_play_galgame.py:40` 仍导入已改名的 `perception.anti_cheat`，脚本目前就跑不起来。
+2026-11-14 逐条核对后处理（单独提交），处理结果写在每条后面：
+
+- `prompts/prompt_builder.py:233` 在 `try` 之外导入 QQ 设置；QQ 模块不可用时好友轮次会失败（第一阶段搬迁时自然消失）。——已在第一阶段消失：现在从运行中的 QQ 渠道取名单，未运行时按“没有工具”降级。
+- `detect_game_state` 的输出含 OCR 文字和屏幕摘要，却不在不可信名单里，不会被包起来做注入检查。——已修：加入 `UNTRUSTED_TOOLS`（输出包进不可信块并做注入扫描）与 `SENSITIVE_TOOLS`（本轮读到注入后升格为必须确认），与 `ocr_extract_text` 一致。
+- 两个“只读”工具截图前默认把游戏窗口切到前台（`automation/screen_capture.py` 的 `bring_to_front=True`），会抢走焦点，与“没有系统副作用”的说明不符。——已修：两个只读工具改用 `capture_window_read_only`，目标已在前台时抓屏幕区域，不在前台时用 PrintWindow 抓窗口缓冲（区域按位图比例裁剪）；两条都不行时报错请用户自己切到前台，不再替用户切换。自动游玩脚本本来就要点击该窗口，保留切前台。限制：DirectX 游戏在后台时 PrintWindow 常是黑屏，此时 OCR 读不到字，需用户把游戏放到前台。
+- `automation/ocr_service.py` 的单例与缓存没有加锁，屏幕感知线程和对话线程可能同时使用。——已修：单例创建、模型加载各加锁，只加载一次；推理串行（引擎实例不保证可重入，单次推理已限 2 个 CPU 线程）；缓存读写加锁并返回副本。
+- `tools/auto_play_galgame.py:40` 仍导入已改名的 `perception.anti_cheat`，脚本目前就跑不起来。——已修：`--list` 改按用户的“截图排除应用”（`privacy.excludedProcesses`）标出 BLOCK，与截图工具同一条规则；内置反作弊游戏名单已在 2026-10-29 移除，不恢复。
 
 ## 备选
 

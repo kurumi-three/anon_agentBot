@@ -7,7 +7,7 @@ detect_game_state / click_game_window。这里把 GalgamePlayer 直接接到终�
 安全说明：
 - 会**真的点击**目标窗口，除非加 --dry-run
 - 仍受 tools.uiAutomation 门控：没开启时循环会立刻停下并说明原因
-- 反作弊游戏一律拒绝
+- 「截图排除应用」（privacy.excludedProcesses）里的进程一律不截图、不操作
 
 用法：
     # 先列窗口，拿到标题
@@ -42,7 +42,7 @@ def _safe(text: str) -> str:
 
 
 def _list_windows() -> int:
-    from personai.perception.anti_cheat import detect_anti_cheat
+    from personai.perception.desktop_privacy import load_privacy_rules, normalize_process
     from personai_official.gal import window_control as window_control
 
     if not window_control.available():
@@ -54,9 +54,11 @@ def _list_windows() -> int:
         print("没有枚举到可见窗口")
         return 1
 
+    # 与截图工具同一条规则：用户在「截图排除应用」里填的进程不截、不操作。
+    excluded = load_privacy_rules().excluded_processes
     print(f"可见窗口 {len(windows)} 个（按面积降序）：")
     for i, w in enumerate(windows):
-        blocked = detect_anti_cheat(window=w.title, process=w.process)
+        blocked = normalize_process(w.process) in excluded
         flag = "BLOCK" if blocked else "ok   "
         print(
             _safe(
