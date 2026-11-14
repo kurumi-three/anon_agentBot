@@ -1,6 +1,6 @@
 # 0014：官方插件包的安装与卸载
 
-状态：评审后采纳，实施中（第 0、1 步已完成，见“实现记录”）；2026-11-13 按评审修订（见“评审修订”）。日期：2026-11-13。核对代码基线：`c65630d`。
+状态：评审后采纳，实施中（第 0、1、2 步已完成，见“实现记录”；插件的安装、更新、卸载尚不可用）；2026-11-13 按评审修订（见“评审修订”）。日期：2026-11-13。核对代码基线：`c65630d`。
 来源：用户 2026-11-13 对照 DSH 的插件形式（npm 包、`apply(ctx)`、插件管理与发现页）后，要求 QQ、Gal 像 DSH 社区插件那样能单独安装和删除。本记录是 [0013](0013-first-party-optional-plugins.md) 第 6 条“分发方式”中的方案 B。
 与 [0001](0001-modular-monolith.md)、[0008](0008-windows-sandboxed-plugin-execution.md) 的关系：只开放**官方**插件包的运行时安装；第三方可执行插件（A7b）仍等 0008 的隔离后端通过开放执行验收。
 
@@ -156,7 +156,20 @@ personai-qq-0.3.0.zip
 | 步骤 | 提交 | 内容 |
 | --- | --- | --- |
 | 0 | `8ac3918` | 贡献的工具绑定到插件的一次启动（`registry._Contribution`）：撤回后该次启动永久失效，停用再启用不会让旧工具表与旧批准恢复；新一次启动里交回旧对象的构建函数被忽略。本地测试三例在旧代码上失败、修复后通过，另有经 `PluginHost` 的停启用例 |
-| 1 | 本批 | 六处改为登记，行为不变。新增 `plugins/package_hooks.py`（设置分区、管理接口路由与上传限额、主人命名空间，随已安装的包登记）；QQ 的这些登记集中在 `admin/qq_package.py`，插件服务载入 QQ 包时调用。装配器与好友工具名单并入运行中插件登记的渠道（`PluginChannel.assembler`、`friend_tools`），插件未运行时 QQ 轮次报错、提示词按“没有工具”降级。`admin/config.py`、`admin/api.py`、`agent/api.py`、`agent/turn_assembly.py`、`prompts/prompt_builder.py` 不再出现 QQ、Gal 的模块路径；只剩插件服务知道它们在哪里（第 2 步换成官方目录）。权限页保存后改为调用通用的 `reload_app_config_plugins()` |
+| 1 | `7c4dcc8` | 六处改为登记，行为不变。新增 `plugins/package_hooks.py`（设置分区、管理接口路由与上传限额、主人命名空间，随已安装的包登记）；QQ 的这些登记集中在 `admin/qq_package.py`，插件服务载入 QQ 包时调用。装配器与好友工具名单并入运行中插件登记的渠道（`PluginChannel.assembler`、`friend_tools`），插件未运行时 QQ 轮次报错、提示词按“没有工具”降级。`admin/config.py`、`admin/api.py`、`agent/api.py`、`agent/turn_assembly.py`、`prompts/prompt_builder.py` 不再出现 QQ、Gal 的模块路径；只剩插件服务知道它们在哪里（第 2 步换成官方目录）。权限页保存后改为调用通用的 `reload_app_config_plugins()` |
+| 1 修复 | `331cdb0` | 评审发现：包的设置分区、管理接口、主人命名空间逐项登记，中途失败时前面登记过的留下且注销函数丢失。改为 `package_hooks.register_all()` 整体登记，失败按相反顺序撤回再报错 |
+| 2a | `0430d4e` | `plugins/official.py`：按随程序的官方目录核对已安装目录（文件集合恰好相等、逐文件摘要、拒绝链接），以核对过的字节在 `personai_official.<名>` 下编译执行，不改 `sys.path`；开发选项 `PERSONAI_PLUGIN_SOURCE=dev` |
+| 2b | `ae716b5` | QQ（18 个模块）搬到根目录 `plugins/qq/`，Gal 搬到 `plugins/gal/`，不再属于 `personai` 包；插件服务只通过官方目录与核对后的载入取得它们，核心模块不再出现插件代码的路径。目录由 `tools/official_plugins.py` 生成（`--check` 核对是否过期）；摘要按 LF 统一行尾计算，Windows 检出与发布的包一致 |
+
+**过渡期（第 2 步完成到第 4 步完成之间）**：源码运行默认不载入 QQ、Gal（评审第 5 点）。要用它们须在启动时显式设置
+`PERSONAI_PLUGIN_SOURCE=dev`；它不写入任何默认配置，也不会在安装状态缺失时回退到源码。第 4 步（安装、自动安装）完成后去掉这个开关，
+按正常安装路径完整验收。第 2 步完成**不等于**插件的安装、更新、卸载已经可用。
+
+第 2 步验证（本地）：不设开关时源码运行不载入任何插件代码（Gal 未启用、QQ 未安装、没有 `personai_official` 模块）；
+设开关后两个插件从源码载入、Gal 工具出现。装配快照除处理函数的模块路径外完全相同（只替换这些路径后与旧基线逐项相等）。
+`tests/test_official_plugins.py` 15 例（改动的文件、代码与 `plugin.json` 一起改、多出或缺少文件、目录决定入口、拒绝联接、
+构建缺依赖、一个进程只载入一次、目录格式错误或路径不安全、开发开关的开、关和打包版忽略）；静态检查确认 `personai/` 内不再出现插件代码路径、旧位置已清空。
+全量 201 个模块 2767 例通过。
 
 第 1 步验证（本地）：`tests/test_core_without_optional_plugins.py` 新增静态检查——核心里除插件服务外不得出现 QQ、Gal 的模块路径（加回一处即失败）；QQ 设置页、表情库、上传限额在包已安装但插件未运行时照常可用，由插件服务登记；装配快照全等。全量回归见提交说明。
 
