@@ -89,6 +89,25 @@ def register_owner_namespace(channel: str, resolve: Callable[[], str]) -> Callab
     return _add(_owner_namespaces, channel, resolve, '主人命名空间')
 
 
+def register_all(*steps: Callable[[], Callable[[], None]]) -> list[Callable[[], None]]:
+    """Register several hooks as one unit. Each step registers one hook and
+    returns its removal. If a step fails, the hooks already registered are
+    removed in reverse order and the error is raised, so a failed package
+    leaves nothing behind and a later retry can register again."""
+    removals: list[Callable[[], None]] = []
+    try:
+        for step in steps:
+            removals.append(step())
+    except BaseException:
+        for remove in reversed(removals):
+            try:
+                remove()
+            except Exception:  # noqa: BLE001 - keep undoing the rest, report the original error
+                pass
+        raise
+    return removals
+
+
 def section(name: str) -> Optional[SettingsSection]:
     with _lock:
         return _sections.get(name)

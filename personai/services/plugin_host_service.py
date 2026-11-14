@@ -123,6 +123,8 @@ class ApplicationPluginService:
             # Late-bound: looked up on the service at call time.
             return hooks.register_package(status=lambda: self.qq_status(), restart=lambda: self.restart_qq())
         except Exception:  # noqa: BLE001 - a broken package leaves the core running
+            # register_package() has already removed whatever it registered
+            # before failing, so there is nothing to keep for shutdown.
             _log.warning('QQ 插件包的设置与管理接口登记失败', exc_info=True)
             return []
 

@@ -117,7 +117,8 @@ def _register_emoji_routes(router, success, operation):
 def register_package(*, status, restart):
     """Register the installed QQ package's hooks. ``status()`` reports the QQ
     connection for the settings page; ``restart()`` re-reads the enabled
-    setting after a save. Returns the removal functions."""
+    setting after a save. Returns the removal functions; on failure nothing
+    stays registered and the error is raised."""
     from personai.channels.qq_emoji import MAX_IMPORT_BYTES
     from personai.plugins import package_hooks as hooks
     section = hooks.SettingsSection(
@@ -126,5 +127,6 @@ def register_package(*, status, restart):
         after_save=restart)
     routes = hooks.AdminRoutes(owner='builtin.qq', register=_register_emoji_routes,
                                upload_limits={'/api/v1/admin/qq/emojis/import': (MAX_IMPORT_BYTES, False)})
-    return [hooks.register_section(section), hooks.register_routes(routes),
-            hooks.register_owner_namespace('qq', _owner_namespace)]
+    return hooks.register_all(lambda: hooks.register_section(section),
+                              lambda: hooks.register_routes(routes),
+                              lambda: hooks.register_owner_namespace('qq', _owner_namespace))
