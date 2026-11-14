@@ -11,3 +11,8 @@
 .plugin-tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .plugin-tags span { color: #506380; background: #f1f4f9; border-radius: 6px; font-size: 12px; padding: 4px 8px; }
 .editor { max-height: calc(100vh - 32px); overflow-y: auto; }
+/* Official plugins (decision 0014): a yellow tone for restart and environment notices. */
+.official-plugins .plugin-grid { margin-top: 12px; }
+.status-badge.warn { color: var(--warning, #97671e); background: var(--warning-bg, #fff6e4); }
+.official-warning { color: var(--warning, #97671e); font-size: 13px; }
+.plugin-section-title { margin: 24px 0 12px; }

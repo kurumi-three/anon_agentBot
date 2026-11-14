@@ -5,6 +5,7 @@ import threading
 
 from personai.common.event_bus import get_event_bus
 from personai.common.log import get_logger
+from personai.config import get_personai_dir
 from personai.plugins.contracts import PluginDependency, PluginManifest
 from personai.plugins.core_services import AGENT_HOST, CONTEXT, POLICY, MODELS, MEMORY
 from personai.plugins.builtins.model_providers import ModelProvidersPlugin, MODEL_MANIFEST, MODEL_PLUGIN_ID
@@ -70,7 +71,16 @@ def _load_official() -> dict:
     """Every official plugin in the catalog shipped with the app, checked and
     loaded (decision 0014): plugin ID -> LoadResult. The core imports no plugin
     code by name; what loads is what the catalog lists and the install holds."""
-    from personai.plugins import official
+    from personai.plugins import official, official_install
+    if not official.dev_source_enabled():
+        try:
+            # Upgrade from a version that ran QQ/Gal in-process: install the
+            # shipped packages for users who used them (once per plugin).
+            installed = official_install.migrate_on_upgrade()
+            if installed:
+                _log.info('升级时自动安装官方插件：%s', ', '.join(installed))
+        except Exception:  # noqa: BLE001 - never block startup on the migration
+            _log.warning('官方插件升级迁移失败', exc_info=True)
     results = {}
     for plugin_id, entry in official.load_catalog().items():
         result = official.load(entry)
@@ -78,6 +88,22 @@ def _load_official() -> dict:
             _log.info('官方插件 %s 未载入：%s', plugin_id, result.reason or result.state)
         results[plugin_id] = result
     return results
+
+
+def _self_check(plugin) -> list[dict]:
+    """A plugin's optional self-check, as [{"code", "message"}]. A plugin
+    without one, or one that fails, reports nothing rather than breaking the
+    status page."""
+    check = getattr(plugin, 'self_check', None)
+    if not callable(check):
+        return []
+    try:
+        warnings = check()
+    except Exception:  # noqa: BLE001
+        _log.warning('插件自检失败', exc_info=True)
+        return []
+    return [{'code': str(w.get('code') or ''), 'message': str(w.get('message') or '')}
+            for w in warnings or [] if isinstance(w, dict)]
 
 
 def _host_services() -> ServiceRegistry:
@@ -227,18 +253,81 @@ class ApplicationPluginService:
             status = {**status, 'state': 'failed', 'error': 'plugin_lifecycle'}
         return {**status, 'plugin': lifecycle, 'restartPending': pending, 'installed': self.qq_installed}
 
+    def uninstall_official(self, plugin_id: str) -> dict:
+        """Stop the running plugin, then remove its installed package. The
+        stop must settle first (the plugin host releases tools, channels and
+        workers); if it cannot, nothing is removed. QQ also withdraws what its
+        full owner tier handed out (decision 0012), as leaving that tier does."""
+        from personai.plugins import official_install
+
+        def stop() -> bool:
+            if plugin_id == QQ_PLUGIN_ID:
+                self._revoke_qq_owner_grants()
+            with self._condition:
+                self._pending.discard(plugin_id)
+            return self.host.stop(plugin_id)
+        return official_install.uninstall(plugin_id, stop=stop)
+
+    def delete_official_data(self, plugin_id: str) -> dict:
+        """Delete an uninstalled plugin's own data. Refused while this process
+        still has the plugin's code loaded (uninstalled, restart pending): its
+        settings page and stores are still reachable until the restart."""
+        from personai.plugins import official_install
+        from personai.plugins.official import OfficialPackageError
+        if self._loaded(plugin_id) is not None:
+            raise OfficialPackageError('请先重启 PersonAI，让插件完全退出后再删除数据')
+        return official_install.delete_data(plugin_id)
+
+    def _revoke_qq_owner_grants(self) -> None:
+        loaded = self._loaded(QQ_PLUGIN_ID)
+        if loaded is None:
+            return
+        import importlib
+        package = loaded.module.__package__
+        try:
+            settings = importlib.import_module(package + '.channel').load_qq_settings(with_token=False)
+            if settings.owner_access == 'full':
+                importlib.import_module(package + '.owner_access').revoke_owner_full_access(
+                    settings.bot_id, settings.owner_id)
+        except Exception:  # noqa: BLE001 - the recheck at execution still refuses
+            _log.warning('卸载 QQ 时收回主人完整权限出错；执行前的再次检查仍会拒绝旧授权', exc_info=True)
+
+    def official_packages(self) -> dict:
+        """The admin page's official plugin list: catalog, what this run loaded,
+        what is installed on disk (takes effect after a restart), whether the
+        app ships each package, the plugin's data, and its self-check."""
+        from personai.plugins import official, official_install
+        state = official_install.read_state()['plugins']
+        rows = []
+        for status in self.plugins_status():
+            entry = official.load_catalog().get(status['id'])
+            record = state.get(status['id']) if isinstance(state.get(status['id']), dict) else {}
+            disk = record.get('state') == 'installed' and record.get('version') == (entry.version if entry else '')
+            rows.append({**status,
+                         'title': entry.title if entry else status['name'],
+                         'version': entry.version if entry else '',
+                         'onDisk': bool(disk),
+                         'bundled': bool(entry and official_install.bundled_zip(entry)),
+                         'archive': entry.archive if entry else '',
+                         'restartPending': bool(entry) and (bool(disk) != (status['load'] == 'loaded')),
+                         'data': [p.relative_to(get_personai_dir()).as_posix()
+                                  for p in official_install.data_paths(status['id'])]})
+        return {'items': rows, 'devSource': official.dev_source_enabled()}
+
     def plugins_status(self) -> list[dict]:
         """The official plugins (decisions 0013, 0014) for the admin page: install
-        state from the checked load, run state from the plugin host."""
+        state from the checked load, run state from the plugin host, and the
+        plugin's own self-check warnings (e.g. Gal without the MFC runtime)."""
         rows = []
-        for plugin_id, name, installed in ((QQ_PLUGIN_ID, 'QQ 连接', self.qq_installed),
-                                           (GAL_PLUGIN_ID, 'Gal 陪玩', self.gal_installed)):
+        for plugin_id, name, installed, plugin in ((QQ_PLUGIN_ID, 'QQ 连接', self.qq_installed, self._qq),
+                                                   (GAL_PLUGIN_ID, 'Gal 陪玩', self.gal_installed, self._gal)):
             result = self.official.get(plugin_id)
             rows.append({'id': plugin_id, 'name': name, 'installed': installed,
                          'load': result.state if result is not None else 'not-in-catalog',
                          'reason': result.reason if result is not None else '',
                          'source': result.source if result is not None else '',
-                         'lifecycle': self.host.status(plugin_id)})
+                         'lifecycle': self.host.status(plugin_id),
+                         'warnings': _self_check(plugin) if installed else []})
         return rows
 
     def memory_status(self) -> dict:
