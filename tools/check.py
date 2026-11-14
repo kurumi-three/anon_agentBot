@@ -74,7 +74,7 @@ def largest_cycle() -> list[str]:
 
 
 def main() -> int:
-    ok = run("ruff", [sys.executable, "-m", "ruff", "check", "personai", "main.py", "tools"])
+    ok = run("ruff", [sys.executable, "-m", "ruff", "check", "personai", "plugins", "main.py", "tools"])
     # importlinter.cli has no __main__ guard; `-m` would import it and exit 0 unchecked.
     ok = run("import-linter", [sys.executable, "-c",
                                "import sys; from importlinter.cli import lint_imports_command as c; "

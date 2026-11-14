@@ -241,8 +241,7 @@ personai/
   admin/                 Web 管理接口与窗口承载
   services/              常驻服务启动、停止和接线
   tools/                 工具注册、执行循环和权限
-  plugins/               内置与可选插件（QQ、Gal）、可执行插件与领域 Pack 加载
-  automation/            Gal 陪玩插件的窗口、输入、截图与游戏状态识别
+  plugins/               内置服务插件、官方插件的核对与载入、可执行插件与领域 Pack 加载
   backups/               备份、恢复预检和回退
   assets/、skills/        内置素材和技能资源
 ui/                      React/TypeScript 桌宠空间与管理后台
@@ -250,6 +249,7 @@ roles/                   主桌宠的分层人设
 knowledge/、study/        可选本地资料（资料不入库）
 tests/                   本地 Python 测试（不入库）
 tools/                   构建、诊断与资料导入工具
+plugins/                 官方插件源码（qq/、gal/），按官方目录核对后以 personai_official.<名> 载入
 packaging/               Windows 打包配置
 examples/                通用插件示例
 docs/                    开发文档站

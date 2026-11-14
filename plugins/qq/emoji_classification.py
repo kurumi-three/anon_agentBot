@@ -4,7 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import time
-from personai.channels import qq_emoji
+from . import emoji as qq_emoji
 
 MAX_BATCH = 20
 MAX_SECONDS = 180

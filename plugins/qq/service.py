@@ -6,11 +6,11 @@ import threading
 from dataclasses import replace
 
 from personai.common.log import get_logger
-from personai.channels.qq_channel import (
+from .channel import (
     QQRouter, QQSettings, QQStore, load_qq_settings, parse_group_message,
     parse_private_message, qq_id, with_quoted_images,
 )
-from personai.channels.transports.onebot_v11 import OneBotV11Transport
+from .onebot_v11 import OneBotV11Transport
 from personai.channels.transports.protocol import ChannelTransport
 
 _log = get_logger('services.qq_channel')
@@ -180,8 +180,8 @@ class QQChannelService:
                         if qq_id(login.get('user_id')) != settings.bot_id:
                             self._status('failed', 'bot_mismatch')
                             return
-                        from personai.services.qq_group_members import GroupMemberDirectory, bind_directory
-                        from personai.services.qq_emoji_sync import FavoriteEmojiSource, bind_favorites
+                        from .group_members import GroupMemberDirectory, bind_directory
+                        from .emoji_sync import FavoriteEmojiSource, bind_favorites
                         directory = GroupMemberDirectory(channel, settings, asyncio.get_running_loop())
                         favorites = FavoriteEmojiSource(channel, settings, asyncio.get_running_loop())
                         with bind_directory(directory), bind_favorites(favorites):
@@ -275,7 +275,7 @@ class QQChannelService:
             kind = row.get('kind', 'text')
             if kind == 'emoji':
                 try:
-                    from personai.channels.qq_emoji_delivery import prepare
+                    from .emoji_delivery import prepare
                     current = await _worker_call(
                         lambda: self._settings_loader(with_token=False))
                     segments = await _worker_call(prepare, row, current)

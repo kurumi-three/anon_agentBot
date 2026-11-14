@@ -28,6 +28,11 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
+# The official plugins (Gal, QQ) live outside the personai package since
+# decision 0014; load them from the source tree under personai_official.
+from personai.plugins.official import load_sources_for_development  # noqa: E402
+
+load_sources_for_development()
 
 
 def _safe(text: str) -> str:
@@ -38,7 +43,7 @@ def _safe(text: str) -> str:
 
 def _list_windows() -> int:
     from personai.perception.anti_cheat import detect_anti_cheat
-    from personai.automation import window_control
+    from personai_official.gal import window_control as window_control
 
     if not window_control.available():
         print("win32gui 不可用（仅 Windows 支持）")
@@ -112,7 +117,7 @@ def main() -> int:
         print("必须指定 --title（先用 --list 查看窗口标题）")
         return 2
 
-    from personai.automation import window_control
+    from personai_official.gal import window_control as window_control
 
     if not window_control.available():
         print("win32gui 不可用（仅 Windows 支持）")
@@ -137,9 +142,9 @@ def _run_dry(window, args) -> int:
     import time
 
     from personai.perception.ocr_service import get_ocr_service
-    from personai.automation.player import decide_action
-    from personai.automation.screen_capture import capture_window
-    from personai.automation import galgame_detector, window_control
+    from personai_official.gal.player import decide_action
+    from personai_official.gal.screen_capture import capture_window
+    from personai_official.gal import galgame_detector as galgame_detector, window_control
 
     print(f"\n[dry-run] 只观察 {args.rounds} 轮，不会点击任何东西\n")
     history: list[str] = []
@@ -191,7 +196,7 @@ def _run_dry(window, args) -> int:
 
 def _run_live(args) -> int:
     """真的自动玩。"""
-    from personai.automation.player import GalgamePlayer
+    from personai_official.gal.player import GalgamePlayer
     from personai.tools.policy import load_uiautomation_config
 
     cfg = load_uiautomation_config()
@@ -210,7 +215,7 @@ def _run_live(args) -> int:
     commentary = None
     on_comment = None
     if args.commentary:
-        from personai.automation.gal_commentary_agent import (
+        from personai_official.gal.gal_commentary_agent import (
             GalCommentaryAgent,
             GalCommentaryConfig,
         )

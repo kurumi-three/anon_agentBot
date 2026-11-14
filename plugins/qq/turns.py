@@ -78,7 +78,7 @@ def use_tools(inp: AssemblyInput) -> bool:
         return False
     profile = inp.conversation
     if _is_remote(profile):
-        from personai.channels import qq_channel
+        from . import channel as qq_channel
         try:
             settings = qq_channel.load_qq_settings(with_token=False)
             return bool(settings.group_tools if is_group(profile) else settings.friend_tools)
@@ -89,7 +89,7 @@ def use_tools(inp: AssemblyInput) -> bool:
 
 def tool_table(profile: Mapping[str, Any], registry: Any, *, owner_full: bool = False) -> Any:
     """The QQ projection of ``registry`` for this conversation, as a new registry."""
-    from personai.channels import qq_channel
+    from . import channel as qq_channel
     from personai.tools.registry import ToolRegistry
 
     sender = str(profile.get("senderId") or "")
@@ -119,11 +119,11 @@ def tool_table(profile: Mapping[str, Any], registry: Any, *, owner_full: bool = 
                 spec = _group_bound(spec)
             filtered.register(spec, replace=True)
     if "send_emoji" in allowed and settings.enabled and settings.emoji_enabled:
-        from personai.tools.qq_emoji import emoji_search_spec, emoji_spec
+        from .emoji_tools import emoji_search_spec, emoji_spec
         filtered.register(emoji_search_spec())
         filtered.register(emoji_spec())
     if group and "get_group_members" in allowed:
-        from personai.tools.qq_members import group_members_spec
+        from .member_tools import group_members_spec
         filtered.register(group_members_spec())
     return filtered
 
@@ -138,7 +138,7 @@ def _owner_table(registry: Any) -> Any:
     second layer refuses anything that declares file, process or desktop
     capability, should the list ever name one by mistake.
     """
-    from personai.channels import qq_channel
+    from . import channel as qq_channel
     from personai.tools.registry import ToolRegistry
 
     present = {spec.name for spec in registry.list_specs()} & OWNER_TOOLS
@@ -150,7 +150,7 @@ def _owner_table(registry: Any) -> Any:
         owned.register(spec)
     settings = qq_channel.load_qq_settings(with_token=False)
     if settings.enabled and settings.emoji_enabled:
-        from personai.tools.qq_emoji import emoji_search_spec, emoji_spec
+        from .emoji_tools import emoji_search_spec, emoji_spec
         owned.register(emoji_search_spec())
         owned.register(emoji_spec())
     return owned
@@ -213,7 +213,7 @@ def refuse_local_capability(session_id: str, spec: Any) -> str:
     if spec is None or not qq_session(session_id) or not _reads_this_computer(spec):
         return ""
     import importlib
-    if importlib.import_module("personai.channels.qq_owner_access").full_owner_session(session_id):
+    if importlib.import_module(__package__ + ".owner_access").full_owner_session(session_id):
         return ""  # decision 0012: the owner's private chat in the full tier
     return "QQ 会话不能读取这台电脑的文件、屏幕，也不能运行程序或操作桌面；请在电脑上的桌宠里做。操作没有执行"
 
@@ -259,7 +259,7 @@ def assemble_qq(inp: AssemblyInput) -> TurnAssembly:
     group = is_group(profile)
     kind = "群聊" if group else "好友" if str(profile.get("senderId") or "") else "主人私聊"
     import importlib
-    access = importlib.import_module("personai.channels.qq_owner_access")
+    access = importlib.import_module(__package__ + ".owner_access")
     owner_full = not group and not str(profile.get("senderId") or "") and access.full_owner_session(inp.session_id)
 
     def tool_loop(tools_cfg) -> ToolLoopPlan:
@@ -280,7 +280,7 @@ def assemble_qq(inp: AssemblyInput) -> TurnAssembly:
 
 def _owner_full(session_id: str) -> bool:
     import importlib
-    return importlib.import_module("personai.channels.qq_owner_access").full_owner_session(session_id)
+    return importlib.import_module(__package__ + ".owner_access").full_owner_session(session_id)
 
 
 def plugin_channel():
@@ -293,5 +293,5 @@ def plugin_channel():
 
 
 def _friend_tools() -> tuple:
-    from personai.channels import qq_channel
+    from . import channel as qq_channel
     return tuple(qq_channel.load_qq_settings().friend_tools)

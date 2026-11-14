@@ -222,7 +222,7 @@ def choose(emotion: str, keyword: str = '', *, recent: tuple[str, ...] = ()) -> 
 
 def search(query: str, *, recent: tuple[str, ...] = ()) -> list[dict]:
     """Return bounded, labeled candidates without reading or sending images."""
-    from personai.channels.qq_emoji_search import MAX_CANDIDATES, rank
+    from .emoji_search import MAX_CANDIDATES, rank
     with json_transaction(_catalog()):
         items = []
         for item in _read():

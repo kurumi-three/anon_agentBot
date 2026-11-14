@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from personai.common.log import get_logger
-from ..tools.policy import (
+from personai.tools.policy import (
     UI_AUTOMATION_ALLOWLIST_REQUIRED,
     UIAutomationConfig,
     load_uiautomation_config,

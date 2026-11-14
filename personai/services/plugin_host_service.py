@@ -5,7 +5,6 @@ import threading
 
 from personai.common.event_bus import get_event_bus
 from personai.common.log import get_logger
-from personai.plugins.builtins.gal import GalPlugin, GAL_MANIFEST, GAL_PLUGIN_ID
 from personai.plugins.contracts import PluginDependency, PluginManifest
 from personai.plugins.core_services import AGENT_HOST, CONTEXT, POLICY, MODELS, MEMORY
 from personai.plugins.builtins.model_providers import ModelProvidersPlugin, MODEL_MANIFEST, MODEL_PLUGIN_ID
@@ -40,10 +39,14 @@ def _owner_namespace():
 
 
 QQ_PLUGIN_ID = 'builtin.qq'
-# Where the QQ package's code lives. The only place the core names it; decision
-# 0014 step 2 replaces it with the official catalog's entry point.
-_QQ_MODULE = 'personai.plugins.builtins.qq'
-_QQ_PACKAGE_HOOKS = 'personai.admin.qq_package'
+GAL_PLUGIN_ID = 'builtin.gal'
+# Lifecycle shape of the official plugins, kept here so an absent package still
+# has a catalog entry with the right dependencies.
+_OFFICIAL_MANIFESTS = {
+    QQ_PLUGIN_ID: PluginManifest(QQ_PLUGIN_ID, dependencies=(PluginDependency('builtin.model-providers'),),
+                                 requires_services=(AGENT_HOST.name,)),
+    GAL_PLUGIN_ID: PluginManifest(GAL_PLUGIN_ID),
+}
 
 
 class _AbsentPlugin:
@@ -63,18 +66,18 @@ class _AbsentPlugin:
         pass
 
 
-def _qq_plugin():
-    """(manifest, plugin, installed). Loaded by name: the core does not import
-    the QQ code, which may be absent."""
-    import importlib
-    try:
-        module = importlib.import_module(_QQ_MODULE)
-    except ImportError:
-        _log.info('QQ 插件未安装，跳过')
-        manifest = PluginManifest(QQ_PLUGIN_ID, dependencies=(PluginDependency('builtin.model-providers'),),
-                                  requires_services=(AGENT_HOST.name,))
-        return manifest, _AbsentPlugin(), False
-    return module.QQ_MANIFEST, module.QQPlugin(), True
+def _load_official() -> dict:
+    """Every official plugin in the catalog shipped with the app, checked and
+    loaded (decision 0014): plugin ID -> LoadResult. The core imports no plugin
+    code by name; what loads is what the catalog lists and the install holds."""
+    from personai.plugins import official
+    results = {}
+    for plugin_id, entry in official.load_catalog().items():
+        result = official.load(entry)
+        if result.state != 'loaded':
+            _log.info('官方插件 %s 未载入：%s', plugin_id, result.reason or result.state)
+        results[plugin_id] = result
+    return results
 
 
 def _host_services() -> ServiceRegistry:
@@ -88,10 +91,13 @@ def _host_services() -> ServiceRegistry:
 
 
 class ApplicationPluginService:
-    def __init__(self, *, qq_plugin=None, gal_plugin=None, services=None, events=None):
+    def __init__(self, *, qq_plugin=None, gal_plugin=None, services=None, events=None, official=None):
         services = services if services is not None else _host_services()
-        qq_manifest, default_qq, self.qq_installed = _qq_plugin()
-        self._qq = qq_plugin if qq_plugin is not None else default_qq
+        self.official = official if official is not None else _load_official()
+        qq_loaded = self._loaded(QQ_PLUGIN_ID)
+        self.qq_installed = qq_plugin is not None or qq_loaded is not None
+        self._qq = qq_plugin if qq_plugin is not None else (
+            qq_loaded.plugin() if qq_loaded is not None else _AbsentPlugin())
         self.host = PluginHost(services, events if events is not None else get_event_bus())
         try:
             services.owner(MODELS)
@@ -103,23 +109,31 @@ class ApplicationPluginService:
             services.register_factory(MEMORY, lambda: services.get(AGENT_HOST).memory_service)
         self.host.register(MODEL_MANIFEST, ModelProvidersPlugin())
         self.host.register(MEMORY_MANIFEST, MemoryPlugin(owner_namespace=_owner_namespace))
-        self.host.register(qq_manifest, self._qq, enabled=self._qq.enabled)
+        self.host.register(_OFFICIAL_MANIFESTS[QQ_PLUGIN_ID], self._qq, enabled=self._qq.enabled)
         # Settings, data routes and the owner namespace follow the installed
         # package, not the running plugin (decision 0014): they stay available
         # while QQ is off or cannot connect.
-        self._package_hooks = self._register_qq_package() if self.qq_installed else []
-        self._gal = gal_plugin if gal_plugin is not None else GalPlugin()
-        self.host.register(GAL_MANIFEST, self._gal, enabled=self._gal.enabled)
+        self._package_hooks = self._register_qq_package(qq_loaded) if qq_loaded is not None else []
+        gal_loaded = self._loaded(GAL_PLUGIN_ID)
+        self.gal_installed = gal_plugin is not None or gal_loaded is not None
+        self._gal = gal_plugin if gal_plugin is not None else (
+            gal_loaded.plugin() if gal_loaded is not None else _AbsentPlugin())
+        self.host.register(_OFFICIAL_MANIFESTS[GAL_PLUGIN_ID], self._gal, enabled=self._gal.enabled)
         self._condition = threading.Condition()
         self._pending: set[str] = set()
         self._closed = False
         self._shutdown_requested = False
         self._thread = None
 
-    def _register_qq_package(self) -> list:
+    def _loaded(self, plugin_id):
+        result = self.official.get(plugin_id)
+        return result if result is not None and result.state == 'loaded' else None
+
+    def _register_qq_package(self, loaded) -> list:
         import importlib
         try:
-            hooks = importlib.import_module(_QQ_PACKAGE_HOOKS)
+            # The package's hooks module, from the same checked package.
+            hooks = importlib.import_module(loaded.module.__package__ + '.package')
             # Late-bound: looked up on the service at call time.
             return hooks.register_package(status=lambda: self.qq_status(), restart=lambda: self.restart_qq())
         except Exception:  # noqa: BLE001 - a broken package leaves the core running
@@ -214,13 +228,18 @@ class ApplicationPluginService:
         return {**status, 'plugin': lifecycle, 'restartPending': pending, 'installed': self.qq_installed}
 
     def plugins_status(self) -> list[dict]:
-        """The optional first-party plugins (decision 0013) for the admin page."""
-        return [
-            {'id': QQ_PLUGIN_ID, 'name': 'QQ 连接', 'installed': self.qq_installed,
-             'lifecycle': self.host.status(QQ_PLUGIN_ID)},
-            {'id': GAL_PLUGIN_ID, 'name': 'Gal 陪玩', 'installed': True,
-             'lifecycle': self.host.status(GAL_PLUGIN_ID)},
-        ]
+        """The official plugins (decisions 0013, 0014) for the admin page: install
+        state from the checked load, run state from the plugin host."""
+        rows = []
+        for plugin_id, name, installed in ((QQ_PLUGIN_ID, 'QQ 连接', self.qq_installed),
+                                           (GAL_PLUGIN_ID, 'Gal 陪玩', self.gal_installed)):
+            result = self.official.get(plugin_id)
+            rows.append({'id': plugin_id, 'name': name, 'installed': installed,
+                         'load': result.state if result is not None else 'not-in-catalog',
+                         'reason': result.reason if result is not None else '',
+                         'source': result.source if result is not None else '',
+                         'lifecycle': self.host.status(plugin_id)})
+        return rows
 
     def memory_status(self) -> dict:
         """Lifecycle and job counts for diagnostics; no session ids or content."""

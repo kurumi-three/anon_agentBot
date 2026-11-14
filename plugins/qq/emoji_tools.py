@@ -13,8 +13,8 @@ _STATE = 'qq_emoji_candidates'
 
 def _scope() -> tuple:
     from personai.agent import tool_context
-    from personai.channels.qq_channel import load_qq_settings
-    from personai.channels.qq_emoji_delivery import destination
+    from .channel import load_qq_settings
+    from .emoji_delivery import destination
     from personai.config import get_personai_dir
     sid, tid = tool_context.current()
     bot, peer = destination(sid, load_qq_settings(with_token=False))
@@ -31,7 +31,7 @@ def _candidate_state(scope: tuple) -> dict:
 
 
 def _send_argument_error(args: dict) -> str:
-    from personai.channels.qq_emoji import EMOTIONS
+    from .emoji import EMOTIONS
     if not isinstance(args, dict) or set(args) - {'candidate_id', 'emotion', 'keyword'}:
         return '只支持本轮候选 ID，或情绪与关键词，不能指定对象、路径或网址。'
     if 'candidate_id' in args:
@@ -45,8 +45,8 @@ def _send_argument_error(args: dict) -> str:
 
 
 def tool_search_emojis(args: dict) -> ToolResult:
-    from personai.channels import qq_emoji
-    from personai.channels.qq_channel import QQStore
+    from . import emoji as qq_emoji
+    from .channel import QQStore
     try:
         if not isinstance(args, dict) or set(args) != {'query'}:
             raise ValueError('只支持简短表达意图 query，不能指定对象、路径或网址。')
@@ -72,8 +72,8 @@ def tool_search_emojis(args: dict) -> ToolResult:
 
 def tool_send_emoji(args: dict) -> ToolResult:
     from personai.agent import tool_context
-    from personai.channels.qq_channel import QQStore
-    from personai.channels import qq_emoji
+    from .channel import QQStore
+    from . import emoji as qq_emoji
     try:
         error = _send_argument_error(args)
         if error:
@@ -107,7 +107,7 @@ def tool_send_emoji(args: dict) -> ToolResult:
 
 
 def emoji_spec() -> ToolSpec:
-    from personai.channels.qq_emoji import EMOTIONS
+    from .emoji import EMOTIONS
     return ToolSpec('send_emoji',
         '向当前 QQ 会话发送一张已导入的表情；适合用户请求表情或轻松聊天中的情绪回应。'
         '按语境配图时先用 search_emojis 检索，再仅传 candidate_id 选择本轮真实候选；不合适就不发。'

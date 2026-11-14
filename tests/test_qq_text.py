@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import unittest
 
-from personai.channels.qq_text import to_qq_text
+# The official plugins live outside the personai package since decision
+# 0014; load them from the source tree under personai_official.
+from personai.plugins.official import load_sources_for_development  # noqa: E402
+
+load_sources_for_development()
+
+from personai_official.qq.text import to_qq_text
 
 
 class MarkdownConversionTests(unittest.TestCase):

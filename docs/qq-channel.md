@@ -260,9 +260,10 @@ QQ 收发端到端验证仍需用户配置实际的 QQ 接入端后现场验证�
 
 ## 渠道与传输模块
 
-`channels/qq_channel.py` 负责 OneBot 私聊/群聊解析、账号和群白名单校验、冷却、排队、持久去重、
-会话绑定、授权边界与收发队列。`channels/transports/protocol.py` 定义连接和传输契约；
-`channels/transports/onebot_v11.py` 负责 WebSocket 生命周期、OneBot 动作与 echo 回包，
+QQ 的代码在官方插件包 `plugins/qq/`（决定 [0014](decisions/0014-official-plugin-packages.md)），以 `personai_official.qq` 载入。
+`plugins/qq/channel.py` 负责 OneBot 私聊/群聊解析、账号和群白名单校验、冷却、排队、持久去重、
+会话绑定、授权边界与收发队列。核心的 `channels/transports/protocol.py` 定义连接和传输契约；
+`plugins/qq/onebot_v11.py` 负责 WebSocket 生命周期、OneBot 动作与 echo 回包，
 并将原始事件投递给渠道。添加另一个 OneBot v11 兼容程序不需要复制 QQ 路由；
 添加不同传输协议时，由独立传输模块实现 `ChannelTransport`，再从服务组装处注入。
 这条接口目前是应用内模块扩展点，不等同于 Python 插件市场的动态安装能力。
