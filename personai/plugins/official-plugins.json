@@ -11,6 +11,16 @@
         "websockets",
         "PIL"
       ],
+      "data": [
+        "qq-channel.json",
+        "qq-channel.db",
+        "qq-channel.db-journal",
+        "media/emoji"
+      ],
+      "autoInstall": "if-data",
+      "channels": [
+        "qq"
+      ],
       "files": {
         "__init__.py": "a78073e3e4f2cc3946a5cf3fbba938b7a2e1f54424a8e558effc97467295b1fa",
         "admin_emoji.py": "42846168adb730534746699fee7c6d605bc002c1a7b15e11f7ff0bfcf3cc1a58",
@@ -31,7 +41,9 @@
         "service.py": "ba08103fd6997c6d7c0137ece09b073d98c6a9cecf70047f17f4682b98bf55bd",
         "text.py": "c7ce73778ea468d6a9bcc036f6a4f4980656e7d03d9d2a99243c39547e3890a8",
         "turns.py": "711637d8f4384eb000fd5236a9fe09818955e331500798f45a55e1c495792738"
-      }
+      },
+      "archive": "personai-plugin-qq-0.3.0.zip",
+      "sha256": "8dccf31b09941b59a1d201789de647e875362290ffcf29d33f32285a444a1c1d"
     },
     {
       "id": "builtin.gal",
@@ -48,19 +60,24 @@
         "win32api",
         "win32process"
       ],
+      "data": [],
+      "autoInstall": "unless-disabled",
+      "channels": [],
       "files": {
         "__init__.py": "d0623cf74047813bfb65038872a382e7905455926f73b64dd64202adb81627ee",
         "gal_commentary_agent.py": "85a6f895feba377fc6006a4eb9fab80bb6be4d907350276dfa2516417d7270da",
         "galgame_detector.py": "83d0e848ba7c2741ea0d80de9feb9417cb0f968405cc614466401f754fbc687b",
         "input_sender.py": "2853991ba75893cb5ca1cf22f3fc694fd4cb99c91e8d8750270a1b8c474ba549",
         "player.py": "59e1f72e0c2b1b4059e3cc42fc9809ca047f9eabced1d9e29b6baa4bd5ac2b31",
-        "plugin.py": "4813a606e8fef44e4403ce980b9fdc8db1b3911a057839c47ab1056e5a8a4bfe",
+        "plugin.py": "1aa1bf569c953b3cb1484c5153de9f53cdd57c8eeec3bbe1448852dea8ca70c1",
         "safety_guard.py": "9745abbbaedadfe01b955b74310d8cc981bc776909ea11a9a5af469338fb3418",
         "screen_capture.py": "4615a815eaf4ac13147fff85fc7f5a32afd46e976eac501ebc4319640a2b55fd",
         "tools.py": "02aee0109ccc5f7c177ae478d741db8dd49cda4d58a53398bf55a625bfda6950",
         "types.py": "251ccdf3ed6ea5ef458210ce34fb68997873046ee1d1474860dce9be06c7986c",
         "window_control.py": "ae75a1552c0f7547f20364278b1f0fc756df0347757332d62db5dbfdeeda1a91"
-      }
+      },
+      "archive": "personai-plugin-gal-0.3.0.zip",
+      "sha256": "4739e55d7497bc284db0b11b3f34328428068c4765258b7cbcad4f6fad10d4c3"
     }
   ]
 }
