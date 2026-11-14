@@ -144,28 +144,73 @@ def dev_source_enabled() -> bool:
     return os.environ.get(DEV_ENV) == "dev" and not getattr(sys, "frozen", False)
 
 
-def read_checked(directory: Path, entry: CatalogEntry) -> dict[str, bytes]:
-    """Read the package and check it against the catalog: the set of ``.py``
-    files must be exactly the catalog's (nothing missing, nothing extra) and
-    every file's SHA-256 must match. Returns the checked bytes."""
-    if not directory.is_dir():
+def is_link(path: Path) -> bool:
+    """A symlink or a Windows junction / reparse point."""
+    if path.is_symlink():
+        return True
+    if hasattr(path, "is_junction") and path.is_junction():
+        return True
+    if os.name == "nt":
+        try:
+            return bool(getattr(path.lstat(), "st_file_attributes", 0) & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+        except OSError:
+            return True
+    return False
+
+
+def read_checked(directory: Path, entry: CatalogEntry, base: Optional[Path] = None) -> dict[str, bytes]:
+    """Read the installed package and check it against the catalog.
+
+    The package is exactly the catalog's ``.py`` files plus the root
+    ``plugin.json``, which must match the catalog's identity for this plugin
+    (its ID, name, version and entry point). Anything else in the directory
+    is refused, including non-Python files such as ``.pyd``, ``.dll`` or
+    stray notes, and any link, at the version directory itself or at any
+    directory between it and ``base`` (the install root). ``__pycache__``
+    is ignored only when it is empty of files, and never executed. Returns
+    the checked bytes, line endings normalised.
+    """
+    if not directory.exists():
         raise OfficialPackageError("未安装")
+    if not directory.is_dir():
+        raise OfficialPackageError("安装目录不是文件夹")
+    # Every directory from the install root down to the version directory.
+    chain = [directory]
+    if base is not None:
+        base = base.absolute()
+        current = directory.absolute()
+        while current != base and current.parent != current:
+            current = current.parent
+            chain.append(current)
+    for node in chain:
+        if node.exists() and is_link(node):
+            raise OfficialPackageError(f"安装路径含有链接：{node.name}")
     found: dict[str, Path] = {}
     for path in directory.rglob("*"):
-        if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
-            raise OfficialPackageError(f"含有链接：{path.relative_to(directory).as_posix()}")
-        if "__pycache__" in path.relative_to(directory).parts:
+        rel = path.relative_to(directory).as_posix()
+        if is_link(path):
+            raise OfficialPackageError(f"含有链接：{rel}")
+        if path.is_dir():
+            if path.name == "__pycache__":
+                if any(path.iterdir()):
+                    raise OfficialPackageError("__pycache__ 中含有文件，不允许")
+                continue
             continue
-        if path.is_file() and path.suffix == ".py":
-            found[path.relative_to(directory).as_posix()] = path
+        if path.name == "plugin.json" and "/" not in rel:
+            continue  # checked below against the catalog
+        if rel in entry.files and path.suffix == ".py":
+            found[rel] = path
             if len(found) > MAX_PACKAGE_FILES:
                 raise OfficialPackageError("文件数量超过上限")
+            continue
+        raise OfficialPackageError(f"多出官方目录没有列出的文件：{rel}")
     missing = sorted(set(entry.files) - set(found))
     if missing:
         raise OfficialPackageError("缺少文件：" + "、".join(missing[:5]))
-    extra = sorted(set(found) - set(entry.files))
-    if extra:
-        raise OfficialPackageError("多出官方目录没有列出的文件：" + "、".join(extra[:5]))
+    manifest = directory / "plugin.json"
+    if not manifest.is_file():
+        raise OfficialPackageError("缺少 plugin.json")
+    _check_manifest(manifest, entry)
     checked: dict[str, bytes] = {}
     for rel, expected in entry.files.items():
         data = found[rel].read_bytes()
@@ -176,6 +221,19 @@ def read_checked(directory: Path, entry: CatalogEntry) -> dict[str, bytes]:
             raise OfficialPackageError(f"文件与官方目录不符：{rel}")
         checked[rel] = text
     return checked
+
+
+def _check_manifest(path: Path, entry: CatalogEntry) -> None:
+    """The package's own plugin.json is display metadata only; it must agree
+    with the catalog, and a disagreement refuses the package."""
+    try:
+        raw = json.loads(path.read_bytes().decode("utf-8"))
+    except (OSError, ValueError, UnicodeError):
+        raise OfficialPackageError("plugin.json 无法读取") from None
+    expected = {"id": entry.plugin_id, "name": entry.name, "version": entry.version, "entry": entry.entry}
+    for key, value in expected.items():
+        if not isinstance(raw, dict) or raw.get(key) != value:
+            raise OfficialPackageError(f"plugin.json 与官方目录不一致：{key}")
 
 
 def read_source(directory: Path) -> dict[str, bytes]:
@@ -247,7 +305,11 @@ def _namespace() -> types.ModuleType:
 
 def import_checked(entry: CatalogEntry, files: dict[str, bytes], label: str):
     """Import the catalog entry point from ``files`` under NAMESPACE.<name>.
-    Returns the entry object (e.g. the plugin class) and its module."""
+    Returns the entry object (e.g. the plugin class) and its module.
+
+    If anything fails, the loader, every module it imported and the record
+    of the package are removed, so the error is the real one and a later
+    load is not refused as "already loaded"."""
     package = f"{NAMESPACE}.{entry.name}"
     with _lock:
         if package in _installed:
@@ -257,8 +319,22 @@ def import_checked(entry: CatalogEntry, files: dict[str, bytes], label: str):
         sys.meta_path.insert(0, loader)
         _installed[package] = loader
     module_name, _, obj = entry.entry.partition(":")
-    module = importlib.import_module(f"{package}.{module_name}")
-    return getattr(module, obj), module
+    try:
+        module = importlib.import_module(f"{package}.{module_name}")
+        return getattr(module, obj), module
+    except BaseException:
+        _discard(package, loader)
+        raise
+
+
+def _discard(package: str, loader) -> None:
+    """Undo one package's import: its loader, its modules, its record."""
+    with _lock:
+        if loader in sys.meta_path:
+            sys.meta_path.remove(loader)
+        for name in [n for n in sys.modules if n == package or n.startswith(package + ".")]:
+            del sys.modules[name]
+        _installed.pop(package, None)
 
 
 def missing_requirement(entry: CatalogEntry) -> str:
@@ -286,7 +362,7 @@ def load(entry: CatalogEntry) -> LoadResult:
             files, source = read_source(source_dir(entry)), "dev-source"
             label = f"dev:{entry.name}"
         else:
-            files, source = read_checked(installed_dir(entry), entry), "installed"
+            files, source = read_checked(installed_dir(entry), entry, get_personai_dir() / "plugins" / "official"), "installed"
             label = f"official:{entry.plugin_id}@{entry.version}"
     except OfficialPackageError as exc:
         state = "not-installed" if str(exc) == "未安装" else "rejected"
