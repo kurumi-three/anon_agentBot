@@ -35,13 +35,13 @@ datas = [(str(source), target) for source, target in required_data]
 binaries = []
 feature_packages = {
     "api": ("fastapi", "uvicorn", "websockets"),
-    "qq": ("websockets",),
+    "qq": ("websockets", "PIL"),
     "memory": ("faiss", "numpy"),
     "web": ("ddgs", "trafilatura"),
     "live2d": ("live2d", "OpenGL", "numpy"),
     "speech": ("sherpa_onnx", "edge_tts", "pypinyin", "numpy"),
     "vision": ("mss", "PIL"),
-    "automation": ("mss", "PIL", "rapidocr", "onnxruntime", "numpy"),
+    "automation": ("mss", "PIL", "rapidocr", "onnxruntime", "numpy", "win32ui"),
 }
 requested_features = {
     value.strip().lower()
@@ -78,6 +78,11 @@ hiddenimports += collect_submodules(
     "personai",
     filter=lambda name: ".test_" not in name,
 )
+# Official plugin code lives outside the personai package (decision 0014); these
+# stdlib or pywin32 modules are imported only there, so name them explicitly.
+hiddenimports += ["unicodedata", "win32gui", "win32api", "win32process"]
+if os.name == "nt":
+    hiddenimports += ["win32ui"]
 
 
 def include_optional(package: str) -> None:

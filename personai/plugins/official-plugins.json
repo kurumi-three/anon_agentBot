@@ -43,7 +43,10 @@
         "mss",
         "PIL",
         "rapidocr",
-        "onnxruntime"
+        "onnxruntime",
+        "win32gui",
+        "win32api",
+        "win32ui"
       ],
       "files": {
         "__init__.py": "d0623cf74047813bfb65038872a382e7905455926f73b64dd64202adb81627ee",
