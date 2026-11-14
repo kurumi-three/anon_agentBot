@@ -44,3 +44,17 @@ class GalPlugin:
 
     def stop(self, context) -> None:
         pass  # The context withdraws the tools.
+
+    def self_check(self) -> list[dict]:
+        """Optional environment problems the admin page shows as warnings.
+        Each is {"code", "message"}; none of them stops the plugin."""
+        warnings = []
+        try:
+            import win32ui  # noqa: F401
+        except Exception:  # noqa: BLE001 - ImportError or a DLL load failure
+            warnings.append({
+                "code": "printwindow_unavailable",
+                "message": "缺少 Microsoft Visual C++ 运行库（MFC），后台窗口截图不可用。"
+                           "游戏窗口会被切到前台后再截图；安装 VC++ 2015-2022 运行库后重启即可恢复。",
+            })
+        return warnings

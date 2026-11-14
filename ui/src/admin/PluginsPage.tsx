@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { AdminClient } from './api';
 import { Empty, Modal, Notice, ResourceStatus, useResource } from './common';
 import './plugins.css';
+import { OfficialPlugins } from './OfficialPlugins';
 
 type Manifest = { id: string; name: string; version: string; description: string; permissions: string[]; runtime: { kind: string; command?: string; args?: string[]; env?: Record<string, string>; entry?: string } };
 type CatalogItem = Manifest & { author: string; category: string; format: string; compatible: boolean; builtin: boolean; homepage: string; sha256: string };
@@ -83,6 +84,8 @@ export function PluginsPage({ client }: { client: AdminClient }) {
       <button disabled={busy || !catalog.data} onClick={() => { setSource(catalog.data?.source || ''); setSourceOpen(true); }}>插件源</button>
       <button disabled={busy} onClick={() => void run({ action: 'market.refresh' })}>刷新目录</button>
     </div></div>
+    <OfficialPlugins client={client} />
+    <h2 className="plugin-section-title">第三方工具插件</h2>
     <ResourceStatus {...catalog} /><ResourceStatus {...installed} />
     {busy && <Notice>正在处理插件操作…完成后将自动更新列表。{jobId && <button onClick={() => void client.request('/jobs/' + jobId, 'DELETE').catch(error => { setFailed(true); setMessage(String(error)); })}>取消操作</button>}</Notice>}
     {message && <Notice error={failed}>{message}</Notice>}

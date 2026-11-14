@@ -24,6 +24,7 @@ class Action(Input):
     action: Literal['project.add', 'project.remove', 'project.activate', 'pack.toggle',
         'plugin.install', 'plugin.enable', 'plugin.disable', 'plugin.uninstall',
         'market.install', 'market.refresh', 'market.source',
+        'official.install', 'official.install_file', 'official.uninstall', 'official.delete_data',
         'recall.import', 'recall.index', 'recall.probe', 'provider.probe', 'speech.probe',
         'speech.model_download', 'speech.preview', 'speech.cancel']
     id: str = Field(default='', max_length=200)
@@ -100,6 +101,9 @@ def resources(kind):
         from personai.plugins.manager import get_plugin_manager, default_python, isolation_status
         return {'items': get_plugin_manager().list_plugins(), 'defaultPython': default_python(),
                 'isolation': isolation_status()}
+    elif kind == 'official-plugins':
+        from personai.services.plugin_host_service import get_application_plugins
+        return get_application_plugins().official_packages()
     elif kind == 'diagnostics':
         from personai.common.diagnostics import load_runtime_diagnostics
         from personai.services.agent_api_service import get_agent_api_service
@@ -113,10 +117,37 @@ def resources(kind):
     return {'items': rows, 'revision': admin_store.revision(rows)}
 
 
+def _official_action(action, body):
+    """Official plugin packages (decision 0014). Changes take effect after a
+    restart; packages come only from the app or a zip the user picks, and are
+    accepted only when they match the catalog."""
+    from personai.plugins import official_install
+    from personai.plugins.official import OfficialPackageError
+    from personai.services.plugin_host_service import get_application_plugins
+    try:
+        if action == 'official.install':
+            result = official_install.install_bundled(body.id)
+        elif action == 'official.install_file':
+            result = official_install.install_file(Path(body.path))
+        elif action == 'official.uninstall':
+            result = get_application_plugins().uninstall_official(body.id)
+        else:
+            removed = get_application_plugins().delete_official_data(body.id)['removed']
+            return {'message': '已删除插件数据：' + ('、'.join(removed) if removed else '没有可删除的文件'),
+                    'removed': removed}
+    except OfficialPackageError as exc:
+        raise ValueError(str(exc)) from None
+    verb = '已卸载' if action == 'official.uninstall' else '已安装'
+    return {'message': f'{verb}，重启 PersonAI 后生效。', **result}
+
+
 def perform(body, should_stop=lambda: False):
     action = body.action
-    if action in {'plugin.enable', 'plugin.uninstall', 'recall.import', 'recall.index'} and not body.confirmed:
+    if action in {'plugin.enable', 'plugin.uninstall', 'recall.import', 'recall.index',
+                  'official.uninstall', 'official.delete_data'} and not body.confirmed:
         raise ValueError('请先确认该操作。')
+    if action.startswith('official.'):
+        return _official_action(action, body)
     if action.startswith('market.'):
         from personai.plugins import marketplace
         if action == 'market.source':
