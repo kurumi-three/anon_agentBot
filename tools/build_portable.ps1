@@ -5,7 +5,11 @@ param(
     [string[]]$Features = @(),
     [switch]$SkipFrontend,
     [switch]$NoZip,
-    [switch]$Console
+    [switch]$Console,
+    # Leave the official plugin packages out of the portable build (core only).
+    # The catalog still ships, so a user can install a separately distributed
+    # personai-plugin-*.zip from the admin page.
+    [switch]$NoOfficialPlugins
 )
 
 $ErrorActionPreference = "Stop"
@@ -76,6 +80,16 @@ if (-not (Test-Path -LiteralPath (Join-Path $PortableDir "PersonAI.exe"))) {
 & $Python (Join-Path $PSScriptRoot "bundle_runtime.py") $PortableDir
 if ($LASTEXITCODE -ne 0) {
     throw "Plugin runtime bundling failed with exit code $LASTEXITCODE"
+}
+
+# Official plugin packages ship inside the build (decision 0014), where the
+# admin page installs them from; a few hundred KB of plain .py files.
+if (-not $NoOfficialPlugins) {
+    $BundledPackages = Join-Path (Join-Path $PortableDir "packages") "official"
+    New-Item -ItemType Directory -Path $BundledPackages -Force | Out-Null
+    Get-ChildItem -LiteralPath $PackageDir -Filter "personai-plugin-*.zip" | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination $BundledPackages -Force
+    }
 }
 
 Set-Content -LiteralPath (Join-Path $PortableDir "portable.flag") -Value "" -Encoding Ascii
