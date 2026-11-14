@@ -2299,6 +2299,7 @@ memory = [
     { name = "faiss-cpu" },
 ]
 qq = [
+    { name = "pillow" },
     { name = "websockets" },
 ]
 security = [
@@ -2353,6 +2354,7 @@ requires-dist = [
     { name = "personai-assistant", extras = ["memory"], marker = "extra == 'local-memory'" },
     { name = "personai-assistant", extras = ["qq", "web", "live2d", "speech", "vision", "automation", "memory", "security", "study"], marker = "extra == 'full'" },
     { name = "pillow", marker = "extra == 'automation'", specifier = ">=10.0" },
+    { name = "pillow", marker = "extra == 'qq'", specifier = ">=10.0" },
     { name = "pillow", marker = "extra == 'vision'", specifier = ">=10.0" },
     { name = "psutil", specifier = ">=5.9" },
     { name = "pyopengl", marker = "extra == 'live2d'", specifier = ">=3.1" },
