@@ -60,9 +60,9 @@ export function OfficialPlugins({ client }: { client: AdminClient }) {
         <div className="plugin-tags"><span className={'status-badge ' + state.tone}>{state.label}</span>
           {row.warnings.map(warning => <span key={warning.code} className="status-badge warn" title={warning.message} data-warning={warning.code}>环境提示</span>)}</div>
         {row.warnings.map(warning => <p key={warning.code} className="official-warning">{warning.message}</p>)}
-        {row.load === 'rejected' && row.reason && <Notice error>{row.reason}</Notice>}
-        {row.load === 'outdated' && <p className="muted">{row.reason}</p>}
-        {row.load === 'unavailable' && <p className="muted">{row.reason}</p>}
+        {!row.restartPending && row.load === 'rejected' && row.reason && <Notice error>{row.reason}</Notice>}
+        {!row.restartPending && row.load === 'outdated' && <p className="muted">{row.reason}</p>}
+        {!row.restartPending && row.load === 'unavailable' && <p className="muted">{row.reason}</p>}
         {!row.onDisk && !row.bundled && <p className="muted">本程序没有随附这个插件包，可选择单独下载的 {row.archive} 安装。</p>}
         {row.data.length > 0 && !row.onDisk && <p className="muted">保留的插件数据：{row.data.join('、')}</p>}
         <div className="form-actions">

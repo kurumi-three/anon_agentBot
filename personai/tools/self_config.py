@@ -17,6 +17,7 @@ from typing import Any, Optional
 
 from personai.common.log import get_logger
 from .policy import (
+    CAPABILITY_PLUGINS,
     SELF_CONFIG_ALLOWED_CAPABILITIES,
     UI_AUTOMATION_ALLOWLIST_REQUIRED,
     capability_label,
@@ -48,6 +49,13 @@ def _write_app_config(cfg: dict[str, Any]) -> None:
     from personai.common.settings_store import save_app_config
 
     save_app_config(cfg)
+
+
+def _plugin_installed(plugin_id: str) -> bool:
+    """Whether the official plugin is loaded and still installed (decision 0014)."""
+    from personai.plugins import official
+
+    return official.is_available(plugin_id)
 
 
 def _coerce_enabled(raw: Any) -> Optional[bool]:
@@ -169,6 +177,9 @@ def capability_argument_error(
     try:
         current = cfg if cfg is not None else _read_app_config()
         # Decision 0013: the window tools come from the Gal plugin.
+        if not _plugin_installed(CAPABILITY_PLUGINS[capability]):
+            return ("Gal 陪玩插件没有安装，界面自动化没有可用的工具；"
+                    "请先在管理页“插件 → 官方插件”里安装并重启。未开启能力。")
         gal = (current.get("plugins") or {}).get("gal") if isinstance(current, dict) else None
         if isinstance(gal, dict) and gal.get("enabled") is False:
             return "Gal 陪玩插件已关闭，界面自动化没有可用的工具；请先在设置里开启该插件。未开启能力。"
@@ -246,15 +257,24 @@ def maybe_register_self_config_tool(registry: Any) -> None:
             return
     except Exception:  # noqa: BLE001 — 配置损坏视同关闭
         return
+    # 由可选插件提供工具的能力，插件没装时不列给模型（决定 0013、0014）；
+    # 执行前的检查仍会拒绝，这里只是不让模型去申请一项没有工具的能力。
+    offered = [name for name in SELF_CONFIG_ALLOWED_CAPABILITIES
+               if name not in CAPABILITY_PLUGINS or _plugin_installed(CAPABILITY_PLUGINS[name])]
+    described = {
+        "webAccess": "webAccess（联网搜索与网页抓取）",
+        "uiAutomation": "uiAutomation（点击/按键操作窗口）",
+    }
     registry.register(
         ToolSpec(capabilities=ToolCapabilities(data=('settings.write',)),
             name="set_capability",
             description=(
-                "开启或关闭你自己的一项能力。只能改两项："
-                "webAccess（联网搜索与网页抓取）、uiAutomation（点击/按键操作窗口）。"
+                "开启或关闭你自己的一项能力。只能改这几项："
+                + "、".join(described.get(name, name) for name in offered) + "。"
                 "用户要求你联网查资料但你发现没有联网工具时，可用它自助开启。"
-                "开启 uiAutomation 前，用户必须在设置中填写允许操作的进程名；空白名单会直接拒绝。"
-                "确认由运行时按已有授权处理；用户拒绝就作罢，不要反复请求。"
+                + ("开启 uiAutomation 前，用户必须在设置中填写允许操作的进程名；空白名单会直接拒绝。"
+                   if "uiAutomation" in offered else "")
+                + "确认由运行时按已有授权处理；用户拒绝就作罢，不要反复请求。"
                 "其它任何配置（尤其自改代码）都无法通过它修改。"
             ),
             parameters={
@@ -262,7 +282,7 @@ def maybe_register_self_config_tool(registry: Any) -> None:
                 "properties": {
                     "capability": {
                         "type": "string",
-                        "enum": list(SELF_CONFIG_ALLOWED_CAPABILITIES),
+                        "enum": offered,
                         "description": "要开关的能力名",
                     },
                     "enabled": {

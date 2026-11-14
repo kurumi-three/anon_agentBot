@@ -89,7 +89,7 @@ QQ 的“启用”就是现在 QQ 设置里的开关，管理页的插件列表�
 
 - 插件 `builtin.gal` 包含 4 个工具（`detect_game_state`、`ocr_extract_text`、`click_game_window`、`send_game_key`）、游戏状态识别、窗口与截图、输入发送、安全检查，以及 `tools/auto_play_galgame.py` 用到的 `player` 与 `gal_commentary_agent`。
 - **留在核心**：`automation/ocr_service.py` 与 `OCRResult` 移到 `perception/`，因为屏幕感知的 OCR 兜底要用。
-- `tools.uiAutomation` 的配置仍在核心（权限页显示、`set_capability` 可开关）。Gal 未启用时，这两处不再列出这个开关。
+- `tools.uiAutomation` 的配置仍在核心（权限页显示、`set_capability` 可开关）。Gal 未启用时，这两处不再列出这个开关。（第一阶段只做到 Gal 关闭时 `set_capability` 拒绝开启；Gal 未安装时两处都不列出，见 [0014](0014-official-plugin-packages.md)“评审修复”。）
 - 停用 Gal 后，4 个工具都不再出现。今天两个只读工具不受任何开关控制，这是一个行为变化，默认保持启用。
 
 ### 6. 分发方式（待评审，第一阶段不依赖它）

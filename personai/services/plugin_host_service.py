@@ -119,6 +119,13 @@ class ApplicationPluginService:
     def __init__(self, *, qq_plugin=None, gal_plugin=None, services=None, events=None, official=None):
         services = services if services is not None else _host_services()
         self.official = official if official is not None else _load_official()
+        # Official packages installed or uninstalled through this service since
+        # the load above; what runs is still what was loaded. The admin page
+        # uses them to tell a reinstall waiting for a restart from a package
+        # that failed its check, and a plugin stopped for uninstall is not
+        # started again in this run.
+        self._changed: set[str] = set()
+        self._removed: set[str] = set()
         qq_loaded = self._loaded(QQ_PLUGIN_ID)
         self.qq_installed = qq_plugin is not None or qq_loaded is not None
         self._qq = qq_plugin if qq_plugin is not None else (
@@ -134,7 +141,8 @@ class ApplicationPluginService:
             services.register_factory(MEMORY, lambda: services.get(AGENT_HOST).memory_service)
         self.host.register(MODEL_MANIFEST, ModelProvidersPlugin())
         self.host.register(MEMORY_MANIFEST, MemoryPlugin(owner_namespace=_owner_namespace))
-        self.host.register(_OFFICIAL_MANIFESTS[QQ_PLUGIN_ID], self._qq, enabled=self._qq.enabled)
+        self.host.register(_OFFICIAL_MANIFESTS[QQ_PLUGIN_ID], self._qq,
+                           enabled=lambda: QQ_PLUGIN_ID not in self._removed and self._qq.enabled())
         # Settings, data routes and the owner namespace follow the installed
         # package, not the running plugin (decision 0014): they stay available
         # while QQ is off or cannot connect.
@@ -143,7 +151,8 @@ class ApplicationPluginService:
         self.gal_installed = gal_plugin is not None or gal_loaded is not None
         self._gal = gal_plugin if gal_plugin is not None else (
             gal_loaded.plugin() if gal_loaded is not None else _AbsentPlugin())
-        self.host.register(_OFFICIAL_MANIFESTS[GAL_PLUGIN_ID], self._gal, enabled=self._gal.enabled)
+        self.host.register(_OFFICIAL_MANIFESTS[GAL_PLUGIN_ID], self._gal,
+                           enabled=lambda: GAL_PLUGIN_ID not in self._removed and self._gal.enabled())
         self._condition = threading.Condition()
         self._pending: set[str] = set()
         self._closed = False
@@ -263,9 +272,34 @@ class ApplicationPluginService:
             if plugin_id == QQ_PLUGIN_ID:
                 self._revoke_qq_owner_grants()
             with self._condition:
+                # Before the stop: the host reads this when it starts a plugin,
+                # so a settings save that asks for a restart (now or later in
+                # this run) leaves the uninstalled plugin stopped. Its code
+                # stays in memory until PersonAI restarts.
+                self._removed.add(plugin_id)
                 self._pending.discard(plugin_id)
             return self.host.stop(plugin_id)
-        return official_install.uninstall(plugin_id, stop=stop)
+        try:
+            return official_install.uninstall(plugin_id, stop=stop)
+        except BaseException:
+            with self._condition:
+                self._removed.discard(plugin_id)  # still installed: it may run again
+            raise
+
+    def install_official(self, plugin_id: str) -> dict:
+        """Install the package shipped with the app; effective after a restart."""
+        from personai.plugins import official_install
+        return self._installed(official_install.install_bundled(plugin_id))
+
+    def install_official_file(self, path) -> dict:
+        """Install an official package zip the user picked."""
+        from personai.plugins import official_install
+        return self._installed(official_install.install_file(path))
+
+    def _installed(self, result: dict) -> dict:
+        with self._condition:
+            self._changed.add(result['id'])
+        return result
 
     def delete_official_data(self, plugin_id: str) -> dict:
         """Delete an uninstalled plugin's own data. Refused while this process
@@ -297,18 +331,37 @@ class ApplicationPluginService:
         app ships each package, the plugin's data, and its self-check."""
         from personai.plugins import official, official_install
         state = official_install.read_state()['plugins']
+        with self._condition:
+            changed, removed = set(self._changed), set(self._removed)
         rows = []
         for status in self.plugins_status():
-            entry = official.load_catalog().get(status['id'])
-            record = state.get(status['id']) if isinstance(state.get(status['id']), dict) else {}
+            plugin_id = status['id']
+            entry = official.load_catalog().get(plugin_id)
+            record = state.get(plugin_id) if isinstance(state.get(plugin_id), dict) else {}
             disk = record.get('state') == 'installed' and record.get('version') == (entry.version if entry else '')
+            # "Restart pending" only where a restart changes the outcome. An
+            # install that failed its check at startup ("rejected") or that
+            # this build cannot run ("unavailable") is also on disk and not
+            # loaded; restarting gives the same result, so it keeps its own
+            # state, unless it was reinstalled in this run.
+            if status['load'] == 'loaded':
+                pending = not disk or plugin_id in removed
+            elif disk:
+                pending = (status['load'] in ('not-installed', 'outdated')
+                           or (status['load'] == 'rejected' and plugin_id in changed))
+            else:
+                pending = False
+            if not disk and status['load'] in ('rejected', 'unavailable'):
+                # Removed in this run: the startup verdict was about files
+                # that are no longer there.
+                status = {**status, 'load': 'not-installed', 'reason': ''}
             rows.append({**status,
                          'title': entry.title if entry else status['name'],
                          'version': entry.version if entry else '',
                          'onDisk': bool(disk),
                          'bundled': bool(entry and official_install.bundled_zip(entry)),
                          'archive': entry.archive if entry else '',
-                         'restartPending': bool(entry) and (bool(disk) != (status['load'] == 'loaded')),
+                         'restartPending': bool(entry) and pending,
                          'data': [p.relative_to(get_personai_dir()).as_posix()
                                   for p in official_install.data_paths(status['id'])]})
         return {'items': rows}

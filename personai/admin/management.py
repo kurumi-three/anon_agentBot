@@ -121,14 +121,13 @@ def _official_action(action, body):
     """Official plugin packages (decision 0014). Changes take effect after a
     restart; packages come only from the app or a zip the user picks, and are
     accepted only when they match the catalog."""
-    from personai.plugins import official_install
     from personai.plugins.official import OfficialPackageError
     from personai.services.plugin_host_service import get_application_plugins
     try:
         if action == 'official.install':
-            result = official_install.install_bundled(body.id)
+            result = get_application_plugins().install_official(body.id)
         elif action == 'official.install_file':
-            result = official_install.install_file(Path(body.path))
+            result = get_application_plugins().install_official_file(Path(body.path))
         elif action == 'official.uninstall':
             result = get_application_plugins().uninstall_official(body.id)
         else:
