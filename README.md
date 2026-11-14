@@ -68,7 +68,7 @@ uv run --locked --extra full main.py
 QQ 连接与 Gal 陪玩是官方插件（[0014](docs/decisions/0014-official-plugin-packages.md)），不在主程序里。
 上面倒数第二行把它们打成插件包，放在 `build/official-plugins/`；之后在管理后台“插件 → 官方插件”里安装，重启生效。
 从旧版本升级时，用过 QQ（有 QQ 设置文件）或没有关闭 Gal 的用户，首次启动会自动安装对应插件。
-改了 `plugins/` 下的源码要重新执行这一行再安装；开发时也可设环境变量 `PERSONAI_PLUGIN_SOURCE=dev` 直接从源码载入（不做摘要核对）。
+改了 `plugins/` 下的源码要重新执行这一行，再在管理后台更新插件；程序不会直接从源码载入插件。
 
 只安装桌面核心和 Web 管理后台时用 `uv sync --locked`，启动用 `uv run --locked main.py`。
 也可用 `uv run --locked personai` 启动同一应用。首次启动会打开独立 Web 管理窗口，

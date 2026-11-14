@@ -8,14 +8,14 @@ export type OfficialPlugin = {
   archive: string; load: string; reason: string; source: string; restartPending: boolean;
   lifecycle: { state: string; error: string }; warnings: Warning[]; data: string[];
 };
-type OfficialList = { items: OfficialPlugin[]; devSource: boolean };
+type OfficialList = { items: OfficialPlugin[] };
 type Job = { id?: string; state: string; error?: string; result?: { message?: string } };
 
 /** What one official plugin's card says about its state (decision 0014). */
 export function officialState(row: OfficialPlugin): { label: string; tone: string } {
   if (row.restartPending) return { label: row.onDisk ? '已安装，重启后生效' : '已卸载，重启后生效', tone: 'warn' };
   if (row.load === 'loaded') {
-    if (row.lifecycle.state === 'running') return { label: row.source === 'dev-source' ? '运行中（开发源码）' : '运行中', tone: 'good' };
+    if (row.lifecycle.state === 'running') return { label: '运行中', tone: 'good' };
     if (row.lifecycle.state === 'failed') return { label: '启动失败', tone: 'bad' };
     return { label: '已安装，未启用', tone: '' };
   }
@@ -52,7 +52,6 @@ export function OfficialPlugins({ client }: { client: AdminClient }) {
     <div className="panel-heading"><div><h2>官方插件</h2><p className="muted">PersonAI 自己发布的可选功能。安装、更新、卸载都在重启 PersonAI 后生效；只接受与本版本官方目录一致的插件包。</p></div>
       <div className="row-actions"><button disabled={busy} onClick={() => setFileOpen(true)}>从本地文件安装</button><button disabled={busy} onClick={resource.reload}>刷新</button></div></div>
     <ResourceStatus {...resource} />
-    {resource.data?.devSource && <Notice>当前以开发源码载入官方插件（PERSONAI_PLUGIN_SOURCE=dev），不做摘要核对；安装状态仍会记录，去掉该开关后生效。</Notice>}
     {message && <Notice error={failed}>{message}</Notice>}
     <div className="plugin-grid">{rows.map(row => {
       const state = officialState(row);

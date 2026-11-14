@@ -72,15 +72,14 @@ def _load_official() -> dict:
     loaded (decision 0014): plugin ID -> LoadResult. The core imports no plugin
     code by name; what loads is what the catalog lists and the install holds."""
     from personai.plugins import official, official_install
-    if not official.dev_source_enabled():
-        try:
-            # Upgrade from a version that ran QQ/Gal in-process: install the
-            # shipped packages for users who used them (once per plugin).
-            installed = official_install.migrate_on_upgrade()
-            if installed:
-                _log.info('升级时自动安装官方插件：%s', ', '.join(installed))
-        except Exception:  # noqa: BLE001 - never block startup on the migration
-            _log.warning('官方插件升级迁移失败', exc_info=True)
+    try:
+        # Upgrade from a version that ran QQ/Gal in-process: install the
+        # shipped packages for users who used them (once per plugin).
+        installed = official_install.migrate_on_upgrade()
+        if installed:
+            _log.info('升级时自动安装官方插件：%s', ', '.join(installed))
+    except Exception:  # noqa: BLE001 - never block startup on the migration
+        _log.warning('官方插件升级迁移失败', exc_info=True)
     results = {}
     for plugin_id, entry in official.load_catalog().items():
         result = official.load(entry)
@@ -312,7 +311,7 @@ class ApplicationPluginService:
                          'restartPending': bool(entry) and (bool(disk) != (status['load'] == 'loaded')),
                          'data': [p.relative_to(get_personai_dir()).as_posix()
                                   for p in official_install.data_paths(status['id'])]})
-        return {'items': rows, 'devSource': official.dev_source_enabled()}
+        return {'items': rows}
 
     def plugins_status(self) -> list[dict]:
         """The official plugins (decisions 0013, 0014) for the admin page: install
