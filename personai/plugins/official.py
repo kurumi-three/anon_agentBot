@@ -145,7 +145,9 @@ def dev_source_enabled() -> bool:
 
 
 def is_link(path: Path) -> bool:
-    """A symlink or a Windows junction / reparse point."""
+    """A symlink or a Windows junction / reparse point, dangling or not.
+    Reads the entry itself (lstat), never its target, so a dangling link is
+    still a link; a path with no entry at all is not."""
     if path.is_symlink():
         return True
     if hasattr(path, "is_junction") and path.is_junction():
@@ -153,8 +155,10 @@ def is_link(path: Path) -> bool:
     if os.name == "nt":
         try:
             return bool(getattr(path.lstat(), "st_file_attributes", 0) & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+        except FileNotFoundError:
+            return False
         except OSError:
-            return True
+            return True  # cannot tell: treat as a link, never as a plain directory
     return False
 
 
@@ -165,16 +169,16 @@ def read_checked(directory: Path, entry: CatalogEntry, base: Optional[Path] = No
     ``plugin.json``, which must match the catalog's identity for this plugin
     (its ID, name, version and entry point). Anything else in the directory
     is refused, including non-Python files such as ``.pyd``, ``.dll`` or
-    stray notes, and any link, at the version directory itself or at any
-    directory between it and ``base`` (the install root). ``__pycache__``
-    is ignored only when it is empty of files, and never executed. Returns
-    the checked bytes, line endings normalised.
+    stray notes, and any link, dangling or not, at the version directory
+    itself or at any directory between it and ``base`` (the install root).
+    Inside ``__pycache__`` only plain ``.pyc`` files are tolerated, an IDE or
+    ``compileall`` may leave them; they are never read or executed, and
+    anything else there is refused. Returns the checked bytes, line endings
+    normalised.
     """
-    if not directory.exists():
-        raise OfficialPackageError("未安装")
-    if not directory.is_dir():
-        raise OfficialPackageError("安装目录不是文件夹")
     # Every directory from the install root down to the version directory.
+    # Links first: a dangling link does not "exist", and must be refused as
+    # a link, not reported as "not installed".
     chain = [directory]
     if base is not None:
         base = base.absolute()
@@ -183,18 +187,23 @@ def read_checked(directory: Path, entry: CatalogEntry, base: Optional[Path] = No
             current = current.parent
             chain.append(current)
     for node in chain:
-        if node.exists() and is_link(node):
+        if is_link(node):
             raise OfficialPackageError(f"安装路径含有链接：{node.name}")
+    if not directory.exists():
+        raise OfficialPackageError("未安装")
+    if not directory.is_dir():
+        raise OfficialPackageError("安装目录不是文件夹")
     found: dict[str, Path] = {}
     for path in directory.rglob("*"):
-        rel = path.relative_to(directory).as_posix()
+        parts = path.relative_to(directory).parts
+        rel = "/".join(parts)
         if is_link(path):
             raise OfficialPackageError(f"含有链接：{rel}")
+        if "__pycache__" in parts[:-1]:
+            if parts[-2] == "__pycache__" and path.suffix == ".pyc" and path.is_file():
+                continue  # tolerated, never read: modules come from the checked bytes
+            raise OfficialPackageError(f"__pycache__ 中只允许 .pyc：{rel}")
         if path.is_dir():
-            if path.name == "__pycache__":
-                if any(path.iterdir()):
-                    raise OfficialPackageError("__pycache__ 中含有文件，不允许")
-                continue
             continue
         if path.name == "plugin.json" and "/" not in rel:
             continue  # checked below against the catalog
