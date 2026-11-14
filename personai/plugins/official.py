@@ -18,10 +18,10 @@ not list, and running a damaged or altered package. Someone who can rewrite
 this user's data directory can also rewrite its settings; that is not a
 boundary against malware in the same account.
 
-Source runs follow the install state as packaged runs do. Loading the plugins'
-source tree directly is an explicit developer option, ``PERSONAI_PLUGIN_SOURCE=dev``,
-honoured only when running from source; it skips the digest check and the
-diagnostics say so.
+Source runs follow the install state exactly as packaged runs do: the app
+loads only what is installed and checked, never the plugins' source tree.
+``load_sources_for_development()`` exists for test code and developer
+scripts run from a checkout; the app never calls it.
 """
 from __future__ import annotations
 
@@ -45,7 +45,6 @@ _log = get_logger("plugins.official")
 
 NAMESPACE = "personai_official"
 CATALOG_FILE = "official-plugins.json"
-DEV_ENV = "PERSONAI_PLUGIN_SOURCE"
 MAX_PACKAGE_FILES = 256
 MAX_FILE_BYTES = 2_000_000
 
@@ -71,7 +70,7 @@ class LoadResult:
     entry: CatalogEntry
     state: str                 # "loaded", "not-installed", "outdated", "rejected", "unavailable"
     reason: str = ""
-    source: str = ""           # "installed" or "dev-source"
+    source: str = ""           # "installed" (the app), or "source" (tests and developer scripts)
     plugin: Any = None
     module: Any = None
     extras: dict = field(default_factory=dict)
@@ -174,10 +173,6 @@ def installed_dir(entry: CatalogEntry) -> Path:
 def source_dir(entry: CatalogEntry) -> Path:
     """The plugin's directory in a source checkout (decision 0014 step 2)."""
     return get_app_root() / "plugins" / entry.name
-
-
-def dev_source_enabled() -> bool:
-    return os.environ.get(DEV_ENV) == "dev" and not getattr(sys, "frozen", False)
 
 
 def is_link(path: Path) -> bool:
@@ -403,20 +398,16 @@ def load(entry: CatalogEntry) -> LoadResult:
     if earlier is not None:
         return earlier
     try:
-        if dev_source_enabled() and source_dir(entry).is_dir():
-            files, source = read_source(source_dir(entry)), "dev-source"
-            label = f"dev:{entry.name}"
-        else:
-            # Only what the install record names counts as installed, so a
-            # half-finished install or update is never picked up.
-            from personai.plugins.official_install import installed_version
-            recorded = installed_version(entry.plugin_id)
-            if not recorded:
-                raise OfficialPackageError("未安装")
-            if recorded != entry.version:
-                return LoadResult(entry, "outdated", f"已安装 {recorded}，本程序需要 {entry.version}；请更新插件")
-            files, source = read_checked(installed_dir(entry), entry, get_personai_dir() / "plugins" / "official"), "installed"
-            label = f"official:{entry.plugin_id}@{entry.version}"
+        # Only what the install record names counts as installed, so a
+        # half-finished install or update is never picked up.
+        from personai.plugins.official_install import installed_version
+        recorded = installed_version(entry.plugin_id)
+        if not recorded:
+            raise OfficialPackageError("未安装")
+        if recorded != entry.version:
+            return LoadResult(entry, "outdated", f"已安装 {recorded}，本程序需要 {entry.version}；请更新插件")
+        files, source = read_checked(installed_dir(entry), entry, get_personai_dir() / "plugins" / "official"), "installed"
+        label = f"official:{entry.plugin_id}@{entry.version}"
     except OfficialPackageError as exc:
         state = "not-installed" if str(exc) == "未安装" else "rejected"
         return LoadResult(entry, state, str(exc))
@@ -432,8 +423,6 @@ def load(entry: CatalogEntry) -> LoadResult:
     except Exception as exc:  # noqa: BLE001 - a broken package leaves the core running
         _log.warning("官方插件 %s 导入失败", entry.plugin_id, exc_info=True)
         return LoadResult(entry, "rejected", f"导入失败（{type(exc).__name__}）", source)
-    if source == "dev-source":
-        _log.warning("官方插件 %s 从开发源码载入（%s），未做摘要核对", entry.plugin_id, DEV_ENV)
     result = LoadResult(entry, "loaded", "", source, plugin, module)
     with _lock:
         _loaded[entry.plugin_id] = result
@@ -442,9 +431,8 @@ def load(entry: CatalogEntry) -> LoadResult:
 
 def load_sources_for_development() -> None:
     """Make every catalog plugin importable as ``personai_official.<name>`` from
-    the source tree, for developer scripts and tests run from a checkout. The
-    app itself never calls this: it loads what is installed (or what the
-    explicit ``PERSONAI_PLUGIN_SOURCE=dev`` option allows). Idempotent."""
+    the source tree, for test code and developer scripts run from a checkout.
+    The app never calls this: it loads only what is installed. Idempotent."""
     if getattr(sys, "frozen", False):
         raise OfficialPackageError("打包版本不从源码载入插件")
     for entry in load_catalog().values():
@@ -455,9 +443,9 @@ def load_sources_for_development() -> None:
             files = read_source(source_dir(entry))
         except (OfficialPackageError, OSError) as exc:
             raise OfficialPackageError(f"无法从源码载入 {entry.plugin_id}：{exc}") from exc
-        plugin, module = import_checked(entry, files, f"dev:{entry.name}")
+        plugin, module = import_checked(entry, files, f"source:{entry.name}")
         with _lock:
-            _loaded[entry.plugin_id] = LoadResult(entry, "loaded", "", "dev-source", plugin, module)
+            _loaded[entry.plugin_id] = LoadResult(entry, "loaded", "", "source", plugin, module)
 
 
 def reset_for_tests(names=None) -> None:

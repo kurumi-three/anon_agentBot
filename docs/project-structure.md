@@ -48,7 +48,7 @@ Python 主模块与 Rust workspace 各自构建、各自管理依赖，不互相
 | `backups/` | 归档检查、恢复预检、启动恢复和回退 | `archive.py`、`restore.py` |
 
 根目录 `tools/` 是命令行开发工具，`personai/tools/` 是应用内工具能力，两者用途不同。
-根目录 `plugins/` 是官方插件的源码（`qq/`、`gal/`，决定 [0014](decisions/0014-official-plugin-packages.md)），不属于 `personai` 包：应用按随程序发布的 `personai/plugins/official-plugins.json` 核对后，以 `personai_official.<名>` 载入；核心模块不导入它们。源码运行要载入它们须显式设置 `PERSONAI_PLUGIN_SOURCE=dev`（安装与卸载完成前的过渡做法）；开发脚本与测试用 `official.load_sources_for_development()`。改动插件源码后用 `python tools/official_plugins.py` 重新生成目录。
+根目录 `plugins/` 是官方插件的源码（`qq/`、`gal/`，决定 [0014](decisions/0014-official-plugin-packages.md)），不属于 `personai` 包：应用按随程序发布的 `personai/plugins/official-plugins.json` 核对后，以 `personai_official.<名>` 载入；核心模块不导入它们。源码运行与便携版一样只载入已安装的包：先用 `python tools/official_plugins.py --package build/official-plugins` 生成，再在管理后台安装（或由升级迁移自动安装）；开发脚本与测试用 `official.load_sources_for_development()`。改动插件源码后用 `python tools/official_plugins.py` 重新生成目录。
 `personai/prompts/knowledge_loader.py` 是知识加载代码，根目录 `knowledge/` 是本地资料。
 `personai/plugins/` 中的可执行插件与声明式 Pack 各有加载器，不混用执行和权限契约。
 
