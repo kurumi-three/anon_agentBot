@@ -14,8 +14,13 @@
 uv sync --locked --extra full
 npm --prefix ui ci
 npm --prefix ui run build
+uv run --locked python tools/official_plugins.py --package build/official-plugins
 uv run --locked --extra full main.py
 ```
+
+QQ 与 Gal 的代码在根目录 `plugins/`，按官方目录核对后载入（[0014](docs/decisions/0014-official-plugin-packages.md)）。
+改动 `plugins/` 后先运行 `python tools/official_plugins.py` 重新生成目录（`tools/check.py` 会检查是否过期），
+再用上面的 `--package` 重新打包并在管理后台重新安装；调试时可设 `PERSONAI_PLUGIN_SOURCE=dev` 直接从源码载入。
 
 `full` 安装常用桌面能力，不包含 Laya/PyTorch 或打包工具。
 只开发核心时可用 `uv sync --locked`；按功能选择 extras 见
