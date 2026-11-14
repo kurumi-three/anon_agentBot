@@ -41,6 +41,19 @@ if ($LASTEXITCODE -ne 0) {
 
 $env:PERSONAI_BUILD_CONSOLE = if ($Console) { "1" } else { "0" }
 $env:PERSONAI_BUILD_FEATURES = ($Features -join ",")
+
+# Official plugin packages (decision 0014): one zip per plugin this build can
+# run, and the catalog filtered to them, which the build ships.
+$PackageDir = Join-Path (Join-Path $Root "build") "official-plugins"
+if (Test-Path -LiteralPath $PackageDir) {
+    Remove-Item -LiteralPath $PackageDir -Recurse -Force
+}
+$BuildFeatures = @("api") + $Features
+& $Python (Join-Path $PSScriptRoot "official_plugins.py") --package $PackageDir --features ($BuildFeatures -join ",")
+if ($LASTEXITCODE -ne 0) {
+    throw "Official plugin packaging failed with exit code $LASTEXITCODE"
+}
+$env:PERSONAI_OFFICIAL_CATALOG = Join-Path $PackageDir "official-plugins.json"
 Write-Host "Portable features: $(if ($Features.Count) { $Features -join ', ' } else { 'core only' })"
 Push-Location $Root
 try {
@@ -77,6 +90,10 @@ if (-not $NoZip) {
     }
     Compress-Archive -Path (Join-Path $PortableDir "*") -DestinationPath $Archive
     Write-Host "Portable archive: $Archive"
+    Get-ChildItem -LiteralPath $PackageDir -Filter "personai-plugin-*.zip" | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination $ReleaseDir -Force
+        Write-Host "Official plugin package: $(Join-Path $ReleaseDir $_.Name)"
+    }
 }
 
 Write-Host "Portable directory: $PortableDir"

@@ -18,7 +18,9 @@ required_data = (
     (ROOT / "personai" / "skills", "personai/skills"),
     (ROOT / "personai" / "prompts" / "protocols", "personai/prompts/protocols"),
     # The official plugin catalog the loader checks installed packages against (0014).
-    (ROOT / "personai" / "plugins" / "official-plugins.json", "personai/plugins"),
+    # build_portable.ps1 passes the one filtered to this build's features.
+    (Path(os.environ.get("PERSONAI_OFFICIAL_CATALOG") or ROOT / "personai" / "plugins" / "official-plugins.json"),
+     "personai/plugins"),
     (ROOT / "examples" / "plugins", "examples/plugins"),
     (ROOT / ".personai" / "packs", ".personai/packs"),
     (ROOT / "personai" / "assets" / "companions", "personai/assets/companions"),
