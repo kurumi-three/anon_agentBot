@@ -7,8 +7,8 @@ import re
 import time
 
 from personai.agent import sessions
-from personai.channels.qq_channel import QQSettings
-from personai.channels import qq_emoji
+from .channel import QQSettings
+from . import emoji as qq_emoji
 
 
 def destination(session_id: str, settings: QQSettings) -> tuple[str, str]:

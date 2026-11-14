@@ -15,7 +15,7 @@
 | 模块 | 已落地范围 | 核对入口 |
 | --- | --- | --- |
 | 服务插件宿主 | 清单与 API 版本、依赖校验、服务注册、资源归属、启停、失败清理与重试 | `plugins/contracts.py`、`services.py`、`context.py`、`host.py` |
-| QQ 内置插件 | 应用、设置重启和诊断共用宿主；停止失败保留资源，阻止重复连接实例 | `plugins/builtins/qq.py`、`services/plugin_host_service.py` |
+| QQ 内置插件 | 应用、设置重启和诊断共用宿主；停止失败保留资源，阻止重复连接实例 | `plugins/qq/plugin.py`（0014 起为官方插件包）、`services/plugin_host_service.py` |
 | 模型服务与协议插件 | 共享 ModelService；三种协议注册；请求快照、取消、清理与用量归属 | `providers/model_service.py`、`registry.py`、`plugins/builtins/model_providers.py` |
 | 提示词与上下文 | 已有 PromptService、ContextService；由宿主复用，动态上下文受预算约束 | `prompts/service.py`、`agent/context_service.py`、`agent/host.py` |
 | 工具权限决策 | 集中 `ALLOW / ASK / DENY`，统一审批分派、执行前复核、单次授权消费 | `tools/policy_engine.py`、`approval.py`、`registry.py` |

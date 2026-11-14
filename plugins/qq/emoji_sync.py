@@ -8,8 +8,8 @@ import threading
 import time
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
-from personai.channels import qq_emoji
-from personai.channels.qq_channel import load_qq_settings
+from . import emoji as qq_emoji
+from .channel import load_qq_settings
 from personai.config import get_personai_dir
 
 _lock = threading.RLock()

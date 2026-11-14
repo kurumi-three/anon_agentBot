@@ -42,13 +42,13 @@ Python 主模块与 Rust workspace 各自构建、各自管理依赖，不互相
 | `common/` | 存储、日志、配置辅助、生命周期和诊断 | `storage.py`、`settings_store.py`、`event_bus.py`、`lifecycle.py` |
 | `desktop/` | Qt 窗口、托盘、桌宠外观和 WebChannel | `pet_window.py`、`chat_panel.py`、`voice_flow.py`、`task_window.py`、`workspace_manager.py` |
 | `admin/` | Web 后台接口、管理服务和窗口承载 | `api.py`、`management.py`、`desktop.py` |
-| `services/` | 常驻服务的启动、停止和业务接线 | `plugin_host_service.py`、`agent_api_service.py`、`qq_channel_service.py`、`vision_watcher_service.py` |
+| `services/` | 常驻服务的启动、停止和业务接线 | `plugin_host_service.py`、`agent_api_service.py`、`vision_watcher_service.py` |
 | `tools/` | 模型可调用工具、执行循环和权限 | `registry.py`、`capabilities.py`、`loop.py`、`policy.py` |
-| `plugins/` | 内置服务生命周期、MCP 工具插件与声明式 Pack | `host.py`、`context.py`、`services.py`、`builtins/`、`manager.py`、`pack_loader.py` |
-| `automation/` | Gal：窗口控制、输入、截图与游戏状态识别（OCR 用核心的 `perception/ocr_service.py`） | `window_control.py`、`input_sender.py`、`galgame_detector.py` |
+| `plugins/` | 内置服务生命周期、官方插件的核对与载入、MCP 工具插件与声明式 Pack | `host.py`、`context.py`、`official.py`、`official-plugins.json`、`package_hooks.py`、`builtins/`、`manager.py`、`pack_loader.py` |
 | `backups/` | 归档检查、恢复预检、启动恢复和回退 | `archive.py`、`restore.py` |
 
 根目录 `tools/` 是命令行开发工具，`personai/tools/` 是应用内工具能力，两者用途不同。
+根目录 `plugins/` 是官方插件的源码（`qq/`、`gal/`，决定 [0014](decisions/0014-official-plugin-packages.md)），不属于 `personai` 包：应用按随程序发布的 `personai/plugins/official-plugins.json` 核对后，以 `personai_official.<名>` 载入；核心模块不导入它们。源码运行要载入它们须显式设置 `PERSONAI_PLUGIN_SOURCE=dev`（安装与卸载完成前的过渡做法）；开发脚本与测试用 `official.load_sources_for_development()`。改动插件源码后用 `python tools/official_plugins.py` 重新生成目录。
 `personai/prompts/knowledge_loader.py` 是知识加载代码，根目录 `knowledge/` 是本地资料。
 `personai/plugins/` 中的可执行插件与声明式 Pack 各有加载器，不混用执行和权限契约。
 
@@ -72,13 +72,13 @@ Python 主模块与 Rust workspace 各自构建、各自管理依赖，不互相
 本项目保留 `personai` 包名、`main.py` 入口与 Windows 打包配置，
 使源码运行、命令行入口和桌面构建使用同一套模块路径。
 
-QQ 表情扩展分别位于 `channels/qq_emoji.py`（受管素材库）、`channels/qq_emoji_delivery.py`
-（会话归属与发送前校验）、`tools/qq_emoji.py`（模型工具）、`admin/qq_emoji.py`（管理接口）和
-`ui/src/admin/QQEmojiLibrary.tsx`（导入与标签管理）。`services/qq_emoji_sync.py` 绑定已认证的 QQ 连接，
-负责收藏读取、限量下载与可取消同步；`services/qq_emoji_classification.py` 负责按需视觉分类与用量归属；
+QQ 表情扩展分别位于 `plugins/qq/emoji.py`（受管素材库）、`plugins/qq/emoji_delivery.py`
+（会话归属与发送前校验）、`plugins/qq/emoji_tools.py`（模型工具）、`plugins/qq/admin_emoji.py`（管理接口）和
+`ui/src/admin/QQEmojiLibrary.tsx`（导入与标签管理）。`plugins/qq/emoji_sync.py` 绑定已认证的 QQ 连接，
+负责收藏读取、限量下载与可取消同步；`plugins/qq/emoji_classification.py` 负责按需视觉分类与用量归属；
 `ui/src/admin/QQEmojiTools.tsx` 展示发送状态、回执与分类操作。后台复用管理任务机制。图片发送复用 `QQStore` 的持久 outbox，
 不创建独立模型循环或绕过渠道权限。
-`channels/qq_emoji_search.py` 对已标注素材进行本地场景文本检索；`tools/qq_emoji.py` 将
+`plugins/qq/emoji_search.py` 对已标注素材进行本地场景文本检索；`plugins/qq/emoji_tools.py` 将
 `search_emojis` 的候选绑定到当前工具回合，再校验 `send_emoji(candidate_id)`。
 两个工具共用已有发送授权；检索无额外模型请求，发送继续复用持久 outbox 与冷却规则。
 
@@ -194,7 +194,7 @@ uv run --locked --extra full tools/run_tests.py tests.test_conversation_bridge t
 聊天面板通过 `chat_rendering.py` 渲染消息，窗口与语音生命周期仍由面板管理。
 
 2026-11-04 删除了无生产入口的 `services/pet_chat_service.py` 和 `_TaskCollaborationBridge`。
-`automation/gal_commentary_agent.py` 仍被 `tools/auto_play_galgame.py` 调用，继续保留。
+`plugins/gal/gal_commentary_agent.py` 仍被 `tools/auto_play_galgame.py` 调用，继续保留。
 2026-11-07 删除了无生产入口的 Host handoff（`handoff_agent` 及只为它存在的 `send_agent`、`share_resource`、
 `list_active_peers`）和 handoff 提示词协议；`agent_handoffs` 表与读取接口保留，旧数据仍可显示。
 子任务协作以后按档案 A5 设计，不恢复这套实现。

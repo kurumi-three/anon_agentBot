@@ -9,8 +9,13 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from personai.channels import qq_tools
-from personai.channels.qq_channel import (
+# The official plugins live outside the personai package since decision
+# 0014; load them from the source tree under personai_official.
+from personai.plugins.official import load_sources_for_development  # noqa: E402
+
+load_sources_for_development()
+from personai_official.qq import turns as qq_tools
+from personai_official.qq.channel import (
     QQSettings, QQStore, QQRouter, parse_private_message, _parse_friend_ids,
 )
 
@@ -90,8 +95,8 @@ class FriendRestrictionTests(unittest.TestCase):
         self.assertEqual(scope, 'qq-friend:1111111')
 
     def test_friend_tools_disabled_at_runtime(self):
-        from personai.channels import qq_channel
-        from personai.channels.qq_channel import QQSettings
+        from personai_official.qq import channel as qq_channel
+        from personai_official.qq.channel import QQSettings
 
         # 即使全局工具开着，未配置 friendTools 的好友也是纯聊天。
         friend = _assembly_input({'channel': 'qq', 'senderId': '1111111'}, tools_enabled=True)
@@ -114,7 +119,7 @@ class FriendRestrictionTests(unittest.TestCase):
     def test_friend_with_tools_gets_restricted_registry(self):
         """friendTools 配了安全工具时：好友能用它们，硬排除类仍不可见。"""
         from personai.tools.registry import ToolRegistry, ToolSpec
-        from personai.channels import qq_channel
+        from personai_official.qq import channel as qq_channel
 
         # 造一个注册表：安全工具 + 危险工具各一
         spec = lambda name: ToolSpec(capabilities=ToolCapabilities(filesystem='read' if name == 'read_file' else 'none', network=name == 'web_search'), file_targets=path_read if name == 'read_file' else None, name=name, description='', parameters={}, handler=lambda a: None)  # noqa: E731
@@ -131,7 +136,7 @@ class FriendRestrictionTests(unittest.TestCase):
             self.assertEqual(qq_tools.tool_table(profile, registry).list_specs(), [])
 
         # 配置了 web_search：只有它可见；read_file/external_command 被硬排除
-        from personai.channels.qq_channel import QQSettings
+        from personai_official.qq.channel import QQSettings
         cfg = QQSettings(True, 'ws://127.0.0.1:3001', '1', '2', '', (), ('web_search', 'read_file', 'external_command'))
         with unittest.mock.patch.object(qq_channel, 'load_qq_settings', return_value=cfg):
             filtered = qq_tools.tool_table(profile, registry)

@@ -6,7 +6,7 @@ from pydantic import Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 from personai.admin.api import Revision
 from personai.admin.store import EditConflict
-from personai.channels import qq_emoji
+from . import emoji as qq_emoji
 
 
 class EmojiEdit(Revision):
@@ -19,7 +19,7 @@ class EmojiEdit(Revision):
 
 def register(router, success, operation):
     from personai.admin.management import Jobs
-    from personai.services.qq_emoji_sync import current_source, sync_favorites
+    from .emoji_sync import current_source, sync_favorites
     jobs = Jobs()
     sync_lock = threading.Lock()
     latest = {'id': ''}
@@ -51,7 +51,7 @@ def register(router, success, operation):
 
     @router.get('/qq/emojis/status')
     def emoji_status(request: Request):
-        from personai.channels.qq_channel import load_qq_settings, QQStore
+        from .channel import load_qq_settings, QQStore
         from personai.services.plugin_host_service import get_application_plugins
         settings = load_qq_settings(with_token=False)
         catalog = operation(qq_emoji.snapshot)
@@ -67,7 +67,7 @@ def register(router, success, operation):
 
     @router.get('/qq/emojis/classify')
     def classification_status(request: Request):
-        from personai.services.qq_emoji_classification import availability, MAX_BATCH
+        from .emoji_classification import availability, MAX_BATCH
         with classification_lock:
             job = classification_jobs.get(classification_latest['id']) if classification_latest['id'] else None
             selected_model = classification_latest['model'] if job and job['state'] == 'running' else None
@@ -75,7 +75,7 @@ def register(router, success, operation):
 
     @router.post('/qq/emojis/classify')
     def start_classification(request: Request):
-        from personai.services.qq_emoji_classification import model_config, classify
+        from .emoji_classification import model_config, classify
         with classification_lock:
             if classification_latest['id']:
                 job = classification_jobs.get(classification_latest['id'])

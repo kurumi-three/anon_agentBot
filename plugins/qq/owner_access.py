@@ -29,7 +29,7 @@ TIERS = (READ_ONLY, FULL)
 
 def owner_access() -> str:
     """The configured tier; anything but an explicit "full" is read-only."""
-    from personai.channels.qq_channel import load_qq_settings
+    from .channel import load_qq_settings
     try:
         settings = load_qq_settings(with_token=False)
     except Exception:  # noqa: BLE001 - unreadable settings never grant access
@@ -39,7 +39,7 @@ def owner_access() -> str:
 
 def owner_workspace() -> str:
     """``qq:<bot>:<owner>`` for the configured accounts, or "" when unset."""
-    from personai.channels.qq_channel import load_qq_settings, qq_id
+    from .channel import load_qq_settings, qq_id
     try:
         settings = load_qq_settings(with_token=False)
     except Exception:  # noqa: BLE001
@@ -83,7 +83,7 @@ def revoke_owner_full_access(bot_id: str, owner_id: str, *, host=None, store=Non
     the source and tier are rechecked there. History is kept.
     """
     sessions = _sessions()
-    from personai.channels.qq_channel import QQStore, qq_id
+    from .channel import QQStore, qq_id
 
     bot, owner = qq_id(bot_id), qq_id(owner_id)
     if not bot or not owner:

@@ -67,6 +67,7 @@ include = ["personai*"]
 [tool.setuptools.package-data]
 "personai" = ["skills/*/SKILL.md", "skills/*/workflow.json", "skills/*/references/*.md"]
 "personai.prompts.protocols" = ["*.md"]
+"personai.plugins" = ["official-plugins.json"]
 
 [tool.ruff]
 target-version = "py310"
@@ -95,7 +96,7 @@ source_modules = [
     "personai.agent", "personai.memory", "personai.tools", "personai.providers",
     "personai.channels", "personai.speech", "personai.learning", "personai.prompts",
     "personai.plugins", "personai.services", "personai.common", "personai.config",
-    "personai.security", "personai.workspace", "personai.perception", "personai.automation",
+    "personai.security", "personai.workspace", "personai.perception",
     "personai.metrics", "personai.attachments", "personai.backups",
 ]
 forbidden_modules = ["personai.desktop", "personai.admin", "personai.app"]
@@ -118,7 +119,7 @@ forbidden_modules = [
     "personai.agent", "personai.memory", "personai.tools", "personai.providers",
     "personai.channels", "personai.speech", "personai.learning", "personai.prompts",
     "personai.plugins", "personai.services", "personai.security", "personai.workspace",
-    "personai.perception", "personai.automation", "personai.metrics", "personai.attachments",
+    "personai.perception", "personai.metrics", "personai.attachments",
     "personai.backups", "personai.desktop", "personai.admin", "personai.app",
 ]
 ignore_imports = [
@@ -153,9 +154,6 @@ ignore_imports = [
     "personai.tools.file_sandbox -> personai.agent.tool_context",
     "personai.tools.learn_skill -> personai.agent.artifacts",
     "personai.tools.policy_engine -> personai.agent.tool_context",
-    "personai.tools.qq_emoji -> personai.agent.tool_context",
-    "personai.tools.qq_members -> personai.agent.sessions",
-    "personai.tools.qq_members -> personai.agent.tool_context",
     "personai.tools.registry -> personai.agent.tool_context",
     "personai.tools.schedule -> personai.agent.artifacts",
 ]

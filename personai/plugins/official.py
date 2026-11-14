@@ -5,7 +5,9 @@ It runs in this process, so only what the catalog shipped with the app lists
 is loaded, and only after checking against that catalog:
 
 - the catalog gives the entry point, the exact file set and every file's
-  SHA-256; the package's own ``plugin.json`` is never the authority;
+  SHA-256; the package's own ``plugin.json`` is never the authority. Digests
+  are over the file with line endings normalised to LF, so a Windows checkout
+  (``core.autocrlf``) and the released package agree;
 - the files are read once, checked, and executed from those checked bytes
   (``__pycache__`` is not used), so a file swapped after the check is not run;
 - the package is imported under its own name, ``personai_official.<name>``,
@@ -119,6 +121,16 @@ def _check_relative(rel: str) -> None:
         raise ValueError("path")
 
 
+def normalized(data: bytes) -> bytes:
+    """Source text with CRLF and lone CR turned into LF: what digests cover
+    and what is executed."""
+    return data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+
+
+def file_digest(data: bytes) -> str:
+    return hashlib.sha256(normalized(data)).hexdigest()
+
+
 def installed_dir(entry: CatalogEntry) -> Path:
     return get_personai_dir() / "plugins" / "official" / entry.plugin_id / entry.version
 
@@ -159,9 +171,10 @@ def read_checked(directory: Path, entry: CatalogEntry) -> dict[str, bytes]:
         data = found[rel].read_bytes()
         if len(data) > MAX_FILE_BYTES:
             raise OfficialPackageError(f"文件过大：{rel}")
-        if hashlib.sha256(data).hexdigest() != expected:
+        text = normalized(data)
+        if hashlib.sha256(text).hexdigest() != expected:
             raise OfficialPackageError(f"文件与官方目录不符：{rel}")
-        checked[rel] = data
+        checked[rel] = text
     return checked
 
 
@@ -216,6 +229,10 @@ class _CheckedLoader(importlib.abc.MetaPathFinder, importlib.abc.Loader):
 
 
 _installed: dict[str, _CheckedLoader] = {}
+# Successful loads by plugin ID. A package loads once per process: later calls
+# get the same plugin and module and execute nothing new, so files changed on
+# disk afterwards (an install or update) take effect after a restart.
+_loaded: dict[str, "LoadResult"] = {}
 _lock = threading.Lock()
 
 
@@ -258,7 +275,12 @@ def missing_requirement(entry: CatalogEntry) -> str:
 
 def load(entry: CatalogEntry) -> LoadResult:
     """Check and import one official plugin. Never raises: every failure is a
-    result with a reason, and the core runs on without the plugin."""
+    result with a reason, and the core runs on without the plugin. A plugin
+    already loaded in this process is returned as is."""
+    with _lock:
+        earlier = _loaded.get(entry.plugin_id)
+    if earlier is not None:
+        return earlier
     try:
         if dev_source_enabled() and source_dir(entry).is_dir():
             files, source = read_source(source_dir(entry)), "dev-source"
@@ -283,15 +305,44 @@ def load(entry: CatalogEntry) -> LoadResult:
         return LoadResult(entry, "rejected", f"导入失败（{type(exc).__name__}）", source)
     if source == "dev-source":
         _log.warning("官方插件 %s 从开发源码载入（%s），未做摘要核对", entry.plugin_id, DEV_ENV)
-    return LoadResult(entry, "loaded", "", source, plugin, module)
+    result = LoadResult(entry, "loaded", "", source, plugin, module)
+    with _lock:
+        _loaded[entry.plugin_id] = result
+    return result
 
 
-def reset_for_tests() -> None:
-    """Drop loaders and modules imported by this module (tests only)."""
+def load_sources_for_development() -> None:
+    """Make every catalog plugin importable as ``personai_official.<name>`` from
+    the source tree, for developer scripts and tests run from a checkout. The
+    app itself never calls this: it loads what is installed (or what the
+    explicit ``PERSONAI_PLUGIN_SOURCE=dev`` option allows). Idempotent."""
+    if getattr(sys, "frozen", False):
+        raise OfficialPackageError("打包版本不从源码载入插件")
+    for entry in load_catalog().values():
+        with _lock:
+            if entry.plugin_id in _loaded:
+                continue
+        try:
+            files = read_source(source_dir(entry))
+        except (OfficialPackageError, OSError) as exc:
+            raise OfficialPackageError(f"无法从源码载入 {entry.plugin_id}：{exc}") from exc
+        plugin, module = import_checked(entry, files, f"dev:{entry.name}")
+        with _lock:
+            _loaded[entry.plugin_id] = LoadResult(entry, "loaded", "", "dev-source", plugin, module)
+
+
+def reset_for_tests(names=None) -> None:
+    """Drop loaders and modules imported by this module (tests only); only the
+    given package names (e.g. ``{"demo"}``) when given."""
     with _lock:
         for package, loader in list(_installed.items()):
+            if names is not None and package.rpartition(".")[2] not in names:
+                continue
             if loader in sys.meta_path:
                 sys.meta_path.remove(loader)
             for name in [n for n in sys.modules if n == package or n.startswith(package + ".")]:
                 del sys.modules[name]
-        _installed.clear()
+            del _installed[package]
+        for plugin_id, result in list(_loaded.items()):
+            if names is None or result.entry.name in names:
+                del _loaded[plugin_id]

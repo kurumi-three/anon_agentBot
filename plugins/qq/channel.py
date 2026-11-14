@@ -21,8 +21,8 @@ from traceback import walk_tb
 from urllib.parse import urlsplit
 
 from personai.channels.conversation_bridge import ConversationBridge, ConversationEvents
-from personai.channels.qq_text import to_qq_text
-from personai.channels.qq_members import GroupMember
+from .text import to_qq_text
+from .members import GroupMember
 from personai.channels.route_manager import SessionScopeMismatch
 from personai.attachments.store import LIMITS
 from personai.common.log import get_logger
@@ -154,7 +154,7 @@ def save_qq_settings(settings: QQSettings, *, new_token: str = "") -> None:
             or (after.bot_id, after.owner_id) != (before.bot_id, before.owner_id)):
         import importlib
         try:
-            importlib.import_module('personai.channels.qq_owner_access').revoke_owner_full_access(
+            importlib.import_module(__package__ + '.owner_access').revoke_owner_full_access(
                 before.bot_id, before.owner_id)
         except Exception:  # noqa: BLE001 - the recheck at execution still refuses
             _log.warning('收回 QQ 主人完整权限时出错；执行前的再次检查仍会拒绝旧授权', exc_info=True)
@@ -891,7 +891,7 @@ class QQRouter:
         if message.is_group or message.peer_id != self.settings.owner_id:
             return False
         import importlib
-        access = importlib.import_module('personai.channels.qq_owner_access')
+        access = importlib.import_module(__package__ + '.owner_access')
         return bool(session_id) and access.full_owner_session(session_id)
 
     def _ask_approval(self, message: PrivateMessage, interaction: dict) -> None:

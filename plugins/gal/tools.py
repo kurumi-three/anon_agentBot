@@ -16,8 +16,8 @@ from typing import Any
 
 from personai.common.log import get_logger
 from personai.tools.capabilities import ToolCapabilities
-from ..tools.policy import load_uiautomation_config
-from ..tools.types import ToolResult, ToolSpec
+from personai.tools.policy import load_uiautomation_config
+from personai.tools.types import ToolResult, ToolSpec
 
 _log = get_logger("automation.tools")
 

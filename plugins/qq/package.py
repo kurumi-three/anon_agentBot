@@ -56,7 +56,7 @@ GROUP_TOOL_CHOICES = (
 
 
 def _load(status):
-    from personai.channels.qq_channel import load_qq_settings
+    from .channel import load_qq_settings
     raw = asdict(load_qq_settings(with_token=False))
     raw['token'] = ''
     extra = {'status': status()}
@@ -80,7 +80,7 @@ def _load(status):
 
 
 def _save(values):
-    from personai.channels.qq_channel import QQSettings, save_qq_settings
+    from .channel import QQSettings, save_qq_settings
     save_qq_settings(QQSettings(values['enabled'], values['url'], values['bot_id'], values['owner_id'],
                                 friend_ids=tuple(values.get('friend_ids') or ()),
                                 friend_tools=tuple(values.get('friend_tools') or ()),
@@ -104,13 +104,13 @@ def _tool_choices(extra, key):
 
 
 def _owner_namespace():
-    from personai.channels.qq_channel import load_qq_settings
+    from .channel import load_qq_settings
     qq = load_qq_settings(with_token=False)
     return f'qq:{qq.bot_id}:{qq.owner_id}' if qq.bot_id and qq.owner_id and qq.bot_id != qq.owner_id else ''
 
 
 def _register_emoji_routes(router, success, operation):
-    from personai.admin.qq_emoji import register
+    from .admin_emoji import register
     register(router, success, operation)
 
 
@@ -119,7 +119,7 @@ def register_package(*, status, restart):
     connection for the settings page; ``restart()`` re-reads the enabled
     setting after a save. Returns the removal functions; on failure nothing
     stays registered and the error is raised."""
-    from personai.channels.qq_emoji import MAX_IMPORT_BYTES
+    from .emoji import MAX_IMPORT_BYTES
     from personai.plugins import package_hooks as hooks
     section = hooks.SettingsSection(
         name='qq', fields=FIELDS, apply_hint=APPLY_HINT, load=lambda: _load(status), save=_save,

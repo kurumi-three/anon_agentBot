@@ -67,7 +67,8 @@ models = context.require(MODELS)
 | `plugins/services.py` | 带版本的服务键、惰性宿主服务、注册租约 |
 | `plugins/context.py` | 本次启用的服务访问、订阅、取消信号和资源归属 |
 | `plugins/host.py` | 启停、依赖顺序、失败回收和禁止重复启用 |
-| `plugins/builtins/qq.py` | QQ 设置、渠道实例及清理适配 |
+| `plugins/official.py`、`official-plugins.json` | 官方插件（QQ、Gal）按随程序目录核对后以 `personai_official.<名>` 载入（0014） |
+| 根目录 `plugins/qq/plugin.py`、`plugins/gal/plugin.py` | QQ 渠道实例与 Gal 工具的启停适配 |
 | `plugins/builtins/memory.py` | 记忆任务的模型依赖、激活与有界停止 |
 | `agent/memory_service.py`、`learning_policy.py` | 后台任务、来源资格及取消提交边界 |
 | `plugins/builtins/model_providers.py` | 内置协议注册、请求取消及清理租约 |

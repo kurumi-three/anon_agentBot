@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "plugins": [
+    {
+      "id": "builtin.qq",
+      "name": "qq",
+      "title": "QQ 连接",
+      "version": "0.3.0",
+      "entry": "plugin:QQPlugin",
+      "requires": [
+        "websockets",
+        "PIL"
+      ],
+      "files": {
+        "__init__.py": "a78073e3e4f2cc3946a5cf3fbba938b7a2e1f54424a8e558effc97467295b1fa",
+        "admin_emoji.py": "42846168adb730534746699fee7c6d605bc002c1a7b15e11f7ff0bfcf3cc1a58",
+        "channel.py": "ff5493d18f3fd5b574f3d50db23fedc3a314711b8f4b85aafe56e9958fa4213a",
+        "emoji.py": "2fda519365a5a4ed79b6f4129e7af151a9aa3db19d6bfe43a3fc75ae0e8b78de",
+        "emoji_classification.py": "083fa89ddb303135e84d830f15f18d80f059938cae5d565c95d281d4572df6ba",
+        "emoji_delivery.py": "13fc133ba5f09ddb78dea65267f25f655bd1717a4489aef917e6b5042d40055e",
+        "emoji_search.py": "cdbda979ca8dd8c383d80f503797f7c90489e286c30c8300a8b9060e7e8b16b9",
+        "emoji_sync.py": "59a9d002fedbb7b87e9e50a206dacf51d7f671d70e4f899eaa79297fec9c46ec",
+        "emoji_tools.py": "abbe8e777dbf00e8e228f1541a4ee8cb29cc401411374b09004d03b1aac2b06b",
+        "group_members.py": "c7a103fb08e3b2fabb943e0554fa444ca5dd0e7a2cc49b943b0d06b75f7817ab",
+        "member_tools.py": "dce4b22cbc610021d291e418cfea9d0bd6339d50539bb321116a4805ca71a5a2",
+        "members.py": "a40d97b11ef4036e9535ef4f862ca2cf0f0adb8ad74b806b3ff880e43abfaa7a",
+        "onebot_v11.py": "8f4096bd9c23a0ca0fb75d65f5fb2364dfea6ca1483d15305e14e86afbbe1cf0",
+        "owner_access.py": "b25549c068dd2892520ef820fc69f2dc20902378d270532e8b2bdd4a075e2ade",
+        "package.py": "7d8147561fdccb74ccbf9c3a1b1bf49b5972640b308f93d3ca566aae4f19d03b",
+        "plugin.py": "608421289525483c0a5bd4ae3ef66d88866dbab54a46d97881ec750f8913fc23",
+        "service.py": "ba08103fd6997c6d7c0137ece09b073d98c6a9cecf70047f17f4682b98bf55bd",
+        "text.py": "c7ce73778ea468d6a9bcc036f6a4f4980656e7d03d9d2a99243c39547e3890a8",
+        "turns.py": "711637d8f4384eb000fd5236a9fe09818955e331500798f45a55e1c495792738"
+      }
+    },
+    {
+      "id": "builtin.gal",
+      "name": "gal",
+      "title": "Gal 陪玩",
+      "version": "0.3.0",
+      "entry": "plugin:GalPlugin",
+      "requires": [
+        "mss",
+        "PIL",
+        "rapidocr",
+        "onnxruntime"
+      ],
+      "files": {
+        "__init__.py": "d0623cf74047813bfb65038872a382e7905455926f73b64dd64202adb81627ee",
+        "gal_commentary_agent.py": "85a6f895feba377fc6006a4eb9fab80bb6be4d907350276dfa2516417d7270da",
+        "galgame_detector.py": "83d0e848ba7c2741ea0d80de9feb9417cb0f968405cc614466401f754fbc687b",
+        "input_sender.py": "2853991ba75893cb5ca1cf22f3fc694fd4cb99c91e8d8750270a1b8c474ba549",
+        "player.py": "59e1f72e0c2b1b4059e3cc42fc9809ca047f9eabced1d9e29b6baa4bd5ac2b31",
+        "plugin.py": "4813a606e8fef44e4403ce980b9fdc8db1b3911a057839c47ab1056e5a8a4bfe",
+        "safety_guard.py": "9745abbbaedadfe01b955b74310d8cc981bc776909ea11a9a5af469338fb3418",
+        "screen_capture.py": "4615a815eaf4ac13147fff85fc7f5a32afd46e976eac501ebc4319640a2b55fd",
+        "tools.py": "02aee0109ccc5f7c177ae478d741db8dd49cda4d58a53398bf55a625bfda6950",
+        "types.py": "251ccdf3ed6ea5ef458210ce34fb68997873046ee1d1474860dce9be06c7986c",
+        "window_control.py": "ae75a1552c0f7547f20364278b1f0fc756df0347757332d62db5dbfdeeda1a91"
+      }
+    }
+  ]
+}

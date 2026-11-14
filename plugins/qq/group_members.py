@@ -8,7 +8,7 @@ from contextlib import contextmanager
 import threading
 import time
 
-from personai.channels.qq_members import GroupMember
+from .members import GroupMember
 from personai.config import get_personai_dir
 
 _lock = threading.RLock()

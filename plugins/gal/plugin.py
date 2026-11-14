@@ -32,7 +32,7 @@ class GalPlugin:
         self.enabled = enabled
 
     def start(self, context) -> None:
-        from personai.automation.tools import (
+        from .tools import (
             maybe_register_uiautomation_tools,
             register_read_only_automation_tools,
         )

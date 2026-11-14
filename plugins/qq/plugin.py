@@ -4,14 +4,14 @@ from __future__ import annotations
 import threading
 from typing import TYPE_CHECKING
 
-from personai.channels.qq_channel import load_qq_settings
+from .channel import load_qq_settings
 from personai.plugins.context import PluginContext
 from personai.plugins.contracts import PluginDependency, PluginManifest
 from personai.plugins.core_services import AGENT_HOST
 from personai.plugins.services import ServiceKey
 
 if TYPE_CHECKING:
-    from personai.services.qq_channel_service import QQChannelService
+    from .service import QQChannelService
 
 QQ_PLUGIN_ID = 'builtin.qq'
 QQ_MANIFEST = PluginManifest(QQ_PLUGIN_ID,
@@ -37,12 +37,12 @@ class QQPlugin:
     def start(self, context: PluginContext) -> None:
         factory = self._factory
         if factory is None:
-            from personai.services.qq_channel_service import QQChannelService
+            from .service import QQChannelService
             factory = QQChannelService
         service = factory(settings_loader=self._settings_loader, host=context.require(AGENT_HOST))
         # Channel rules for QQ sessions (0010 execution check, 0012 owner tier),
         # withdrawn when the plugin stops (decision 0013).
-        from personai.channels.qq_tools import plugin_channel
+        from .turns import plugin_channel
         context.contribute_channel(plugin_channel())
         # Register stop before starting the thread, so exceptions cannot orphan it.
         context.own('qq-channel', service.stop)

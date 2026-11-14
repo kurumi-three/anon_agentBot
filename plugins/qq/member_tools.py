@@ -10,8 +10,8 @@ from personai.tools.types import ToolResult, ToolSpec
 
 def tool_get_group_members(args: dict) -> ToolResult:
     from personai.agent import sessions, tool_context
-    from personai.channels.qq_channel import load_qq_settings
-    from personai.services.qq_group_members import current_directory
+    from .channel import load_qq_settings
+    from .group_members import current_directory
 
     try:
         if not isinstance(args, dict) or set(args) - {'query', 'role', 'offset', 'limit'}:
