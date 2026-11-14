@@ -23,7 +23,8 @@ VERSION = "0.3.0"  # the app version; official packages are pinned to it
 # id, import name (= source directory), title, entry point, modules the build must include
 PLUGINS = (
     ("builtin.qq", "qq", "QQ 连接", "plugin:QQPlugin", ("websockets", "PIL")),
-    ("builtin.gal", "gal", "Gal 陪玩", "plugin:GalPlugin", ("mss", "PIL", "rapidocr", "onnxruntime")),
+    ("builtin.gal", "gal", "Gal 陪玩", "plugin:GalPlugin",
+ ("mss", "PIL", "rapidocr", "onnxruntime", "win32gui", "win32api", "win32ui")),
 )
 
 
