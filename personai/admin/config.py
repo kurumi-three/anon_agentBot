@@ -135,6 +135,13 @@ FIELDS = {
     ],
 }
 
+# Settings that belong to an optional official plugin (decisions 0013, 0014).
+# They are listed only while the plugin is loaded and still installed; without
+# it they would switch on nothing.
+PLUGIN_FIELDS = {
+    'builtin.gal': ('plugins.gal.enabled', 'tools.uiAutomation.enabled', 'tools.uiAutomation.allowedProcesses'),
+}
+
 APPLY_HINTS = {
     'decision': '开关仅影响显式接口调用；程序启动、聊天和任务均不预热或自动调用本地模型。',
     'permissions': '后续工具调用使用新权限；已经执行的操作不会撤销。',
@@ -185,7 +192,9 @@ def snapshot(section):
                         minimum=f.get('minimum'), maximum=f.get('maximum'), hint=f.get('hint', ''),
                         advanced=f.get('advanced', False)) for f in owned.fields]
     else:
-        fields = [dict(f) for f in FIELDS[section]]
+        from personai.plugins import official
+        absent = {key for plugin_id, keys in PLUGIN_FIELDS.items() if not official.is_available(plugin_id) for key in keys}
+        fields = [dict(f) for f in FIELDS[section] if f['key'] not in absent]
     raw = load_app_config()
     extra = {}
     if owned is not None:

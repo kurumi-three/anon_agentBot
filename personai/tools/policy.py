@@ -568,6 +568,10 @@ def load_webaccess_config(cfg: Optional[dict[str, Any]] = None) -> WebAccessConf
 # 不允许模型通过此工具开启编码执行或自我提权。
 SELF_CONFIG_ALLOWED_CAPABILITIES: tuple[str, ...] = ("webAccess", "uiAutomation")
 
+# 由可选官方插件提供工具的能力（决定 0013、0014）：插件包没有安装时，
+# 这项能力没有任何工具，不能开启。
+CAPABILITY_PLUGINS: dict[str, str] = {"uiAutomation": "builtin.gal"}
+
 # 报给用户听的中文名（语音确认时念这个，不念驼峰英文）
 CAPABILITY_LABELS: dict[str, str] = {
     "webAccess": "联网工具",

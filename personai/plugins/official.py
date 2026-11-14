@@ -429,6 +429,22 @@ def load(entry: CatalogEntry) -> LoadResult:
     return result
 
 
+def is_available(plugin_id: str) -> bool:
+    """Whether the plugin's code is in this process and still installed, so
+    its settings and the capabilities it provides mean something now
+    (decision 0014: an install takes effect after a restart; an uninstall
+    stops the plugin at once). Loads from source for tests and developer
+    scripts count as available."""
+    with _lock:
+        result = _loaded.get(plugin_id)
+    if result is None:
+        return False
+    if result.source != "installed":
+        return True
+    from personai.plugins.official_install import installed_version
+    return installed_version(plugin_id) == result.entry.version
+
+
 def load_sources_for_development() -> None:
     """Make every catalog plugin importable as ``personai_official.<name>`` from
     the source tree, for test code and developer scripts run from a checkout.
