@@ -1,6 +1,6 @@
 # 0014：官方插件包的安装与卸载
 
-状态：评审后采纳，实施中（第 0–4 步已完成，见“实现记录”；完整安装闭环待去掉开发开关后验收）；2026-11-13 按评审修订（见“评审修订”）。日期：2026-11-13。核对代码基线：`c65630d`。
+状态：已实现（第 0–4 步，见“实现记录”），2026-11-14 用户确认验收；开发开关 `PERSONAI_PLUGIN_SOURCE=dev` 保留为显式开发选项；2026-11-13 按评审修订（见“评审修订”）。日期：2026-11-13。核对代码基线：`c65630d`。
 来源：用户 2026-11-13 对照 DSH 的插件形式（npm 包、`apply(ctx)`、插件管理与发现页）后，要求 QQ、Gal 像 DSH 社区插件那样能单独安装和删除。本记录是 [0013](0013-first-party-optional-plugins.md) 第 6 条“分发方式”中的方案 B。
 与 [0001](0001-modular-monolith.md)、[0008](0008-windows-sandboxed-plugin-execution.md) 的关系：只开放**官方**插件包的运行时安装；第三方可执行插件（A7b）仍等 0008 的隔离后端通过开放执行验收。
 
@@ -218,6 +218,6 @@ personai-plugin-qq-0.3.0.zip        →  plugins/official/builtin.qq/0.3.0/
 | --- | --- |
 | CI 契约证据 | 无 |
 | 本地验证记录 | 本记录只做设计，未改代码。2026-11-13 在 `c65630d` 上核对：QQ 代码 17 个文件约 3500 行，第三方依赖为 `websockets`、`httpx`、`fastapi`、`pydantic`、`starlette`（核心依赖）与 `pillow`（仅 `vision`、`automation` 可选依赖，表情库用）；Gal 约 2400 行，依赖在 `automation` 可选依赖中；核心里写有 QQ 模块路径的文件 6 个；引用 QQ、Gal 模块路径的本地测试文件 33 个。DSH 部分见“DSH 的做法”的出处列 |
-| 真机验收 | 不适用 |
+| 真机验收 | 2026-11-14，用户在本机确认第 4 步“没有问题”。本记录没有逐项现场记录（QQ 收发、Gal 工具、卡片状态、卸载与重启），也没有在干净机器上运行便携包；这两项若出问题，按本记录的验收方法补记。 |
 
 相关：[0013 QQ 与 Gal 拆成可选的第一方插件](0013-first-party-optional-plugins.md)、[0001 模块化单体与扩展边界](0001-modular-monolith.md)、[0008 Windows 受限进程执行后端](0008-windows-sandboxed-plugin-execution.md)、[插件（MCP 工具）](../plugins.md)、[服务插件宿主](../service-plugins.md)。
