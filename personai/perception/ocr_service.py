@@ -14,6 +14,7 @@ RapidOCROutput 对象，支持线程数配置）和旧的 `rapidocr_onnxruntime`
 from __future__ import annotations
 
 import hashlib
+import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +34,7 @@ class OCRResult:
     bbox: tuple[int, int, int, int]  # (x, y, width, height)
 
 _instance: Optional["OCRService"] = None
+_instance_lock = threading.Lock()
 
 # 缓存帧数上限：识别结果按图片内容哈希缓存，避免同一画面反复推理
 _CACHE_MAX = 10
@@ -128,12 +130,19 @@ def parse_ocr_output(raw: Any) -> list[OCRResult]:
 
 
 class OCRService:
-    """OCR 服务（懒加载；模型随 rapidocr 包自带，首次加载不联网）。"""
+    """OCR 服务（懒加载；模型随 rapidocr 包自带，首次加载不联网）。
+
+    屏幕感知线程与对话里的工具会同时用它：模型只加载一次，推理串行
+    （引擎实例不保证可重入，且单次推理已限制 CPU 线程数），缓存另有一把锁。
+    """
 
     def __init__(self) -> None:
         self._ocr: Any = None
         self._load_failed = False  # 失败后不反复重试（避免每帧都卡在加载上）
         self._cache: "OrderedDict[str, list[OCRResult]]" = OrderedDict()
+        self._load_lock = threading.Lock()
+        self._run_lock = threading.Lock()
+        self._cache_lock = threading.Lock()
 
     # ── 模型加载 ──
 
@@ -142,7 +151,14 @@ class OCRService:
             return True
         if self._load_failed:
             return False
+        with self._load_lock:
+            if self._ocr is not None:
+                return True
+            if self._load_failed:
+                return False
+            return self._load()
 
+    def _load(self) -> bool:
         engine_cls: Any = None
         legacy = False
         try:
@@ -205,16 +221,19 @@ class OCRService:
             return []
 
         cache_key = self._cache_key(image) if use_cache else ""
-        if cache_key and cache_key in self._cache:
-            self._cache.move_to_end(cache_key)
-            return self._cache[cache_key]
+        if cache_key:
+            with self._cache_lock:
+                if cache_key in self._cache:
+                    self._cache.move_to_end(cache_key)
+                    return list(self._cache[cache_key])
 
         img_input = self._to_ocr_input(image)
         if img_input is None:
             return []
 
         try:
-            raw = self._run_ocr(img_input)
+            with self._run_lock:
+                raw = self._run_ocr(img_input)
         except Exception as exc:  # noqa: BLE001
             _log.warning("OCR 识别失败: %s", exc)
             return []
@@ -226,10 +245,11 @@ class OCRService:
         results.sort(key=lambda r: r.confidence, reverse=True)
 
         if cache_key:
-            self._cache[cache_key] = results
-            self._cache.move_to_end(cache_key)
-            while len(self._cache) > _CACHE_MAX:
-                self._cache.popitem(last=False)
+            with self._cache_lock:
+                self._cache[cache_key] = list(results)
+                self._cache.move_to_end(cache_key)
+                while len(self._cache) > _CACHE_MAX:
+                    self._cache.popitem(last=False)
 
         return results
 
@@ -272,17 +292,21 @@ class OCRService:
             return ""
 
     def clear_cache(self) -> None:
-        self._cache.clear()
+        with self._cache_lock:
+            self._cache.clear()
 
 
 def get_ocr_service() -> OCRService:
     """进程级 OCR 服务单例。"""
     global _instance
     if _instance is None:
-        _instance = OCRService()
+        with _instance_lock:
+            if _instance is None:
+                _instance = OCRService()
     return _instance
 
 
 def reset_ocr_service_for_tests() -> None:
     global _instance
-    _instance = None
+    with _instance_lock:
+        _instance = None

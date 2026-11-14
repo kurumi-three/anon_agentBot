@@ -71,13 +71,13 @@
         "player.py": "59e1f72e0c2b1b4059e3cc42fc9809ca047f9eabced1d9e29b6baa4bd5ac2b31",
         "plugin.py": "1aa1bf569c953b3cb1484c5153de9f53cdd57c8eeec3bbe1448852dea8ca70c1",
         "safety_guard.py": "9745abbbaedadfe01b955b74310d8cc981bc776909ea11a9a5af469338fb3418",
-        "screen_capture.py": "4615a815eaf4ac13147fff85fc7f5a32afd46e976eac501ebc4319640a2b55fd",
-        "tools.py": "02aee0109ccc5f7c177ae478d741db8dd49cda4d58a53398bf55a625bfda6950",
+        "screen_capture.py": "abb1cbf854c59808a04123d0dd60bae72463e8b0e163959ccd0a7aed7e8ad021",
+        "tools.py": "5e525e62254bc85ae000340a88fa2135bc72532bcaa479eeed13fefb4733e9c1",
         "types.py": "251ccdf3ed6ea5ef458210ce34fb68997873046ee1d1474860dce9be06c7986c",
         "window_control.py": "ae75a1552c0f7547f20364278b1f0fc756df0347757332d62db5dbfdeeda1a91"
       },
       "archive": "personai-plugin-gal-0.3.0.zip",
-      "sha256": "4739e55d7497bc284db0b11b3f34328428068c4765258b7cbcad4f6fad10d4c3"
+      "sha256": "b5124bad6cb8e1f51b715522c53e96f30ba167fab78d89524bb3347af87e21d3"
     }
   ]
 }

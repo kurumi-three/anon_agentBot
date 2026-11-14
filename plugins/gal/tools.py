@@ -1,7 +1,7 @@
 """UI 自动化工具：只读的场景识别（常驻）与写操作（默认关闭）。
 
 只读的 detect_game_state / ocr_extract_text 只截取自己的目标窗口做 OCR，
-没有系统副作用，随内置工具表常驻注册——与写操作开关无关。
+不切换前台窗口、没有系统副作用，随插件常驻注册——与写操作开关无关。
 
 写操作（点击 / 按键）默认不注册：tools.uiAutomation.enabled 缺省 false，关着时
 模型连 schema 都看不到。开启后仍受 safety_guard 三重检查 + 连续失败锁定约束。
@@ -70,15 +70,15 @@ def tool_detect_game_state(args: dict[str, Any]) -> ToolResult:
 
     from . import galgame_detector
     from personai.perception.ocr_service import get_ocr_service
-    from .screen_capture import CaptureExcludedError, capture_window
+    from .screen_capture import CaptureExcludedError, CaptureNeedsForegroundError, capture_window_read_only
 
     window, error = _resolve_game_window(args.get("window_title", ""))
     if window is None:
         return _err(error)
 
     try:
-        image = capture_window(window)
-    except CaptureExcludedError as exc:
+        image = capture_window_read_only(window)
+    except (CaptureExcludedError, CaptureNeedsForegroundError) as exc:
         return _err(str(exc))
     if image is None:
         return _err(f"截取窗口失败：{window.title!r}（{window.width}x{window.height}）")
@@ -133,7 +133,9 @@ def tool_detect_game_state(args: dict[str, Any]) -> ToolResult:
 def tool_ocr_extract_text(args: dict[str, Any]) -> ToolResult:
     """OCR 提取窗口（或其中一块区域）的文字，坐标以窗口左上角为原点。"""
     from personai.perception.ocr_service import get_ocr_service
-    from .screen_capture import CaptureExcludedError, capture_window, region_offset
+    from .screen_capture import (
+        CaptureExcludedError, CaptureNeedsForegroundError, capture_window_read_only, region_offset,
+    )
 
     window, error = _resolve_game_window(args.get("window_title", ""))
     if window is None:
@@ -141,8 +143,8 @@ def tool_ocr_extract_text(args: dict[str, Any]) -> ToolResult:
 
     region = args.get("region") if isinstance(args.get("region"), dict) else None
     try:
-        image = capture_window(window, region=region)
-    except CaptureExcludedError as exc:
+        image = capture_window_read_only(window, region=region)
+    except (CaptureExcludedError, CaptureNeedsForegroundError) as exc:
         return _err(str(exc))
     if image is None:
         return _err(f"截取窗口失败：{window.title!r}")
