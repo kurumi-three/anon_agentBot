@@ -4,7 +4,9 @@ pub mod context;
 pub mod event;
 mod logging;
 pub mod model;
+mod pack;
 mod plugin;
+mod prompt;
 pub mod provider;
 mod proxy;
 pub mod sandbox;
@@ -19,8 +21,9 @@ use crate::model::DefaultModelService;
 use harness_api::LIFECYCLE_OK;
 use harness_api::event::EventService;
 use harness_api::model::{KEY_LLM, ModelRef, ModelService};
+use harness_api::pack::PackService;
 use harness_api::plugin::PluginContext;
-use harness_api::provider::ProviderRegistry;
+use harness_api::provider::ProviderService;
 use harness_api::proxy::{Proxy, ProxyService};
 use harness_api::sandbox::exec::SandboxRunner;
 use harness_api::sandbox::fs::FileSystem;
@@ -30,7 +33,6 @@ use harness_api::tool::{Tool, ToolService};
 use self::config::Config;
 use self::config::files as config_files;
 use self::plugin::LoadedPlugin;
-use self::provider::PROVIDER_REGISTRY;
 
 /// 宿主自己的注册来源名：内置件统一用它标注（与 `harness:` 命名空间一致）。
 const HOST_NAMESPACE: &str = "harness";
@@ -49,7 +51,7 @@ fn run() -> Startup {
     let config = open_config()?;
 
     install_sandbox(&config)?;
-    register_builtins()?;
+    register_builtins(&config)?;
 
     // 插件库必须活到 run() 结束，否则函数表指向已卸载的代码
     let _plugins = load_plugins();
@@ -117,7 +119,7 @@ fn install_sandbox(config: &Config) -> Startup {
     Ok(())
 }
 
-fn register_builtins() -> Startup {
+fn register_builtins(config: &Config) -> Startup {
     // 启动代理：容器先入服务表，再登记内置方式
     require::<dyn ProxyService>(&*proxy::SERVICE, "启动代理")?;
     proxy::service()?.register(&proxy::tui::Tui, HOST_NAMESPACE);
@@ -130,16 +132,48 @@ fn register_builtins() -> Startup {
 
     require::<dyn EventService>(&*EVENT_SERVICE, "事件服务")?;
     require::<dyn ModelService>(&*MODEL_SERVICE, "模型目录")?;
-    require::<dyn ProviderRegistry>(&*PROVIDER_REGISTRY, "提供商注册表")?;
     require::<dyn FileSystem>(&sandbox::fs::DEFAULT_HUB, "文件中间层")?;
 
-    // 工具表：容器先入服务表，再登记宿主自带的文件工具（插件可登记同名工具接替）
+    // 提供商容器：容器先入服务表，再登记内置提供商（插件可登记同名 kind 接替）
+    require::<dyn ProviderService>(&*provider::SERVICE, "提供商容器")?;
+
+    let providers = provider::service()?;
+
+    for preset in harness_api::chat::presets::PRESETS {
+        if !providers.register(*preset, HOST_NAMESPACE) {
+            log::warn!(target: "host", "内置提供商登记被拒：{}", preset.kind);
+        }
+    }
+
+    if !providers.register(&provider::llama::PROVIDER, HOST_NAMESPACE) {
+        log::warn!(target: "host", "内置提供商登记被拒：llama");
+    }
+
+    log::info!(target: "host", "内置提供商：{}", providers.kinds().join("、"));
+
+    // 包目录：容器先入服务表，再加载数据目录里的 character / skill / agent 包
+    // （插件可以在 on_enable 里登记同名包接替）
+    require::<dyn PackService>(&*pack::SERVICE, "包目录")?;
+
+    let packs = pack::service()?;
+    let report = pack::loader::load(packs, config.files());
+
+    log::info!(
+        target: "host",
+        "包目录：{}（加载 {}，失败 {}）",
+        pack::label(packs),
+        report.loaded,
+        report.failed,
+    );
+
+    // 工具表：容器先入服务表，再登记宿主自带的工具（插件可登记同名工具接替）
     require::<dyn ToolService>(&*tool::SERVICE, "工具注册表")?;
 
     let tools = tool::service()?;
-    let builtins: [&'static dyn Tool; 2] = [
+    let builtins: [&'static dyn Tool; 3] = [
         &tool::builtin::read_file::TOOL,
         &tool::builtin::write_file::TOOL,
+        &tool::builtin::use_pack::TOOL,
     ];
 
     for builtin in builtins {
@@ -158,10 +192,13 @@ fn assemble_models(config: &Config) -> Startup {
     let models =
         unsafe { service::get::<dyn ModelService>() }.ok_or("模型目录不可用（服务表里没有）")?;
 
+    // 提供商容器同样从服务表取：插件若接替了容器，装配看到的就是同一个实例
+    let providers = provider::service()?;
+
     if config.models().0.is_empty() {
         log::info!(target: "host", "模型装配：配置无条目，全部走默认件");
     } else {
-        for report in provider::assemble(config.models(), models) {
+        for report in provider::assemble(providers, config.models(), models) {
             log::info!(target: "host", "模型装配：{}", report.label());
         }
     }

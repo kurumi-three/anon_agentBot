@@ -39,6 +39,16 @@ pub const AUDIT_LOG: FileSpec =
 /// 日志目录。
 pub const LOGS: FileSpec = FileSpec::directory(NamespacedKey::new("harness", "logs"), "logs");
 
+/// agent 级规则包目录（只允许用户/配置选择）。
+pub const AGENTS: FileSpec = FileSpec::directory(NamespacedKey::new("harness", "agents"), "agents");
+
+/// 表达风格包目录（模型可通过 `use_pack` 选择）。
+pub const CHARACTERS: FileSpec =
+    FileSpec::directory(NamespacedKey::new("harness", "characters"), "characters");
+
+/// 任务流程包目录（模型可通过 `use_pack` 选择）。
+pub const SKILLS: FileSpec = FileSpec::directory(NamespacedKey::new("harness", "skills"), "skills");
+
 /// TUI 诊断与宿主运行日志（日志系统自己的文件，归 `crate::logging` 写）。
 pub const HARNESS_LOG: FileSpec = FileSpec::file(
     NamespacedKey::new("harness", "harness-log"),

@@ -1,22 +1,22 @@
-//! 提供商层的宿主侧：装配器 + 注册表 + 需要进程/重依赖的内置后端。
+//! 提供商层的宿主侧：装配器 + 容器 + 需要进程/重依赖的内置后端。
 //!
 //! 契约在 [`harness_api::provider`]，可复用的文本基座在 [`harness_api::chat`]。
 //!
 //! ```text
-//! 装配期（一次）  config.json → 注册表按 kind 查 Provider → load(spec) → ModelRef → 目录登记
+//! 装配期（一次）  config.json → 容器 load(kind, spec) → ModelRef → 目录登记
 //! 调用期（每次）  目录 get(key) → ModelRef::Llm → .complete(...)          ← 不再经过本模块
 //! ```
 //!
 //! 提供商一旦出现在调用路径上，就会变成"每次调用过一次提供商"：要么重复加载权重，
 //! 要么在里藏缓存状态。插件加后端两条路：实现能力 trait 登记进目录，或实现 [`Provider`]
-//! 登记进提供商表、由宿主按配置调用。
+//! 登记进提供商容器、由宿主按配置调用。
 //!
-//! 宿主侧只保留装配、注册表与需要进程管理的后端（`llama`）；基座与预设放
+//! 宿主侧只保留装配、容器与需要进程管理的后端（`llama`）；基座与预设放
 //! api 是因为插件依赖不到 bin crate。
 
 mod assemble;
+mod container;
 pub mod llama;
-mod registry;
 
 use harness_api::chat::{Chat, ChatOptions, ChatSpec, REMOTE_TIMEOUT, read_env};
 use harness_api::model::LlmModel;
@@ -27,9 +27,16 @@ use harness_api::chat::deepseek::{
     DEFAULT_ENDPOINT, DEFAULT_MODEL, DIALECT, ENV_API_KEY, ENV_API_KEY_ALIAS,
 };
 
-pub use assemble::{LoadReport, assemble, assemble_with};
-pub use harness_api::provider::{Provider, ProviderRegistry};
-pub use registry::{DefaultProviderRegistry, PROVIDER_REGISTRY};
+pub use assemble::assemble;
+pub use container::SERVICE;
+pub use harness_api::provider::{Provider, ProviderService};
+
+/// 从服务表取容器：宿主启动阶段与插件走的是同一条路、同一个实例。
+pub fn service() -> Result<&'static dyn ProviderService, String> {
+    let providers = unsafe { crate::service::get::<dyn ProviderService>() };
+
+    providers.ok_or_else(|| "提供商容器不可用（服务表里没有 harness:provider）".to_string())
+}
 
 /// 把 [`LoadSpec`] 里的参数解析成强类型；没写参数视为全用默认值。
 ///

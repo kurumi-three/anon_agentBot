@@ -108,7 +108,7 @@ pub trait ToolService: Send + Sync {
     /// 登记一个工具。`plugin` 是注册来源：插件名，或 core 注册内置件时的宿主名。
     ///
     /// 返回 `true` = 已接受（新增或接替同名）；`false` = 被拒（名字非法）。
-    /// 接替事实由实现打日志，不从返回值泄漏 —— 与 [`crate::provider::ProviderRegistry::register`]
+    /// 接替事实由实现打日志，不从返回值泄漏 —— 与 [`crate::provider::ProviderService::register`]
     /// 的"谁在位要看得见"是同一条纪律。
     fn register(&self, tool: &'static dyn Tool, plugin: &'static str) -> bool;
 

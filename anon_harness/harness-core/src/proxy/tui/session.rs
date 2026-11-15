@@ -18,7 +18,7 @@ use harness_api::event::agent::{ToolCallRequested, TurnEnd, TurnStart};
 use harness_api::event::{Event as BusEvent, EventId, EventListener, EventService};
 use harness_api::model::{Delta, KEY_LLM, ModelRef, ModelService};
 use harness_api::priority::Priority;
-use harness_api::provider::{LoadSpec, ProviderRegistry};
+use harness_api::provider::{LoadSpec, ProviderService};
 use harness_api::tool::ToolService;
 
 use super::app::{Action, App, Effect, UiEvent};
@@ -42,8 +42,8 @@ pub struct Session {
     receiver: Receiver<UiEvent>,
     /// 提交线程用它把流式增量送回来（监听器那份发送端在 `UiListener` 里）。
     sender: Sender<UiEvent>,
-    /// 提供商注册表：后端选择器装载时用。
-    providers: Option<&'static dyn ProviderRegistry>,
+    /// 提供商容器：后端选择器装载时用。
+    providers: Option<&'static dyn ProviderService>,
     /// 模型目录：切换后端后把新模型登记回 `harness:llm`。
     models: &'static dyn ModelService,
     /// 与 `App` 共享的"本次会话总是允许"开关。
@@ -61,9 +61,9 @@ impl Session {
         let tools =
             unsafe { service::get::<dyn ToolService>() }.ok_or("工具容器不可用（harness:tool）")?;
 
-        let providers = unsafe { service::get::<dyn ProviderRegistry>() };
+        let providers = unsafe { service::get::<dyn ProviderService>() };
         let backends = match providers {
-            Some(registry) => registry.kinds(),
+            Some(container) => container.kinds(),
             None => Vec::new(),
         };
 
@@ -234,16 +234,11 @@ impl Session {
     ///
     /// 用**空参数**装载：预设读环境变量与默认值，插件用自己参数的默认值；
     /// 需要目录 / 密钥的后端会报错，原因写进对话记录，界面不崩。
+    /// 未登记的 `kind` 由容器统一报 `UnknownKind`，这里不再自己查一遍。
     fn switch_backend(&mut self, kind: &str) {
         let Some(providers) = self.providers else {
             self.app
-                .push_note("切换失败：提供商注册表不可用（harness:provider）");
-            return;
-        };
-
-        let Some(provider) = providers.get(kind) else {
-            self.app
-                .push_note(format!("切换失败：没有名为「{kind}」的提供商"));
+                .push_note("切换失败：提供商容器不可用（harness:provider）");
             return;
         };
 
@@ -252,7 +247,7 @@ impl Session {
             params: String::new(),
         };
 
-        match provider.load(&spec) {
+        match providers.load(kind, &spec) {
             Ok(ModelRef::Llm(model)) => {
                 self.agent.set_model(model);
                 let _ = self.models.register(KEY_LLM, ModelRef::Llm(model));

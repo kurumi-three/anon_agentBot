@@ -1,7 +1,7 @@
 //! harness 的契约层 + 可复用基座。
 //!
 //! 契约模块（`abi` / `plugin` / `service` / `proxy` / `tool` / `event` / `context` /
-//! `agent` / `model` / `provider` / `sandbox`）零第三方依赖；可复用基座有两个：
+//! `agent` / `model` / `provider` / `pack` / `sandbox`）零第三方依赖；可复用基座有两个：
 //!
 //! - [`config`]：配置文件系统（登记 / 首次生成 / 原子读写），**不依赖宿主也不依赖插件**；
 //! - [`chat`]：插件开发 API（依赖 `serde` / `ureq`），放这里是因为插件依赖不到 bin crate。
@@ -20,6 +20,7 @@ pub mod context;
 pub mod event;
 pub mod memory;
 pub mod model;
+pub mod pack;
 pub mod plugin;
 pub mod priority;
 pub mod provider;
@@ -54,8 +55,11 @@ pub use priority::Priority;
 ///   `PluginContext.proxies` 字段与 `ProxyManager`；
 /// - **6 → 7**：`LlmModel` 的 `encode` / `complete` 增加 `tools` 参数（请求带工具定义），
 ///   `Reply` 增加 `tool_calls` 字段（工具调用回传与解析）；
-/// - **7 → 8**：`LlmModel` 增加 `stream`（流式增量回调），新增跨边界枚举 `Delta`。
-pub const ABI_VERSION: u32 = 8;
+/// - **7 → 8**：`LlmModel` 增加 `stream`（流式增量回调），新增跨边界枚举 `Delta`；
+/// - **8 → 9**：提供商容器更名 `ProviderService` 并依附服务表 —— `register` 增加注册来源，
+///   新增统一装载入口 `load`（默认方法）；内置提供商改由宿主经服务表登记，
+///   装配器不再直连静态容器。
+pub const ABI_VERSION: u32 = 9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NamespacedKey {
