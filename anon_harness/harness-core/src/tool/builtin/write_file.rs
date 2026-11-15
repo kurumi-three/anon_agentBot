@@ -13,6 +13,9 @@ use serde::Deserialize;
 
 use super::support;
 
+/// 模型可见名。
+pub const NAME: &str = "write_file";
+
 /// 内置工具实例（登记进 `harness:tool`）。
 pub static TOOL: WriteFile = WriteFile;
 
@@ -29,7 +32,7 @@ struct Args {
 
 impl Tool for WriteFile {
     fn name(&self) -> &'static str {
-        "write_file"
+        NAME
     }
 
     fn description(&self) -> &'static str {

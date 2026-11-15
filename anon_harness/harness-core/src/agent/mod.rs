@@ -12,13 +12,17 @@
 //! 纪律（见 [`harness_api::agent`]）：**判据都是数据** —— 步结束 = 没有工具调用；
 //! 轮结束 = 某步给出结论。循环不靠钩子顺序表达结束。
 //!
-//! 不做的：流式、上下文压缩、按轮裁剪 —— 它们建立在这条骨架上，另起。
+//! 授权：执行工具前调用调用方给的 `approve` 回调（策略在调用方，循环不预设哪些算危险）。
+//! 拒绝不终止轮，原因作为失败结果回到模型，由它改道。
+//!
+//! 不做的：上下文压缩、按轮裁剪 —— 它们建立在这条骨架上，另起。
 //!
 //! 策略来源：工具执行需要沙箱策略，当前取宿主的部署默认策略
 //! （[`DEFAULT_HUB`]），会话级策略等有需要再从这里传进来。
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use harness_api::agent::{StepOutcome, TurnEndReason, TurnId, Usage};
@@ -39,7 +43,10 @@ const MAX_STEPS: u64 = 32;
 /// 持有生成模型、事件服务、工具容器与**跨轮存在的上下文** ——
 /// 上下文放在这里，而不是每次调用现拼，这是多轮能成立的原因。
 pub struct Agent {
-    model: &'static dyn LlmModel,
+    /// 生成模型：可被 TUI 的后端选择器换掉，所以放在读写锁里。
+    ///
+    /// 每步开始时取一次，换模型对**下一步**生效，不会把一步切成两种后端。
+    model: RwLock<&'static dyn LlmModel>,
     events: &'static dyn EventService,
     tools: &'static dyn ToolService,
     history: Arc<History>,
@@ -65,7 +72,7 @@ impl Agent {
         history: Arc<History>,
     ) -> Self {
         Self {
-            model,
+            model: RwLock::new(model),
             events,
             tools,
             history,
@@ -73,20 +80,38 @@ impl Agent {
         }
     }
 
+    /// 换掉生成模型（下一步生效）。
+    pub fn set_model(&self, model: &'static dyn LlmModel) {
+        *self.model.write().unwrap() = model;
+    }
+
+    /// 当前生成模型。
+    fn current_model(&self) -> &'static dyn LlmModel {
+        *self.model.read().unwrap()
+    }
+
     /// 模型展示名（界面用它告诉用户当前接的是谁）。
     pub fn model_label(&self) -> String {
-        self.model.label()
+        self.current_model().label()
     }
 
     /// 是否真的会调用模型（降级件返回 `false`）。
     pub fn is_live(&self) -> bool {
-        self.model.is_live()
+        self.current_model().is_live()
     }
 
     /// 跑一轮：写上下文 → 发事件 → 循环步进，直到模型给出结论。
     ///
     /// **会阻塞到本轮结束**，调用方负责把它放到后台线程。
-    pub fn say(&self, input: &str, on_delta: &mut dyn FnMut(Delta)) {
+    ///
+    /// `approve` 在每次工具执行前调用一次：返回 `false` 表示用户拒绝，
+    /// 拒绝理由作为失败结果回到模型（不终止轮）。
+    pub fn say(
+        &self,
+        input: &str,
+        on_delta: &mut dyn FnMut(Delta),
+        approve: &mut dyn FnMut(&ToolCall) -> bool,
+    ) {
         let turn = self.turns.fetch_add(1, Ordering::Relaxed) + 1;
 
         let mut start = TurnStart::new(turn);
@@ -103,11 +128,16 @@ impl Agent {
         self.history.push(message.clone());
         self.emit(&mut UserMessage::new(turn, message));
 
-        self.run_turn(turn, on_delta);
+        self.run_turn(turn, on_delta, approve);
     }
 
     /// 步进循环：每步一次模型调用，步内的工具调用同步执行。
-    fn run_turn(&self, turn: TurnId, on_delta: &mut dyn FnMut(Delta)) {
+    fn run_turn(
+        &self,
+        turn: TurnId,
+        on_delta: &mut dyn FnMut(Delta),
+        approve: &mut dyn FnMut(&ToolCall) -> bool,
+    ) {
         let mut step = 1;
         let mut total_usage = None;
 
@@ -123,10 +153,8 @@ impl Agent {
             }
 
             let tools = self.tools.list();
-            let reply = match self
-                .model
-                .stream(&self.history.snapshot(), &tools, on_delta)
-            {
+            let model = self.current_model();
+            let reply = match model.stream(&self.history.snapshot(), &tools, on_delta) {
                 Ok(reply) => reply,
                 Err(error) => {
                     self.emit(&mut StepEnd::new(turn, step, StepOutcome::Failed));
@@ -166,7 +194,7 @@ impl Agent {
             }
 
             for call in &calls {
-                let outcome = self.run_tool(turn, step, call);
+                let outcome = self.run_tool(turn, step, call, approve);
                 let mut result = if outcome.is_error() {
                     ToolResult::failed(turn, step, call, outcome.content())
                 } else {
@@ -196,8 +224,14 @@ impl Agent {
         }
     }
 
-    /// 执行一次工具调用：先过门禁事件，再按名字取工具，最后兜住 panic。
-    fn run_tool(&self, turn: TurnId, step: u64, call: &ToolCall) -> ToolOutcome {
+    /// 执行一次工具调用：先过门禁事件，再问调用方是否授权，最后兜住 panic。
+    fn run_tool(
+        &self,
+        turn: TurnId,
+        step: u64,
+        call: &ToolCall,
+        approve: &mut dyn FnMut(&ToolCall) -> bool,
+    ) -> ToolOutcome {
         let mut gate = ToolCallRequested::new(turn, step, call.clone());
         self.emit(&mut gate);
 
@@ -211,6 +245,11 @@ impl Agent {
         let Some(tool) = self.tools.get(&call.function.name) else {
             return ToolOutcome::failed(format!("未知工具：{}", call.function.name));
         };
+
+        // 授权由调用方决定（TUI 弹窗 / 无人值守直接放行），循环不猜哪些工具危险
+        if !approve(call) {
+            return ToolOutcome::failed(format!("用户拒绝执行工具「{}」", call.function.name));
+        }
 
         let context = ToolContext {
             turn,

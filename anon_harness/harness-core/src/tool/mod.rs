@@ -123,6 +123,14 @@ pub fn names_label() -> String {
         .join("、")
 }
 
+/// 执行前是否需要用户明确同意（TUI 的授权弹窗）。
+///
+/// 只认**会改动磁盘**的内置工具；插件工具暂不拦截 —— 工具契约里还没有权限声明，
+/// 等它有了（`Tool::permission` 之类），这个函数改成读工具自报的值。
+pub fn requires_approval(name: &str) -> bool {
+    name == builtin::write_file::NAME
+}
+
 /// 工具名是否合法：ASCII 字母、数字、下划线、连字符，长度 1..=[`MAX_NAME_LEN`]。
 ///
 /// 不合法就拒绝而不是改写：名字是模型回传时的匹配依据，容器替它改名等于让模型调不到。

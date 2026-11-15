@@ -8,11 +8,12 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Padding, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph, Wrap};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::app::{App, Role};
 use super::markdown::Cache;
+use super::overlay::{Approval, Filter, Overlay, Palette, Picker};
 
 /// 左栏占整屏的百分比，其余给信息栏。
 const LEFT_COLUMN_PERCENT: u16 = 70;
@@ -57,8 +58,36 @@ pub fn draw(frame: &mut Frame, app: &mut App, cache: &mut Cache) {
     .areas(left);
 
     draw_chat(frame, app, cache, chat);
-    draw_input(frame, app, input);
+    // 有叠层时底层输入框不能抢光标
+    draw_input(frame, app, input, app.overlays.is_empty());
     draw_info(frame, app, right);
+
+    draw_overlays(frame, app);
+}
+
+/// 叠层画在最后：`Clear` 清掉底色，再画居中面板。栈顶接收输入，光标也归它。
+fn draw_overlays(frame: &mut Frame, app: &mut App) {
+    let area = frame.area();
+    let top = app.overlays.len().saturating_sub(1);
+
+    for (index, overlay) in app.overlays.iter().enumerate() {
+        let cursor = draw_overlay(frame, overlay, area);
+
+        if index == top
+            && let Some(cursor) = cursor
+        {
+            frame.set_cursor_position(cursor);
+        }
+    }
+}
+
+/// 画一个叠层；返回值是它需要的输入光标（只有带过滤框的叠层才有）。
+fn draw_overlay(frame: &mut Frame, overlay: &Overlay, area: Rect) -> Option<Position> {
+    match overlay {
+        Overlay::Palette(palette) => draw_palette(frame, palette, area),
+        Overlay::Picker(picker) => draw_picker(frame, picker, area),
+        Overlay::Approval(approval) => draw_approval(frame, approval, area),
+    }
 }
 
 /// 输入区高度（含边框）：默认 3 行内容，随内容增长但有上限。
@@ -102,12 +131,13 @@ fn draw_chat(frame: &mut Frame, app: &mut App, cache: &mut Cache, area: Rect) {
 }
 
 /// 输入框：折行后的内容 + 光标（光标行始终可见）。
-fn draw_input(frame: &mut Frame, app: &mut App, area: Rect) {
+fn draw_input(frame: &mut Frame, app: &mut App, area: Rect, interactive: bool) {
     let block = panel(" 输入 ", INPUT_BORDERS)
         .border_style(Style::new().fg(Color::Gray))
         .style(background_style(INPUT_BG))
         .title_bottom(
-            Line::from(" Enter 发送 · Alt+Enter 换行 · Esc 清空 · Ctrl+C 退出 ").right_aligned(),
+            Line::from(" Enter 发送 · Alt+Enter 换行 · Ctrl+P 命令 · Esc 清空 · Ctrl+C 退出 ")
+                .right_aligned(),
         );
 
     let inner = block.inner(area);
@@ -139,7 +169,7 @@ fn draw_input(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let shown = cursor_row - first;
 
-    if shown >= visible {
+    if !interactive || shown >= visible {
         return;
     }
 
@@ -391,4 +421,249 @@ fn panel_padding_x(borders: Borders) -> u16 {
 /// 有边框面板的内容区宽度（左右边框各一列 + 左右边距）。
 fn inner_width(width: u16) -> usize {
     width.saturating_sub(2 + PANEL_PADDING_X * 2) as usize
+}
+
+/// 叠层居中矩形：先按期望尺寸画，终端不够大就缩到可用区域。
+fn centered(area: Rect, width: u16, height: u16) -> Rect {
+    let width = width.min(area.width);
+    let height = height.min(area.height);
+
+    Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    )
+}
+
+/// 选中项在可视窗口里的滚动偏移：保证选中行始终可见。
+fn selection_offset(selected: usize, visible: usize) -> usize {
+    if visible == 0 {
+        0
+    } else {
+        selected.saturating_sub(visible - 1)
+    }
+}
+
+/// 选中行的样式：反显 + 加粗，`NO_COLOR` 下也能分辨。
+fn item_style(selected: bool) -> Style {
+    if selected {
+        Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+    } else {
+        Style::new()
+    }
+}
+
+/// 按显示宽度截断到一行（超宽补省略号）。
+fn one_line(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0;
+
+    for ch in text.chars() {
+        let width = ch.width().unwrap_or(0);
+
+        if used + width > max {
+            out.push('…');
+            break;
+        }
+
+        if ch == '\n' || ch == '\r' {
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+
+        used += width;
+    }
+
+    out
+}
+
+/// 过滤行：空过滤时显示占位文字，光标仍留在行首。
+fn filter_line(filter: &Filter, placeholder: &str) -> Line<'static> {
+    let prefix = Span::styled(
+        "› ",
+        Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+    );
+
+    if filter.is_empty() {
+        Line::from(vec![
+            prefix,
+            Span::styled(placeholder.to_string(), Style::new().fg(Color::DarkGray)),
+        ])
+    } else {
+        Line::from(vec![prefix, Span::raw(filter.text())])
+    }
+}
+
+/// 命令面板 / 后端选择共用的脚注：一条描述 + 一行键位。
+fn draw_footer(frame: &mut Frame, area: Rect, description: &str, hints: &str) {
+    let width = usize::from(area.width);
+    let lines = vec![
+        Line::from(Span::styled(
+            one_line(description, width),
+            Style::new().fg(Color::DarkGray),
+        )),
+        Line::from(Span::styled(
+            one_line(hints, width),
+            Style::new().fg(Color::DarkGray),
+        )),
+    ];
+
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn draw_palette(frame: &mut Frame, palette: &Palette, area: Rect) -> Option<Position> {
+    let popup = centered(area, 84, 18);
+    frame.render_widget(Clear, popup);
+
+    let block = panel(" 命令 ", Borders::ALL);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let [filter_area, list_area, footer_area] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Fill(1),
+        Constraint::Length(2),
+    ])
+    .areas(inner);
+
+    frame.render_widget(
+        Paragraph::new(filter_line(&palette.filter, "输入以过滤命令…")),
+        filter_area,
+    );
+
+    let items = palette.items();
+    let visible = list_area.height as usize;
+    let offset = selection_offset(palette.selected, visible);
+    let mut lines = Vec::new();
+
+    for (index, command) in items.iter().enumerate().skip(offset).take(visible) {
+        let selected = index == palette.selected;
+        let style = item_style(selected);
+
+        lines.push(Line::from(vec![
+            Span::styled(if selected { "▶ " } else { "  " }, style),
+            Span::styled(command.title, style),
+        ]));
+    }
+
+    frame.render_widget(Paragraph::new(lines), list_area);
+
+    let description = items
+        .get(palette.selected)
+        .map(|command| command.description)
+        .unwrap_or("没有匹配的命令");
+
+    draw_footer(
+        frame,
+        footer_area,
+        description,
+        "↑↓ 选择 · Enter 执行 · Esc 关闭",
+    );
+
+    Some(Position::new(
+        filter_area
+            .x
+            .saturating_add(2)
+            .saturating_add(palette.filter.cursor_width())
+            .min(filter_area.right().saturating_sub(1)),
+        filter_area.y,
+    ))
+}
+
+fn draw_picker(frame: &mut Frame, picker: &Picker, area: Rect) -> Option<Position> {
+    let popup = centered(area, 84, 18);
+    frame.render_widget(Clear, popup);
+
+    let block = panel(" 模型 / 后端 ", Borders::ALL);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let [filter_area, list_area, footer_area] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Fill(1),
+        Constraint::Length(2),
+    ])
+    .areas(inner);
+
+    frame.render_widget(
+        Paragraph::new(filter_line(&picker.filter, "输入以过滤后端…")),
+        filter_area,
+    );
+
+    let items = picker.items();
+    let visible = list_area.height as usize;
+    let offset = selection_offset(picker.selected, visible);
+    let mut lines = Vec::new();
+
+    for (index, kind) in items.iter().enumerate().skip(offset).take(visible) {
+        let selected = index == picker.selected;
+        let style = item_style(selected);
+
+        lines.push(Line::from(vec![
+            Span::styled(if selected { "▶ " } else { "  " }, style),
+            Span::styled(*kind, style),
+        ]));
+    }
+
+    frame.render_widget(Paragraph::new(lines), list_area);
+
+    draw_footer(
+        frame,
+        footer_area,
+        "装载选中的提供商并切换当前生成模型（失败原因会写进对话记录）",
+        "↑↓ 选择 · Enter 加载并切换 · Esc 返回",
+    );
+
+    Some(Position::new(
+        filter_area
+            .x
+            .saturating_add(2)
+            .saturating_add(picker.filter.cursor_width())
+            .min(filter_area.right().saturating_sub(1)),
+        filter_area.y,
+    ))
+}
+
+fn draw_approval(frame: &mut Frame, approval: &Approval, area: Rect) -> Option<Position> {
+    let popup = centered(area, 72, 13);
+    frame.render_widget(Clear, popup);
+
+    let block = panel(" 工具授权 ", Borders::ALL);
+    let mut lines = vec![
+        Line::from(vec![
+            Span::raw("模型请求执行工具 "),
+            Span::styled(
+                approval.tool.clone(),
+                Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(Span::styled(
+            one_line(&approval.arguments, 200),
+            Style::new().fg(Color::DarkGray),
+        )),
+        Line::default(),
+    ];
+
+    for (index, label) in ["允许一次", "本次会话总是允许", "拒绝"].iter().enumerate()
+    {
+        let selected = index == approval.selected;
+        let style = item_style(selected);
+
+        lines.push(Line::from(vec![
+            Span::styled(if selected { "▶ " } else { "  " }, style),
+            Span::styled(*label, style),
+        ]));
+    }
+
+    lines.push(Line::default());
+    lines.push(Line::from(Span::styled(
+        "↑↓ 选择 · Enter 确认 · Esc 拒绝 · y / a / n 快捷",
+        Style::new().fg(Color::DarkGray),
+    )));
+
+    frame.render_widget(Paragraph::new(lines).block(block), popup);
+
+    None
 }

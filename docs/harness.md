@@ -13,6 +13,7 @@
 > Enter 把输入交给后台对话线程，助手正文按 Markdown 渲染，工具调用与结果各占一块。
 > 工具经服务 `harness:tool` 登记，宿主内置 `read_file` / `write_file`，文件访问一律走
 > `harness:fs`。跨 dylib 契约 `ABI_VERSION` 为 **8**（v7 加工具参数，v8 加流式增量）。
+> TUI 叠层已可用：`Ctrl+P` 命令面板、运行时切换生成后端、写工具执行前的授权确认。
 > 判别与向量能力目前只有降级件（`DecisionModel` / `Embedding` 契约保留，暂无真实后端）。
 >
 > 本地决策模型（Laya）的可行性已验证，接入形态与参数见
@@ -84,7 +85,8 @@ anon_harness/
         app.rs              AppState 与 reducer（流式块、工具块、Action → 状态迁移）
         editor.rs           多行输入编辑器（文本、光标、视觉行）
         input.rs            按键 → Action 映射
-        view.rs             两栏布局渲染（左：对话 + 输入，右：信息）
+        overlay.rs          叠层：命令面板 / 后端选择 / 工具授权（状态与按键）
+        view.rs             两栏布局渲染（左：对话 + 输入，右：信息；叠层最后画）
         terminal.rs         终端生命周期：备用屏 + raw mode + Drop / panic 双兜底
         markdown/           助手正文排版
           mod.rs             pulldown-cmark 事件 → 带样式的 Span（含缓存）
@@ -444,8 +446,10 @@ harness-core/src/proxy/tui/    内置实现（界面见「内置 TUI 代理」�
 | --- | --- |
 | `Enter` | 提交：把输入交给后台对话线程（一轮进行中不可重复提交） |
 | `Alt+Enter` / `Shift+Enter` | 输入区换行 |
-| `Esc` | 清空输入 |
-| `Ctrl+C` | 退出（raw mode 下它不是 SIGINT，必须自己映射） |
+| `Ctrl+P` | 打开 / 关闭命令面板 |
+| `Esc` | 有叠层时关闭它（授权弹窗按拒绝）；没有叠层时清空输入 |
+| `Ctrl+C` | 退出（raw mode 下它不是 SIGINT，必须自己映射；挂起的授权会回成拒绝） |
+| `↑` `↓` / `Tab` / `Shift+Tab` | 叠层里逐项选择（命令面板与后端选择支持过滤） |
 | `←` `→` `↑` `↓` / `Home` / `End` | 输入框内移动光标（行首 / 行尾） |
 | `Ctrl+↑` `Ctrl+↓` / `PgUp` `PgDn` | 对话区逐行 / 逐页回看，回到底部自动恢复跟随 |
 | `Ctrl+End` | 回到对话底部并恢复跟随 |
@@ -491,6 +495,25 @@ harness-core/src/proxy/tui/    内置实现（界面见「内置 TUI 代理」�
 - 结束原因决定旁注措辞：拦截 / 取消不再显示成「失败」。
 
 工具清单每步从 `harness:tool` 取（按名字排序），执行受 `harness:fs` 围栏约束。
+
+### 叠层（弹窗）
+
+三个叠层共用一套栈：命令面板、模型 / 后端选择、工具授权。实现是「底层照常画 → 叠层最后画」，
+没有窗口系统 —— 每个叠层是一个居中矩形，`Clear` 清掉底层字符后再画面板（`overlay.rs` 管状态与
+按键，`view.rs` 管绘制）。栈顶独占输入，底下的叠层只负责显示；`Esc` 关掉栈顶。
+
+- **命令面板**（`Ctrl+P`）：输入过滤（不区分大小写，匹配标题与描述），`↑↓` 选择、`Enter` 执行。
+  当前命令：切换模型 / 后端、清空输入、回到底部、退出。
+- **模型 / 后端选择**：列出 `ProviderRegistry::kinds()`（已排序），`Enter` 用**空参数**装载选中的
+  提供商（预设读环境变量与默认值，插件用自己参数的默认值），成功后 `Agent::set_model` 切到下一步
+  生效，并把模型登记回 `harness:llm`。需要目录或密钥的后端会失败，原因写进对话记录，界面不崩。
+- **工具授权**：模型请求执行有副作用的工具（当前是内置 `write_file`）时，对话线程在
+  `ToolCallRequested` 之后阻塞，等界面回决定；`允许一次` / `本次会话总是允许` / `拒绝`，
+  `Esc` 等同拒绝，`y` / `a` / `n` 是快捷键。拒绝不终止轮，原因作为失败结果回到模型。
+  「总是允许」只对本次会话生效（进程退出即失效）。
+
+叠层打开时鼠标点击与滚轮都不再落到输入框 / 对话区（点击忽略，滚轮改作列表选择）；
+授权请求到达时即使命令面板开着，也会压在它上面。
 
 ### 三条兜底与三个终端能力（已实现）
 
@@ -915,9 +938,9 @@ Windows 上是对应的 `.dll`，由 `DLL_PREFIX` / `DLL_SUFFIX` 拼出），日
 | 文本后端基座（`chat`：传输 / wire / 方言 / 预设 / 流式） | **已完成**：`Chat` 给出 `encode(消息, 工具) → post → decode` 与 SSE `stream` 唯一骨架；六个 OpenAI 兼容服务商只加预设常量；DeepSeek 的 `thinking` 走方言钩子；新增服务商只加预设/方言，不动 ABI |
 | 本地 llama.cpp 后端（GGUF + llama-server） | **已完成**：外部常驻（探活 `/health`）与托管（挑空闲端口、异步 `prewarm`、显式 `shutdown_all`）两种形态；`chat_template_kwargs` 关思考；真实 0.6B 权重实测拉起/就绪/调用/回收 |
 | 生成后端接入（OpenAI 兼容，含 DeepSeek） | **已完成**：上下文快照进、回复出；**SSE 流式增量**（正文 / 推理内容）与**工具调用**（分片归并）可用；`finish_reason` 当数据处理；无后端时走降级件并报出原因。自动重试**未做** |
-| 工具服务（`harness:tool`：契约 / 容器 / 内置工具） | **已完成**：`Tool`（name / description / parameters / execute）+ `ToolService`（登记 / 取用 / 排序清单）；宿主登记 `read_file` / `write_file`，文件访问一律走 `harness:fs`；模型请求随 `tools` 下发 |
+| 工具服务（`harness:tool`：契约 / 容器 / 内置工具） | **已完成**：`Tool`（name / description / parameters / execute）+ `ToolService`（登记 / 取用 / 排序清单）；宿主登记 `read_file` / `write_file`，文件访问一律走 `harness:fs`；模型请求随 `tools` 下发。`write_file` 执行前走 TUI 授权（`tool::requires_approval`） |
 | 启动代理（宿主内置 `tui`，插件可接替或新增） | **已完成**：`Proxy`（能力）+ `ProxyService`（容器）；落表按 `Proxy::name()`、同名覆盖并记警告；代理表与 service 表独立 |
-| 内置 TUI（两栏布局：对话记录 / 输入框 / 信息栏） | **已完成**：真实输入与光标、鼠标点击定位与滚轮滚动、粘贴（含中文）、中文按显示宽度折行、滚动与跟随、终端恢复双兜底；**对话已接线** —— Enter 进后台线程、流式增量落地、助手正文按 Markdown 渲染（代码块 / 列表 / 表格 / 引用 / 链接）、推理与工具各占独立块；右栏仅一行状态 |
+| 内置 TUI（两栏布局：对话记录 / 输入框 / 信息栏） | **已完成**：真实输入与光标、鼠标点击定位与滚轮滚动、粘贴（含中文）、中文按显示宽度折行、滚动与跟随、终端恢复双兜底；**对话已接线** —— Enter 进后台线程、流式增量落地、助手正文按 Markdown 渲染（代码块 / 列表 / 表格 / 引用 / 链接）、推理与工具各占独立块；**叠层** —— Ctrl+P 命令面板、运行时后端切换、写工具授权；右栏仅一行状态 |
 | 命名空间身份（`NamespacedKey`） | **已完成**：service 用它做隔离（同名可并存）；proxy 不用它 —— 名字就是 `Proxy::name()` |
 | 数据目录与文件系统（`~/.harness`、`HARNESS_HOME` 覆盖、声明即登记、首次生成不覆盖、原子写） | **已完成**：`FileManager` 在 `harness-api`，宿主条目全部经它取路径 |
 | 自动化测试 | 按当前约定**不在源码里写测试模块**（`cargo test` 跑 0 个）：验证靠宿主实跑 + `clippy`。曾有的 347 个内嵌测试已全部移除（2026-11-04） |
@@ -943,6 +966,19 @@ Windows 上是对应的 `.dll`，由 `DLL_PREFIX` / `DLL_SUFFIX` 拼出），日
   （`pulldown-cmark` → ratatui `Span`，CJK 按显示宽度折行）；
 - **验证**：`cargo check` / `clippy` 通过；`cargo test` 仍为 0 个用例；
 - **已知限制**：工具策略取部署默认（会话级策略未接）、自动重试未做、判别 / 向量无真实后端。
+
+### 2026-11-15：TUI 叠层（命令面板 / 后端切换 / 工具授权）
+
+- **叠层框架**：`overlay.rs` 管状态与按键，`view.rs` 最后绘制（`Clear` + 居中矩形）；
+  `App.overlays` 是栈，栈顶独占输入，`Esc` 关栈顶，`Ctrl+C` 全局退出并回绝挂起授权。
+- **命令面板**：`Ctrl+P`，过滤 + `↑↓` + `Enter`；命令有切换后端、清空输入、回到底部、退出。
+- **后端切换**：按 `ProviderRegistry::kinds()` 列出，空参数装载；成功后 `Agent` 换模型
+  （下一步生效）并登记回 `harness:llm`；失败原因进对话记录。
+- **工具授权**：`write_file` 执行前弹窗（允许一次 / 总是允许 / 拒绝）；对话线程阻塞等决定，
+  拒绝作为失败结果回到模型。策略集中在 `tool::requires_approval`，插件工具暂不放行。
+- **验证**：`cargo check` / `clippy` 通过；tmux 下实跑命令面板、过滤、后端切换（切到
+  `hello:plugin-llm` 并完成一轮对话）、授权允许 / 拒绝两条路径（临时改插件返回 `write_file`
+  调用，验证后已还原）；`cargo test` 仍为 0 个用例。
 
 ## 命名区分
 

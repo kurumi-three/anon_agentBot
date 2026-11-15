@@ -13,7 +13,10 @@ pub fn map(key: KeyEvent) -> Action {
 
     match key.code {
         KeyCode::Char('c') if ctrl => Action::Quit,
-        KeyCode::Esc => Action::ClearInput,
+        KeyCode::Char('p') if ctrl => Action::Palette,
+        KeyCode::Esc => Action::Cancel,
+        KeyCode::Tab => Action::Next,
+        KeyCode::BackTab => Action::Prev,
 
         // Shift+Enter 一并当换行：部分终端把它与 Alt+Enter 混发
         KeyCode::Enter if alt || shift => Action::Newline,

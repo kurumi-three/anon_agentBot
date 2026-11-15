@@ -3,6 +3,9 @@
 //! 对话记录**只由事件投影**而来（`UserMessage` / `AssistantMessage`），界面自己不塞消息 ——
 //! 这样"屏幕上看到的"和"上下文里记着的"永远一致。
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
 
 use harness_api::agent::{TurnEndReason, TurnId, Usage};
@@ -10,16 +13,21 @@ use harness_api::model::Delta;
 use ratatui::layout::{Position, Rect};
 
 use super::editor::Editor;
+use super::overlay::{Approval, CommandId, Decision, Overlay, OverlayOutcome, Palette, Picker};
 
 /// reducer 需要外部执行的效果（界面循环负责落地）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     /// 把一条用户输入交给对话线程。
     Submit(String),
+    /// 装载并切换生成后端（`Provider::kind`）。
+    SwitchBackend(String),
 }
 
 /// 对话线程回流的进展。
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// 授权请求带一个返回决定的发送端，所以这个类型**不能**再派生 `Clone` / `PartialEq`。
+#[derive(Debug)]
 pub enum UiEvent {
     TurnStarted {
         turn: TurnId,
@@ -49,6 +57,13 @@ pub enum UiEvent {
         reason: TurnEndReason,
         error: Option<String>,
     },
+    /// 模型请求执行有副作用的工具，等用户决定。
+    ApprovalRequest {
+        tool: String,
+        arguments: String,
+        /// 决定送回被阻塞的对话线程。
+        reply: Sender<Decision>,
+    },
 }
 
 /// 用户意图：键盘 / 鼠标 / 粘贴翻译后的动作。
@@ -56,7 +71,10 @@ pub enum UiEvent {
 pub enum Action {
     None,
     Quit,
-    ClearInput,
+    Palette,
+    Cancel,
+    Next,
+    Prev,
     Submit,
     Newline,
     Insert(char),
@@ -171,12 +189,23 @@ pub struct App {
     live_assistant: Option<usize>,
     /// 正在接收推理增量的块下标。
     live_reasoning: Option<usize>,
+    /// 叠层栈：栈顶接收输入，渲染顺序也从底到顶。
+    pub overlays: Vec<Overlay>,
+    /// 可选的生成后端（`Provider::kind` 快照，打开选择器时用）。
+    backends: Vec<String>,
+    /// "本次会话总是允许"：授权弹窗与会话线程共享。
+    always_allow: Arc<AtomicBool>,
     pub status: String,
     pub quit: bool,
 }
 
 impl App {
-    pub fn new(model: String, live: bool) -> Self {
+    pub fn new(
+        model: String,
+        live: bool,
+        backends: Vec<String>,
+        always_allow: Arc<AtomicBool>,
+    ) -> Self {
         let suffix = if live {
             String::new()
         } else {
@@ -197,6 +226,9 @@ impl App {
             turn: None,
             live_assistant: None,
             live_reasoning: None,
+            overlays: Vec::new(),
+            backends,
+            always_allow,
             status: format!("就绪{suffix}：{model}"),
             quit: false,
         }
@@ -204,12 +236,27 @@ impl App {
 
     /// 应用一个用户动作；需要外部执行的意图以 [`Effect`] 返回。
     pub fn apply(&mut self, action: Action) -> Option<Effect> {
+        // 退出是全局键：叠层开着也照样退出，且要把挂起的授权回成拒绝
+        if action == Action::Quit {
+            self.dismiss_overlays();
+            self.quit = true;
+            return None;
+        }
+
+        // 有叠层时栈顶独占输入，底层编辑器与滚动都收不到键
+        if !self.overlays.is_empty() {
+            return self.apply_overlay(action);
+        }
+
         let width = usize::from(self.input_width);
 
         match action {
             Action::None => {}
-            Action::Quit => self.quit = true,
-            Action::ClearInput => self.editor.clear(),
+            // 退出已在方法入口处理
+            Action::Quit => {}
+            Action::Palette => self.open_palette(),
+            Action::Cancel => self.editor.clear(),
+            Action::Next | Action::Prev => {}
             Action::Submit => return self.submit(),
             Action::Newline => self.editor.newline(),
             Action::Insert(ch) => self.editor.insert_char(ch),
@@ -229,6 +276,95 @@ impl App {
         }
 
         None
+    }
+
+    /// 叠层栈顶处理一个动作；需要外部执行的意图以 [`Effect`] 返回。
+    fn apply_overlay(&mut self, action: Action) -> Option<Effect> {
+        let index = self.overlays.len().checked_sub(1)?;
+
+        let outcome = self.overlays[index].handle(action);
+
+        match outcome {
+            OverlayOutcome::None => None,
+            OverlayOutcome::Close => {
+                self.overlays.pop();
+                None
+            }
+            OverlayOutcome::Command(command) => {
+                self.run_command(command);
+                None
+            }
+            OverlayOutcome::SwitchBackend(kind) => {
+                self.overlays.pop();
+                Some(Effect::SwitchBackend(kind))
+            }
+            OverlayOutcome::Approval(decision) => {
+                let Some(Overlay::Approval(approval)) = self.overlays.pop() else {
+                    return None;
+                };
+
+                if decision == Decision::AllowAlways {
+                    self.always_allow.store(true, Ordering::Relaxed);
+                }
+
+                // 对话线程正阻塞等这个决定；发送失败说明它已经不在了
+                let _ = approval.reply.send(decision);
+                None
+            }
+        }
+    }
+
+    /// 执行命令面板选中的命令。
+    fn run_command(&mut self, command: CommandId) {
+        self.overlays.pop();
+
+        match command {
+            CommandId::Model => {
+                self.overlays
+                    .push(Overlay::Picker(Picker::new(self.backends.clone())));
+            }
+            CommandId::ClearInput => self.editor.clear(),
+            CommandId::Bottom => {
+                self.follow = true;
+                self.scroll = self.max_scroll();
+            }
+            CommandId::Quit => {
+                self.dismiss_overlays();
+                self.quit = true;
+            }
+        }
+    }
+
+    /// 打开命令面板。
+    fn open_palette(&mut self) {
+        self.overlays.push(Overlay::Palette(Palette::new()));
+    }
+
+    /// 丢弃全部叠层；授权叠层会回一个"拒绝"，避免对话线程悬挂。
+    fn dismiss_overlays(&mut self) {
+        for overlay in self.overlays.drain(..) {
+            overlay.dismiss();
+        }
+    }
+
+    /// 只丢弃授权叠层：对话线程已经结束（或消失）时，挂起的授权不会再有人接收。
+    fn dismiss_approvals(&mut self) {
+        let mut kept = Vec::with_capacity(self.overlays.len());
+
+        for overlay in self.overlays.drain(..) {
+            if matches!(overlay, Overlay::Approval(_)) {
+                overlay.dismiss();
+            } else {
+                kept.push(overlay);
+            }
+        }
+
+        self.overlays = kept;
+    }
+
+    /// 往对话记录里追加一条系统旁注（切换后端成功 / 失败等）。
+    pub fn push_note(&mut self, text: impl Into<String>) {
+        self.push(Block::note(text));
     }
 
     /// 应用一条来自对话线程的进展。
@@ -290,6 +426,15 @@ impl App {
                     "{name} 结果：{}",
                     tool_preview(&content)
                 )));
+            }
+            UiEvent::ApprovalRequest {
+                tool,
+                arguments,
+                reply,
+            } => {
+                self.status = format!("等待授权：{tool}");
+                self.overlays
+                    .push(Overlay::Approval(Approval::new(tool, arguments, reply)));
             }
             UiEvent::TurnFinished { reason, error } => {
                 self.live_assistant = None;
@@ -372,6 +517,7 @@ impl App {
 
         self.pending = false;
         self.turn = None;
+        self.dismiss_approvals();
         self.status = "空闲（上一轮：对话线程意外结束）".to_string();
         self.push(Block::note(
             "本轮失败：对话线程意外结束（模型实现里可能有 panic）",
@@ -381,7 +527,13 @@ impl App {
     }
 
     /// 鼠标点击：落在输入框里就把光标移到点击处，点别处不动。
+    ///
+    /// 有叠层时叠层独占输入，点击一律忽略（叠层内的鼠标选择还没做）。
     pub fn click(&mut self, column: u16, row: u16) {
+        if !self.overlays.is_empty() {
+            return;
+        }
+
         let area = self.input_area;
 
         if !area.contains(Position::new(column, row)) {
