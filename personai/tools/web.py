@@ -24,6 +24,8 @@ from personai.tools.capabilities import ToolCapabilities
 
 import ipaddress
 import socket
+import threading
+from contextvars import ContextVar
 from typing import Any, Optional
 from urllib.parse import urlparse, urlunparse
 
@@ -465,6 +467,75 @@ def looks_like_html_shell(content_type: str, text: str) -> bool:
 
 # ── web_search ──
 
+# 同一轮里连续失败几次就停。按轮计数：工具环每轮开始时换一个新计数器
+# （reset_search_failures，与注入标记一起），不跨会话、不跨轮。计数器是
+# 可变对象而不是整数：群聊里两次搜索在复制出的上下文里并行执行，复制的
+# 上下文仍指向同一个计数器，失败次数才能带回本轮。
+SEARCH_FAILURE_LIMIT = 2
+SEARCH_UNAVAILABLE = (
+    "搜索服务这一轮连续失败，暂时不可用（多半是网络或代理问题），本轮不要再搜索。"
+    "请直接根据已有知识回答，并告诉用户这次没能联网核实。"
+)
+
+
+class _FailureCount:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.value = 0
+
+    def add(self) -> int:
+        with self._lock:
+            self.value += 1
+            return self.value
+
+    def clear(self) -> None:
+        with self._lock:
+            self.value = 0
+
+
+_search_failures: ContextVar[Optional[_FailureCount]] = ContextVar("personai_search_failures", default=None)
+
+
+def reset_search_failures() -> None:
+    """Start a turn's count (run_tool_loop) or drop it (clear_search_failures)."""
+    _search_failures.set(_FailureCount())
+
+
+def clear_search_failures() -> None:
+    _search_failures.set(None)
+
+
+def _search_failure_count() -> int:
+    counter = _search_failures.get()
+    return counter.value if counter is not None else 0
+
+
+def _search_failed(message: str, *, ok: bool = False) -> ToolResult:
+    # Outside a tool loop there is no turn to count within, so nothing is
+    # remembered: a direct call always searches, and no later call is blocked.
+    counter = _search_failures.get()
+    if counter is not None and counter.add() >= SEARCH_FAILURE_LIMIT:
+        message += "\n" + SEARCH_UNAVAILABLE
+    return _ok(message) if ok else _err(message)
+
+
+def _system_proxy() -> Optional[str]:
+    """系统或环境里配置的 HTTPS 代理（Windows 的“使用代理服务器”、HTTPS_PROXY 等）。
+
+    与 httpx 读到的是同一份（urllib.request.getproxies）。没有配置时返回 None，
+    直连。NO_PROXY / 绕过列表不处理：搜索只访问公网搜索引擎。
+    """
+    import urllib.request
+
+    proxies = urllib.request.getproxies()
+    proxy = proxies.get("https") or proxies.get("http") or ""
+    if not proxy:
+        return None
+    if "://" not in proxy:
+        proxy = "http://" + proxy
+    return proxy
+
+
 
 def tool_web_search(args: dict[str, Any], *, allow_fetch: bool = True) -> ToolResult:
     """关键词搜索，返回标题 + 链接 + 摘要。"""
@@ -498,17 +569,27 @@ def tool_web_search(args: dict[str, Any], *, allow_fetch: bool = True) -> ToolRe
             + ("（或只用 web_fetch 直接读你给的链接）" if allow_fetch else "")
         )
 
+    # 本轮已经连续失败过：搜索服务大概率不可用（多半是网络或代理），再换
+    # 关键词只会每次多等几秒。直接告诉模型停手，不再发请求。
+    if _search_failure_count() >= SEARCH_FAILURE_LIMIT:
+        return _err(SEARCH_UNAVAILABLE)
+
     backend = cfg.search_backend or "auto"
     try:
-        with DDGS(timeout=int(cfg.timeout_seconds)) as ddgs:
+        # ddgs 不读系统代理；网页读取用的 httpx 会读。两边走同一个代理，
+        # 开着代理的机器上搜索才不会直连失败（见 _system_proxy）。
+        with DDGS(proxy=_system_proxy(), timeout=int(cfg.timeout_seconds)) as ddgs:
             raw_results = list(
                 ddgs.text(query, backend=backend, max_results=limit * 2)
             )
     except Exception as exc:  # noqa: BLE001
-        return _err(f"搜索失败：{type(exc).__name__}: {exc}")
+        return _search_failed(f"搜索失败：{type(exc).__name__}: {exc}")
 
     if not raw_results:
-        return _ok(f"没搜到 {query!r} 的结果。")
+        return _search_failed(f"没搜到 {query!r} 的结果。", ok=True)
+    counter = _search_failures.get()
+    if counter is not None:
+        counter.clear()
 
     lines = [f"搜索 {query!r} 的结果："]
     shown = 0
