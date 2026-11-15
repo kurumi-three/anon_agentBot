@@ -17,8 +17,9 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use harness_api::context::Message;
-use harness_api::model::{Fatal, LlmModel, Model, ModelRef, Reply};
+use harness_api::model::{Delta, Fatal, LlmModel, Model, ModelRef, Reply};
 use harness_api::provider::{LoadError, LoadSpec, Provider};
+use harness_api::tool::Tool;
 
 use self::server::{Server, ServerSpec};
 use crate::provider::parse_params;
@@ -153,16 +154,25 @@ impl LlmModel for Llama {
         true
     }
 
-    fn encode(&self, messages: &[Message]) -> Result<String, Fatal> {
-        self.chat.encode(messages)
+    fn encode(&self, messages: &[Message], tools: &[&'static dyn Tool]) -> Result<String, Fatal> {
+        self.chat.encode(messages, tools)
     }
 
     fn decode(&self, body: &str) -> Result<Reply, String> {
         self.chat.decode(body)
     }
 
-    fn complete(&self, messages: &[Message]) -> Result<Reply, String> {
-        self.chat.complete(messages)
+    fn complete(&self, messages: &[Message], tools: &[&'static dyn Tool]) -> Result<Reply, String> {
+        self.chat.complete(messages, tools)
+    }
+
+    fn stream(
+        &self,
+        messages: &[Message],
+        tools: &[&'static dyn Tool],
+        on_delta: &mut dyn FnMut(Delta),
+    ) -> Result<Reply, String> {
+        self.chat.stream(messages, tools, on_delta)
     }
 }
 

@@ -35,7 +35,7 @@
 pub mod llm;
 pub mod protocol;
 
-pub use llm::{Fatal, LlmModel, Reply};
+pub use llm::{Delta, Fatal, LlmModel, Reply};
 pub use protocol::{Answer, Answers, OptionProbability, Question, QuestionKind, Response};
 
 use crate::NamespacedKey;

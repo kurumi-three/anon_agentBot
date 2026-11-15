@@ -9,6 +9,7 @@ pub mod provider;
 mod proxy;
 pub mod sandbox;
 mod service;
+mod tool;
 
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
@@ -24,6 +25,7 @@ use harness_api::proxy::{Proxy, ProxyService};
 use harness_api::sandbox::exec::SandboxRunner;
 use harness_api::sandbox::fs::FileSystem;
 use harness_api::service::ServiceInterface;
+use harness_api::tool::{Tool, ToolService};
 
 use self::config::Config;
 use self::config::files as config_files;
@@ -129,7 +131,26 @@ fn register_builtins() -> Startup {
     require::<dyn EventService>(&*EVENT_SERVICE, "事件服务")?;
     require::<dyn ModelService>(&*MODEL_SERVICE, "模型目录")?;
     require::<dyn ProviderRegistry>(&*PROVIDER_REGISTRY, "提供商注册表")?;
-    require::<dyn FileSystem>(&sandbox::fs::DEFAULT_HUB, "文件中间层")
+    require::<dyn FileSystem>(&sandbox::fs::DEFAULT_HUB, "文件中间层")?;
+
+    // 工具表：容器先入服务表，再登记宿主自带的文件工具（插件可登记同名工具接替）
+    require::<dyn ToolService>(&*tool::SERVICE, "工具注册表")?;
+
+    let tools = tool::service()?;
+    let builtins: [&'static dyn Tool; 2] = [
+        &tool::builtin::read_file::TOOL,
+        &tool::builtin::write_file::TOOL,
+    ];
+
+    for builtin in builtins {
+        if !tools.register(builtin, HOST_NAMESPACE) {
+            log::warn!(target: "host", "内置工具登记被拒：{}", builtin.name());
+        }
+    }
+
+    log::info!(target: "host", "内置工具：{}", tool::names_label());
+
+    Ok(())
 }
 
 fn assemble_models(config: &Config) -> Startup {

@@ -1,32 +1,47 @@
-//! 最简单轮对话：一句输入进、一段回复出，上下文由 [`History`] 保管。
+//! 对话循环：一轮里按步调用模型，步内执行工具。
 //!
 //! ```text
-//! 用户输入 → 写入上下文 → TurnStart / UserMessage 事件
-//!          → model.complete(上下文快照) → 回复写入上下文
-//!          → AssistantMessage / TurnEnd 事件
+//! 用户输入 → 写上下文 → TurnStart
+//!   step N: StepStart → model.complete(快照, 工具清单)
+//!     ├─ 无工具调用 → 写助手消息 → StepEnd(结论) → TurnEnd
+//!     └─ 有工具调用 → 写助手消息 → 逐个 call:
+//!          ToolCallRequested（可取消）→ 执行 → ToolResult → 写 tool 消息
+//!        → StepEnd(Continue) → step N+1
 //! ```
 //!
-//! 多轮成立的关键：每次请求送出的是 [`History`] 的完整快照。
-//! 持有的是能力引用（[`LlmModel`]），用哪一个由模型目录决定。
-//! 刻意不做 turn / step 骨架、工具、预算、流式与上下文压缩（留给后来的循环）。
+//! 纪律（见 [`harness_api::agent`]）：**判据都是数据** —— 步结束 = 没有工具调用；
+//! 轮结束 = 某步给出结论。循环不靠钩子顺序表达结束。
+//!
+//! 不做的：流式、上下文压缩、按轮裁剪 —— 它们建立在这条骨架上，另起。
+//!
+//! 策略来源：工具执行需要沙箱策略，当前取宿主的部署默认策略
+//! （[`DEFAULT_HUB`]），会话级策略等有需要再从这里传进来。
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use harness_api::agent::{TurnEndReason, TurnId};
-use harness_api::context::event::{AssistantMessage, UserMessage};
-use harness_api::context::{History, Message, user};
-use harness_api::event::agent::{TurnEnd, TurnStart};
-use harness_api::event::{Event, EventService};
-use harness_api::model::{LlmModel, Reply};
+use harness_api::agent::{StepOutcome, TurnEndReason, TurnId, Usage};
+use harness_api::context::event::{AssistantMessage, ToolResult, UserMessage};
+use harness_api::context::{History, Message, ToolCall, user};
+use harness_api::event::agent::{StepEnd, StepStart, ToolCallRequested, TurnEnd, TurnStart};
+use harness_api::event::{Cancellable, Event, EventService};
+use harness_api::model::{Delta, LlmModel};
+use harness_api::tool::{ToolContext, ToolOutcome, ToolService};
+
+use crate::sandbox::fs::DEFAULT_HUB;
+
+/// 一轮最多走多少步：防止模型在工具之间无限循环（步数预算）。
+const MAX_STEPS: u64 = 32;
 
 /// 对话的执行者。
 ///
-/// 持有生成模型、事件服务与**跨轮存在的上下文** ——
+/// 持有生成模型、事件服务、工具容器与**跨轮存在的上下文** ——
 /// 上下文放在这里，而不是每次调用现拼，这是多轮能成立的原因。
 pub struct Agent {
     model: &'static dyn LlmModel,
     events: &'static dyn EventService,
+    tools: &'static dyn ToolService,
     history: Arc<History>,
     /// 轮号计数器：从 1 开始，单调递增。
     turns: AtomicU64,
@@ -34,19 +49,25 @@ pub struct Agent {
 
 impl Agent {
     /// 装配（上下文从空开始）。
-    pub fn new(model: &'static dyn LlmModel, events: &'static dyn EventService) -> Self {
-        Self::with_history(model, events, Arc::new(History::new()))
+    pub fn new(
+        model: &'static dyn LlmModel,
+        events: &'static dyn EventService,
+        tools: &'static dyn ToolService,
+    ) -> Self {
+        Self::with_history(model, events, tools, Arc::new(History::new()))
     }
 
     /// 装配（带既有上下文：系统提示、恢复出来的历史等）。
     pub fn with_history(
         model: &'static dyn LlmModel,
         events: &'static dyn EventService,
+        tools: &'static dyn ToolService,
         history: Arc<History>,
     ) -> Self {
         Self {
             model,
             events,
+            tools,
             history,
             turns: AtomicU64::new(0),
         }
@@ -62,45 +83,161 @@ impl Agent {
         self.model.is_live()
     }
 
-    /// 跑一轮：写上下文 → 发事件 → 调模型 → 回复写上下文 → 发事件。
+    /// 跑一轮：写上下文 → 发事件 → 循环步进，直到模型给出结论。
     ///
-    /// **会阻塞到模型回复**，调用方负责把它放到后台线程。
-    pub fn say(&self, input: &str) {
+    /// **会阻塞到本轮结束**，调用方负责把它放到后台线程。
+    pub fn say(&self, input: &str, on_delta: &mut dyn FnMut(Delta)) {
         let turn = self.turns.fetch_add(1, Ordering::Relaxed) + 1;
 
-        self.emit(&mut TurnStart::new(turn));
+        let mut start = TurnStart::new(turn);
+        self.emit(&mut start);
+
+        if start.is_cancelled() {
+            let reason = start.cancel_reason().unwrap_or("被拦截").to_string();
+            self.emit(&mut TurnEnd::new(turn, TurnEndReason::Blocked).with_error(reason));
+            return;
+        }
 
         // 用户消息先落上下文：即便模型调用失败，这句话也确实进过上下文
         let message = user(input);
         self.history.push(message.clone());
         self.emit(&mut UserMessage::new(turn, message));
 
-        match self.model.complete(&self.history.snapshot()) {
-            Ok(reply) => self.finish_completed(turn, reply),
-            Err(error) => self.finish_failed(turn, error),
+        self.run_turn(turn, on_delta);
+    }
+
+    /// 步进循环：每步一次模型调用，步内的工具调用同步执行。
+    fn run_turn(&self, turn: TurnId, on_delta: &mut dyn FnMut(Delta)) {
+        let mut step = 1;
+        let mut total_usage = None;
+
+        loop {
+            let mut start = StepStart::new(turn, step);
+            self.emit(&mut start);
+
+            // 权限 / 门禁在步级拦截：本步不给结论，轮按 Blocked 收尾
+            if start.is_cancelled() {
+                self.emit(&mut StepEnd::new(turn, step, StepOutcome::Blocked));
+                self.emit(&mut TurnEnd::new(turn, TurnEndReason::Blocked));
+                return;
+            }
+
+            let tools = self.tools.list();
+            let reply = match self
+                .model
+                .stream(&self.history.snapshot(), &tools, on_delta)
+            {
+                Ok(reply) => reply,
+                Err(error) => {
+                    self.emit(&mut StepEnd::new(turn, step, StepOutcome::Failed));
+
+                    let mut end =
+                        self.end_with(turn, TurnEndReason::Failed, Some(error), total_usage);
+                    self.emit(&mut end);
+                    return;
+                }
+            };
+
+            let usage = reply.usage;
+            total_usage = merge_usage(total_usage, usage);
+
+            let finish_reason = reply.finish_reason.clone();
+            let calls = reply.tool_calls.clone();
+
+            // 助手消息先落上下文：解码失败时上下文不留半条消息，成功则工具结果要接在它后面
+            let message = Message::from(reply);
+            self.history.push(message.clone());
+
+            let mut assistant = AssistantMessage::new(turn, step, message);
+
+            if let Some(usage) = usage {
+                assistant = assistant.with_usage(usage);
+            }
+
+            self.emit(&mut assistant);
+
+            if calls.is_empty() {
+                let (reason, error) = conclusion_of(&finish_reason);
+                self.emit(&mut StepEnd::new(turn, step, step_outcome(reason)));
+
+                let mut end = self.end_with(turn, reason, error, total_usage);
+                self.emit(&mut end);
+                return;
+            }
+
+            for call in &calls {
+                let outcome = self.run_tool(turn, step, call);
+                let mut result = if outcome.is_error() {
+                    ToolResult::failed(turn, step, call, outcome.content())
+                } else {
+                    ToolResult::ok(turn, step, call, outcome.content())
+                };
+
+                self.emit(&mut result);
+                self.history
+                    .push(Message::tool(call.id.clone(), result.content.clone()));
+            }
+
+            self.emit(&mut StepEnd::new(turn, step, StepOutcome::Continue));
+
+            if step >= MAX_STEPS {
+                let error = format!("步数预算耗尽（{MAX_STEPS} 步）");
+                let mut end = self.end_with(
+                    turn,
+                    TurnEndReason::BudgetExhausted,
+                    Some(error),
+                    total_usage,
+                );
+                self.emit(&mut end);
+                return;
+            }
+
+            step += 1;
         }
     }
 
-    /// 成功路径：回复写入上下文 + 助手消息事件 + 轮结束。
-    ///
-    /// 升格（[`Reply`] → [`Message`]）由模型契约层独占，这里只负责把手上的
-    /// 调用元数据（用量、结束原因）分发给两个事件。
-    fn finish_completed(&self, turn: TurnId, reply: Reply) {
-        let usage = reply.usage;
-        let (reason, error) = conclusion_of(&reply.finish_reason);
+    /// 执行一次工具调用：先过门禁事件，再按名字取工具，最后兜住 panic。
+    fn run_tool(&self, turn: TurnId, step: u64, call: &ToolCall) -> ToolOutcome {
+        let mut gate = ToolCallRequested::new(turn, step, call.clone());
+        self.emit(&mut gate);
 
-        let message = Message::from(reply);
-        self.history.push(message.clone());
+        // 被取消不终止轮：拒绝理由作为失败结果回到模型，由它改道
+        if gate.is_cancelled() {
+            let reason = gate.cancel_reason().unwrap_or("被拦截");
 
-        // 单步场景没有 step 抽象，step 号固定为 1
-        let mut assistant = AssistantMessage::new(turn, 1, message);
-
-        if let Some(usage) = usage {
-            assistant = assistant.with_usage(usage);
+            return ToolOutcome::failed(format!("工具调用被拒绝：{reason}"));
         }
 
-        self.emit(&mut assistant);
+        let Some(tool) = self.tools.get(&call.function.name) else {
+            return ToolOutcome::failed(format!("未知工具：{}", call.function.name));
+        };
 
+        let context = ToolContext {
+            turn,
+            step,
+            policy: DEFAULT_HUB.default_policy(),
+        };
+
+        // 工具实现由插件提供：panic 必须在这里兜住，不能让一次调用把宿主带走
+        match catch_unwind(AssertUnwindSafe(|| {
+            tool.execute(&call.function.arguments, &context)
+        })) {
+            Ok(outcome) => outcome,
+            Err(_) => ToolOutcome::failed(format!(
+                "工具「{}」执行时 panic，已跳过",
+                call.function.name
+            )),
+        }
+    }
+
+    /// 构造并发出轮结束事件。
+    fn end_with(
+        &self,
+        turn: TurnId,
+        reason: TurnEndReason,
+        error: Option<String>,
+        usage: Option<Usage>,
+    ) -> TurnEnd {
         let mut end = TurnEnd::new(turn, reason);
 
         if let Some(error) = error {
@@ -111,17 +248,39 @@ impl Agent {
             end = end.with_usage(usage);
         }
 
-        self.emit(&mut end);
-    }
-
-    /// 失败路径：只有轮结束事件，原因是可读文本。
-    fn finish_failed(&self, turn: TurnId, error: String) {
-        self.emit(&mut TurnEnd::new(turn, TurnEndReason::Failed).with_error(error));
+        end
     }
 
     /// 派发一个事件。监听器与取消位都由事件服务处理，这里不解释后果。
     fn emit(&self, event: &mut dyn Event) {
         self.events.emit(event);
+    }
+}
+
+/// 两步用量相加；任一为空按另一个走（provider 不保证每步都给用量）。
+fn merge_usage(total: Option<Usage>, step: Option<Usage>) -> Option<Usage> {
+    match (total, step) {
+        (None, step) => step,
+        (total, None) => total,
+        (Some(total), Some(step)) => Some(Usage::new(
+            total.prompt_tokens.saturating_add(step.prompt_tokens),
+            total
+                .completion_tokens
+                .saturating_add(step.completion_tokens),
+            total.total_tokens.saturating_add(step.total_tokens),
+        )),
+    }
+}
+
+/// 轮的终止原因 → 本步判定：步结束与轮结束共用同一次推导，避免两处漂移。
+fn step_outcome(reason: TurnEndReason) -> StepOutcome {
+    match reason {
+        TurnEndReason::Completed => StepOutcome::Completed,
+        TurnEndReason::MaxTokens => StepOutcome::MaxTokens,
+        TurnEndReason::Blocked => StepOutcome::Blocked,
+        TurnEndReason::Aborted => StepOutcome::Aborted,
+        TurnEndReason::Failed | TurnEndReason::Interrupted => StepOutcome::Failed,
+        TurnEndReason::BudgetExhausted => StepOutcome::BudgetExhausted,
     }
 }
 
@@ -140,7 +299,9 @@ fn conclusion_of(finish_reason: &Option<String>) -> (TurnEndReason, Option<Strin
             failed("推理资源不足（insufficient_system_resource）".to_string())
         }
         Some("aborted") => failed("生成被中断（aborted）".to_string()),
-        Some("tool_calls") => failed("模型请求了工具调用（当前未实现工具）".to_string()),
+        Some("tool_calls") => {
+            failed("结束原因是 tool_calls，但响应里没有任何工具调用（后端异常）".to_string())
+        }
         Some(other) => failed(format!("模型给出了未知的结束原因（finish_reason={other}）")),
     }
 }

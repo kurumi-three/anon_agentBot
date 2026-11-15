@@ -4,13 +4,16 @@
 //! 发出去的请求体形状由各后端自己决定，换后端只换一份 encode/decode。
 //!
 //! 两条纪律：
-//! 1. **encode 是整请求级的** —— 拿到完整 `&[Message]`，配对校验、按位置编码都在请求级做；
+//! 1. **encode 是整请求级的** —— 拿到完整 `&[Message]` 与工具清单，配对校验、按位置编码
+//!    都在请求级做；
 //! 2. **不认识就拒绝** —— 出现本后端编码不了的字段时返回 [`Fatal::Unsupported`] 并点名字段，
 //!    绝不静默丢弃（丢弃是无声的数据损坏）。
 
 use crate::agent::Usage;
 use crate::context::Message;
+use crate::context::message::ToolCall;
 use crate::model::Model;
+use crate::tool::Tool;
 
 /// 请求无法构造的原因；点名字段是结构性的，不是文案约定。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,31 +67,75 @@ impl std::fmt::Display for Fatal {
 
 impl std::error::Error for Fatal {}
 
+/// 流式增量。
+///
+/// 高频数据：**不走事件总线**，由 [`LlmModel::stream`] 直接回调给调用方
+/// （事件适合"一次性 fan-out + 可取消"，不适合每个 token 一次）。
+///
+/// # ⚠ 跨边界纪律
+///
+/// 它会以值的形式过 dylib 边界，**判别式是 ABI 的一部分**：变体增删/重排必须同时
+/// +1 [`crate::ABI_VERSION`]（与 [`crate::model::ModelRef`] 同一条纪律）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Delta {
+    /// 正文增量。
+    Text(String),
+    /// 推理内容增量（思考模式）。
+    Reasoning(String),
+}
+
 /// 生成模型：一次调用换一条回复。身份（`name` / `ready` / `prewarm`）继承自 [`Model`]。
 pub trait LlmModel: Model {
     /// 是否真的会调用远端/本地推理（降级件返回 `false`）。
     fn is_live(&self) -> bool;
 
-    /// canonical 上下文 → 本后端的实际请求体。
+    /// canonical 上下文 + 工具清单 → 本后端的实际请求体。
     ///
     /// 返回 `String`：各家请求形状差异极大，且本 crate 零第三方依赖，序列化由实现者自己做。
     /// 失败时必须说明是哪个 canonical 字段编码不了（[`Fatal::Unsupported`]）。
-    fn encode(&self, messages: &[Message]) -> Result<String, Fatal>;
+    ///
+    /// `tools` 是本次可用的工具（空表表示不启用工具调用）。工具定义由实现者按自己的协议
+    /// 拼进请求体 —— 契约层只提供 `name` / `description` / `parameters` 三个只读投影。
+    fn encode(&self, messages: &[Message], tools: &[&'static dyn Tool]) -> Result<String, Fatal>;
 
-    /// 本后端的实际响应体 → canonical 回复。
+    /// 本后端的实际响应体 → canonical 回复（含工具调用）。
     fn decode(&self, body: &str) -> Result<Reply, String>;
 
     /// 单次调用，`messages` 是本次请求的完整上下文（含历史）。
-    fn complete(&self, messages: &[Message]) -> Result<Reply, String>;
+    fn complete(&self, messages: &[Message], tools: &[&'static dyn Tool]) -> Result<Reply, String>;
+
+    /// 流式调用：增量经 `on_delta` 实时回调，返回与 [`complete`](Self::complete) 同形的最终结果。
+    ///
+    /// 默认实现退化成"一次性"：调用 [`complete`](Self::complete)，把整段正文作为一个
+    /// [`Delta::Text`] 发出。支持 SSE 的后端（[`crate::chat::Chat`]）覆写它。
+    ///
+    /// 纪律：`on_delta` 只在**本调用内**有效，实现方不得保存它；
+    /// 回调期间允许阻塞调用线程（界面侧自己决定怎么消费）。
+    fn stream(
+        &self,
+        messages: &[Message],
+        tools: &[&'static dyn Tool],
+        on_delta: &mut dyn FnMut(Delta),
+    ) -> Result<Reply, String> {
+        let reply = self.complete(messages, tools)?;
+
+        if !reply.text.is_empty() {
+            on_delta(Delta::Text(reply.text.clone()));
+        }
+
+        Ok(reply)
+    }
 }
 
 /// 一次生成调用的结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {
-    /// 助手正文。
+    /// 助手正文；只请求工具时为空串。
     pub text: String,
     /// thinking 模式的推理内容（非思考模式为 `None`）。
     pub reasoning: Option<String>,
+    /// 模型请求的工具调用；没有就是空表（工具调用与正文可以同时出现）。
+    pub tool_calls: Vec<ToolCall>,
     /// 用量统计（后端没给就是 `None`）。
     pub usage: Option<Usage>,
     /// 后端给出的结束原因，原样保留。
@@ -100,16 +147,27 @@ pub struct Reply {
 /// 转换只有一个出处：字段高度重叠，各调用方自己抄就会静默漏抄。
 /// 边界规则是**消息只承载内容，调用元数据走事件**，所以 `usage` / `finish_reason`
 /// 在这里显式丢掉。
+///
+/// 带工具调用的回合 `content` 按协议可以是空：这时用 `None` 而不是空串，
+/// 回传时序列化成 `content: null`（与 OpenAI 兼容协议的助手消息形状一致）。
 impl From<Reply> for Message {
     fn from(reply: Reply) -> Self {
         let Reply {
             text,
             reasoning,
+            tool_calls,
             usage: _,
             finish_reason: _,
         } = reply;
 
-        let mut message = Message::assistant(text);
+        let mut message = if tool_calls.is_empty() {
+            Message::assistant(text)
+        } else {
+            let mut message = Message::assistant_tool_calls(tool_calls);
+            message.content = if text.is_empty() { None } else { Some(text) };
+            message
+        };
+
         message.reasoning_content = reasoning;
         message
     }

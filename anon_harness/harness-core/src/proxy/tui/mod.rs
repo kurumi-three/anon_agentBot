@@ -1,11 +1,13 @@
 //! TUI 启动代理：全屏两栏界面（左栏对话记录 + 输入框，右栏信息栏）。
 //!
 //! 本模块只做代理该做的事 —— 报名字、启动会话、收尾；界面本身在
-//! [`session`]（终端与主循环）、[`view`]（画面）、[`app`]（状态）、[`editor`]（输入）。
+//! [`session`]（终端与主循环）、[`view`]（画面）、[`app`]（状态）、[`editor`]（输入）、
+//! [`markdown`]（正文排版）。
 
 mod app;
 mod editor;
 mod input;
+mod markdown;
 mod session;
 mod terminal;
 mod view;

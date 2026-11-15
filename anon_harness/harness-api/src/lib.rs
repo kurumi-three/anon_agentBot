@@ -1,7 +1,7 @@
 //! harness 的契约层 + 可复用基座。
 //!
-//! 契约模块（`abi` / `plugin` / `service` / `proxy` / `event` / `context` / `agent` /
-//! `model` / `provider` / `sandbox`）零第三方依赖；可复用基座有两个：
+//! 契约模块（`abi` / `plugin` / `service` / `proxy` / `tool` / `event` / `context` /
+//! `agent` / `model` / `provider` / `sandbox`）零第三方依赖；可复用基座有两个：
 //!
 //! - [`config`]：配置文件系统（登记 / 首次生成 / 原子读写），**不依赖宿主也不依赖插件**；
 //! - [`chat`]：插件开发 API（依赖 `serde` / `ureq`），放这里是因为插件依赖不到 bin crate。
@@ -26,6 +26,7 @@ pub mod provider;
 pub mod proxy;
 pub mod sandbox;
 pub mod service;
+pub mod tool;
 
 pub use abi::{RawService, RawStr, RawStrSlice};
 pub use plugin::{
@@ -50,8 +51,11 @@ pub use priority::Priority;
 ///   生命周期改为 **只有 `on_load` 接收上下文**（`enable` / `disable` 无参，插件用
 ///   `ContextSlot` 自己保存与读取），函数表签名随之变化；
 /// - **5 → 6**：启动代理改为服务（`harness:proxy`）——`Proxy` 增加 `name()`，删除
-///   `PluginContext.proxies` 字段与 `ProxyManager`。
-pub const ABI_VERSION: u32 = 6;
+///   `PluginContext.proxies` 字段与 `ProxyManager`；
+/// - **6 → 7**：`LlmModel` 的 `encode` / `complete` 增加 `tools` 参数（请求带工具定义），
+///   `Reply` 增加 `tool_calls` 字段（工具调用回传与解析）；
+/// - **7 → 8**：`LlmModel` 增加 `stream`（流式增量回调），新增跨边界枚举 `Delta`。
+pub const ABI_VERSION: u32 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NamespacedKey {

@@ -23,6 +23,7 @@ use harness_api::plugin::{LogLevel, Plugin, PluginContext, PluginMeta};
 use harness_api::provider::{LoadError, LoadSpec, Provider, ProviderRegistry};
 use harness_api::proxy::{Proxy, ProxyService};
 use harness_api::service::{self, ServiceInterface};
+use harness_api::tool::Tool;
 
 /// 示例服务接口：接口名挂在 [`ServiceInterface`] 上。
 ///
@@ -114,7 +115,7 @@ impl LlmModel for PluginLlm {
 
     /// 插件没有真的 wire 格式，但转译仍是它自己的事：
     /// 请求体就是一行 `<上下文条数>\t<最后一条用户消息>`，`decode` 再读回来。
-    fn encode(&self, messages: &[Message]) -> Result<String, Fatal> {
+    fn encode(&self, messages: &[Message], _tools: &[&'static dyn Tool]) -> Result<String, Fatal> {
         let last_user = messages
             .iter()
             .rev()
@@ -134,13 +135,16 @@ impl LlmModel for PluginLlm {
                 self.greeting
             ),
             reasoning: None,
+            tool_calls: Vec::new(),
             usage: None,
             finish_reason: Some("stop".to_string()),
         })
     }
 
-    fn complete(&self, messages: &[Message]) -> Result<Reply, String> {
-        let body = self.encode(messages).map_err(|fatal| fatal.to_string())?;
+    fn complete(&self, messages: &[Message], tools: &[&'static dyn Tool]) -> Result<Reply, String> {
+        let body = self
+            .encode(messages, tools)
+            .map_err(|fatal| fatal.to_string())?;
 
         self.decode(&body)
     }
@@ -191,6 +195,10 @@ static PLUGIN_LLM_PROVIDER: PluginLlmProvider = PluginLlmProvider;
 /// 入参是 trait object，插件能用的只有**事件标识**与**取消位** ——
 /// 具体字段读不到（downcast 依赖 `TypeId`，跨编译产物不可靠）。
 ///
+/// **只观察，不拦截**：`TurnStart` 是可取消事件，置位后循环会把整轮按 `blocked`
+/// 收尾 —— 示例插件每次都取消的话，每次对话都会被它挡掉（这正是它第一版的行为）。
+/// 真正的权限 / 门禁插件才应该在 `ToolCallRequested` 上这么做。
+///
 /// 监听器要活到进程结束（注册要求 `&'static`），所以它**自己 clone 一份上下文**：
 /// 上下文内部是 `Arc`，clone 只是引用计数 —— 不需要任何全局变量。
 struct TurnListener {
@@ -202,10 +210,14 @@ impl EventListener for TurnListener {
         self.context
             .log(LogLevel::Info, &format!("事件监听器：收到 {}", event.id()));
 
-        // 取消位是跨边界唯一能动的状态：置上之后由派发方决定怎么办
-        if let Some(cancelled) = event.cancel_slot() {
-            cancelled.cancel("插件已处理");
-        }
+        // 取消位仍然可读：它是否存在，说明这个事件是不是可拦截点。
+        // 示例不在这里置位 —— 拦截会让本轮直接 blocked，演示价值抵不上副作用。
+        let cancellable = event.cancel_slot().is_some();
+
+        self.context.log(
+            LogLevel::Debug,
+            &format!("事件监听器：{} 可拦截 = {cancellable}", event.id()),
+        );
     }
 }
 
