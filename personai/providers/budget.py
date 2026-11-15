@@ -16,11 +16,10 @@ from typing import Any, Mapping, Optional
 
 from personai.metrics.usage_values import estimate_text_tokens
 
-# Reserved for the model's answer, and a margin for estimation error. Both are
-# fractions of the window, so a small model is not given a fixed 4,000-token
-# reserve it cannot afford.
-OUTPUT_RESERVE_FRACTION = 0.10
-SAFETY_MARGIN_FRACTION = 0.05
+# Matches DSH's compaction-basic default. The output reserve is the request's own
+# max_tokens, not a fixed share of the window. The headroom is a fixed number of
+# tokens kept free for tool results and the answer's surroundings.
+DEFAULT_HEADROOM_TOKENS = 65_536
 
 
 @dataclass(frozen=True)
@@ -30,6 +29,10 @@ class BudgetReport:
     tools_tokens: int
     image_count: int
     context_window: Optional[int]
+    # The request's own output cap, reserved out of the window (DSH: the effective maxTokens).
+    # Zero when the request declares none, and the report says so.
+    output_reserve: int = 0
+    headroom_tokens: int = DEFAULT_HEADROOM_TOKENS
 
     @property
     def total_tokens(self) -> int:
@@ -37,10 +40,13 @@ class BudgetReport:
 
     @property
     def input_budget(self) -> Optional[int]:
-        """Window minus the output reserve and the safety margin, or None when the window is unknown."""
+        """Window minus the output reserve minus headroom; None when the window is unknown.
+
+        Not a guarantee: the counts are estimates and images are not counted.
+        """
         if not self.context_window:
             return None
-        return int(self.context_window * (1 - OUTPUT_RESERVE_FRACTION - SAFETY_MARGIN_FRACTION))
+        return self.context_window - self.output_reserve - self.headroom_tokens
 
     @property
     def over_budget(self) -> Optional[bool]:
@@ -49,12 +55,16 @@ class BudgetReport:
 
     def as_log_line(self) -> str:
         budget = self.input_budget
-        verdict = "unknown-window" if budget is None else ("OVER" if self.over_budget else "ok")
+        if budget is None:
+            verdict = "unknown-window"
+        else:
+            verdict = "OVER" if self.over_budget else "ok"
         return (
             f"request-budget total~{self.total_tokens} system~{self.system_tokens} "
             f"history~{self.history_tokens} tools~{self.tools_tokens} "
-            f"images={self.image_count}(not-counted) budget={budget if budget is not None else '-'} "
-            f"verdict={verdict}"
+            f"images={self.image_count}(not-counted) "
+            f"reserve={self.output_reserve} headroom={self.headroom_tokens} "
+            f"budget={budget if budget is not None else '-'} verdict={verdict}"
         )
 
 
@@ -79,8 +89,13 @@ def _message_text_tokens(message: Mapping[str, Any]) -> tuple[int, int]:
 
 
 def measure(messages: list[dict[str, Any]], tools: Optional[list[dict[str, Any]]],
-            *, context_window: Optional[int] = None) -> BudgetReport:
-    """Measure one outgoing request. Deterministic for the same inputs."""
+            *, context_window: Optional[int] = None, max_tokens: Optional[int] = None,
+            headroom_tokens: int = DEFAULT_HEADROOM_TOKENS) -> BudgetReport:
+    """Measure one outgoing request. Deterministic for the same inputs.
+
+    ``max_tokens`` is the request's own output cap, reserved out of the window;
+    ``None`` or 0 means the request declares none, so nothing is reserved.
+    """
     system_tokens = history_tokens = images = 0
     for message in messages or []:
         if not isinstance(message, Mapping):
@@ -98,4 +113,6 @@ def measure(messages: list[dict[str, Any]], tools: Optional[list[dict[str, Any]]
         tools_tokens=tools_tokens,
         image_count=images,
         context_window=context_window,
+        output_reserve=max(0, int(max_tokens or 0)),
+        headroom_tokens=int(headroom_tokens),
     )
