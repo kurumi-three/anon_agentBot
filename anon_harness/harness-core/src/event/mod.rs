@@ -4,8 +4,8 @@
 //! 同标识的监听器是**累积**的（与服务表「同名接替」的语义不同）。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use harness_api::Priority;
 use harness_api::event::{EmitReport, Event, EventId, EventListener, EventService};

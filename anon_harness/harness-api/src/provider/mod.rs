@@ -1,3 +1,20 @@
+//! 提供商契约：声明 `kind`，把配置里的模型**装出来**（工厂），交给模型目录。
+//!
+//! # 与「模型」的分工
+//!
+//! 本模块只回答「怎么装」；装出来的实例登记在
+//! [`ModelService`](crate::model::ModelService)（`harness:model`），调用期不再经过提供商。
+//! 插件两条路都通：直接实现能力 trait 登记模型，或实现 [`Provider`] 登记进
+//! [`ProviderService`]，由宿主按配置调用。
+//!
+//! # 提供商的「类型」
+//!
+//! 不按能力拆成 `LlmProvider` / `DecisionProvider` 多个 trait：每个跨 dylib 的 trait
+//! 都要独立 vtable 与登记路径，容器还得同时接受几种 trait object。能力差异体现在
+//! [`Provider::load`] 的产物 [`ModelRef`] 上（`Llm` / `Decision` / `Embedding`）——
+//! 登记一条，装载后按变体分发。新增能力 = 给 `ModelRef` 加变体并 +1
+//! [`ABI_VERSION`](crate::ABI_VERSION)。
+
 use std::path::{Path, PathBuf};
 
 use crate::NamespacedKey;
@@ -102,23 +119,47 @@ impl std::fmt::Display for LoadError {
 
 impl std::error::Error for LoadError {}
 
-/// 提供商注册表：按 `kind` 登记与取用（服务身份 `harness:provider`）。
+/// 提供商容器：按 `kind` 登记与装载（服务身份 `harness:provider`）。
 ///
-/// 表语义与启动代理表一致：**key 是名字，同名覆盖**（一种 `kind` 同时只有一个提供商在位）。
-/// 插件注册与内置同名的 `kind` 即接替内置件 —— 覆盖事实会由宿主打印出来，不让它静默发生。
-pub trait ProviderRegistry: Send + Sync {
-    /// 按 [`Provider::kind`] 登记；同 `kind` 已存在时**接替**它。
+/// 与 [`ProxyService`](crate::proxy::ProxyService)、
+/// [`ToolService`](crate::tool::ToolService) 同构：宿主内置一份容器并登记成服务，
+/// 宿主与插件都经服务表取到**同一个实例**；插件登记与内置同名的 `kind` 即接替内置件，
+/// 覆盖事实由实现打印出来，不让它静默发生。
+///
+/// # 统一装载入口
+///
+/// 调用方用 [`load`](Self::load) 一步取到 [`ModelRef`]，不必先 [`get`](Self::get)
+/// 再把「没有这个 kind」各自翻译成 [`LoadError`]。[`get`](Self::get) 留给需要组合的
+/// 插件（包一层再登记），常规路径只走 `load`。
+pub trait ProviderService: Send + Sync {
+    /// 登记一个提供商。`plugin` 是注册来源：插件名，或 core 注册内置件时的宿主名。
     ///
-    /// 返回 `true` 表示新增，`false` 表示接替了已注册的同名提供商。
-    fn register(&self, provider: &'static dyn Provider) -> bool;
+    /// 返回 `true` = 已接受（新增或接替同名）；`false` = 被拒（`kind` 为空）。
+    /// 接替事实由实现打日志，不从返回值泄漏 —— 与
+    /// [`ToolService::register`](crate::tool::ToolService::register) 同一条纪律。
+    fn register(&self, provider: &'static dyn Provider, plugin: &'static str) -> bool;
 
-    /// 按 `kind` 取提供商。
+    /// 按 `kind` 取提供商；未命中返回 `None`（给组合型插件用）。
     fn get(&self, kind: &str) -> Option<&'static dyn Provider>;
 
-    /// 已登记的 `kind`（已排序），用于诊断与日志。
+    /// 按 `kind` 装载：找到提供商后交给它装出 [`ModelRef`]。
+    ///
+    /// 未登记的 `kind` 统一在这里变成 [`LoadError::UnknownKind`] ——
+    /// 调用方不必各自把 `get` 的 `None` 翻译一遍。默认实现已经够用，
+    /// 有缓存或策略的容器实现可以覆写。
+    fn load(&self, kind: &str, spec: &LoadSpec) -> Result<ModelRef, LoadError> {
+        match self.get(kind) {
+            Some(provider) => provider.load(spec),
+            None => Err(LoadError::UnknownKind {
+                kind: kind.to_string(),
+            }),
+        }
+    }
+
+    /// 已登记的 `kind`（已排序），用于诊断与列举（TUI 的后端选择器用它）。
     fn kinds(&self) -> Vec<String>;
 }
 
-impl ServiceInterface for dyn ProviderRegistry + 'static {
+impl ServiceInterface for dyn ProviderService + 'static {
     const NAME: NamespacedKey = NamespacedKey::new("harness", "provider");
 }

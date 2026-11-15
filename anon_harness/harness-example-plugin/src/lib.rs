@@ -20,7 +20,7 @@ use harness_api::model::{
     DecisionModel, Fatal, KEY_DECISION, LlmModel, Model, ModelRef, ModelService, Reply,
 };
 use harness_api::plugin::{LogLevel, Plugin, PluginContext, PluginMeta};
-use harness_api::provider::{LoadError, LoadSpec, Provider, ProviderRegistry};
+use harness_api::provider::{LoadError, LoadSpec, Provider, ProviderService};
 use harness_api::proxy::{Proxy, ProxyService};
 use harness_api::service::{self, ServiceInterface};
 use harness_api::tool::Tool;
@@ -310,26 +310,30 @@ impl Plugin for HelloPlugin {
 
         // 自带一个提供商：登记之后，宿主会按 config.json 里的 kind 调用它去装载。
         // 注意这条路是**反过来的** —— 插件不构造模型，只提供"怎么构造"。
-        let Some(providers) = (unsafe { service::get::<dyn ProviderRegistry>(context) }) else {
+        let Some(providers) = (unsafe { service::get::<dyn ProviderService>(context) }) else {
             context.log(
                 LogLevel::Error,
-                "on_enable：提供商注册表不可用，插件提供商未登记",
+                "on_enable：提供商容器不可用，插件提供商未登记",
             );
             return;
         };
 
-        let inserted = providers.register(&PLUGIN_LLM_PROVIDER);
+        // 与启动代理一样带上注册来源：同 kind 覆盖时宿主能打印出"谁覆盖了谁"
+        let accepted = providers.register(
+            &PLUGIN_LLM_PROVIDER,
+            <HelloPlugin as Plugin>::PLUGIN_META.name,
+        );
 
         context.log(
-            LogLevel::Info,
+            if accepted {
+                LogLevel::Info
+            } else {
+                LogLevel::Error
+            },
             &format!(
-                "on_enable：插件提供商 {} 已登记（{}），宿主可按配置调用它装载",
+                "on_enable：插件提供商 {} 登记{}，宿主可按配置调用它装载",
                 PLUGIN_LLM_PROVIDER.kind(),
-                if inserted {
-                    "新增"
-                } else {
-                    "接替了同名"
-                }
+                if accepted { "成功" } else { "被拒" }
             ),
         );
 

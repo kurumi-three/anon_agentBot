@@ -1,11 +1,12 @@
-//! 装配器：配置 → 提供商注册表 → 目录。只在装配期跑一次，逐条容错。
+//! 装配器：配置 → 提供商容器 → 目录。只在装配期跑一次，逐条容错。
 //!
-//! 提供商从[注册表](harness_api::provider::ProviderRegistry)按 `kind` 查；
-//! 表里没有的 `kind` 一律报 [`LoadError::UnknownKind`]，不静默成功。
+//! 提供商容器由调用方从服务表取来（[`crate::provider::service`]），这里按 `kind` 走
+//! [`ProviderService::load`](harness_api::provider::ProviderService::load)；
+//! 容器里没有的 `kind` 一律报 [`LoadError::UnknownKind`]，不静默成功。
 
 use harness_api::NamespacedKey;
 use harness_api::model::{KEY_DECISION, KEY_EMBEDDING, KEY_LLM, ModelService};
-use harness_api::provider::{LoadError, LoadSpec, ProviderRegistry};
+use harness_api::provider::{LoadError, LoadSpec, ProviderService};
 
 use crate::config::models::{ModelEntry, Models};
 
@@ -60,18 +61,10 @@ impl LoadReport {
 /// 按配置的 `models` 段装配全部模型后端，逐条返回结果。
 ///
 /// 只接自己那一段（不是整份 `AppConfig`）：加别的配置段时这里不必改。
-/// 用宿主那张全局注册表（含内置提供商 + 插件在 `on_enable` 里注册的）。
-pub fn assemble(models: &Models, catalog: &dyn ModelService) -> Vec<LoadReport> {
-    // `&*` 是必需的：注册表包在 LazyLock 里，要解引用后才能当 trait object 用
-    assemble_with(&*crate::provider::PROVIDER_REGISTRY, models, catalog)
-}
-
-/// 同上，但提供商来源由调用方给出。
-///
-/// 与 [`assemble`] 分开是为了可测：测试注入自己的注册表与目录，
-/// 不必先去实现一个真实后端（`config::home::resolve_root` 与 `Config::open` 是同一手法）。
-pub fn assemble_with(
-    providers: &dyn ProviderRegistry,
+/// `providers` 由调用方从服务表取（含内置提供商 + 插件在 `on_enable` 里注册的）——
+/// 这样插件若接替了 `harness:provider` 容器，装配看到的就是同一个实例。
+pub fn assemble(
+    providers: &dyn ProviderService,
     models: &Models,
     catalog: &dyn ModelService,
 ) -> Vec<LoadReport> {
@@ -97,7 +90,7 @@ fn params_text(params: &serde_json::Value) -> String {
 
 /// 装配一个槽位。
 fn load_one(
-    providers: &dyn ProviderRegistry,
+    providers: &dyn ProviderService,
     slot: &str,
     entry: &ModelEntry,
     catalog: &dyn ModelService,
@@ -127,23 +120,13 @@ fn load_one(
         );
     }
 
-    let Some(provider) = providers.get(&entry.kind) else {
-        return report(
-            slot,
-            entry,
-            Err(LoadError::UnknownKind {
-                kind: entry.kind.clone(),
-            }),
-            None,
-        );
-    };
-
     let spec = LoadSpec {
         dir: entry.dir.clone(),
         params: params_text(&entry.params),
     };
 
-    let model = match provider.load(&spec) {
+    // 统一装载入口：未知 kind 由容器报 UnknownKind，这里不重复翻译
+    let model = match providers.load(&entry.kind, &spec) {
         Ok(model) => model,
         Err(error) => return report(slot, entry, Err(error), None),
     };

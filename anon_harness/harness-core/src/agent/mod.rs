@@ -55,16 +55,23 @@ pub struct Agent {
 }
 
 impl Agent {
-    /// 装配（上下文从空开始）。
+    /// 装配：系统提示（agent 规则 + 包 catalog）+ 空对话。
     pub fn new(
         model: &'static dyn LlmModel,
         events: &'static dyn EventService,
         tools: &'static dyn ToolService,
     ) -> Self {
-        Self::with_history(model, events, tools, Arc::new(History::new()))
+        let messages = vec![Message::system(crate::prompt::system())];
+
+        Self::with_history(
+            model,
+            events,
+            tools,
+            Arc::new(History::from_messages(messages)),
+        )
     }
 
-    /// 装配（带既有上下文：系统提示、恢复出来的历史等）。
+    /// 装配（带既有上下文：恢复出来的历史、自定系统提示等）。
     pub fn with_history(
         model: &'static dyn LlmModel,
         events: &'static dyn EventService,
