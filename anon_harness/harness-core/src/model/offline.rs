@@ -15,6 +15,7 @@
 use harness_api::context::Message;
 use harness_api::model::protocol::{Answers, Question};
 use harness_api::model::{DecisionModel, Embedding, Fatal, LlmModel, Model, Reply};
+use harness_api::tool::Tool;
 
 /// 判别模型的降级实现。
 pub struct UnavailableDecision;
@@ -76,7 +77,7 @@ impl LlmModel for UnavailableLlm {
         false
     }
 
-    fn encode(&self, _messages: &[Message]) -> Result<String, Fatal> {
+    fn encode(&self, _messages: &[Message], _tools: &[&'static dyn Tool]) -> Result<String, Fatal> {
         Err(Fatal::build(
             "未配置生成后端：请在 config.json 的 models.llm 槽位里配置，\
              或设置 DEEPSEEK_API_KEY 环境变量",
@@ -87,9 +88,11 @@ impl LlmModel for UnavailableLlm {
         Err("未配置生成后端".to_string())
     }
 
-    fn complete(&self, messages: &[Message]) -> Result<Reply, String> {
+    fn complete(&self, messages: &[Message], tools: &[&'static dyn Tool]) -> Result<Reply, String> {
         // 与其他实现同一条路：交给 encode 失败，而不是另写一句错误
-        let body = self.encode(messages).map_err(|fatal| fatal.to_string())?;
+        let body = self
+            .encode(messages, tools)
+            .map_err(|fatal| fatal.to_string())?;
 
         self.decode(&body)
     }

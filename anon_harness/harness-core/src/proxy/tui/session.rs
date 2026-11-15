@@ -11,14 +11,16 @@ use std::time::Duration;
 use crossterm::event::{
     self, Event as TerminalEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind,
 };
-use harness_api::context::event::{AssistantMessage, UserMessage};
-use harness_api::event::agent::{TurnEnd, TurnStart};
+use harness_api::context::event::{AssistantMessage, ToolResult, UserMessage};
+use harness_api::event::agent::{ToolCallRequested, TurnEnd, TurnStart};
 use harness_api::event::{Event as BusEvent, EventId, EventListener, EventService};
-use harness_api::model::{KEY_LLM, ModelRef, ModelService};
+use harness_api::model::{Delta, KEY_LLM, ModelRef, ModelService};
 use harness_api::priority::Priority;
+use harness_api::tool::ToolService;
 
 use super::app::{Action, App, Effect, UiEvent};
 use super::input;
+use super::markdown::Cache;
 use super::terminal::Terminal;
 use super::view;
 use crate::agent::Agent;
@@ -30,8 +32,12 @@ const TICK: Duration = Duration::from_millis(33);
 pub struct Session {
     terminal: Terminal,
     app: App,
+    /// 正文排版缓存：只有内容或宽度变了的块才重算（流式时只管正在长的那一块）。
+    cache: Cache,
     agent: Arc<Agent>,
     receiver: Receiver<UiEvent>,
+    /// 提交线程用它把流式增量送回来（监听器那份发送端在 `UiListener` 里）。
+    sender: Sender<UiEvent>,
 }
 
 impl Session {
@@ -42,6 +48,9 @@ impl Session {
         let models = unsafe { service::get::<dyn ModelService>() }
             .ok_or("模型目录不可用（harness:model）")?;
 
+        let tools =
+            unsafe { service::get::<dyn ToolService>() }.ok_or("工具容器不可用（harness:tool）")?;
+
         // canonical key 上恒有降级默认件，取不到只可能是目录被整个换掉了
         let Some(ModelRef::Llm(model)) = models.get(KEY_LLM) else {
             return Err("模型目录里没有生成模型（harness:llm）".to_string());
@@ -49,18 +58,21 @@ impl Session {
 
         // 监听器必须是 `&'static`：把发送端交给它，进程生命周期内只有这一个
         let (sender, receiver) = channel();
+        let stream_sender = sender.clone();
         let listener: &'static UiListener = Box::leak(Box::new(UiListener { sender }));
 
         for id in [
             EventId::of::<TurnStart>(),
             EventId::of::<UserMessage>(),
             EventId::of::<AssistantMessage>(),
+            EventId::of::<ToolCallRequested>(),
+            EventId::of::<ToolResult>(),
             EventId::of::<TurnEnd>(),
         ] {
             events.register(id, Priority::Normal, listener);
         }
 
-        let agent = Agent::new(model, events);
+        let agent = Agent::new(model, events, tools);
         let app = App::new(agent.model_label(), agent.is_live());
 
         // 全屏之后标准输出就是画面本身：日志只留文件去处
@@ -71,8 +83,10 @@ impl Session {
         Ok(Self {
             terminal,
             app,
+            cache: Cache::new(),
             agent: Arc::new(agent),
             receiver,
+            sender: stream_sender,
         })
     }
 
@@ -91,8 +105,13 @@ impl Session {
             }
 
             if dirty {
-                let Session { terminal, app, .. } = self;
-                terminal.draw(|frame| view::draw(frame, app))?;
+                let Session {
+                    terminal,
+                    app,
+                    cache,
+                    ..
+                } = self;
+                terminal.draw(|frame| view::draw(frame, app, cache))?;
                 dirty = false;
             }
 
@@ -132,9 +151,17 @@ impl Session {
                     return;
                 };
 
-                // 模型调用可能几十秒：每轮开一个后台线程，界面照常响应
+                // 模型调用可能几十秒：每轮开一个后台线程，界面照常响应。
+                // 流式增量直接回流到界面通道，和事件走同一条队，顺序天然一致
                 let agent = Arc::clone(&self.agent);
-                self.app.turn = Some(std::thread::spawn(move || agent.say(&text)));
+                let sender = self.sender.clone();
+                self.app.turn = Some(std::thread::spawn(move || {
+                    let mut on_delta = |delta: Delta| {
+                        let _ = sender.send(UiEvent::Delta(delta));
+                    };
+
+                    agent.say(&text, &mut on_delta);
+                }));
             }
             TerminalEvent::Paste(text) => {
                 self.app.apply(Action::Paste(text));
@@ -203,9 +230,28 @@ fn translate(event: &mut dyn BusEvent) -> Option<UiEvent> {
     }
 
     if let Some(assistant) = any.downcast_ref::<AssistantMessage>() {
+        // 空正文也会送到界面：它负责把"活的流式块"收尾（只发起工具调用的回合没有正文）
         return Some(UiEvent::AssistantText {
             text: assistant.message.content.clone().unwrap_or_default(),
+            reasoning: assistant.message.reasoning_content.clone(),
             usage: assistant.usage,
+        });
+    }
+
+    if let Some(call) = any.downcast_ref::<ToolCallRequested>() {
+        return Some(UiEvent::ToolStarted {
+            turn: call.turn,
+            name: call.call.function.name.clone(),
+            arguments: call.call.function.arguments.clone(),
+        });
+    }
+
+    if let Some(result) = any.downcast_ref::<ToolResult>() {
+        return Some(UiEvent::ToolFinished {
+            turn: result.turn,
+            name: result.name.clone(),
+            content: result.content.clone(),
+            is_error: result.is_error,
         });
     }
 

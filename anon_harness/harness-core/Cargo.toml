@@ -18,6 +18,8 @@ crossterm = "0.28"
 ratatui = "0.29"
 # 折行与光标定位要按显示列算宽度，CJK 一个字符占两列
 unicode-width = "0.2"
+# Markdown 解析（只取解析器：默认特性里的 html 导出与 getopts 用不到，关掉不引入多余包）
+pulldown-cmark = { version = "0.13", default-features = false }
 
 # 模型调用走 `harness-api` 的 `chat` 基座（它内部用 ureq）：宿主不直接依赖 HTTP 客户端，
 # 这样"换一个基座实现"只需要替换 api crate，不必改宿主依赖。

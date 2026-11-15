@@ -12,6 +12,7 @@
 //!
 //! 探活不能等一个生成请求的超时：否则一个挂掉的后端会让界面卡满 600 s 才显示"未接入"。
 
+use std::io::{BufRead, BufReader};
 use std::time::Duration;
 
 use ureq::Agent;
@@ -86,6 +87,46 @@ impl Transport {
         }
 
         Ok(text)
+    }
+
+    /// POST 一段 JSON，返回**按行读取**的响应体（SSE 等流式响应）。
+    ///
+    /// 非 2xx 直接变成错误（把响应体前 300 字符带出来）；成功时把 body 包成
+    /// 行读取器交给调用方，由协议层逐行解析。
+    pub fn post_json_stream(
+        &self,
+        url: &str,
+        headers: &[(&'static str, String)],
+        body: &str,
+    ) -> Result<Box<dyn BufRead>, String> {
+        let mut request = self
+            .http
+            .post(url)
+            .header("Content-Type", "application/json");
+
+        for (name, value) in headers {
+            request = request.header(*name, value);
+        }
+
+        let mut response = request
+            .send(body)
+            .map_err(|error| format!("请求失败：{error}"))?;
+        let status = response.status();
+
+        if !status.is_success() {
+            let text = response
+                .body_mut()
+                .read_to_string()
+                .map_err(|error| format!("读取响应失败：{error}"))?;
+
+            return Err(format!(
+                "后端返回 {}：{}",
+                status.as_u16(),
+                truncate(&text, ERROR_LIMIT)
+            ));
+        }
+
+        Ok(Box::new(BufReader::new(response.into_body().into_reader())))
     }
 
     /// 探活：`/health` 返回 200 才算就绪。

@@ -104,6 +104,13 @@ impl FsHub {
         })
     }
 
+    /// 部署默认策略：`policy == None` 时使用的回退。
+    ///
+    /// 工具层构造 `ToolContext` 时用它 —— 工具是进程级静态量，策略只能随调用传入。
+    pub fn default_policy(&self) -> &SandboxPolicy {
+        &self.config().default_policy
+    }
+
     /// 本次调用的有效策略：显式传入优先，否则用部署默认。
     fn effective<'a>(&'a self, policy: Option<&'a SandboxPolicy>) -> &'a SandboxPolicy {
         policy.unwrap_or(&self.config().default_policy)

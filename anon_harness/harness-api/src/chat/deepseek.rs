@@ -6,8 +6,12 @@
 //! | 差异 | 落点 |
 //! | --- | --- |
 //! | 请求体的 `thinking.type` | [`DeepSeekDialect::extend_request`] |
+//! | 请求带工具时回传 `reasoning_content` | [`DeepSeekDialect::echo_reasoning`] |
 //! | 响应里的 `reasoning_content` | 协议层已覆盖（OpenAI 兼容形状） |
 //! | 空正文的原因解释 | 协议层已覆盖（按 `finish_reason` 分开说） |
+//!
+//! 思考模式回传规则（官方文档）：请求**带 `tools`** 时，历史轮次的 `reasoning_content`
+//! 必须全部回传，否则 400；不带 `tools` 时即使传了也会被忽略。
 //!
 //! 预设（端点 / 默认模型 / 密钥环境变量）在 [`crate::chat::presets`]。
 //!
@@ -40,6 +44,11 @@ impl Dialect for DeepSeekDialect {
         };
 
         body.insert("thinking".to_string(), json!({ "type": kind }));
+    }
+
+    /// 带工具的请求必须回传 `reasoning_content`，这是 DeepSeek 思考模式的硬规则。
+    fn echo_reasoning(&self) -> bool {
+        true
     }
 }
 

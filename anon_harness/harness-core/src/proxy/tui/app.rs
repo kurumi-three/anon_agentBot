@@ -6,6 +6,7 @@
 use std::thread::JoinHandle;
 
 use harness_api::agent::{TurnEndReason, TurnId, Usage};
+use harness_api::model::Delta;
 use ratatui::layout::{Position, Rect};
 
 use super::editor::Editor;
@@ -28,7 +29,21 @@ pub enum UiEvent {
     },
     AssistantText {
         text: String,
+        reasoning: Option<String>,
         usage: Option<Usage>,
+    },
+    /// 流式增量（正文或推理内容），界面按块落地。
+    Delta(Delta),
+    ToolStarted {
+        turn: TurnId,
+        name: String,
+        arguments: String,
+    },
+    ToolFinished {
+        turn: TurnId,
+        name: String,
+        content: String,
+        is_error: bool,
     },
     TurnFinished {
         reason: TurnEndReason,
@@ -65,8 +80,28 @@ pub enum Action {
 pub enum Role {
     User,
     Assistant,
+    /// 思考模式的推理内容：可看，但不是给用户的答复。
+    Reasoning,
+    /// 工具调用与结果：模型的动作，不是对话正文。
+    Tool,
     /// 系统的旁注（提示、失败说明），不是对话的一方。
     Note,
+}
+
+/// 界面上单个工具输出保留多少字符：模型看到的是全文，界面只做预览。
+const TOOL_PREVIEW_CHARS: usize = 600;
+
+/// 工具输出预览：超长截断并标注总量（正文可能是一整屏文件内容）。
+fn tool_preview(text: &str) -> String {
+    let total = text.chars().count();
+
+    if total <= TOOL_PREVIEW_CHARS {
+        return text.to_string();
+    }
+
+    let head: String = text.chars().take(TOOL_PREVIEW_CHARS).collect();
+
+    format!("{head}…（共 {total} 字符，界面只显示前 {TOOL_PREVIEW_CHARS} 字符）")
 }
 
 pub struct Block {
@@ -85,6 +120,20 @@ impl Block {
     pub fn assistant(text: impl Into<String>) -> Self {
         Self {
             role: Role::Assistant,
+            text: text.into(),
+        }
+    }
+
+    pub fn reasoning(text: impl Into<String>) -> Self {
+        Self {
+            role: Role::Reasoning,
+            text: text.into(),
+        }
+    }
+
+    pub fn tool(text: impl Into<String>) -> Self {
+        Self {
+            role: Role::Tool,
             text: text.into(),
         }
     }
@@ -118,6 +167,10 @@ pub struct App {
     pub pending: bool,
     /// 正在跑这一轮的后台线程；留着只为发现"线程没了却没发结束事件"。
     pub turn: Option<JoinHandle<()>>,
+    /// 正在接收正文增量的块下标（流式落地用；非流式时为 `None`）。
+    live_assistant: Option<usize>,
+    /// 正在接收推理增量的块下标。
+    live_reasoning: Option<usize>,
     pub status: String,
     pub quit: bool,
 }
@@ -142,6 +195,8 @@ impl App {
             input_scroll: 0,
             pending: false,
             turn: None,
+            live_assistant: None,
+            live_reasoning: None,
             status: format!("就绪{suffix}：{model}"),
             quit: false,
         }
@@ -181,8 +236,32 @@ impl App {
         match event {
             UiEvent::TurnStarted { turn } => self.status = format!("第 {turn} 轮：等待模型…"),
             UiEvent::UserText { text } => self.push(Block::user(text)),
-            UiEvent::AssistantText { text, usage } => {
-                self.push(Block::assistant(text));
+            UiEvent::Delta(delta) => self.stream_delta(delta),
+            UiEvent::AssistantText {
+                text,
+                reasoning,
+                usage,
+            } => {
+                // 流式时已经有活的块：用最终消息定稿（以服务端的完整正文为准）；
+                // 最终正文为空就把空块撤掉，不留一行光秃秃的前缀
+                match self.live_assistant.take() {
+                    Some(index) if text.trim().is_empty() => {
+                        if index + 1 == self.blocks.len() {
+                            self.blocks.pop();
+                        } else {
+                            self.blocks[index].text.clear();
+                        }
+                    }
+                    Some(index) => self.blocks[index].text = text,
+                    None if !text.trim().is_empty() => self.push(Block::assistant(text)),
+                    None => {}
+                }
+
+                if let Some(index) = self.live_reasoning.take()
+                    && let Some(reasoning) = reasoning
+                {
+                    self.blocks[index].text = reasoning;
+                }
 
                 if let Some(usage) = usage {
                     self.status = format!(
@@ -191,16 +270,88 @@ impl App {
                     );
                 }
             }
+            UiEvent::ToolStarted {
+                turn,
+                name,
+                arguments,
+            } => {
+                self.status = format!("第 {turn} 轮：执行工具 {name}…");
+                self.push(Block::tool(format!("调用 {name} {arguments}")));
+            }
+            UiEvent::ToolFinished {
+                turn,
+                name,
+                content,
+                is_error,
+            } => {
+                let verdict = if is_error { "失败" } else { "完成" };
+                self.status = format!("第 {turn} 轮：工具 {name} {verdict}，等待模型…");
+                self.push(Block::tool(format!(
+                    "{name} 结果：{}",
+                    tool_preview(&content)
+                )));
+            }
             UiEvent::TurnFinished { reason, error } => {
+                self.live_assistant = None;
+                self.live_reasoning = None;
                 self.pending = false;
                 self.turn = None;
                 self.status = format!("空闲（上一轮：{}）", reason.as_str());
 
                 if let Some(error) = error {
-                    self.push(Block::note(format!("本轮失败：{error}")));
+                    // 拦截 / 取消不是"失败"：分开措辞，免得把门禁当成故障排查
+                    let label = match reason {
+                        TurnEndReason::Blocked => "本轮被拦截",
+                        TurnEndReason::Aborted => "本轮已取消",
+                        _ => "本轮失败",
+                    };
+
+                    self.push(Block::note(format!("{label}：{error}")));
                 }
             }
         }
+    }
+
+    /// 把一段流式增量接到对应的活块上；没有活块就新建一个。
+    fn stream_delta(&mut self, delta: Delta) {
+        match delta {
+            Delta::Text(text) => self.append_streaming(false, text),
+            Delta::Reasoning(text) => self.append_streaming(true, text),
+        }
+    }
+
+    fn append_streaming(&mut self, reasoning: bool, text: String) {
+        if text.is_empty() {
+            return;
+        }
+
+        let slot = if reasoning {
+            self.live_reasoning
+        } else {
+            self.live_assistant
+        };
+
+        if let Some(index) = slot {
+            self.blocks[index].text.push_str(&text);
+            return;
+        }
+
+        let block = if reasoning {
+            Block::reasoning("")
+        } else {
+            Block::assistant("")
+        };
+
+        self.blocks.push(block);
+        let index = self.blocks.len() - 1;
+
+        if reasoning {
+            self.live_reasoning = Some(index);
+        } else {
+            self.live_assistant = Some(index);
+        }
+
+        self.blocks[index].text.push_str(&text);
     }
 
     /// 后台线程已经结束、这一轮却没收到结束事件 —— 线程是被 panic 带走的。
@@ -288,6 +439,8 @@ impl App {
         let text = self.editor.take();
         self.pending = true;
         self.follow = true;
+        self.live_assistant = None;
+        self.live_reasoning = None;
 
         Some(Effect::Submit(text))
     }

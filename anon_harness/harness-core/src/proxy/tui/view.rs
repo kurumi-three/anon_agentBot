@@ -12,6 +12,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Padding, Paragraph, Wrap};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::app::{App, Role};
+use super::markdown::Cache;
 
 /// 左栏占整屏的百分比，其余给信息栏。
 const LEFT_COLUMN_PERCENT: u16 = 70;
@@ -40,7 +41,7 @@ const CHAT_BORDERS: Borders = Borders::NONE;
 const INPUT_BORDERS: Borders = Borders::ALL;
 const INFO_BORDERS: Borders = Borders::ALL;
 
-pub fn draw(frame: &mut Frame, app: &mut App) {
+pub fn draw(frame: &mut Frame, app: &mut App, cache: &mut Cache) {
     let [left, right] = Layout::horizontal([
         Constraint::Percentage(LEFT_COLUMN_PERCENT),
         Constraint::Fill(1),
@@ -55,7 +56,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     .spacing(PANEL_GAP)
     .areas(left);
 
-    draw_chat(frame, app, chat);
+    draw_chat(frame, app, cache, chat);
     draw_input(frame, app, input);
     draw_info(frame, app, right);
 }
@@ -68,10 +69,10 @@ fn input_height(app: &App, width: u16) -> u16 {
 }
 
 /// 对话记录：折行后按滚动偏移取可见窗口。
-fn draw_chat(frame: &mut Frame, app: &mut App, area: Rect) {
+fn draw_chat(frame: &mut Frame, app: &mut App, cache: &mut Cache, area: Rect) {
     let block = panel(" 对话 ", CHAT_BORDERS);
     let inner = block.inner(area);
-    let body = body(app, inner.width);
+    let body = body(app, cache, inner.width);
     let viewport = inner.height;
     let limit = (body.lines.len() as u16).saturating_sub(viewport);
 
@@ -185,26 +186,49 @@ struct Body {
 }
 
 /// 对话块 → 折行后的文本行 + 行区间。
-fn body(app: &App, width: u16) -> Body {
+///
+/// 助手与思考块交给 [`markdown`](super::markdown) 排版（它会按宽度折行、自己带样式）；
+/// 用户输入与工具输出是"原文"，只做按宽折行，免得路径 / JSON 被重新解释。
+fn body(app: &App, cache: &mut Cache, width: u16) -> Body {
     let text_width = (width as usize).saturating_sub(PREFIX_WIDTH);
-    let mut lines = Vec::new();
+    let mut lines: Vec<Line<'static>> = Vec::new();
     let mut spans = Vec::new();
 
-    for block in &app.blocks {
+    for index in 0..app.blocks.len() {
+        let block = &app.blocks[index];
         let start = lines.len();
 
-        for (index, text) in wrap(&block.text, text_width).into_iter().enumerate() {
-            let prefix = if index == 0 {
-                prefix(block.role)
-            } else {
-                // 续行缩进到正文左边界
-                Span::raw(" ".repeat(PREFIX_WIDTH))
-            };
+        if uses_markdown(block.role) {
+            for (offset, line) in cache
+                .lines(index, block.role, &block.text, text_width)
+                .iter()
+                .enumerate()
+            {
+                let head = if offset == 0 {
+                    prefix(block.role)
+                } else {
+                    Span::raw(" ".repeat(PREFIX_WIDTH))
+                };
 
-            lines.push(Line::from(vec![
-                prefix,
-                Span::styled(text, body_style(block.role)),
-            ]));
+                let mut row = vec![head];
+                row.extend(line.spans.iter().cloned());
+
+                lines.push(Line::from(row));
+            }
+        } else {
+            for (offset, text) in wrap(&block.text, text_width).into_iter().enumerate() {
+                let head = if offset == 0 {
+                    prefix(block.role)
+                } else {
+                    // 续行缩进到正文左边界
+                    Span::raw(" ".repeat(PREFIX_WIDTH))
+                };
+
+                lines.push(Line::from(vec![
+                    head,
+                    Span::styled(text, body_style(block.role)),
+                ]));
+            }
         }
 
         spans.push(BlockSpan {
@@ -216,6 +240,11 @@ fn body(app: &App, width: u16) -> Body {
     }
 
     Body { lines, spans }
+}
+
+/// 哪些角色按 Markdown 排版：模型写的正文是 Markdown，其余是"原文"。
+fn uses_markdown(role: Role) -> bool {
+    matches!(role, Role::Assistant | Role::Reasoning)
 }
 
 /// 按显示宽度折行（CJK 占两列）；显式换行也在这里切开。
@@ -302,6 +331,8 @@ fn prefix(role: Role) -> Span<'static> {
     let label = match role {
         Role::User => "你",
         Role::Assistant => "助手",
+        Role::Reasoning => "思考",
+        Role::Tool => "工具",
         Role::Note => "提示",
     };
     let padding = PREFIX_WIDTH.saturating_sub(label.width());
@@ -316,13 +347,15 @@ fn role_style(role: Role) -> Style {
     match role {
         Role::User => Style::new().fg(Color::Cyan),
         Role::Assistant => Style::new().fg(Color::Green),
+        Role::Reasoning => Style::new().fg(Color::DarkGray),
+        Role::Tool => Style::new().fg(Color::Yellow),
         Role::Note => Style::new().fg(Color::DarkGray),
     }
 }
 
 fn body_style(role: Role) -> Style {
     match role {
-        Role::Note => Style::new()
+        Role::Note | Role::Reasoning => Style::new()
             .fg(Color::DarkGray)
             .add_modifier(Modifier::ITALIC),
         _ => Style::new(),

@@ -1,7 +1,7 @@
 //! 通用文本后端基座：实现 [`LlmModel`] 的骨架，服务商只填方言。
 //!
 //! ```text
-//! complete(messages) = encode(messages) → transport.post_json(url) → dialect.decode(body)
+//! complete(messages, tools) = encode(messages, tools) → transport.post_json(url) → dialect.decode(body)
 //! ```
 //!
 //! 唯一骨架：实现者不重写调用顺序，只改 [`Dialect`] 的钩子（路径、鉴权、附加字段、解码）。
@@ -15,6 +15,7 @@
 pub mod deepseek;
 pub mod dialect;
 pub mod presets;
+mod stream;
 mod transport;
 mod wire;
 
@@ -23,16 +24,19 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use crate::context::Message;
-use crate::model::{Fatal, LlmModel, Model, Reply};
+use crate::context::{Message, Role};
+use crate::model::{Delta, Fatal, LlmModel, Model, Reply};
 use crate::provider::{LoadError, LoadSpec};
+use crate::tool::Tool;
 
 pub use self::dialect::{ChatOptions, Dialect, OpenAi};
 pub use self::presets::{PRESETS, Preset};
 
 pub use self::transport::Transport;
 
-use self::wire::{ChatRequest, WireMessage};
+use self::wire::{
+    ChatRequest, WireFunctionCall, WireMessage, WireTool, WireToolCall, WireToolFunction,
+};
 
 /// 远端后端的一次请求时限：够慢模型跑完，又不至于把界面永远挂在"思考中"。
 pub const REMOTE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -114,6 +118,39 @@ impl Chat {
         !endpoint.is_empty() && self.endpoint.set(endpoint).is_ok()
     }
 
+    /// 构造请求体：`stream` 决定走一次性还是流式。
+    ///
+    /// 两种形态共用同一份编码逻辑，差别只在 `stream` 字段与调用方的读取方式。
+    fn build_request(
+        &self,
+        messages: &[Message],
+        tools: &[&'static dyn Tool],
+        stream: bool,
+    ) -> Result<String, Fatal> {
+        let mut extra = serde_json::Map::new();
+        self.dialect.extend_request(&mut extra, &self.options);
+
+        // 思考模式回传规则：请求带工具时历史轮次的 reasoning_content 必须回传，
+        // 否则 DeepSeek 直接 400；不带工具时各家会忽略、个别后端会拒收，所以只在需要时带上
+        let echo_reasoning = !tools.is_empty() && self.dialect.echo_reasoning();
+
+        let mut wire = Vec::with_capacity(messages.len());
+        for message in messages {
+            wire.push(encode_message(message, echo_reasoning)?);
+        }
+
+        let request = ChatRequest {
+            model: &self.model,
+            messages: wire,
+            stream,
+            tools: encode_tools(tools)?,
+            extra,
+        };
+
+        serde_json::to_string(&request)
+            .map_err(|error| Fatal::build(format!("序列化失败：{error}")))
+    }
+
     /// 当前端点（未就绪时为 `None`）。
     pub fn endpoint(&self) -> Option<&str> {
         self.endpoint.get().map(String::as_str)
@@ -173,27 +210,11 @@ impl LlmModel for Chat {
         self.dialect.is_live()
     }
 
-    /// canonical 上下文 → OpenAI 兼容请求体（含方言附加字段）。
+    /// canonical 上下文 + 工具清单 → OpenAI 兼容请求体（含方言附加字段）。
     ///
     /// 整请求级：逐条过 [`encode_message`]，而不是散在各处的字段映射。
-    fn encode(&self, messages: &[Message]) -> Result<String, Fatal> {
-        let mut extra = serde_json::Map::new();
-        self.dialect.extend_request(&mut extra, &self.options);
-
-        let mut wire = Vec::with_capacity(messages.len());
-        for message in messages {
-            wire.push(encode_message(message)?);
-        }
-
-        let request = ChatRequest {
-            model: &self.model,
-            messages: wire,
-            stream: false,
-            extra,
-        };
-
-        serde_json::to_string(&request)
-            .map_err(|error| Fatal::build(format!("序列化失败：{error}")))
+    fn encode(&self, messages: &[Message], tools: &[&'static dyn Tool]) -> Result<String, Fatal> {
+        self.build_request(messages, tools, false)
     }
 
     fn decode(&self, body: &str) -> Result<Reply, String> {
@@ -203,44 +224,54 @@ impl LlmModel for Chat {
     /// 编码 → 发送 → 解码。
     ///
     /// 端点未就绪（托管后端尚未拉起）时明确报出来，而不是连一个空地址。
-    fn complete(&self, messages: &[Message]) -> Result<Reply, String> {
+    fn complete(&self, messages: &[Message], tools: &[&'static dyn Tool]) -> Result<Reply, String> {
         let Some(endpoint) = self.endpoint() else {
             return Err("本地模型端点尚未就绪（等待服务启动）".to_string());
         };
 
-        let body = self.encode(messages).map_err(|fatal| fatal.to_string())?;
+        let body = self
+            .encode(messages, tools)
+            .map_err(|fatal| fatal.to_string())?;
         let headers = self.dialect.auth_headers(&self.api_key);
         let url = format!("{endpoint}{}", self.dialect.path());
         let response = self.transport.post_json(&url, &headers, &body)?;
 
         self.decode(&response)
     }
+
+    /// 流式调用：走 SSE，逐块把增量回调出去，最后拼成与 [`Chat::decode`] 同形的回复。
+    fn stream(
+        &self,
+        messages: &[Message],
+        tools: &[&'static dyn Tool],
+        on_delta: &mut dyn FnMut(Delta),
+    ) -> Result<Reply, String> {
+        let Some(endpoint) = self.endpoint() else {
+            return Err("本地模型端点尚未就绪（等待服务启动）".to_string());
+        };
+
+        let body = self
+            .build_request(messages, tools, true)
+            .map_err(|fatal| fatal.to_string())?;
+        let headers = self.dialect.auth_headers(&self.api_key);
+        let url = format!("{endpoint}{}", self.dialect.path());
+        let reader = self.transport.post_json_stream(&url, &headers, &body)?;
+
+        stream::decode_stream(reader, self.kind, on_delta)
+    }
 }
 
 /// 一条 canonical 消息 → 一条 wire 消息。
 ///
-/// 三条规则：
+/// 规则：
 ///
-/// 1. 只发 `role` + `content`；
-/// 2. `reasoning_content` **不回传** —— 各家只在"带工具调用的助手回合"要求回传，
-///    其余回合带上会报错。当前没有工具，所以一律不带。这是**编码规则**，不是丢弃；
-/// 3. canonical 里有、这里编码不了的字段一律 [`Fatal::Unsupported`] 并**点名字段**。
+/// 1. `content` 总是出现（助手只发起工具调用时为 `null`）；
+/// 2. `tool_calls` / `tool_call_id` 按角色配对：只有助手能发起调用，只有 `role: "tool"`
+///    能带调用 id —— 配错是**编码错误**，当场点名字段，不静默改写；
+/// 3. `reasoning_content` 只在 `echo_reasoning` 为真时回传（请求带工具且方言要求）；
+/// 4. canonical 里有、这里编码不了的字段一律 [`Fatal::Unsupported`] 并**点名字段**。
 ///    静默丢弃会让一条本该 400 的请求看起来成功了。
-fn encode_message(message: &Message) -> Result<WireMessage, Fatal> {
-    if message.is_tool_call() {
-        return Err(Fatal::unsupported(
-            "tool_calls",
-            "文本后端尚未实现工具调用，无法编码",
-        ));
-    }
-
-    if message.tool_call_id.is_some() {
-        return Err(Fatal::unsupported(
-            "tool_call_id",
-            "文本后端尚未实现工具调用，无法编码",
-        ));
-    }
-
+fn encode_message(message: &Message, echo_reasoning: bool) -> Result<WireMessage, Fatal> {
     if message.name.is_some() {
         return Err(Fatal::unsupported(
             "name",
@@ -248,10 +279,110 @@ fn encode_message(message: &Message) -> Result<WireMessage, Fatal> {
         ));
     }
 
+    let is_tool_result = message.role == Role::Tool;
+
+    if is_tool_result && message.tool_call_id.is_none() {
+        return Err(Fatal::unsupported(
+            "tool_call_id",
+            "role=tool 的消息必须带 tool_call_id（与助手回合的调用 id 配对）",
+        ));
+    }
+
+    if !is_tool_result && message.tool_call_id.is_some() {
+        return Err(Fatal::unsupported(
+            "tool_call_id",
+            "只有 role=tool 的消息能带 tool_call_id",
+        ));
+    }
+
+    if message.is_tool_call() && message.role != Role::Assistant {
+        return Err(Fatal::unsupported(
+            "tool_calls",
+            "只有助手消息能发起工具调用",
+        ));
+    }
+
     Ok(WireMessage {
         role: message.role.as_str(),
-        content: message.content.clone().unwrap_or_default(),
+        content: message.content.clone(),
+        reasoning_content: if echo_reasoning {
+            message
+                .reasoning_content
+                .clone()
+                .filter(|reasoning| !reasoning.is_empty())
+        } else {
+            None
+        },
+        tool_calls: if message.is_tool_call() {
+            Some(
+                message
+                    .tool_calls
+                    .iter()
+                    .map(|call| WireToolCall {
+                        id: call.id.clone(),
+                        kind: "function".to_string(),
+                        function: WireFunctionCall {
+                            name: call.function.name.clone(),
+                            arguments: call.function.arguments.clone(),
+                        },
+                    })
+                    .collect(),
+            )
+        } else {
+            None
+        },
+        tool_call_id: message.tool_call_id.clone(),
     })
+}
+
+/// 工具清单 → wire 声明；空表返回 `None`（请求体里不出现 `tools`）。
+///
+/// 工具定义是 `&'static str` 的 JSON Schema 文本：解析在这里做一次，解析失败点出工具名 ——
+/// 一个写坏 schema 的插件不该让整轮请求变成一个看不懂的 400。
+fn encode_tools(tools: &[&'static dyn Tool]) -> Result<Option<Vec<WireTool>>, Fatal> {
+    if tools.is_empty() {
+        return Ok(None);
+    }
+
+    let mut wire = Vec::with_capacity(tools.len());
+
+    for tool in tools {
+        wire.push(WireTool {
+            kind: "function",
+            function: WireToolFunction {
+                name: tool.name(),
+                description: tool.description(),
+                parameters: parse_parameters(*tool)?,
+            },
+        });
+    }
+
+    Ok(Some(wire))
+}
+
+/// 解析工具的 `parameters` 文本：空串表示无参数，否则必须是 JSON Schema 对象。
+fn parse_parameters(tool: &dyn Tool) -> Result<Option<serde_json::Value>, Fatal> {
+    let text = tool.parameters().trim();
+
+    if text.is_empty() {
+        return Ok(None);
+    }
+
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|error| {
+        Fatal::build(format!(
+            "工具「{}」的 parameters 不是合法 JSON：{error}",
+            tool.name()
+        ))
+    })?;
+
+    if !value.is_object() {
+        return Err(Fatal::build(format!(
+            "工具「{}」的 parameters 必须是 JSON Schema 对象",
+            tool.name()
+        )));
+    }
+
+    Ok(Some(value))
 }
 
 /// 预设参数的通用形状：所有 OpenAI 兼容服务商共用。

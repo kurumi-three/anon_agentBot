@@ -13,6 +13,7 @@
 use serde_json::{Map, Value};
 
 use crate::agent::Usage;
+use crate::context::message::ToolCall;
 use crate::model::Reply;
 
 use super::transport::Transport;
@@ -67,6 +68,14 @@ pub trait Dialect: Send + Sync {
     fn healthy(&self, _transport: &Transport, _endpoint: &str) -> bool {
         true
     }
+
+    /// 请求带 `tools` 时是否回传历史轮次的 `reasoning_content`。
+    ///
+    /// DeepSeek 的思考模式有硬规则：请求带工具时**必须**回传（否则 400），
+    /// 不带工具时可以忽略。默认 `false` —— 只有确认接受该字段的服务商才打开。
+    fn echo_reasoning(&self) -> bool {
+        false
+    }
 }
 
 /// 标准 OpenAI 兼容方言：没有额外字段，行为全用默认实现。
@@ -90,30 +99,41 @@ pub fn decode_openai(body: &str, backend: &str) -> Result<Reply, String> {
         .message
         .reasoning_content
         .filter(|value| !value.trim().is_empty());
+
+    // 工具调用原样保留：`arguments` 是模型给的 JSON 文本，不在这里解析
+    let tool_calls = choice
+        .message
+        .tool_calls
+        .unwrap_or_default()
+        .into_iter()
+        .map(|call| ToolCall::new(call.id, call.function.name, call.function.arguments))
+        .collect::<Vec<_>>();
+
     let finish_reason = choice.finish_reason;
 
-    // 空正文有两类原因，必须分开说：一类是模型在请求工具，一类是真的被截断/过滤。
-    // 混成一句"返回了空内容"会让人往错的方向查。
-    if content.trim().is_empty() && reasoning.is_none() {
+    // 只请求工具的回合正文为空是合法的；除此之外的空正文要分开说原因
+    // （截断 / 过滤 / 真的空了），混成一句会让人往错的方向查。
+    if content.trim().is_empty() && reasoning.is_none() && tool_calls.is_empty() {
         return Err(empty_reply_reason(&finish_reason, backend));
     }
 
     Ok(Reply {
         text: content,
         reasoning,
+        tool_calls,
         usage: response.usage.map(into_usage),
         finish_reason,
     })
 }
 
-/// 空正文的可读原因：把"模型在请求工具"与"真的空了"分开。
+/// 空正文的可读原因：把"后端没给出调用但有 tool_calls 结束原因"与"真的空了"分开。
 ///
 /// 只回答"为什么没有可用正文"，不替调用方下结论 ——
 /// `finish_reason` 的语义归调用方解释（见 `agent::conclusion_of`）。
-fn empty_reply_reason(finish_reason: &Option<String>, backend: &str) -> String {
+pub(crate) fn empty_reply_reason(finish_reason: &Option<String>, backend: &str) -> String {
     match finish_reason.as_deref() {
         Some("tool_calls") => {
-            "模型请求了工具调用，而当前没有工具（finish_reason=tool_calls）".to_string()
+            "结束原因是 tool_calls，但响应里没有任何 tool_calls（后端异常）".to_string()
         }
         other => format!(
             "「{backend}」返回了空内容（finish_reason={}）",
@@ -123,7 +143,7 @@ fn empty_reply_reason(finish_reason: &Option<String>, backend: &str) -> String {
 }
 
 /// wire 用量 → 契约层用量（字段一一对应，不做换算）。
-fn into_usage(wire: WireUsage) -> Usage {
+pub(crate) fn into_usage(wire: WireUsage) -> Usage {
     Usage::new(
         wire.prompt_tokens,
         wire.completion_tokens,
