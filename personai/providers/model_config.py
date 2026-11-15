@@ -34,6 +34,9 @@ class ModelConfig:
     protocol: str = "openai"
     thinking_mode: str = "default"
     supports_images: bool = False
+    # Context-compression review, step 1: the model's context window in tokens.
+    # None means unknown, and the budget then reports no verdict.
+    context_window: Optional[int] = None
 
     def __post_init__(self):
         validate_protocol(self.protocol)

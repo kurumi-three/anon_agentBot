@@ -12,6 +12,19 @@ from .provider_protocols import ProviderResponseError, ProviderHTTPError
 from .provider_transport import post as _post, stream as _stream, get_bytes as _get_bytes, RequestCancelled, RequestDeadlineExceeded
 
 _log = get_logger('providers.requests')
+
+
+def _observe_budget(messages, tools, config) -> None:
+    """Context-compression review, step 1: log what this request weighs. Never changes it.
+
+    Any failure here is swallowed: a measurement must not block a reply.
+    """
+    try:
+        from personai.providers.budget import measure
+        report = measure(messages, tools, context_window=getattr(config, 'context_window', None))
+        _log.info('%s model=%s', report.as_log_line(), getattr(config, 'model', ''))
+    except Exception:  # noqa: BLE001
+        _log.debug('request budget measurement failed', exc_info=True)
 _RETRIABLE_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 _DEFAULT_RETRIES = 2
 _RETRY_BACKOFF_SECONDS = 0.5
@@ -171,6 +184,7 @@ def complete_chat_result(
     from personai.tools.types import ChatCompletionResult
 
     cfg = config
+    _observe_budget(messages, tools, cfg)
     url, headers, payload = adapter.build_request(cfg, messages, max_tokens=max_tokens, tools=tools, tool_choice=tool_choice)
     from personai.metrics.usage import CallTimer
 
@@ -265,6 +279,7 @@ def stream_chat(
     就不重试(否则会重复回调 on_delta,且服务端已在生成非幂等补全)。
     """
     cfg = config
+    _observe_budget(messages, None, cfg)
     url, headers, payload = adapter.build_request(cfg, messages, stream=True, max_tokens=max_tokens)
     usage_key = cfg.base_url.rstrip("/")
     from personai.metrics.usage import CallTimer
