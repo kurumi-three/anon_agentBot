@@ -65,24 +65,42 @@ pub fn draw(frame: &mut Frame, app: &mut App, cache: &mut Cache) {
     draw_overlays(frame, app);
 }
 
+/// 一个叠层的绘制结果：屏幕矩形（蒙版要避开它）+ 输入光标。
+struct OverlayLayout {
+    area: Rect,
+    cursor: Option<Position>,
+}
+
 /// 叠层画在最后：`Clear` 清掉底色，再画居中面板。栈顶接收输入，光标也归它。
+///
+/// 画完之后给**弹窗以外**的区域压一层蒙版：ratatui 没有 alpha，所谓"半透明"
+/// 就是把每个 cell 的前景压灰、背景压深，弹窗矩形本身跳过。
 fn draw_overlays(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     let top = app.overlays.len().saturating_sub(1);
+    let mut layout = None;
 
     for (index, overlay) in app.overlays.iter().enumerate() {
-        let cursor = draw_overlay(frame, overlay, area);
+        let current = draw_overlay(frame, overlay, area);
 
-        if index == top
-            && let Some(cursor) = cursor
-        {
-            frame.set_cursor_position(cursor);
+        if index == top {
+            layout = Some(current);
         }
+    }
+
+    let Some(layout) = layout else {
+        return;
+    };
+
+    dim_outside(frame.buffer_mut(), layout.area);
+
+    if let Some(cursor) = layout.cursor {
+        frame.set_cursor_position(cursor);
     }
 }
 
-/// 画一个叠层；返回值是它需要的输入光标（只有带过滤框的叠层才有）。
-fn draw_overlay(frame: &mut Frame, overlay: &Overlay, area: Rect) -> Option<Position> {
+/// 画一个叠层。
+fn draw_overlay(frame: &mut Frame, overlay: &Overlay, area: Rect) -> OverlayLayout {
     match overlay {
         Overlay::Palette(palette) => draw_palette(frame, palette, area),
         Overlay::Picker(picker) => draw_picker(frame, picker, area),
@@ -513,7 +531,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, description: &str, hints: &str) {
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-fn draw_palette(frame: &mut Frame, palette: &Palette, area: Rect) -> Option<Position> {
+fn draw_palette(frame: &mut Frame, palette: &Palette, area: Rect) -> OverlayLayout {
     let popup = centered(area, 84, 18);
     frame.render_widget(Clear, popup);
 
@@ -562,17 +580,20 @@ fn draw_palette(frame: &mut Frame, palette: &Palette, area: Rect) -> Option<Posi
         "↑↓ 选择 · Enter 执行 · Esc 关闭",
     );
 
-    Some(Position::new(
-        filter_area
-            .x
-            .saturating_add(2)
-            .saturating_add(palette.filter.cursor_width())
-            .min(filter_area.right().saturating_sub(1)),
-        filter_area.y,
-    ))
+    OverlayLayout {
+        area: popup,
+        cursor: Some(Position::new(
+            filter_area
+                .x
+                .saturating_add(2)
+                .saturating_add(palette.filter.cursor_width())
+                .min(filter_area.right().saturating_sub(1)),
+            filter_area.y,
+        )),
+    }
 }
 
-fn draw_picker(frame: &mut Frame, picker: &Picker, area: Rect) -> Option<Position> {
+fn draw_picker(frame: &mut Frame, picker: &Picker, area: Rect) -> OverlayLayout {
     let popup = centered(area, 84, 18);
     frame.render_widget(Clear, popup);
 
@@ -616,17 +637,20 @@ fn draw_picker(frame: &mut Frame, picker: &Picker, area: Rect) -> Option<Positio
         "↑↓ 选择 · Enter 加载并切换 · Esc 返回",
     );
 
-    Some(Position::new(
-        filter_area
-            .x
-            .saturating_add(2)
-            .saturating_add(picker.filter.cursor_width())
-            .min(filter_area.right().saturating_sub(1)),
-        filter_area.y,
-    ))
+    OverlayLayout {
+        area: popup,
+        cursor: Some(Position::new(
+            filter_area
+                .x
+                .saturating_add(2)
+                .saturating_add(picker.filter.cursor_width())
+                .min(filter_area.right().saturating_sub(1)),
+            filter_area.y,
+        )),
+    }
 }
 
-fn draw_approval(frame: &mut Frame, approval: &Approval, area: Rect) -> Option<Position> {
+fn draw_approval(frame: &mut Frame, approval: &Approval, area: Rect) -> OverlayLayout {
     let popup = centered(area, 72, 13);
     frame.render_widget(Clear, popup);
 
@@ -665,5 +689,89 @@ fn draw_approval(frame: &mut Frame, approval: &Approval, area: Rect) -> Option<P
 
     frame.render_widget(Paragraph::new(lines).block(block), popup);
 
-    None
+    OverlayLayout {
+        area: popup,
+        cursor: None,
+    }
+}
+
+/// 蒙版底色：弹窗之外统一压到这一层深灰。
+const SCRIM_BG: (u8, u8, u8) = (16, 16, 19);
+/// 蒙版里终端默认前景色压成这个灰。
+const SCRIM_FG: (u8, u8, u8) = (118, 120, 128);
+
+/// 给 `keep` 以外的区域压蒙版：前景压灰、背景压深。
+///
+/// 终端没有 alpha 合成，所以"半透明"只能是逐 cell 改颜色；弹窗矩形原样保留，
+/// 于是弹窗与背景的对比拉开了。叠了两层时，下层弹窗也会被压暗。
+fn dim_outside(buffer: &mut Buffer, keep: Rect) {
+    let area = buffer.area;
+    // NO_COLOR 下 crossterm 会丢掉颜色序列；退化成"暗"属性，至少还能看出层级
+    let no_color = std::env::var_os("NO_COLOR").is_some();
+
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            if keep.contains(Position::new(x, y)) {
+                continue;
+            }
+
+            let Some(cell) = buffer.cell_mut(Position::new(x, y)) else {
+                continue;
+            };
+
+            if no_color {
+                cell.modifier |= Modifier::DIM;
+                continue;
+            }
+
+            cell.fg = scrim_fg(cell.fg);
+            cell.bg = scrim_bg(cell.bg);
+        }
+    }
+}
+
+/// 前景压暗：保留色相，亮度降到 55%；终端默认色换成中性灰。
+fn scrim_fg(color: Color) -> Color {
+    match rgb(color) {
+        Some((r, g, b)) => Color::Rgb(scale(r, 55), scale(g, 55), scale(b, 55)),
+        None => Color::Rgb(SCRIM_FG.0, SCRIM_FG.1, SCRIM_FG.2),
+    }
+}
+
+/// 背景压暗：保留色相，亮度降到 40%；终端默认色换成蒙版底色。
+fn scrim_bg(color: Color) -> Color {
+    match rgb(color) {
+        Some((r, g, b)) => Color::Rgb(scale(r, 40), scale(g, 40), scale(b, 40)),
+        None => Color::Rgb(SCRIM_BG.0, SCRIM_BG.1, SCRIM_BG.2),
+    }
+}
+
+fn scale(value: u8, percent: u16) -> u8 {
+    (u16::from(value) * percent / 100) as u8
+}
+
+/// 颜色 → RGB；终端默认色与 256 索引色返回 `None`（交给蒙版兜底色）。
+///
+/// 标准 16 色用 xterm 的近似值，真彩终端上足够还原"原来的色相"。
+fn rgb(color: Color) -> Option<(u8, u8, u8)> {
+    match color {
+        Color::Rgb(r, g, b) => Some((r, g, b)),
+        Color::Black => Some((0, 0, 0)),
+        Color::Red => Some((128, 0, 0)),
+        Color::Green => Some((0, 128, 0)),
+        Color::Yellow => Some((128, 128, 0)),
+        Color::Blue => Some((0, 0, 128)),
+        Color::Magenta => Some((128, 0, 128)),
+        Color::Cyan => Some((0, 128, 128)),
+        Color::Gray => Some((192, 192, 192)),
+        Color::DarkGray => Some((128, 128, 128)),
+        Color::LightRed => Some((255, 0, 0)),
+        Color::LightGreen => Some((0, 255, 0)),
+        Color::LightYellow => Some((255, 255, 0)),
+        Color::LightBlue => Some((0, 0, 255)),
+        Color::LightMagenta => Some((255, 0, 255)),
+        Color::LightCyan => Some((0, 255, 255)),
+        Color::White => Some((255, 255, 255)),
+        _ => None,
+    }
 }
