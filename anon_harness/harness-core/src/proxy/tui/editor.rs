@@ -1,282 +1,228 @@
-//! 多行输入编辑器：逻辑行 + 光标 + 视觉折行映射。
+//! 输入编辑器：字符缓冲 + 光标，折行结果供渲染与光标定位共用。
 //!
-//! 文本量是"用户一次输入"，所以用 `Vec<Vec<char>>` 直接表达逻辑行与光标位置 ——
-//! 比 `String` + 字节下标更容易保证光标不会落在 UTF-8 中间。
-//! 折行交给 [`super::wrap`]，编辑器只负责"光标落在哪个视觉行的哪一列"。
+//! 内部按 `char` 存而不是字节：中文的增删与光标移动都要按字符走。
+//! 折行按**显示宽度**（CJK 占两列），否则光标列与实际画面会对不上。
 
 use unicode_width::UnicodeWidthChar;
 
-use super::wrap;
-
-/// 编辑器的一个视觉行：渲染需要的文本与光标位置都由这里给出。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VisualLine {
+/// 折行后的一个视觉行。
+pub struct Line {
     pub text: String,
-    /// 光标是否落在这一行。
-    pub cursor: bool,
-    /// 光标在本行的显示列（0 起；`cursor` 为假时无意义）。
-    pub column: u16,
+    /// 本行首字符在缓冲区里的下标。
+    pub start: usize,
+    /// 本行末字符的下标（不含）。
+    pub end: usize,
 }
 
-#[derive(Debug, Clone)]
+impl Line {
+    /// 行内第 `column` 个显示列对应的字符下标；超出则取行尾。
+    fn index_at(&self, column: u16) -> usize {
+        let mut width = 0;
+
+        for (offset, ch) in self.text.chars().enumerate() {
+            if width >= usize::from(column) {
+                return self.start + offset;
+            }
+
+            width += ch.width().unwrap_or(0);
+        }
+
+        self.end
+    }
+
+    /// 本行的显示宽度。
+    fn width(&self) -> u16 {
+        self.text
+            .chars()
+            .map(|ch| ch.width().unwrap_or(0))
+            .sum::<usize>() as u16
+    }
+}
+
 pub struct Editor {
-    /// 逻辑行 → 该行的字符（按 char 存，避免 UTF-8 边界问题）。
-    lines: Vec<Vec<char>>,
-    /// 光标所在的逻辑行。
-    row: usize,
-    /// 光标在该逻辑行内的字符下标。
-    col: usize,
+    chars: Vec<char>,
+    cursor: usize,
 }
 
 impl Editor {
     pub fn new() -> Self {
         Self {
-            lines: vec![Vec::new()],
-            row: 0,
-            col: 0,
+            chars: Vec::new(),
+            cursor: 0,
         }
-    }
-
-    /// 逻辑文本（提交时使用，`\n` 保留）。
-    pub fn text(&self) -> String {
-        self.lines
-            .iter()
-            .map(|line| line.iter().collect::<String>())
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    /// 取走内容并清空：提交是原子动作，不会出现"读了没清"的中间态。
-    pub fn take(&mut self) -> String {
-        let text = self.text();
-        self.clear();
-        text
     }
 
     pub fn is_empty(&self) -> bool {
-        self.lines.len() == 1 && self.lines[0].is_empty()
+        self.chars.is_empty()
     }
 
     pub fn clear(&mut self) {
-        self.lines.clear();
-        self.lines.push(Vec::new());
-        self.row = 0;
-        self.col = 0;
+        self.chars.clear();
+        self.cursor = 0;
+    }
+
+    /// 取走内容并清空光标（提交时用）。
+    pub fn take(&mut self) -> String {
+        self.cursor = 0;
+        self.chars.drain(..).collect()
     }
 
     pub fn insert_char(&mut self, ch: char) {
-        self.lines[self.row].insert(self.col, ch);
-        self.col += 1;
+        self.chars.insert(self.cursor, ch);
+        self.cursor += 1;
     }
 
-    /// 在光标处断行（Alt+Enter）。
-    pub fn insert_newline(&mut self) {
-        let tail = self.lines[self.row].split_off(self.col);
-        self.lines.insert(self.row + 1, tail);
-        self.row += 1;
-        self.col = 0;
+    /// 粘贴：整段插入光标处（换行归一化由调用方负责）。
+    pub fn insert_str(&mut self, text: &str) {
+        for ch in text.chars() {
+            self.insert_char(ch);
+        }
+    }
+
+    pub fn newline(&mut self) {
+        self.insert_char('\n');
     }
 
     pub fn backspace(&mut self) {
-        if self.col > 0 {
-            self.col -= 1;
-            self.lines[self.row].remove(self.col);
+        if self.cursor == 0 {
             return;
         }
 
-        // 行首退格 = 与上一行合并；第一行行首则不动
-        if self.row == 0 {
-            return;
-        }
-
-        let merged = self.lines.remove(self.row);
-        self.row -= 1;
-        self.col = self.lines[self.row].len();
-        self.lines[self.row].extend(merged);
+        self.cursor -= 1;
+        self.chars.remove(self.cursor);
     }
 
     pub fn delete(&mut self) {
-        if self.col < self.lines[self.row].len() {
-            self.lines[self.row].remove(self.col);
+        if self.cursor >= self.chars.len() {
             return;
         }
 
-        // 行尾删除 = 把下一行并上来；最后一行行尾则不动
-        if self.row + 1 >= self.lines.len() {
-            return;
-        }
-
-        let merged = self.lines.remove(self.row + 1);
-        self.lines[self.row].extend(merged);
+        self.chars.remove(self.cursor);
     }
 
     pub fn move_left(&mut self) {
-        if self.col > 0 {
-            self.col -= 1;
-            return;
-        }
-
-        // 行首左移 = 跳到上一行行尾
-        if self.row == 0 {
-            return;
-        }
-
-        self.row -= 1;
-        self.col = self.lines[self.row].len();
+        self.cursor = self.cursor.saturating_sub(1);
     }
 
     pub fn move_right(&mut self) {
-        if self.col < self.lines[self.row].len() {
-            self.col += 1;
+        if self.cursor < self.chars.len() {
+            self.cursor += 1;
+        }
+    }
+
+    /// 上移一行：目标行按当前**显示列**定位（短行落到行尾）。
+    pub fn move_up(&mut self, width: usize) {
+        let lines = self.lines(width);
+        let (row, column) = self.cursor_position(&lines);
+
+        if row == 0 {
             return;
         }
 
-        // 行尾右移 = 跳到下一行行首
-        if self.row + 1 >= self.lines.len() {
+        self.cursor = lines[row - 1].index_at(column);
+    }
+
+    pub fn move_down(&mut self, width: usize) {
+        let lines = self.lines(width);
+        let (row, column) = self.cursor_position(&lines);
+
+        let Some(next) = lines.get(row + 1) else {
             return;
-        }
-
-        self.row += 1;
-        self.col = 0;
-    }
-
-    /// 上移一行：目标是**逻辑行**（软折行的行内上下移动留待需要时再做）。
-    pub fn move_up(&mut self) {
-        if self.row == 0 {
-            return;
-        }
-
-        self.row -= 1;
-        self.col = self.col.min(self.lines[self.row].len());
-    }
-
-    pub fn move_down(&mut self) {
-        if self.row + 1 >= self.lines.len() {
-            return;
-        }
-
-        self.row += 1;
-        self.col = self.col.min(self.lines[self.row].len());
-    }
-
-    pub fn move_line_start(&mut self) {
-        self.col = 0;
-    }
-
-    pub fn move_line_end(&mut self) {
-        self.col = self.lines[self.row].len();
-    }
-
-    /// 当前宽度下的全部视觉行，光标位置一并算好。
-    ///
-    /// 渲染只消费这个结果：折行与光标定位用同一份计算，两者不会漂移。
-    pub fn visual_lines(&self, width: usize) -> Vec<VisualLine> {
-        let width = wrap::width_of(width);
-        let mut result = Vec::new();
-
-        for (index, chars) in self.lines.iter().enumerate() {
-            let ranges = wrap::ranges(chars, width);
-            let cursor_row = if index == self.row {
-                Some(wrap::range_of(&ranges, self.col))
-            } else {
-                None
-            };
-
-            for (offset, range) in ranges.iter().enumerate() {
-                let cursor = cursor_row == Some(offset);
-
-                result.push(VisualLine {
-                    text: chars[range.clone()].iter().collect(),
-                    cursor,
-                    column: if cursor {
-                        Editor::column_of(chars, range, self.col)
-                    } else {
-                        0
-                    },
-                });
-            }
-        }
-
-        result
-    }
-
-    /// 视觉行 → (逻辑行, 该视觉行覆盖的字符区间)。
-    ///
-    /// 鼠标点击要把"屏幕上的某一行某一列"翻译回"文本里的第几个字符"，
-    /// 需要的正是这份布局；与 [`Editor::visual_lines`] 共用同一套折行算法。
-    fn visual_layout(&self, width: usize) -> Vec<(usize, std::ops::Range<usize>)> {
-        let width = wrap::width_of(width);
-
-        self.lines
-            .iter()
-            .enumerate()
-            .flat_map(|(line, chars)| {
-                wrap::ranges(chars, width)
-                    .into_iter()
-                    .map(move |range| (line, range))
-            })
-            .collect()
-    }
-
-    /// 把光标放到「视觉行 + 显示列」处（鼠标点击用）。
-    ///
-    /// 坐标越界或落在宽字符中间时，收敛到最近的字符合法边界 —— 点击永远不该 panic。
-    pub fn place_cursor_at(&mut self, visual_row: usize, column: u16, width: usize) {
-        let layout = self.visual_layout(width);
-
-        let Some((line, range)) = layout.get(visual_row).cloned() else {
-            return; // 点在内容下方：光标不动
         };
 
-        let chars = &self.lines[line];
-        let mut used = 0u16;
-        let mut col = range.start;
-
-        // 走到"下一个字符会越过点击列"为止
-        while col < range.end {
-            let cell = chars[col].width().unwrap_or(0) as u16;
-
-            if used + cell > column {
-                break;
-            }
-
-            used += cell;
-            col += 1;
-        }
-
-        self.row = line;
-        self.col = col;
+        self.cursor = next.index_at(column);
     }
 
-    /// 粘贴：把整段文本插到光标处，换行拆成多行。
-    ///
-    /// 不做逐字符的按键模拟 —— 粘贴一次到达（bracketed paste），一次插入更省事也不会漏。
-    pub fn insert_str(&mut self, text: &str) {
-        let mut lines = text.split('\n');
+    pub fn move_line_start(&mut self, width: usize) {
+        let lines = self.lines(width);
+        let (row, _) = self.cursor_position(&lines);
 
-        if let Some(first) = lines.next() {
-            for ch in first.chars() {
-                self.insert_char(ch);
-            }
-        }
-
-        for line in lines {
-            self.insert_newline();
-
-            for ch in line.chars() {
-                self.insert_char(ch);
-            }
-        }
+        self.cursor = lines[row].start;
     }
 
-    /// 光标在视觉行内的显示列：从行首累计到光标所在字符的宽度。
-    fn column_of(chars: &[char], range: &std::ops::Range<usize>, col: usize) -> u16 {
-        let end = col.min(range.end);
+    pub fn move_line_end(&mut self, width: usize) {
+        let lines = self.lines(width);
+        let (row, _) = self.cursor_position(&lines);
 
-        chars[range.start..end]
-            .iter()
-            .map(|ch| ch.width().unwrap_or(0))
-            .sum::<usize>() as u16
+        self.cursor = lines[row].end;
+    }
+
+    /// 把光标放到第 `row` 个视觉行的第 `column` 显示列（鼠标点击）。
+    pub fn place_cursor_at(&mut self, row: usize, column: u16, width: usize) {
+        let lines = self.lines(width);
+
+        let Some(line) = lines.get(row) else {
+            return;
+        };
+
+        self.cursor = line.index_at(column);
+    }
+
+    /// 按显示宽度折行。永远是至少一行（空输入也有一个空行，光标要落在这里）。
+    pub fn lines(&self, width: usize) -> Vec<Line> {
+        let width = width.max(1);
+        let mut lines = Vec::new();
+        let mut start = 0;
+        let mut text = String::new();
+        let mut used = 0;
+
+        for (index, ch) in self.chars.iter().enumerate() {
+            if *ch == '\n' {
+                lines.push(Line {
+                    text: std::mem::take(&mut text),
+                    start,
+                    end: index,
+                });
+                start = index + 1;
+                used = 0;
+                continue;
+            }
+
+            let char_width = ch.width().unwrap_or(0);
+
+            // 放不下就折行：当前行收尾，本字符成为下一行首字
+            if used + char_width > width && !text.is_empty() {
+                lines.push(Line {
+                    text: std::mem::take(&mut text),
+                    start,
+                    end: index,
+                });
+                start = index;
+                used = 0;
+            }
+
+            text.push(*ch);
+            used += char_width;
+        }
+
+        lines.push(Line {
+            text,
+            start,
+            end: self.chars.len(),
+        });
+
+        lines
+    }
+
+    /// 光标所在的视觉行与实际显示列。
+    pub fn cursor_position(&self, lines: &[Line]) -> (usize, u16) {
+        for (row, line) in lines.iter().enumerate() {
+            if self.cursor >= line.start && self.cursor <= line.end {
+                let column = line
+                    .text
+                    .chars()
+                    .take(self.cursor - line.start)
+                    .map(|ch| ch.width().unwrap_or(0))
+                    .sum::<usize>();
+
+                return (row, column as u16);
+            }
+        }
+
+        // 光标总在缓冲范围内；这里只是兜底（理论上到不了）
+        let last = lines.len().saturating_sub(1);
+
+        (last, lines.get(last).map_or(0, Line::width))
     }
 }
 

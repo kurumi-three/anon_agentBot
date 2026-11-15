@@ -1,20 +1,13 @@
-//! 终端生命周期：进入全屏（alternate screen + raw mode + 粘贴 + 鼠标），
-//! 并在**所有**退出路径恢复。
+//! 终端生命周期：进入全屏、退出恢复。
 //!
-//! 为什么 `Drop` 与 panic hook 都要有：raw mode 下光标隐藏、主屏被切走，
-//! 一旦 panic 直接把终端留在花屏状态。`Drop` 兜得住正常返回与 `?` 提前返回，
-//! 兜不住 panic 展开 —— 两者缺一不可（见 `docs/harness-agent-loop.md` 6.3）。
+//! 进入时显式打开三个能力：raw mode（按键逐字节到达）、bracketed paste（粘贴整段到达，
+//! 也是中文进 TUI 的主要途径）、mouse capture（点击定位与滚轮）。
 //!
-//! # 三个终端能力都要显式开
-//!
-//! - **raw mode**：按键逐字节送达，不被行缓冲扣住（Ctrl+C 也因此不再是 SIGINT）；
-//! - **bracketed paste**：粘贴的内容作为**一个 `Event::Paste`** 到达，而不是裸字节流 ——
-//!   终端不支持输入法直送中文（GNOME Terminal / Konsole 都是如此），粘贴是中文进 TUI 的
-//!   主要途径，不开这个就只能逐字符猜；
-//! - **mouse capture**：点击定位光标、滚轮滚动。代价是终端原生拖拽选择失效
-//!   （多数终端仍可用 `Shift` + 拖拽绕过）。
+//! 退出必须走两条路：`Drop` 兜正常返回与提前返回，panic hook 兜 panic 展开 ——
+//! 只靠 `Drop` 的话，panic 会把终端留在无回显、花屏的状态里。
 
 use std::io::{self, Stdout};
+use std::sync::Once;
 
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{
@@ -25,30 +18,22 @@ use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use ratatui::backend::CrosstermBackend;
-use ratatui::{Frame, Terminal as RatatuiTerminal};
+use ratatui::{Frame, Terminal as Inner};
 
 pub struct Terminal {
-    inner: RatatuiTerminal<CrosstermBackend<Stdout>>,
+    inner: Inner<CrosstermBackend<Stdout>>,
     restored: bool,
 }
 
 impl Terminal {
-    /// 进入全屏界面。
+    /// 进入全屏。
     ///
-    /// **失败时也恢复终端**：`enable_raw_mode()` 一旦成功，终端就已经被改动了，
-    /// 而此刻 `Self` 还没构造出来、`Drop` 不会跑 —— 不在这里恢复，
-    /// 用户就会停在一个无回显、Ctrl+C 不再是 SIGINT 的 shell 里。
+    /// `enable_raw_mode` 一旦成功，终端就已经被改动，而此刻 `Self` 还没造出来、`Drop`
+    /// 不会跑 —— 所以任一步失败都要在这里自己把终端还回去。
     pub fn enter() -> io::Result<Self> {
-        match Terminal::enter_inner() {
-            Ok(terminal) => Ok(terminal),
-            Err(error) => {
-                Terminal::restore_screen();
-                Err(error)
-            }
-        }
+        Terminal::enter_inner().inspect_err(|_| Terminal::restore_screen())
     }
 
-    /// 真正做进入动作的那一段：任一步失败就冒泡，恢复由 [`Terminal::enter`] 统一负责。
     fn enter_inner() -> io::Result<Self> {
         enable_raw_mode()?;
 
@@ -61,10 +46,8 @@ impl Terminal {
             EnableMouseCapture
         )?;
 
-        let inner = RatatuiTerminal::new(CrosstermBackend::new(stdout))?;
-
         Ok(Self {
-            inner,
+            inner: Inner::new(CrosstermBackend::new(stdout))?,
             restored: false,
         })
     }
@@ -73,11 +56,10 @@ impl Terminal {
     where
         F: FnOnce(&mut Frame),
     {
-        self.inner.draw(render)?;
-        Ok(())
+        self.inner.draw(render).map(|_| ())
     }
 
-    /// 恢复终端（幂等）：退出备用屏、关粘贴与鼠标、关 raw mode、把光标放回来。
+    /// 恢复终端（幂等）。
     pub fn restore(&mut self) {
         if self.restored {
             return;
@@ -87,9 +69,9 @@ impl Terminal {
         Terminal::restore_screen();
     }
 
-    /// 不依赖实例的恢复动作：panic hook 里拿不到 `Terminal`，只能走这条路。
+    /// 不依赖实例的恢复：panic hook 里拿不到 `Terminal`，只能走这条路。
     fn restore_screen() {
-        // 任一步失败都不影响其余步骤：退出路径上"尽力恢复"比"精确报错"更重要
+        // 退出路径上"尽力恢复"比"精确报错"重要：任一步失败不看其余步骤
         let _ = disable_raw_mode();
         let _ = execute!(
             io::stdout(),
@@ -107,11 +89,9 @@ impl Drop for Terminal {
     }
 }
 
-/// 安装 panic hook：panic 时先恢复终端，再交给原来的 hook 打印回溯。
-///
-/// 只装一次：反复包装会把 hook 链越拉越长。
+/// 安装 panic hook：panic 时先恢复终端，再交给原 hook 打印回溯。只装一次。
 pub fn install_panic_hook() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
+    static ONCE: Once = Once::new();
 
     ONCE.call_once(|| {
         let previous = std::panic::take_hook();

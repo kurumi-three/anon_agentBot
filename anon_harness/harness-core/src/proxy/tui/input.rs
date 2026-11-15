@@ -1,11 +1,6 @@
-//! 按键 → [`Action`]：把终端按键翻译成编辑器与滚动的意图。
+//! 按键 → [`Action`]。raw mode 下 Ctrl+C 不再是 SIGINT，只是一次普通按键。
 //!
-//! 键位与设计文档 `docs/harness-agent-loop.md` 6.4 一致，只有一处调整：
-//! `Home` / `End` 归输入框（行首 / 行尾），"回到对话底部并恢复跟随"改用 `Ctrl+End`
-//! —— 编辑时按 `End` 的频率远高于滚动回底，让位给编辑更合手。
-//! 逐行回看对话同理让位给 `Ctrl+↑` / `Ctrl+↓`（`↑` / `↓` 是输入框光标）。
-//!
-//! 这里只做映射、不碰状态，因此可以脱开终端单测。
+//! 只保留两套滚动键：`PageUp` / `PageDown` 翻页与滚轮（在 `session` 里映射）。
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -17,10 +12,10 @@ pub fn map(key: KeyEvent) -> Action {
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
 
     match key.code {
-        // raw mode 下 Ctrl+C 不再是 SIGINT，只是一次普通按键：必须自己映射成退出
         KeyCode::Char('c') if ctrl => Action::Quit,
         KeyCode::Esc => Action::ClearInput,
 
+        // Shift+Enter 一并当换行：部分终端把它与 Alt+Enter 混发
         KeyCode::Enter if alt || shift => Action::Newline,
         KeyCode::Enter => Action::Submit,
 
@@ -29,12 +24,9 @@ pub fn map(key: KeyEvent) -> Action {
 
         KeyCode::Left => Action::MoveLeft,
         KeyCode::Right => Action::MoveRight,
-        KeyCode::Up if ctrl => Action::ScrollUp,
-        KeyCode::Down if ctrl => Action::ScrollDown,
         KeyCode::Up => Action::MoveUp,
         KeyCode::Down => Action::MoveDown,
         KeyCode::Home => Action::LineStart,
-        KeyCode::End if ctrl => Action::ScrollToBottom,
         KeyCode::End => Action::LineEnd,
 
         KeyCode::PageUp => Action::PageUp,

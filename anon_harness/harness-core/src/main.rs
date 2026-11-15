@@ -13,25 +13,26 @@ mod service;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
+use crate::event::DefaultEventService;
+use crate::model::DefaultModelService;
 use harness_api::LIFECYCLE_OK;
 use harness_api::event::EventService;
 use harness_api::model::{KEY_LLM, ModelRef, ModelService};
 use harness_api::plugin::PluginContext;
 use harness_api::provider::ProviderRegistry;
+use harness_api::proxy::{Proxy, ProxyService};
 use harness_api::sandbox::exec::SandboxRunner;
 use harness_api::sandbox::fs::FileSystem;
 use harness_api::service::ServiceInterface;
-use crate::event::DefaultEventService;
-use crate::model::DefaultModelService;
+
 use self::config::Config;
 use self::config::files as config_files;
 use self::plugin::LoadedPlugin;
 use self::provider::PROVIDER_REGISTRY;
 
-/// 未指定启动方式时用哪个代理。
-const DEFAULT_PROXY: &str = "tui";
+/// 宿主自己的注册来源名：内置件统一用它标注（与 `harness:` 命名空间一致）。
+const HOST_NAMESPACE: &str = "harness";
 
-/// 装配失败的原因：都是人话，直接进日志。
 type Startup = Result<(), String>;
 
 fn main() {
@@ -42,23 +43,21 @@ fn main() {
     }
 }
 
-/// 启动链路：配置 → 沙箱 → 内置件 → 插件 → 模型 → 代理。
 fn run() -> Startup {
     let config = open_config()?;
 
     install_sandbox(&config)?;
     register_builtins()?;
 
-    let _plugins = enable_plugins();
+    // 插件库必须活到 run() 结束，否则函数表指向已卸载的代码
+    let _plugins = load_plugins();
     assemble_models(&config)?;
     start_proxy()
 }
 
-/// 配置与日志文件：数据目录 → 配置 → 模板 → 版本闸门 → 形状校验。
 fn open_config() -> Result<Config, String> {
     let config = Config::open().map_err(|error| format!("配置不可用：{error}"))?;
 
-    // 日志文件去处：路径由布局声明，写入由日志系统自己管（与配置系统分开）
     match config.files().path(&config_files::HARNESS_LOG) {
         Ok(path) => {
             if let Err(error) = logging::attach_file(&path) {
@@ -74,7 +73,6 @@ fn open_config() -> Result<Config, String> {
     Ok(config)
 }
 
-/// 沙箱：策略 → 文件中间层 → 执行器。
 fn install_sandbox(config: &Config) -> Startup {
     let resolver = sandbox::PolicyResolver::from_config(config.sandbox(), config.files())
         .map_err(|error| format!("沙箱配置不可用：{error}"))?;
@@ -97,7 +95,6 @@ fn install_sandbox(config: &Config) -> Startup {
         return Err("文件中间层配置失败（已经配置过）".to_string());
     }
 
-    // 程序执行：主流平台内置开箱即用，插件可注册同名身份接替
     let settings = sandbox::exec::ExecutionSettings::from_config(config.exec());
 
     if !sandbox::exec::init(settings) {
@@ -118,11 +115,12 @@ fn install_sandbox(config: &Config) -> Startup {
     Ok(())
 }
 
-/// 内置件：服务默认件 + 内置启动代理，插件注册同名身份即接替。
 fn register_builtins() -> Startup {
-    proxy::register(&proxy::tui::TUI);
+    // 启动代理：容器先入服务表，再登记内置方式
+    require::<dyn ProxyService>(&*proxy::SERVICE, "启动代理")?;
+    proxy::service()?.register(&proxy::tui::Tui, HOST_NAMESPACE);
 
-    log::info!(target: "host", "内置启动代理：{:?}", proxy::names());
+    log::info!(target: "host", "内置启动代理：{}", proxy::tui::Tui.name());
 
     // 模型目录的扩展点是"往目录里加模型"，而不是顶替目录本身
     static EVENT_SERVICE: LazyLock<DefaultEventService> = LazyLock::new(DefaultEventService::new);
@@ -134,22 +132,10 @@ fn register_builtins() -> Startup {
     require::<dyn FileSystem>(&sandbox::fs::DEFAULT_HUB, "文件中间层")
 }
 
-/// 插件上下文由入口构造、按需传递：日志器 + 服务管理器 + 代理管理器。
-fn enable_plugins() -> Vec<LoadedPlugin> {
-    let context = PluginContext::new(
-        Arc::new(logging::PluginLogger),
-        Arc::new(service::HostServiceManager),
-        Arc::new(proxy::HostProxyManager),
-    );
-
-    load_plugins(&context)
-}
-
-/// 模型装配：配置条目 → 提供商 `load` → 目录登记；配置没写生成槽位时才看环境变量。
 fn assemble_models(config: &Config) -> Startup {
     // 类型擦除契约：这里的接口类型与注册时一致
-    let models = unsafe { service::get::<dyn ModelService>() }
-        .ok_or("模型目录不可用（服务表里没有）")?;
+    let models =
+        unsafe { service::get::<dyn ModelService>() }.ok_or("模型目录不可用（服务表里没有）")?;
 
     if config.models().0.is_empty() {
         log::info!(target: "host", "模型装配：配置无条目，全部走默认件");
@@ -160,7 +146,9 @@ fn assemble_models(config: &Config) -> Startup {
     }
 
     // 显式配置胜过环境默认
-    if !config.models().0.contains_key("llm") && let Some(llm) = provider::from_env() {
+    if !config.models().0.contains_key("llm")
+        && let Some(llm) = provider::from_env()
+    {
         models.register(KEY_LLM, ModelRef::Llm(llm));
         log::info!(target: "host", "生成后端：按环境变量接入（{}）", llm.label());
     }
@@ -170,17 +158,11 @@ fn assemble_models(config: &Config) -> Startup {
     Ok(())
 }
 
-/// 启动代理：命令行参数，缺省 `tui`。
 fn start_proxy() -> Startup {
-    let kind = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| DEFAULT_PROXY.to_string());
+    let kind = std::env::args().nth(1).unwrap_or_else(|| "tui".to_string());
 
-    let Some(proxy) = proxy::get(&kind) else {
-        return Err(format!(
-            "没有名为 {kind} 的启动代理；可用：{:?}",
-            proxy::names()
-        ));
+    let Some(proxy) = proxy::service()?.get(&kind) else {
+        return Err(format!("没有名为 {kind} 的启动代理"));
     };
 
     log::info!(target: "host", "启动代理：{kind}");
@@ -198,49 +180,43 @@ fn require<I: ?Sized + ServiceInterface>(service: &'static I, name: &str) -> Sta
     Err(format!("{name}注册失败（服务表不可用或已有更高优先级）"))
 }
 
-/// 加载固定列表里的插件：顺序固定、逐插件容错。
-fn load_plugins(context: &PluginContext) -> Vec<LoadedPlugin> {
-    let mut loaded = Vec::new();
-
-    for path in [plugin_artifact("harness_example_plugin")] {
-        let plugin = match LoadedPlugin::load(&path) {
-            Ok(plugin) => plugin,
-            Err(error) => {
-                log::warn!(target: "host", "插件跳过（{}）：{error}", path.display());
-                continue;
-            }
-        };
-
-        log::info!(target: "host", "已加载插件：{}", plugin.info().name);
-
-        let load_code = plugin.on_load(context);
-        let enable_code = plugin.enable();
-
-        if load_code != LIFECYCLE_OK || enable_code != LIFECYCLE_OK {
-            log::warn!(
-                target: "host",
-                "插件 {} 生命周期返回异常（{load_code}/{enable_code}）",
-                plugin.info().name
-            );
-        }
-
-        loaded.push(plugin);
-    }
-
-    loaded
-}
-
-fn plugin_artifact(crate_name: &str) -> PathBuf {
-    let name = format!(
-        "{}harness_{}{}",
-        std::env::consts::DLL_PREFIX,
-        crate_name.trim_start_matches("harness_"),
-        std::env::consts::DLL_SUFFIX
+/// 加载示例插件：失败只告警，不影响后续启动。
+fn load_plugins() -> Vec<LoadedPlugin> {
+    let context = PluginContext::new(
+        Arc::new(logging::PluginLogger),
+        Arc::new(service::HostServiceManager),
     );
 
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
         .join("target/debug")
-        .join(name)
+        .join(format!(
+            "{}harness_example_plugin{}",
+            std::env::consts::DLL_PREFIX,
+            std::env::consts::DLL_SUFFIX
+        ));
+
+    let plugin = match LoadedPlugin::load(&path) {
+        Ok(plugin) => plugin,
+        Err(error) => {
+            log::warn!(target: "host", "插件跳过（{}）：{error}", path.display());
+            return Vec::new();
+        }
+    };
+
+    log::info!(target: "host", "已加载插件：{}", plugin.info().name);
+
+    let load_code = plugin.on_load(&context);
+    let enable_code = plugin.enable();
+
+    if load_code != LIFECYCLE_OK || enable_code != LIFECYCLE_OK {
+        log::warn!(
+            target: "host",
+            "插件 {} 生命周期返回异常（{load_code}/{enable_code}）",
+            plugin.info().name
+        );
+    }
+
+    vec![plugin]
 }

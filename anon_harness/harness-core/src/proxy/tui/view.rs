@@ -1,0 +1,361 @@
+//! 画面：左栏（对话记录 + 输入框）、右栏（信息栏）。
+//!
+//! 渲染只读状态，例外是"只有画的那一刻才知道"的几处回填：滚动收敛、对话区行数、
+//! 输入框区域与折行宽度（鼠标点击与光标移动都要用）。
+
+use ratatui::Frame;
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Constraint, Layout, Position, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Borders, Padding, Paragraph, Wrap};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use super::app::{App, Role};
+
+/// 左栏占整屏的百分比，其余给信息栏。
+const LEFT_COLUMN_PERCENT: u16 = 70;
+/// 输入区默认内容行数：太矮不好写多行，太高又白占对话区。
+const INPUT_MIN_ROWS: u16 = 3;
+/// 输入区内容行数上限：再多也在框内尾随滚动。
+const INPUT_MAX_ROWS: u16 = 8;
+/// 输入框上下边框占的行数。
+const INPUT_BORDER_ROWS: u16 = 2;
+/// 对话块前缀的显示宽度，正文据此左对齐。
+const PREFIX_WIDTH: usize = 5;
+/// 面板之间的间隙：不留缝的话边框会连成一片。
+const PANEL_GAP: u16 = 1;
+/// 内容与边框的左右边距。
+const PANEL_PADDING_X: u16 = 1;
+/// 无边框面板的左右边距：补一格顶替边框，让各面板文字左对齐。
+const BORDERLESS_PADDING_X: u16 = PANEL_PADDING_X + 1;
+/// 色块左右内缩列数：色块不贴面板边缘。
+const BACKGROUND_INSET_X: u16 = 1;
+/// 用户消息块的底色。
+const USER_BLOCK_BG: Option<Color> = Some(Color::Rgb(44, 47, 56));
+/// 输入框底色：`None` = 跟随终端背景。
+const INPUT_BG: Option<Color> = None;
+
+const CHAT_BORDERS: Borders = Borders::NONE;
+const INPUT_BORDERS: Borders = Borders::ALL;
+const INFO_BORDERS: Borders = Borders::ALL;
+
+pub fn draw(frame: &mut Frame, app: &mut App) {
+    let [left, right] = Layout::horizontal([
+        Constraint::Percentage(LEFT_COLUMN_PERCENT),
+        Constraint::Fill(1),
+    ])
+    .spacing(PANEL_GAP)
+    .areas(frame.area());
+
+    let [chat, input] = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(input_height(app, left.width)),
+    ])
+    .spacing(PANEL_GAP)
+    .areas(left);
+
+    draw_chat(frame, app, chat);
+    draw_input(frame, app, input);
+    draw_info(frame, app, right);
+}
+
+/// 输入区高度（含边框）：默认 3 行内容，随内容增长但有上限。
+fn input_height(app: &App, width: u16) -> u16 {
+    let rows = app.editor.lines(inner_width(width)).len() as u16;
+
+    rows.clamp(INPUT_MIN_ROWS, INPUT_MAX_ROWS) + INPUT_BORDER_ROWS
+}
+
+/// 对话记录：折行后按滚动偏移取可见窗口。
+fn draw_chat(frame: &mut Frame, app: &mut App, area: Rect) {
+    let block = panel(" 对话 ", CHAT_BORDERS);
+    let inner = block.inner(area);
+    let body = body(app, inner.width);
+    let viewport = inner.height;
+    let limit = (body.lines.len() as u16).saturating_sub(viewport);
+
+    // 跟随与滚动的收敛点：视口高度只有这里知道
+    if app.follow {
+        app.scroll = limit;
+    } else if app.scroll >= limit {
+        app.scroll = limit;
+        app.follow = true;
+    }
+
+    app.viewport = viewport;
+    app.body_rows = body.lines.len() as u16;
+
+    let paragraph = Paragraph::new(body.lines)
+        .block(block)
+        .scroll((app.scroll, 0));
+
+    frame.render_widget(paragraph, area);
+
+    paint(
+        frame.buffer_mut(),
+        background_band(area),
+        &body.spans,
+        app.scroll,
+    );
+}
+
+/// 输入框：折行后的内容 + 光标（光标行始终可见）。
+fn draw_input(frame: &mut Frame, app: &mut App, area: Rect) {
+    let block = panel(" 输入 ", INPUT_BORDERS)
+        .border_style(Style::new().fg(Color::Gray))
+        .style(background_style(INPUT_BG))
+        .title_bottom(
+            Line::from(" Enter 发送 · Alt+Enter 换行 · Esc 清空 · Ctrl+C 退出 ").right_aligned(),
+        );
+
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let rows = app.editor.lines(inner.width as usize);
+    let (cursor_row, cursor_column) = app.editor.cursor_position(&rows);
+    let visible = inner.height as usize;
+    let first = cursor_row.saturating_sub(visible.saturating_sub(1));
+
+    let lines: Vec<Line> = rows
+        .iter()
+        .skip(first)
+        .take(visible)
+        .map(|row| Line::from(row.text.clone()))
+        .collect();
+
+    frame.render_widget(Paragraph::new(lines), inner);
+
+    // 文本写完之后再补刷一次：中文后面的填充格才不会漏底色
+    frame
+        .buffer_mut()
+        .set_style(inner, background_style(INPUT_BG));
+
+    // 鼠标点击与光标移动要按屏幕坐标反查位置，这里把它们回写
+    app.input_area = inner;
+    app.input_width = inner.width;
+    app.input_scroll = first as u16;
+
+    let shown = cursor_row - first;
+
+    if shown >= visible {
+        return;
+    }
+
+    frame.set_cursor_position(Position::new(
+        inner.x + cursor_column.min(inner.width.saturating_sub(1)),
+        inner.y + shown as u16,
+    ));
+}
+
+/// 信息栏：模型、一轮的进行与结果。
+fn draw_info(frame: &mut Frame, app: &App, area: Rect) {
+    let status = if app.status.is_empty() {
+        "（暂无状态）"
+    } else {
+        app.status.as_str()
+    };
+
+    let lines = vec![
+        Line::from("信息栏").style(Style::new().fg(Color::Gray).add_modifier(Modifier::BOLD)),
+        Line::default(),
+        Line::from(Span::styled(
+            status.to_string(),
+            Style::new().fg(Color::DarkGray),
+        )),
+    ];
+
+    let paragraph = Paragraph::new(lines)
+        .block(panel(" 信息 ", INFO_BORDERS))
+        .wrap(Wrap { trim: true });
+
+    frame.render_widget(paragraph, area);
+}
+
+/// 一个对话块占用的行区间（`[start, start + len)`），给整行底色用。
+struct BlockSpan {
+    role: Role,
+    start: usize,
+    len: usize,
+}
+
+struct Body {
+    lines: Vec<Line<'static>>,
+    spans: Vec<BlockSpan>,
+}
+
+/// 对话块 → 折行后的文本行 + 行区间。
+fn body(app: &App, width: u16) -> Body {
+    let text_width = (width as usize).saturating_sub(PREFIX_WIDTH);
+    let mut lines = Vec::new();
+    let mut spans = Vec::new();
+
+    for block in &app.blocks {
+        let start = lines.len();
+
+        for (index, text) in wrap(&block.text, text_width).into_iter().enumerate() {
+            let prefix = if index == 0 {
+                prefix(block.role)
+            } else {
+                // 续行缩进到正文左边界
+                Span::raw(" ".repeat(PREFIX_WIDTH))
+            };
+
+            lines.push(Line::from(vec![
+                prefix,
+                Span::styled(text, body_style(block.role)),
+            ]));
+        }
+
+        spans.push(BlockSpan {
+            role: block.role,
+            start,
+            len: lines.len() - start,
+        });
+        lines.push(Line::default()); // 块间留白：不属于任何块，不铺底色
+    }
+
+    Body { lines, spans }
+}
+
+/// 按显示宽度折行（CJK 占两列）；显式换行也在这里切开。
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+
+    for source in text.split('\n') {
+        let mut current = String::new();
+        let mut used = 0;
+
+        for ch in source.chars() {
+            let char_width = ch.width().unwrap_or(0);
+
+            if used + char_width > width && !current.is_empty() {
+                lines.push(std::mem::take(&mut current));
+                used = 0;
+            }
+
+            current.push(ch);
+            used += char_width;
+        }
+
+        lines.push(current);
+    }
+
+    lines
+}
+
+/// 给需要底色的块整行刷底色（只刷可见部分）。
+fn paint(buffer: &mut Buffer, band: Rect, spans: &[BlockSpan], scroll: u16) {
+    for span in spans {
+        let Some(background) = block_background(span.role) else {
+            continue;
+        };
+
+        let style = Style::new().bg(background);
+
+        for offset in 0..span.len {
+            let Some(visible) = (span.start + offset).checked_sub(scroll as usize) else {
+                continue; // 滚出视口上方
+            };
+
+            if visible >= band.height as usize {
+                break; // 滚出视口下方
+            }
+
+            buffer.set_style(
+                Rect::new(band.x, band.y + visible as u16, band.width, 1),
+                style,
+            );
+        }
+    }
+}
+
+/// 色块横向铺满的范围：面板左右各内缩 [`BACKGROUND_INSET_X`] 列。
+fn background_band(area: Rect) -> Rect {
+    Rect {
+        x: area.x.saturating_add(BACKGROUND_INSET_X),
+        y: area.y,
+        width: area
+            .width
+            .saturating_sub(BACKGROUND_INSET_X.saturating_mul(2)),
+        height: area.height,
+    }
+}
+
+fn block_background(role: Role) -> Option<Color> {
+    match role {
+        Role::User => USER_BLOCK_BG,
+        _ => None,
+    }
+}
+
+fn background_style(background: Option<Color>) -> Style {
+    match background {
+        Some(color) => Style::new().bg(color),
+        None => Style::new(),
+    }
+}
+
+/// 角色前缀：按显示宽度补齐到 [`PREFIX_WIDTH`]，让正文左边界对齐。
+fn prefix(role: Role) -> Span<'static> {
+    let label = match role {
+        Role::User => "你",
+        Role::Assistant => "助手",
+        Role::Note => "提示",
+    };
+    let padding = PREFIX_WIDTH.saturating_sub(label.width());
+
+    Span::styled(
+        format!("{label}{}", " ".repeat(padding)),
+        role_style(role).add_modifier(Modifier::BOLD),
+    )
+}
+
+fn role_style(role: Role) -> Style {
+    match role {
+        Role::User => Style::new().fg(Color::Cyan),
+        Role::Assistant => Style::new().fg(Color::Green),
+        Role::Note => Style::new().fg(Color::DarkGray),
+    }
+}
+
+fn body_style(role: Role) -> Style {
+    match role {
+        Role::Note => Style::new()
+            .fg(Color::DarkGray)
+            .add_modifier(Modifier::ITALIC),
+        _ => Style::new(),
+    }
+}
+
+/// 统一样式的面板：边框 + 左右边距 + 灰标题。
+///
+/// 边距交给 `Block::padding`，`block.inner()` 会把它算进去，内区只有一处算法。
+/// 无边框时连标题一起省掉：ratatui 没有边框也会把标题画在内容区第一行，白占一行。
+fn panel(title: &'static str, borders: Borders) -> Block<'static> {
+    let block = Block::new()
+        .borders(borders)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(Color::DarkGray))
+        .padding(Padding::horizontal(panel_padding_x(borders)));
+
+    if borders.is_empty() {
+        return block;
+    }
+
+    block.title(Line::from(title).style(Style::new().fg(Color::Gray)))
+}
+
+fn panel_padding_x(borders: Borders) -> u16 {
+    if borders.is_empty() {
+        BORDERLESS_PADDING_X
+    } else {
+        PANEL_PADDING_X
+    }
+}
+
+/// 有边框面板的内容区宽度（左右边框各一列 + 左右边距）。
+fn inner_width(width: u16) -> usize {
+    width.saturating_sub(2 + PANEL_PADDING_X * 2) as usize
+}

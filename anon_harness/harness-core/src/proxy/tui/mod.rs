@@ -1,254 +1,53 @@
-//! 宿主内置的 TUI 启动代理：全屏两栏界面（左栏对话记录 + 输入框，右栏信息栏）。
+//! TUI 启动代理：全屏两栏界面（左栏对话记录 + 输入框，右栏信息栏）。
 //!
-//! 代理自行装配、自行驱动：`Enter` 提交 → 后台线程发事件并调用模型 →
-//! 事件经 [`bridge`] 回到界面线程 → reducer 追加消息块。
-//! 接的是最简单轮对话，历史由 [`crate::agent`] 跨轮持有（工具与流式还没有）。
-//!
-//! 模块分工：本文件（身份 + 装配 + 事件循环）、[`bridge`]（事件 → `UiEvent`）、
-//! [`terminal`]（终端进出与 panic 兜底）、[`app`]（状态与 reducer）、[`editor`]（输入）、
-//! [`input`]（按键映射）、[`render`]（画面）、[`wrap`]（折行）、[`debug`]（事件日志）。
+//! 本模块只做代理该做的事 —— 报名字、启动会话、收尾；界面本身在
+//! [`session`]（终端与主循环）、[`view`]（画面）、[`app`]（状态）、[`editor`]（输入）。
 
 mod app;
-mod bridge;
-mod debug;
 mod editor;
 mod input;
-mod render;
+mod session;
 mod terminal;
-mod wrap;
+mod view;
 
-use std::io::{self, IsTerminal};
-use std::sync::Arc;
-use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::io::IsTerminal;
 
-use crossterm::event::{self, Event, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
-use harness_api::NamespacedKey;
-use harness_api::event::EventService;
-use harness_api::model::{KEY_LLM, ModelRef, ModelService};
-use harness_api::proxy::{Proxy, ProxyIdentity};
+use harness_api::proxy::Proxy;
 
-use self::app::{Action, AppState, Effect, UiEvent};
-use self::terminal::Terminal;
-use crate::agent::Agent;
-use crate::service;
+pub struct Tui;
 
-/// 内置单例：代理以 `&'static` 形式注册，所以用静态量。
-pub static TUI: TuiProxy = TuiProxy;
+impl Proxy for Tui {
+    fn name(&self) -> &'static str {
+        "tui"
+    }
 
-pub struct TuiProxy;
-
-impl Proxy for TuiProxy {
     fn start(&self) {
-        if let Err(error) = TuiProxy::run() {
-            // 终端已经还回去了：错误要让用户在控制台看见，而不是只留在文件里
-            crate::logging::unmute_console();
+        terminal::install_panic_hook();
+        Tui::warn_about_environment();
+
+        let result = session::Session::open()
+            .and_then(|mut session| session.run().map_err(|error| error.to_string()));
+
+        // 终端由 `Terminal` 的 Drop 与 panic hook 兜住恢复；控制台的日志去处要在这里恢复
+        crate::logging::unmute_console();
+
+        if let Err(error) = result {
             log::error!(target: "tui", "退出：{error}");
         }
     }
 }
 
-impl ProxyIdentity for TuiProxy {
-    /// 内置代理的命名空间统一用宿主名 `harness`。
-    const NAME: NamespacedKey = NamespacedKey::new("harness", "tui");
-}
-
-/// 事件轮询的最长阻塞时间：兼作将来外部事件（流式增量）的检查节奏。
-const TICK: Duration = Duration::from_millis(33);
-
-impl TuiProxy {
-    /// 装配对话：装界面通道、取事件服务、挂监听器、从模型目录取生成模型。
-    ///
-    /// 模型不是在这里造的：**谁在位由模型目录决定**（配置装配或插件登记），
-    /// 这里只按 canonical key 取用。换后端因此不需要改本模块。
-    fn assemble() -> Result<(Arc<Agent>, Receiver<UiEvent>), String> {
-        // 通道先装：监听器在被注册的那一刻起就可能收到事件
-        let Some(receiver) = bridge::install() else {
-            return Err("界面事件通道已安装过（TUI 只能进一次）".to_string());
-        };
-
-        let events = unsafe { service::get::<dyn EventService>() }
-            .ok_or("事件服务不可用：服务表里没有 harness:event")?;
-
-        if !bridge::register(events) {
-            return Err("界面监听器注册被拒".to_string());
-        }
-
-        let models = unsafe { service::get::<dyn ModelService>() }
-            .ok_or("模型目录不可用：服务表里没有 harness:model")?;
-
-        // canonical key 上恒有降级默认件，所以"取不到"只可能是目录被整个换掉了
-        let Some(ModelRef::Llm(model)) = models.get(KEY_LLM) else {
-            return Err("模型目录里没有生成模型（harness:llm）".to_string());
-        };
-
-        Ok((Arc::new(Agent::new(model, events)), receiver))
-    }
-
-    /// 进终端 → 跑事件循环。终端恢复由 [`Terminal`] 的 `Drop` 与 panic hook 兜住。
-    fn run() -> io::Result<()> {
-        terminal::install_panic_hook();
-        TuiProxy::warn_about_environment();
-
-        let (agent, receiver) = match TuiProxy::assemble() {
-            Ok(assembled) => assembled,
-            Err(error) => {
-                log::error!(target: "tui", "无法装配对话：{error}");
-                return Ok(());
-            }
-        };
-
-        // 全屏之后标准输出就是画面本身：日志只留文件去处
-        crate::logging::mute_console();
-
-        let mut terminal = Terminal::enter()?;
-        let mut app = AppState::new();
-        // 没有真后端时不起个假的：提交会走失败路径，界面把原因显示出来
-        let mode = if agent.is_live() {
-            ""
-        } else {
-            "（未配置模型，提交会报缺后端）"
-        };
-
-        app.status = format!("就绪{mode}：{}", agent.model_label());
-
-        TuiProxy::event_loop(&mut terminal, &mut app, &agent, &receiver)
-    }
-
-    /// 进入全屏前提示两类"看着像 bug 的环境问题"，避免用户以为程序坏了。
+impl Tui {
+    /// 进入全屏前提示一类"看着像 bug"的环境问题。
     fn warn_about_environment() {
-        // IDE 的 Run 窗口常常不是终端：界面能画，但按键根本送不进来
-        if !io::stdin().is_terminal() {
-            log::warn!(
-                target: "tui",
-                "标准输入不是终端。若按键无反应，请改用系统终端运行\
-                 （IDE 的 Run 窗口需要开启 \"Emulate terminal in output console\"）。"
-            );
-        }
-
-        if debug::is_enabled() {
-            log::info!(target: "tui", "事件诊断已开启，日志：{}", debug::path_display());
-        }
-    }
-
-    /// 主循环：先取对话进展，再按需重绘，最后处理终端事件（同批合并，最多画一帧）。
-    fn event_loop(
-        terminal: &mut Terminal,
-        app: &mut AppState,
-        agent: &Arc<Agent>,
-        receiver: &Receiver<UiEvent>,
-    ) -> io::Result<()> {
-        let mut dirty = true;
-
-        loop {
-            // 对话线程的进展：每个 tick 取空一次
-            if TuiProxy::drain(receiver, app) {
-                dirty = true;
-            }
-
-            // 线程没了、这一轮却没结束：不能一直停在"等待模型…"
-            if app.turn_thread_vanished() {
-                dirty = true;
-            }
-
-            if dirty {
-                terminal.draw(|frame| render::draw(frame, app))?;
-                dirty = false;
-            }
-
-            if app.should_quit {
-                return Ok(());
-            }
-
-            if !event::poll(TICK)? {
-                continue;
-            }
-
-            // 把队列里的事件一次吃完再重绘，避免每个按键都全量重画
-            loop {
-                TuiProxy::handle(event::read()?, app, agent);
-
-                if app.should_quit || !event::poll(Duration::ZERO)? {
-                    break;
-                }
-            }
-
-            dirty = true;
-        }
-    }
-
-    /// 把对话线程的进展取空（非阻塞）；返回是否取到了内容。
-    fn drain(receiver: &Receiver<UiEvent>, app: &mut AppState) -> bool {
-        let mut changed = false;
-
-        while let Ok(event) = receiver.try_recv() {
-            app.apply_ui_event(event);
-            changed = true;
-        }
-
-        changed
-    }
-
-    /// 一个终端事件 → 应用动作。鼠标与粘贴都在这里落地。
-    fn handle(event: Event, app: &mut AppState, agent: &Arc<Agent>) {
-        match event {
-            Event::Key(key) => {
-                // 部分终端（Windows）会成对上报按下与抬起，只处理按下与重复
-                if !TuiProxy::is_press(key.kind) {
-                    debug::log(&format!("忽略按键（{:?}）：{key:?}", key.kind));
-                    return;
-                }
-
-                let action = input::map(key);
-
-                // 日志里同时留"原始按键"与"翻译结果"：前者判断事件到没到，后者判断映射对不对
-                debug::log(&format!("按键：{key:?} → {action:?}"));
-                TuiProxy::apply(action, app, agent);
-            }
-            Event::Mouse(mouse) => {
-                debug::log(&format!("鼠标：{mouse:?}"));
-                TuiProxy::handle_mouse(mouse, app);
-            }
-            Event::Paste(text) => {
-                // 只记长度：粘贴内容可能很长，也可能含隐私
-                debug::log(&format!("粘贴：{} 个字符", text.chars().count()));
-                app.apply(Action::Paste(text));
-            }
-            other => debug::log(&format!("其他事件：{other:?}")),
-        }
-    }
-
-    /// 应用动作，并把需要落地的效果交给对话线程。
-    ///
-    /// 模型调用可能几十秒，**不能在界面线程里等** —— 每轮开一个后台线程，
-    /// 期间界面照常响应（只是会拦下重复提交）。
-    fn apply(action: Action, app: &mut AppState, agent: &Arc<Agent>) {
-        let Some(Effect::Submit(text)) = app.apply(action) else {
+        if std::io::stdin().is_terminal() {
             return;
-        };
-
-        let agent = Arc::clone(agent);
-
-        // 句柄要留着：线程万一被模型实现里的 panic 带走，事件循环才能发现并给出解释
-        app.turn_thread = Some(std::thread::spawn(move || agent.say(&text)));
-    }
-
-    /// 鼠标：滚轮滚动对话区，左键点击把光标放到点击处。
-    fn handle_mouse(mouse: MouseEvent, app: &mut AppState) {
-        match mouse.kind {
-            MouseEventKind::ScrollUp => {
-                app.apply(Action::ScrollUp);
-            }
-            MouseEventKind::ScrollDown => {
-                app.apply(Action::ScrollDown);
-            }
-            MouseEventKind::Down(MouseButton::Left) => app.click(mouse.column, mouse.row),
-            _ => {}
         }
-    }
 
-    /// 部分终端（Windows）会成对上报按下与抬起，只处理按下与重复。
-    fn is_press(kind: KeyEventKind) -> bool {
-        matches!(kind, KeyEventKind::Press | KeyEventKind::Repeat)
+        log::warn!(
+            target: "tui",
+            "标准输入不是终端。若按键无反应，请改用系统终端运行\
+             （IDE 的 Run 窗口需要开启 \"Emulate terminal in output console\"）。"
+        );
     }
 }
