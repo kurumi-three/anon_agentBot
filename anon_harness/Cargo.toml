@@ -12,3 +12,15 @@ members = [
     "harness-core", "harness-example-plugin",
 ]
 resolver = "3"
+
+# target/ 的体积主要来自 DWARF 调试信息与增量缓存：
+# 本地 crate 只留行号（panic 与 backtrace 够定位），依赖和 build script 完全不带调试信息。
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.dev.build-override]
+debug = false
