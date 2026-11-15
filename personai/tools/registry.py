@@ -72,6 +72,21 @@ class ToolRegistry:
     def openai_tools(self) -> list[dict[str, Any]]:
         return [spec.openai_tool() for spec in self.list_specs()]
 
+    def split_for_activation(self, activated) -> tuple[list[dict[str, Any]], list["ToolSpec"]]:
+        """0015: full definitions for the model this turn, plus the catalogue.
+
+        A deferred tool is sent in full only once its name is in ``activated``;
+        until then it appears in the catalogue (name and summary) only. Tools
+        that are not deferred are always sent in full, as before.
+        """
+        full, catalogue = [], []
+        for spec in self.list_specs():
+            if getattr(spec, "deferred", False) and spec.name not in activated:
+                catalogue.append(spec)
+            else:
+                full.append(spec.openai_tool())
+        return full, catalogue
+
     def validate_arguments(self, call: ToolCall) -> Optional[ToolResult]:
         """Check required top-level keys, not a replacement for schema validation.
 
