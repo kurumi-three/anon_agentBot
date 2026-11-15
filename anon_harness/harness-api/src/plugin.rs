@@ -6,7 +6,7 @@
 //! # 运行时上下文
 //!
 //! 宿主在 **`on_load`** 时把 [`PluginContext`] 传进来一次 —— 里面是**直接可用的对象**：
-//! 日志器、服务管理器、启动代理管理器。**保存是框架的事**：`export_plugin!` 在插件 crate 里
+//! 日志器与服务管理器。**保存是框架的事**：`export_plugin!` 在插件 crate 里
 //! 生成一个 [`ContextSlot`] 和 `self.context()` 访问器，`on_load` 之前就把上下文存好了。
 //!
 //! 插件因此不需要声明字段、不需要写 `store`，直接 `self.context().log(...)` 即可 ——
@@ -62,12 +62,6 @@ pub trait ServiceManager: Send + Sync {
     fn get(&self, key: NamespacedKey) -> RawService;
 }
 
-/// 启动代理管理器：启动方式按**名字**唯一，同名覆盖。
-pub trait ProxyManager: Send + Sync {
-    /// 登记一个启动代理句柄；身份会归一化成名字后落表。
-    fn register(&self, key: NamespacedKey, proxy: RawService) -> bool;
-}
-
 /// 插件运行时上下文：宿主入口构造，`on_load` 时传入一次，由 `export_plugin!` 自动保存。
 ///
 /// 字段私有：插件通过 `self.context()`（宏生成）或 [`ContextSlot`] 取。
@@ -76,7 +70,7 @@ pub trait ProxyManager: Send + Sync {
 ///
 /// # 跨边界约定
 ///
-/// 字段是三个 `Arc` 包装的 trait object（胖指针）。它只以 `*const PluginContext` 的形式
+/// 字段是两个 `Arc` 包装的 trait object（胖指针）。它只以 `*const PluginContext` 的形式
 /// 过边界，两侧编译同一份定义、同一工具链 —— 与项目其他跨边界类型同一条前提。
 #[repr(C)]
 #[derive(Clone)]
@@ -85,8 +79,6 @@ pub struct PluginContext {
     logger: Arc<dyn Logger>,
     /// 服务管理器。
     services: Arc<dyn ServiceManager>,
-    /// 启动代理管理器。
-    proxies: Arc<dyn ProxyManager>,
 }
 
 impl std::fmt::Debug for PluginContext {
@@ -99,16 +91,8 @@ impl std::fmt::Debug for PluginContext {
 impl PluginContext {
     /// 由宿主入口构造（插件作者不要调用）。
     #[doc(hidden)]
-    pub fn new(
-        logger: Arc<dyn Logger>,
-        services: Arc<dyn ServiceManager>,
-        proxies: Arc<dyn ProxyManager>,
-    ) -> Self {
-        Self {
-            logger,
-            services,
-            proxies,
-        }
+    pub fn new(logger: Arc<dyn Logger>, services: Arc<dyn ServiceManager>) -> Self {
+        Self { logger, services }
     }
 
     /// 日志器实例。
@@ -119,11 +103,6 @@ impl PluginContext {
     /// 服务管理器。
     pub fn services(&self) -> &dyn ServiceManager {
         &*self.services
-    }
-
-    /// 启动代理管理器。
-    pub fn proxies(&self) -> &dyn ProxyManager {
-        &*self.proxies
     }
 
     /// 写一条日志。

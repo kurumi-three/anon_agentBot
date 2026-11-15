@@ -1,86 +1,81 @@
-//! 宿主侧的启动代理门面：注册 / 取回 / 列名字。
+//! 启动代理容器：登记与取回。
 //!
-//! 形状与 [`crate::service`] 门面一致。插件侧入口（`harness_api::proxy::register`）
-//! 经 [`PluginContext`](harness_api::plugin::PluginContext) 携带的
-//! [`ProxyManager`] 落到同一张表 ——
-//! 宿主不是插件，所以这边直连进程内的注册表。
-//!
-//! # 文件分工
-//!
-//! - 本文件：门面三件事 + 管理器实现；
-//! - [`registry`]：表（key 是**名字**，同名覆盖）；
-//! - [`key`]：名字归一化（`harness:tui` 与 `tui` 等价）；
-//! - [`tui`]：内置实现，由 `main.rs` 直接注册（加一种内置方式 = 加一个文件 + 注册一行）。
+//! 宿主内置一份（[`SERVICE`]），启动时登记成服务 `harness:proxy`；此后宿主与插件都经
+//! [`service`] 从服务表取用，看到的是同一个实例、同一张表。
 
-pub(crate) mod key;
-pub(crate) mod registry;
-pub(crate) mod tui;
+pub mod tui;
 
-use harness_api::NamespacedKey;
-use harness_api::RawService;
-use harness_api::plugin::ProxyManager;
-use harness_api::proxy::{Proxy, ProxyIdentity};
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 
-use self::registry::{Outcome, PROXY_REGISTRY};
+use harness_api::proxy::{Proxy, ProxyService};
 
-/// 启动代理管理器的宿主实现：按名字归一化后落表。
-///
-/// 实例由入口（`main.rs`）构造并放进插件上下文 —— 本模块不持有全局上下文。
-pub struct HostProxyManager;
+use crate::service;
 
-impl ProxyManager for HostProxyManager {
-    fn register(&self, key: NamespacedKey, proxy: RawService) -> bool {
-        let origin = key.to_string();
+/// 一条登记：启动方式 + 它的来源。
+struct Entry {
+    proxy: &'static dyn Proxy,
+    /// 注册来源：插件名，或 core 注册时的宿主名。
+    plugin: &'static str,
+}
 
-        let Some(name) = key::name_of(&origin) else {
-            return false;
-        };
+/// 容器实现：名字 → 登记。
+pub struct DefaultProxyService {
+    entries: Mutex<HashMap<&'static str, Entry>>,
+}
 
-        insert(name, proxy, &origin);
-        true
+impl DefaultProxyService {
+    pub fn new() -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+        }
     }
 }
 
-/// 注册一个启动代理（宿主侧，目前只给内置代理用）。
-///
-/// 按**名字**落表：同名时后者覆盖前者，覆盖会记一条警告。
-pub fn register<P: Proxy + ProxyIdentity + 'static>(proxy: &'static P) {
-    // 必须先 unsize 成 `&dyn Proxy` 再存：存进去的是胖指针，取出来也是 `dyn Proxy`。
-    // 直接 `store(proxy)` 会存成 `&P`（瘦指针），取出时就成了类型混淆（实测会段错误）。
-    let erased: &'static dyn Proxy = proxy;
-
-    insert(
-        P::NAME.name(),
-        RawService::store(erased),
-        &P::NAME.to_string(),
-    );
-}
-
-/// 取回指定启动方式的代理：`tui` 与 `harness:tui` 等价。
-///
-/// 找不到返回 `None` —— 含义是「没注册过」，不是「名字解析失败」。
-pub fn get(kind: &str) -> Option<&'static dyn Proxy> {
-    let name = key::name_of(kind)?;
-    let raw = PROXY_REGISTRY.lock().unwrap().get(name);
-
-    unsafe { raw.load::<dyn Proxy>() }
-}
-
-/// 已注册的启动方式名字（已排序），用于日志与「可用启动方式」提示。
-pub fn names() -> Vec<String> {
-    PROXY_REGISTRY.lock().unwrap().names()
-}
-
-/// 落表 + 覆盖警告。
-///
-/// 宿主门面与插件侧的 C 函数共用这一处，避免注册规则在两处各写一遍。
-pub(crate) fn insert(name: &str, handle: RawService, origin: &str) {
-    let outcome = PROXY_REGISTRY
-        .lock()
-        .unwrap()
-        .register(name, handle, origin);
-
-    if let Outcome::Replaced { previous } = outcome {
-        log::info!(target: "proxy", "覆盖注册：{name}（{origin} 覆盖了 {previous}）");
+impl Default for DefaultProxyService {
+    fn default() -> Self {
+        Self::new()
     }
+}
+
+impl ProxyService for DefaultProxyService {
+    fn register(&self, proxy: &'static dyn Proxy, plugin: &'static str) {
+        let name = proxy.name();
+
+        if name.is_empty() {
+            return;
+        }
+
+        let replaced = self
+            .entries
+            .lock()
+            .unwrap()
+            .insert(name, Entry { proxy, plugin });
+
+        if let Some(previous) = replaced {
+            log::info!(
+                target: "proxy",
+                "覆盖注册：{name}（{plugin} 覆盖了 {}）",
+                previous.plugin,
+            );
+        }
+    }
+
+    fn get(&self, name: &str) -> Option<&'static dyn Proxy> {
+        self.entries
+            .lock()
+            .unwrap()
+            .get(name)
+            .map(|entry| entry.proxy)
+    }
+}
+
+/// 宿主持有的唯一容器；启动时装进服务表，之后一律经 [`service`] 取用。
+pub static SERVICE: LazyLock<DefaultProxyService> = LazyLock::new(DefaultProxyService::new);
+
+/// 从服务表取容器：插件与宿主启动阶段走的是同一条路、同一个实例。
+pub fn service() -> Result<&'static dyn ProxyService, String> {
+    let proxies = unsafe { service::get::<dyn ProxyService>() };
+
+    proxies.ok_or_else(|| "代理容器不可用（服务表里没有 harness:proxy）".to_string())
 }

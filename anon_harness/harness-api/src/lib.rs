@@ -9,7 +9,7 @@
 //! 两者的增删都不改 ABI —— 它们不是跨 dylib 契约，宿主调的是 [`model::LlmModel`] 这类接口。
 //!
 //! 插件与宿主的运行时通道只有一条：[`plugin::PluginContext`]（`on_load` 时传入一次），
-//! 日志器 / 服务管理器 / 代理管理器都从它取 —— 不再有全局 `host` 静态
+//! 日志器 / 服务管理器都从它取 —— 不再有全局 `host` 静态
 //! （cdylib 的静态量各一份，本来就共享不了）。
 
 pub mod abi;
@@ -30,7 +30,7 @@ pub mod service;
 pub use abi::{RawService, RawStr, RawStrSlice};
 pub use plugin::{
     ContextSlot, LIFECYCLE_OK, LIFECYCLE_PANICKED, LogLevel, Logger, Plugin, PluginContext,
-    PluginInfo, PluginMeta, PluginVTable, ProxyManager, ServiceManager,
+    PluginInfo, PluginMeta, PluginVTable, ServiceManager,
 };
 pub use priority::Priority;
 
@@ -48,8 +48,10 @@ pub use priority::Priority;
 /// - **3 → 4**：`LlmModel` 增加 `encode` / `decode`；
 /// - **4 → 5**：删除 `HostApi` 能力表与全局 `host` 静态 —— 宿主对象直接放进 `PluginContext`；
 ///   生命周期改为 **只有 `on_load` 接收上下文**（`enable` / `disable` 无参，插件用
-///   `ContextSlot` 自己保存与读取），函数表签名随之变化。
-pub const ABI_VERSION: u32 = 5;
+///   `ContextSlot` 自己保存与读取），函数表签名随之变化；
+/// - **5 → 6**：启动代理改为服务（`harness:proxy`）——`Proxy` 增加 `name()`，删除
+///   `PluginContext.proxies` 字段与 `ProxyManager`。
+pub const ABI_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NamespacedKey {

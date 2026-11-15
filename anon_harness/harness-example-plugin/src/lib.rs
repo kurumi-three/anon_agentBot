@@ -21,6 +21,7 @@ use harness_api::model::{
 };
 use harness_api::plugin::{LogLevel, Plugin, PluginContext, PluginMeta};
 use harness_api::provider::{LoadError, LoadSpec, Provider, ProviderRegistry};
+use harness_api::proxy::{Proxy, ProxyService};
 use harness_api::service::{self, ServiceInterface};
 
 /// 示例服务接口：接口名挂在 [`ServiceInterface`] 上。
@@ -209,6 +210,21 @@ impl EventListener for TurnListener {
 }
 
 /// 插件本体：unit struct，`export_plugin!` 会把它放进 `static`。
+/// 示例启动代理：演示"插件也能登记启动方式"。
+///
+/// 宿主默认启动 `tui`，所以它不会被启动 —— 能登记成功就说明容器通道是通的。
+struct PluginProxy;
+
+impl Proxy for PluginProxy {
+    fn name(&self) -> &'static str {
+        "hello:ui"
+    }
+
+    fn start(&self) {}
+}
+
+static PLUGIN_PROXY: PluginProxy = PluginProxy;
+
 struct HelloPlugin;
 
 impl Plugin for HelloPlugin {
@@ -304,6 +320,16 @@ impl Plugin for HelloPlugin {
                 }
             ),
         );
+
+        // 登记一种启动方式：容器本身就是服务（harness:proxy），不需要额外的上下文通道。
+        // 宿主默认启动 `tui`，所以它不会被启动 —— 登记成功即可。
+        match unsafe { service::get::<dyn ProxyService>(context) } {
+            Some(proxies) => {
+                proxies.register(&PLUGIN_PROXY, <HelloPlugin as Plugin>::PLUGIN_META.name);
+                context.log(LogLevel::Info, "on_enable：启动代理 hello:ui 已登记");
+            }
+            None => context.log(LogLevel::Error, "on_enable：代理容器不可用"),
+        }
     }
 
     fn on_disable(&self) {
