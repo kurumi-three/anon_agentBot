@@ -762,8 +762,10 @@ def run_tool_loop(
         max_rounds = 1
     # 每轮清掉上一轮的污染标记：工具环整轮跑在同一上下文里，标记不该跨轮串味
     from personai.security.injection import reset_taint, MODEL_LOCATIONS
+    from personai.tools.web import reset_search_failures
 
     reset_taint()
+    reset_search_failures()
     # Where the model runs, for the confirmation-card note on where tool output
     # goes. Anything unexpected is treated as unknown, which reads as "may be sent".
     _model_location.set(model_location if model_location in MODEL_LOCATIONS else "unknown")
