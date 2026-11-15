@@ -5,22 +5,26 @@
 
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use crossterm::event::{
     self, Event as TerminalEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind,
 };
+use harness_api::context::ToolCall;
 use harness_api::context::event::{AssistantMessage, ToolResult, UserMessage};
 use harness_api::event::agent::{ToolCallRequested, TurnEnd, TurnStart};
 use harness_api::event::{Event as BusEvent, EventId, EventListener, EventService};
 use harness_api::model::{Delta, KEY_LLM, ModelRef, ModelService};
 use harness_api::priority::Priority;
+use harness_api::provider::{LoadSpec, ProviderRegistry};
 use harness_api::tool::ToolService;
 
 use super::app::{Action, App, Effect, UiEvent};
 use super::input;
 use super::markdown::Cache;
+use super::overlay::Decision;
 use super::terminal::Terminal;
 use super::view;
 use crate::agent::Agent;
@@ -38,6 +42,12 @@ pub struct Session {
     receiver: Receiver<UiEvent>,
     /// 提交线程用它把流式增量送回来（监听器那份发送端在 `UiListener` 里）。
     sender: Sender<UiEvent>,
+    /// 提供商注册表：后端选择器装载时用。
+    providers: Option<&'static dyn ProviderRegistry>,
+    /// 模型目录：切换后端后把新模型登记回 `harness:llm`。
+    models: &'static dyn ModelService,
+    /// 与 `App` 共享的"本次会话总是允许"开关。
+    always_allow: Arc<AtomicBool>,
 }
 
 impl Session {
@@ -50,6 +60,12 @@ impl Session {
 
         let tools =
             unsafe { service::get::<dyn ToolService>() }.ok_or("工具容器不可用（harness:tool）")?;
+
+        let providers = unsafe { service::get::<dyn ProviderRegistry>() };
+        let backends = match providers {
+            Some(registry) => registry.kinds(),
+            None => Vec::new(),
+        };
 
         // canonical key 上恒有降级默认件，取不到只可能是目录被整个换掉了
         let Some(ModelRef::Llm(model)) = models.get(KEY_LLM) else {
@@ -73,7 +89,13 @@ impl Session {
         }
 
         let agent = Agent::new(model, events, tools);
-        let app = App::new(agent.model_label(), agent.is_live());
+        let always_allow = Arc::new(AtomicBool::new(false));
+        let app = App::new(
+            agent.model_label(),
+            agent.is_live(),
+            backends,
+            Arc::clone(&always_allow),
+        );
 
         // 全屏之后标准输出就是画面本身：日志只留文件去处
         crate::logging::mute_console();
@@ -87,6 +109,9 @@ impl Session {
             agent: Arc::new(agent),
             receiver,
             sender: stream_sender,
+            providers,
+            models,
+            always_allow,
         })
     }
 
@@ -147,27 +172,99 @@ impl Session {
 
                 let action = input::map(key);
 
-                let Some(Effect::Submit(text)) = self.app.apply(action) else {
-                    return;
-                };
-
-                // 模型调用可能几十秒：每轮开一个后台线程，界面照常响应。
-                // 流式增量直接回流到界面通道，和事件走同一条队，顺序天然一致
-                let agent = Arc::clone(&self.agent);
-                let sender = self.sender.clone();
-                self.app.turn = Some(std::thread::spawn(move || {
-                    let mut on_delta = |delta: Delta| {
-                        let _ = sender.send(UiEvent::Delta(delta));
-                    };
-
-                    agent.say(&text, &mut on_delta);
-                }));
+                match self.app.apply(action) {
+                    Some(Effect::Submit(text)) => self.spawn_turn(text),
+                    Some(Effect::SwitchBackend(kind)) => self.switch_backend(&kind),
+                    None => {}
+                }
             }
             TerminalEvent::Paste(text) => {
                 self.app.apply(Action::Paste(text));
             }
             TerminalEvent::Mouse(mouse) => self.mouse(mouse),
             _ => {}
+        }
+    }
+
+    /// 起一轮对话：模型调用可能几十秒，界面线程不能等它。
+    ///
+    /// 流式增量与授权请求都回流到界面通道，和事件走同一条队，顺序天然一致。
+    /// 授权是**阻塞**的：对话线程停在 `ToolCallRequested` 之后等界面回决定，
+    /// 界面线程照常绘制、照常响应按键。
+    fn spawn_turn(&mut self, text: String) {
+        let agent = Arc::clone(&self.agent);
+        let sender = self.sender.clone();
+        let always_allow = Arc::clone(&self.always_allow);
+
+        self.app.turn = Some(std::thread::spawn(move || {
+            let mut on_delta = |delta: Delta| {
+                let _ = sender.send(UiEvent::Delta(delta));
+            };
+
+            let mut approve = |call: &ToolCall| -> bool {
+                // 只拦有副作用的工具；"总是允许"打开后不再问
+                if !crate::tool::requires_approval(&call.function.name)
+                    || always_allow.load(Ordering::Relaxed)
+                {
+                    return true;
+                }
+
+                let (reply, decision) = channel();
+
+                if sender
+                    .send(UiEvent::ApprovalRequest {
+                        tool: call.function.name.clone(),
+                        arguments: call.function.arguments.clone(),
+                        reply,
+                    })
+                    .is_err()
+                {
+                    // 界面已经退出：当作拒绝，别让这一轮永远悬挂
+                    return false;
+                }
+
+                matches!(decision.recv(), Ok(Decision::Allow | Decision::AllowAlways))
+            };
+
+            agent.say(&text, &mut on_delta, &mut approve);
+        }));
+    }
+
+    /// 装载并切换生成后端。
+    ///
+    /// 用**空参数**装载：预设读环境变量与默认值，插件用自己参数的默认值；
+    /// 需要目录 / 密钥的后端会报错，原因写进对话记录，界面不崩。
+    fn switch_backend(&mut self, kind: &str) {
+        let Some(providers) = self.providers else {
+            self.app
+                .push_note("切换失败：提供商注册表不可用（harness:provider）");
+            return;
+        };
+
+        let Some(provider) = providers.get(kind) else {
+            self.app
+                .push_note(format!("切换失败：没有名为「{kind}」的提供商"));
+            return;
+        };
+
+        let spec = LoadSpec {
+            dir: None,
+            params: String::new(),
+        };
+
+        match provider.load(&spec) {
+            Ok(ModelRef::Llm(model)) => {
+                self.agent.set_model(model);
+                let _ = self.models.register(KEY_LLM, ModelRef::Llm(model));
+                self.app.status = format!("就绪：{}", model.label());
+                self.app
+                    .push_note(format!("已切换生成后端：{kind}（{}）", model.label()));
+            }
+            Ok(other) => self.app.push_note(format!(
+                "切换失败：「{kind}」装出来的是 {} 能力，不是生成模型",
+                other.capability()
+            )),
+            Err(error) => self.app.push_note(format!("切换「{kind}」失败：{error}")),
         }
     }
 

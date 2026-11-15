@@ -2,12 +2,13 @@
 //!
 //! 本模块只做代理该做的事 —— 报名字、启动会话、收尾；界面本身在
 //! [`session`]（终端与主循环）、[`view`]（画面）、[`app`]（状态）、[`editor`]（输入）、
-//! [`markdown`]（正文排版）。
+//! [`overlay`]（弹窗）、[`markdown`]（正文排版）。
 
 mod app;
 mod editor;
 mod input;
 mod markdown;
+mod overlay;
 mod session;
 mod terminal;
 mod view;
