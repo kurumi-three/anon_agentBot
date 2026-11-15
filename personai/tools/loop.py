@@ -113,6 +113,25 @@ def strip_fake_tool_calls(text: str) -> tuple[str, bool]:
     return re.sub(r"\n{3,}", "\n\n", cleaned).strip(), True
 
 
+def _deferred_catalogue_line(specs) -> str:
+    """0015: name and one-line summary of each deferred tool, for the system prompt.
+
+    It depends only on the registered tools, never on what is activated, so it
+    is byte-stable across the rounds of one session. Empty when nothing is deferred.
+    """
+    from .activation import ACTIVATE_TOOL
+    # getattr: callers may pass lightweight stand-ins that predate the field.
+    deferred = sorted((spec for spec in specs if getattr(spec, "deferred", False)), key=lambda spec: spec.name)
+    if not deferred:
+        return ""
+    entries = "\n".join(f"- {spec.summary_line()}" for spec in deferred)
+    return (
+        "以下工具本轮只列出名字和简介，没有完整定义。需要时调用 "
+        f"{ACTIVATE_TOOL}（参数 name 为工具名）激活，下一轮起才能直接调用它；"
+        "不要凭名字猜参数。\n工具目录：\n" + entries
+    )
+
+
 def build_tools_hint(registry: ToolRegistry) -> str:
     """给 system 提示词的工具使用引导,按实际注册的工具动态生成。
 
@@ -150,9 +169,11 @@ def build_tools_hint(registry: ToolRegistry) -> str:
             "你可以使用本轮提供的只读工具获取信息。"
             "需要事实时先调用工具，不要编造看不到的内容。"
         )
+    catalogue = _deferred_catalogue_line(specs)
     lines = [
         opening,
         "根据本轮提供的工具描述和参数选择能力，不要假定未提供的工具存在。",
+        *([catalogue] if catalogue else []),
         # 每多一轮工具循环就多一整次模型调用（数秒）；模型默认像翻抽屉一样
         # 一次看一个地方，看完再想下一步。开局想清楚要看什么、并行发出去，
         # 是同一信息量下最少的轮数。
@@ -770,7 +791,16 @@ def run_tool_loop(
     # goes. Anything unexpected is treated as unknown, which reads as "may be sent".
     _model_location.set(model_location if model_location in MODEL_LOCATIONS else "unknown")
     working: list[dict[str, Any]] = list(messages)
-    schemas = registry.openai_tools()
+    # 0015: deferred tools are sent in full only after activation within this
+    # run. The activation tool is added to this round's registry (a copy the
+    # caller built for this turn), never to the shared registry.
+    from .activation import ACTIVATE_TOOL, activate_tool_spec
+    activated: set[str] = set()
+    if any(getattr(spec, "deferred", False) for spec in registry.list_specs()) and registry.get(ACTIVATE_TOOL) is None:
+        # Copy first: the caller's registry is not ours to change.
+        registry = registry.copy()
+        registry.register(activate_tool_spec(lambda: registry))
+    schemas, _ = registry.split_for_activation(activated)
     ckw = dict(complete_kwargs or {})
     skw = dict(stream_kwargs or {})
 
@@ -804,6 +834,7 @@ def run_tool_loop(
         if snapshot is not None and snapshot != last_policy_snapshot:
             working.append(snapshot)
             last_policy_snapshot = snapshot
+        schemas, _ = registry.split_for_activation(activated)
         try:
             result = complete_fn(
                 working,
@@ -861,6 +892,11 @@ def run_tool_loop(
                 )
                 if tool_result is None:
                     return ""
+                if call.name == ACTIVATE_TOOL and tool_result.ok:
+                    # Sent in full from the next request on, not this one.
+                    requested = str((call.arguments or {}).get("name") or "").strip()
+                    if requested:
+                        activated.add(requested)
                 working.append(tool_result.as_tool_message())
                 call_index += 1
             if deferred:

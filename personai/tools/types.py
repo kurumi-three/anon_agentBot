@@ -84,6 +84,20 @@ class ToolSpec:
     # Name shown to the user on confirmation cards. Empty means the tool name.
     # Dynamic tools set it so the card never shows a generated identifier.
     display_name: str = ""
+    # 0015: a deferred tool is listed by name and summary each turn, and its
+    # full definition is sent only after the model activates it. Off by default,
+    # so existing tools are unchanged.
+    deferred: bool = False
+
+    def summary_line(self) -> str:
+        """One line for the deferred-tool catalogue: name and the first sentence."""
+        text = " ".join(str(self.description or "").split())
+        for stop in ("。", "；", ". "):
+            head, sep, _ = text.partition(stop)
+            if sep:
+                text = head
+                break
+        return f"{self.name}：{text[:80]}".rstrip("：")
 
     def openai_tool(self) -> dict[str, Any]:
         from copy import deepcopy

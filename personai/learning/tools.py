@@ -60,9 +60,11 @@ def register_learning_tools(registry):
          [*identity, 'topic', 'misunderstanding', 'correction', 'follow_up'], True),
     ]
     for name, operation, description, properties, required, confirm in definitions:
+        # 0015: learning tools are rarely used in ordinary chat, so they are
+        # listed by name only until the model activates them.
         registry.register(ToolSpec(capabilities=ToolCapabilities(data=('learning.write' if confirm else 'learning.read',)), name=name, description=description,
             parameters={'type': 'object', 'properties': properties, 'required': required, 'additionalProperties': False},
             handler=lambda args, operation=operation: execute(operation, args), requires_confirmation=confirm,
-            risk='medium' if confirm else 'low'))
+            risk='medium' if confirm else 'low', deferred=True))
     from .assessment_tools import register_assessment_tools
     register_assessment_tools(registry)

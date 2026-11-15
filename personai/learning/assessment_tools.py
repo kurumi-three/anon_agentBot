@@ -66,4 +66,4 @@ def register_assessment_tools(registry):
         registry.register(ToolSpec(capabilities=ToolCapabilities(data=('learning.write' if confirm else 'learning.read',)), name=name, description=description,
             parameters={'type': 'object', 'properties': properties, 'required': required, 'additionalProperties': False},
             handler=lambda args, op=operation: execute(op, args), requires_confirmation=confirm,
-            risk='medium' if confirm else 'low'))
+            risk='medium' if confirm else 'low', deferred=True))
