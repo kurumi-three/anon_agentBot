@@ -101,6 +101,71 @@ impl FileManager {
         }
     }
 
+    /// 一次性种子：**目录不存在**时创建它并写入种子文件；目录已存在则什么都不做。
+    ///
+    /// 与 [`ensure`](Self::ensure) 的差异是判断单位：`ensure` 按**文件**判断（文件被删就补回来），
+    /// 这里按**目录**判断 —— 目录在，就说明用户已经为这一类条目表过态，里面缺文件是他的选择
+    /// （例如「我不用默认提示词」），不该被框架悄悄补回来。
+    ///
+    /// 返回实际写入的条目路径；空表示目录本来就在、什么都没做。
+    /// 崩溃安全与 `ensure` 一致：写一半失败就删掉，下次还能重新生成。
+    pub fn seed(
+        &self,
+        dir: &FileSpec,
+        files: &[&FileSpec],
+    ) -> Result<Vec<&'static str>, FileError> {
+        let path = self.path(dir)?;
+
+        if path.exists() {
+            return Ok(Vec::new());
+        }
+
+        fs::create_dir_all(&path).map_err(|source| FileError::Create {
+            path: path.clone(),
+            source,
+        })?;
+
+        let mut written = Vec::new();
+
+        for file in files {
+            let Some(text) = file.default.as_deref() else {
+                continue;
+            };
+
+            let target = self.path(file)?;
+            create_parent(&target)?;
+
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)
+            {
+                Ok(mut handle) => {
+                    if let Err(source) = handle.write_all(text.as_bytes()) {
+                        let _ = fs::remove_file(&target);
+
+                        return Err(FileError::Write {
+                            path: target,
+                            source,
+                        });
+                    }
+
+                    written.push(file.path);
+                }
+                // 目录刚建好，理论上不会撞上；撞上说明别人写了，那就谁写的算谁的
+                Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(source) => {
+                    return Err(FileError::Write {
+                        path: target,
+                        source,
+                    });
+                }
+            }
+        }
+
+        Ok(written)
+    }
+
     /// 读全文；文件不存在是 `Read` 错误。
     pub fn read(&self, spec: &FileSpec) -> Result<String, FileError> {
         let path = self.path(spec)?;

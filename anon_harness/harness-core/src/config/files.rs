@@ -49,6 +49,33 @@ pub const CHARACTERS: FileSpec =
 /// 任务流程包目录（模型可通过 `use_pack` 选择）。
 pub const SKILLS: FileSpec = FileSpec::directory(NamespacedKey::new("harness", "skills"), "skills");
 
+// ── 默认提示词：只在**目录首次创建**时写入（目录已存在就什么都不做） ──────
+//
+// 宿主不再有任何内置提示词文本：agent 规则、表达风格、任务流程全部来自上面三个目录。
+// 种子的内容是源码仓库里的 `resources/prompts/`，编译期编进二进制；
+// 用户删掉文件就是「我不用默认提示词」，框架不会补回来 —— 那是目录级种子（`FileManager::seed`）的语义。
+
+/// 默认 agent 提示词（`agents/default.md`）。
+pub const AGENT_DEFAULT: FileSpec = FileSpec::seeded(
+    NamespacedKey::new("harness", "agent-default"),
+    "agents/default.md",
+    include_str!("../../../resources/prompts/agents/default.md"),
+);
+
+/// 默认表达风格（`characters/default.md`）。
+pub const CHARACTER_DEFAULT: FileSpec = FileSpec::seeded(
+    NamespacedKey::new("harness", "character-default"),
+    "characters/default.md",
+    include_str!("../../../resources/prompts/characters/default.md"),
+);
+
+/// 默认任务流程（`skills/default.md`）。
+pub const SKILL_DEFAULT: FileSpec = FileSpec::seeded(
+    NamespacedKey::new("harness", "skill-default"),
+    "skills/default.md",
+    include_str!("../../../resources/prompts/skills/default.md"),
+);
+
 /// TUI 诊断与宿主运行日志（日志系统自己的文件，归 `crate::logging` 写）。
 pub const HARNESS_LOG: FileSpec = FileSpec::file(
     NamespacedKey::new("harness", "harness-log"),

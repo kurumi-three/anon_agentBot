@@ -5,14 +5,17 @@
 的源码，主模块也不导入它的源码；两个模块各自构建、各自发布产物。
 
 当前形态是**原生动态库插件宿主**：宿主负责加载插件、维护服务注册表、转发查找请求，
-并内置事件、模型目录、提供商、文件、执行、工具、启动代理七个默认件；业务能力由插件（`.so` / `.dll`）
+并内置事件、模型目录、提供商、文件、执行、工具、启动代理、包目录、系统提示九个默认件；业务能力由插件（`.so` / `.dll`）
 以服务形式提供，插件之间互相取用。插件注册同名身份即可接替默认件；
 宿主自己要用这些服务，也一律经服务表取用，不直接依赖具体实现。
 
-> **当前状态（2026-11-15）**：生成后端支持**流式补全**（SSE）与**工具调用**；TUI 已接线 ——
+> **当前状态（2026-11-16）**：生成后端支持**流式补全**（SSE）与**工具调用**；TUI 已接线 ——
 > Enter 把输入交给后台对话线程，助手正文按 Markdown 渲染，工具调用与结果各占一块。
-> 工具经服务 `harness:tool` 登记，宿主内置 `read_file` / `write_file`，文件访问一律走
-> `harness:fs`。跨 dylib 契约 `ABI_VERSION` 为 **8**（v7 加工具参数，v8 加流式增量）。
+> 工具经服务 `harness:tool` 登记，宿主内置 `read_file` / `write_file` / `use_pack`，文件访问一律走
+> `harness:fs`。包目录 `harness:pack` 提供 character / skill：会话 system 带 catalog，
+> 模型用 `use_pack` 按 `(kind, name)` 激活。跨 dylib 契约 `ABI_VERSION` **固定为 1**
+> （2026-11-16 起：项目未发布版本，开发阶段不递增；破环变更改为宿主与全部插件**同批重建**，
+> 历史递增沿革只留在 `lib.rs` 注释里作记录）。
 > TUI 叠层已可用：`Ctrl+P` 命令面板、运行时切换生成后端、写工具执行前的授权确认。
 > 判别与向量能力目前只有降级件（`DecisionModel` / `Embedding` 契约保留，暂无真实后端）。
 >
@@ -26,6 +29,8 @@
 anon_harness/
   Cargo.toml            workspace 虚拟清单（不产出根包；dev profile 只留行号、关闭增量）
   Cargo.lock            workspace 统一锁文件
+  resources/            随二进制发布的文本资源（`include_str!` 编进产物）
+    prompts/            默认提示词种子：agents / characters / skills 各一份 default.md
   harness-api/          契约层 + 可复用基座（chat 模块依赖 serde / ureq）
     src/lib.rs            NamespacedKey（注册身份）+ ABI_VERSION + 公共导出 + export_plugin! 宏
     src/abi.rs            边界类型：RawStr / RawStrSlice / RawService
@@ -50,7 +55,11 @@ anon_harness/
     src/model/llm.rs      生成能力契约：LlmModel + Reply + Delta（流式增量）+ Fatal
     src/model/protocol.rs 判别协议：Question / Answer / Response / Answers
     src/provider/mod.rs   提供商契约：Provider（kind + load）+ LoadSpec + LoadError
-                          + ProviderRegistry（服务身份 harness:provider，插件可注册自己的后端）
+                          + ProviderService（服务身份 harness:provider，统一 load；插件可注册自己的后端）
+    src/pack/mod.rs       包契约：PackKind（agent / character / skill）+ Pack + PackService（harness:pack）
+                          身份是 (kind, name)；包是数据，没有执行方法
+    src/prompt/mod.rs     提示契约：PromptSlot（agent / rules / catalog / extra）+ PromptSection
+                          + PromptService（harness:prompt）；保留名 RESERVED = agent / catalog（宿主渲染的块）
     src/chat/mod.rs       可复用基座：Chat（encode → post → decode）+ ChatSpec / ChatOptions / ChatParams
     src/chat/stream.rs    SSE 流式解析：增量回调 + 工具调用分片归并 + 结束原因/用量的收尾
     src/chat/transport.rs HTTP 传输：请求 / 探活双超时、流式读取、错误正文截断
@@ -65,9 +74,11 @@ anon_harness/
     src/memory/mod.rs     占位：待后继功能实现
   harness-core/         宿主：数据目录 + 服务注册表 + 插件加载器 + 内置件 + TUI
     src/main.rs           入口：配置 → 沙箱 → 内置件注册 → 插件加载 → 模型装配 → 启动代理
-    src/config/           数据目录与系统配置：全局文件系统 + Config（强类型配置）
+    src/config/           数据目录与系统配置：全局文件系统 + Config（强类型配置）+ 默认提示词种子
+      prompt.rs           prompt 段：agent 选择（配置优先，ENV 兜底）
       mod.rs                AppConfig（version + 各段）+ Config::open（一次加载）
-      files.rs              根路径解析 + 全局 FileManager + 宿主条目声明（唯一布局处）
+      files.rs              根路径解析 + 全局 FileManager + 宿主条目声明（唯一布局处；
+                            含 agents / characters / skills 三个包目录）
       template.rs           模板生成（形状来自 Default，说明来自注释）
       models.rs             models 段（能力槽位 → 后端配置）
       sandbox.rs            sandbox 段（mode / workspace / 可写根 / readDeny / audit）
@@ -94,16 +105,25 @@ anon_harness/
           table.rs           表格列宽 / 对齐 / 截断
     src/tool/               工具容器与内置工具
       mod.rs                DefaultToolService：名字校验 + 登记 + 排序清单
-      builtin/mod.rs        内置工具登记：read_file / write_file
+      builtin/mod.rs        内置工具登记：read_file / write_file / use_pack
       builtin/read_file.rs  读 UTF-8 文本（行号窗口，默认 2000 行 / 50 KiB）
       builtin/write_file.rs 整体覆盖写（父目录按需创建，回确认信封）
+      builtin/use_pack.rs   按 (kind, name) 激活 character / skill，正文进上下文（agent kind 被拒）
       builtin/support.rs    共用件：fs 取用、路径解析、参数解析、模型可见信封
+    src/pack/              包目录（harness:pack）：容器 + 文件加载
+      mod.rs                service() 门面 + 启动日志摘要
+      container.rs          DefaultPackService：key 是 (kind, name)，同名覆盖打来源
+      loader.rs             ~/.harness/{agents,characters,skills}/*.md 解析（front matter 可选）
+    src/prompt/            系统提示（harness:prompt）：按槽位拼段，**不含任何提示词文本**
+      mod.rs               render：槽位顺序 + 块分隔 + 汇总日志（debug 落全文）
+      container.rs         DefaultPromptService：段表（保留名拒收、同名替换打来源）+ agent 选择
+      builtin.rs           agent 包取用（缺省 default）+ 包 catalog 渲染（只列 character / skill）
     src/agent/mod.rs         对话执行：上下文 → 流式调模型 → 工具步进（门禁 / panic 兜底 / 预算）→ 回写
     src/event/mod.rs         事件服务默认实现（harness:event）
     src/model/mod.rs         模型目录默认实现（harness:model）：三个 canonical key 的默认件
     src/model/offline.rs     生成 / 判别 / 向量的降级默认件
     src/provider/mod.rs      实现侧：parse_params 辅助 + 环境变量回退（契约在 harness-api）
-    src/provider/registry.rs 提供商注册表默认实现（harness:provider）：预设 + llama + 插件注册
+    src/provider/container.rs 提供商容器默认实现（harness:provider）：kind 表 + 来源标注；内置件由 main 登记
     src/provider/assemble.rs 装配器：models 段 → 提供商 → 目录（逐条容错 + 能力校验）
     src/provider/llama/      本地 llama.cpp 后端：托管 / 外部两种形态
       server.rs              llama-server 生命周期：挑端口 → spawn → 等就绪 → shutdown
@@ -212,11 +232,22 @@ pub struct PluginVTable {
 生命周期返回**结果码**（`LIFECYCLE_OK` = 0 / `LIFECYCLE_PANICKED` = 1），宿主据此把某个插件
 标记为失败，而不是让整个进程倒下。
 
-### `ABI_VERSION` 什么时候 +1（2026-10-15 实测补充）
+### `ABI_VERSION`：开发阶段固定 1（2026-11-16 更新）
 
-判据不是"改了代码"，而是**"旧插件配新宿主会不会不安全"**：
+`ABI_VERSION` **固定为 `1`**，不随契约变化递增。
 
-| 变更 | 要 +1 吗 | 为什么 |
+理由：项目尚未发布任何版本，仍处于第一个开发阶段，不存在"旧插件配新宿主"的兼容义务。
+早期曾按"每次破环变更 +1"执行（版本累积到 9，沿革见 `lib.rs` 注释），但这只会制造
+**假兼容负担** —— 每次改契约都要维护版本历史、文档与判据，而实际并不存在需要保护的旧插件。
+
+现在的操作方式：跨边界布局 / 枚举变体 / 能力 trait 方法变化时，**同批重建宿主与全部插件**
+（同一工具链 + 同一分配器，插件产物不跨构建复用）。版本闸门仍然保留 ——
+加载时仍校验 `plugin_abi_version` 相等（`LoadError::VersionMismatch` 不变），
+此时它只用于粗筛"不是本构建产出的野插件"，不再是破环变更的计数器。
+
+首次对外发布（v1）之后再恢复递增判据；发布前，下面这张表描述的就是**恢复后**的判据：
+
+| 变更 | 发布后要 +1 吗 | 为什么 |
 | --- | --- | --- |
 | 函数表 / `PluginContext` 增删字段 | 要 | 布局变化，旧插件按旧偏移读字段 |
 | 新增一个导出符号 | 不要 | 旧插件不提供它，宿主按 `MissingEntry` 处理（可选符号） |
@@ -228,11 +259,11 @@ pub struct PluginVTable {
 于是宿主拿着一个判别模型去调 `complete()`。**这一步不报任何错**，实测现场只表现为宿主打印
 "harness:decision 不是判别模型"（匹配失败），重建插件后立刻恢复正常。
 
-所以纪律是：**任何跨边界类型变动都要 +1**，让旧插件在加载阶段被 `LoadError::VersionMismatch`
-明确拒绝，把静默错位换成一条可读的错误。
+所以开发阶段的纪律是：**任何跨边界类型变动都要同批重建插件**，不要指望版本闸门替你拦住
+不匹配的旧产物（它现在只校验 1 == 1）。
 
 > 顺带记住构建顺序：`cargo run -p harness-core` **不会重建示例插件**（它不是 `harness-core` 的依赖）。
-> 契约版本变了之后要先 `cargo build`（构建整个 workspace），否则你跑的是上次的插件产物。
+> 契约变了之后要先 `cargo build`（构建整个 workspace），否则你跑的是上次的插件产物。
 
 ## 插件元数据：PluginMeta
 
@@ -504,7 +535,7 @@ harness-core/src/proxy/tui/    内置实现（界面见「内置 TUI 代理」�
 
 - **命令面板**（`Ctrl+P`）：输入过滤（不区分大小写，匹配标题与描述），`↑↓` 选择、`Enter` 执行。
   当前命令：切换模型 / 后端、清空输入、回到底部、退出。
-- **模型 / 后端选择**：列出 `ProviderRegistry::kinds()`（已排序），`Enter` 用**空参数**装载选中的
+- **模型 / 后端选择**：列出 `ProviderService::kinds()`（已排序），`Enter` 用**空参数**装载选中的
   提供商（预设读环境变量与默认值，插件用自己参数的默认值），成功后 `Agent::set_model` 切到下一步
   生效，并把模型登记回 `harness:llm`。需要目录或密钥的后端会失败，原因写进对话记录，界面不崩。
 - **工具授权**：模型请求执行有副作用的工具（当前是内置 `write_file`）时，对话线程在
@@ -544,7 +575,7 @@ panic hook 走同一条幂等 `restore_screen()`，因此正常退出、`?` 提�
 | 层 | 回答的问题 | 住哪 | 例子 |
 | --- | --- | --- | --- |
 | **能力契约** | 怎么调用 | `harness-api/src/model/`：`Model`（公共身份）/ `LlmModel` / `DecisionModel` / `Embedding` | `complete(上下文) -> Reply`、`decide(state, 问题)` |
-| **提供商** | 怎么装出来 | 契约在 `harness-api/src/provider/`（`Provider::kind` + `load(LoadSpec) -> ModelRef` + `ProviderRegistry`），实现在 `harness-core/src/provider/` | `deepseek` / `qwen` / `moonshot` / `zhipu` / `openrouter` / `ollama`（预设，共用基座）、`llama`（本地 llama.cpp 托管/外部），以及**插件自带的**（示例插件注册了 `hello:plugin-llm`）。判别 / 向量暂无内置提供商，槽位走降级件 |
+| **提供商** | 怎么装出来 | 契约在 `harness-api/src/provider/`（`Provider::kind` + `load(LoadSpec) -> ModelRef` + `ProviderService`（容器，服务身份 `harness:provider`，统一 `load(kind, spec)`）），实现在 `harness-core/src/provider/` | `deepseek` / `qwen` / `moonshot` / `zhipu` / `openrouter` / `ollama`（预设，共用基座）、`llama`（本地 llama.cpp 托管/外部），以及**插件自带的**（示例插件注册了 `hello:plugin-llm`）。判别 / 向量暂无内置提供商，槽位走降级件 |
 | **目录** | 现在谁在位 | 契约在 `harness-api`、默认实现在 `harness-core/src/model/`，服务身份 `harness:model` | `harness:llm`、`harness:decision`、`harness:embedding` |
 
 ### 文本后端的四层（基座 / 方言 / 预设，都在 `harness-api`）
@@ -581,11 +612,12 @@ Qwen3-0.6B 是 GGUF 量化权重，推理在 llama.cpp（C++ SIMD）里，harnes
   在退出时调 `shutdown_all()`；启动途中退出由状态机的 `stopped` 标志兜住，不留孤儿进程。
 
 ```text
-装配期（一次）  config.json → 提供商注册表按 kind 查 → load(spec) → ModelRef → 目录登记
+装配期（一次）  config.json → ProviderService::load(kind, spec) → ModelRef → 目录登记
 调用期（每次）  目录 get(key) → ModelRef 变体 → 能力 trait 方法        ← 不再经过提供商
 ```
 
-提供商放在注册表里而不是写死在代码里，插件才能在 `on_enable` 里自带一种后端（见下文）。
+提供商放在容器里而不是写死在代码里，插件才能在 `on_enable` 里自带一种后端（见下文）。
+容器与 `ProxyService` / `ToolService` 同构：先进服务表，再登记内置件；覆盖会打印出源码来源。
 
 - **提供商不在调用路径上**：否则每次调用都要过一次装载 —— 要么重复读权重，要么在提供商里藏缓存状态，两者都更糟。
 - **目录里三个 canonical key 恒有默认件**：都是 `model/offline.rs` 的降级件（`harness:llm` / `harness:decision` / `harness:embedding`）。
@@ -605,7 +637,7 @@ Qwen3-0.6B 是 GGUF 量化权重，推理在 llama.cpp（C++ SIMD）里，harnes
    `service::get::<dyn ModelService>()` 取目录、`register(key, ModelRef::…)`。示例插件就是这么做的
    （它接替 `harness:decision` 上的降级件，并验证 `Answers` 跨 dylib 的所有权路径）。
 2. **自带一个提供商**（想让宿主按配置装载）：impl `Provider`，再
-   `service::get::<dyn ProviderRegistry>()` 取提供商表、`register(&PROVIDER)`。
+   `service::get::<dyn ProviderService>()` 取容器、`register(&PROVIDER, "<插件名>")`。
    之后用户在 `config.json` 里写 `{"kind": "<你的 kind>"}`，**宿主就会调用你的 `load`**，
    把 `dir` / `params` 交进来。
 3. **接管整个目录**（非常规）：自己 impl `ModelService` 并注册 `harness:model`。
@@ -672,8 +704,9 @@ impl Provider for MyProvider {
 
 - `LoadSpec::params` 是 **JSON 文本而不是 `serde_json::Value`** —— `harness-api` 零第三方依赖，
   插件要结构化参数就自己依赖 `serde` / `serde_json`（宿主侧有 `provider::parse_params` 辅助）；
-- 提供商注册在**服务表**（`harness:provider`），所以不需要给上下文加字段、**不动 ABI**；
-  表 key 就是 `kind`，同名覆盖并打印警告（插件可以接替内置的 `deepseek` / `llama`）；
+- 提供商注册在**服务表**（`harness:provider`），所以不需要给上下文加字段；
+  表 key 就是 `kind`，同名覆盖并打印注册来源（插件可以接替内置的 `deepseek` / `llama`）；
+  容器提供统一入口 `load(kind, spec)`，调用方不必先 `get` 再自己翻译「没有这个 kind」；
 - `load` 里**不要 panic**：插件侧 panic 会穿过 `extern "C"` 边界终止宿主进程。
 
 ### 配置：`~/.harness/config.json`
@@ -739,6 +772,17 @@ impl Provider for MyProvider {
 - 额外可写根必须存在、是目录、不是符号链接；`readDeny` 默认空（读全开）；
 - `exec.backend`：`auto` / `bwrap` / `landlock` / `windows-acl`；`timeoutMs` / `outputKb` 是**上限**，调用方只能收紧。
 
+系统提示段（可选，旧配置没有这一段也能读）：
+
+```json
+{
+  "prompt": { "agent": "coder" }
+}
+```
+
+- `agent` 选 `~/.harness/agents/<name>.md`；不配时读 `HARNESS_AGENT`，都没有就用 `default`；
+- 包名规则与文件加载同源（`pack::valid_name`）：写错会在启动时报配置错误，而不是静默退回 `default`。
+
 #### 配置的代码分层
 
 **文件系统在 `harness-api`，配置结构在 `harness-core`** —— 这是两件不同的事，
@@ -748,7 +792,7 @@ impl Provider for MyProvider {
 | --- | --- |
 | `harness-api/src/config/` | **配置文件系统**（独立系统，不依赖宿主也不依赖插件）：`FileSpec`（身份 + 相对路径 + 类型 + 首次生成内容）、`FileManager`（声明即登记 + 首次生成不覆盖 + 原子写 + 命名空间隔离）、`FileError` |
 | `core/config/files.rs` | 根路径解析（`HARNESS_HOME` → `HOME` → `USERPROFILE`）+ 全局 `FileManager` + **宿主条目声明**（`WORKSPACE` / `AUDIT_LOG` / `LOGS` / `HARNESS_LOG`） |
-| `core/config/{models,sandbox,exec}.rs` | 各段：形状、默认值、校验 |
+| `core/config/{models,sandbox,exec,prompt}.rs` | 各段：形状、默认值、校验 |
 | `core/config/template.rs` | 模板生成（形状来自 `Default`，说明来自 `Section::COMMENT`） |
 | `core/config/mod.rs` | `Config` 门面：在文件系统上加载配置，`open()` 一次完成 |
 
@@ -802,6 +846,9 @@ harness 的运行时数据放在用户家目录下的 `.harness/`，与主模块
 | `WORKSPACE` | `workspace/` | `workspace-write` 的默认写入边界 | 首次运行 |
 | `AUDIT_LOG` | `sandbox/fs.jsonl` | 沙箱变更审计（`sandbox.audit` 打开时） | 启动时 |
 | `HARNESS_LOG` | `logs/harness.log` | 宿主 + 插件 + TUI 诊断的统一日志 | 启动时（控制台在进 TUI 前关掉） |
+| `AGENT_DEFAULT` | `agents/default.md` | 默认 agent 提示词（种子，编译自 `resources/prompts/`） | 目录首次创建时 |
+| `CHARACTER_DEFAULT` | `characters/default.md` | 默认表达风格（种子） | 目录首次创建时 |
+| `SKILL_DEFAULT` | `skills/default.md` | 默认任务流程（种子） | 目录首次创建时 |
 | `LOGS` | `logs/` | 本地后端服务日志的目录 | 用到本地后端时 |
 | 本地后端日志 | `logs/llama-server-*.log` | `llama-server` 子进程的 stdout/stderr（输出重定向，由 provider 自己命名） | 托管后端启动时 |
 | 插件命名空间 | `plugins/<命名空间>/…` | 插件自己的条目（由 `FileManager` 按命名空间隔离） | 插件登记时 |
@@ -900,6 +947,131 @@ Windows 上是对应的 `.dll`，由 `DLL_PREFIX` / `DLL_SUFFIX` 拼出），日
 
 需要在 IDE 中单独打开时直接打开 `anon_harness/Cargo.toml`；仓库根的项目已注册该 workspace。
 
+## 包（character / skill）
+
+`~/.harness/` 下三个目录，一个加载器：
+
+```text
+characters/*.md   character：表达风格（语气、命名、注释、格式、正反例）
+skills/*.md       skill：任务流程（步骤、检查清单、模板）
+agents/*.md       agent：规则与约束；保留给用户/配置，模型不可激活
+```
+
+文件名（去扩展名）就是包名；front matter 可选：
+
+```text
+---
+summary: Rust 惯用风格
+applies: *.rs, *.toml
+---
+正文……
+```
+
+- 身份是 `(kind, name)`：不同 kind 可以同名，同 kind 同名覆盖并打印来源；`applies` 只是 catalog 提示，不强制。
+- 会话开始组装 system（agent 规则 + character / skill catalog）；模型用
+  `use_pack({ "kind": "character" | "skill", "name": "…" })` 激活，正文作为工具结果进入上下文。
+  同一 kind 后激活者覆盖先前者。
+- **agent 包不进 catalog**，`use_pack` 的 `kind` 枚举也不含 agent —— 约束不能由模型自己选择或关闭。
+  用户用 `config.json` 的 `prompt.agent` 指定 `agents/<name>.md`，不配时读 `HARNESS_AGENT`，
+  两者都没有用 `default`；显式选择找不到时告警并回退 `default`（TUI 选择器仍未做）。
+- 加载失败（非法包名、空正文、未闭合 front matter）只告警跳过，不影响宿主启动。
+- 已知限制：只能靠后激活覆盖，没有显式卸载；不做按路径自动触发；没有 token 预算裁剪。
+
+## 提示词（目录即类别）与系统提示服务（`harness:prompt`）
+
+**宿主代码里没有提示词文本。** 三类提示词各归一个目录，互不混用：
+
+| 目录 | 类别 | 回答的问题 | 生效方式 |
+| --- | --- | --- | --- |
+| `~/.harness/agents/*.md` | agent | 你是谁、守什么纪律、怎么用工具 | 选中一个（`prompt.agent` → `HARNESS_AGENT` → 缺省 `default`），自动进 system |
+| `~/.harness/characters/*.md` | character | 怎么表达（语气、格式、正反例） | 进 catalog，模型用 `use_pack` 激活 |
+| `~/.harness/skills/*.md` | skill | 怎么完成某类任务（步骤、清单、模板） | 进 catalog，模型用 `use_pack` 激活 |
+
+### 默认提示词种子
+
+首次运行（或目录被整个删掉后）宿主会**创建目录并写入一份默认提示词**，
+内容编译自源码仓库的 `anon_harness/resources/prompts/`（`include_str!` 编进二进制，运行时不需要附带文件）：
+
+```text
+resources/prompts/agents/default.md      →  ~/.harness/agents/default.md
+resources/prompts/characters/default.md  →  ~/.harness/characters/default.md
+resources/prompts/skills/default.md      →  ~/.harness/skills/default.md
+```
+
+判断单位是**目录**，不是文件（`FileManager::seed`）：
+
+- 目录不存在 → 建目录 + 写默认文件；
+- 目录存在 → 什么都不做。**删掉某个默认文件就是「我不用这份默认提示词」**，下次启动不会被写回来。
+- 文件里的内容宿主不校验、不改写：写得怎么样是你的事，改完重启生效。
+
+### 编写规范
+
+三类提示词是三种文体，别互相抄（完整规范见下节「[提示词编写规范](#提示词编写规范)」）。
+front matter 只有一个必需字段 `summary`（进 catalog 的一句话说明，≤120 字符），`applies` 可选。
+
+### 系统提示怎么拼（`harness:prompt`）
+
+提示是**派生状态**：会话开始时组装一次，之后包正文由 `use_pack` 追加进历史。
+组装材料分两类 —— 宿主动态产出的块，和静态的**段**（section）：
+
+| 槽位 | 内容 | 谁能进 |
+| --- | --- | --- |
+| `agent` | `agents/` 里选中的包正文 | 宿主 + 插件段（随后） |
+| `rules` | **只有插件段** —— 宿主不写任何文本 | 插件 |
+| `catalog` | character / skill 清单 + `use_pack` 说明 | 宿主 + 插件段（随后） |
+| `extra` | 其他补充 | 插件（主要去处） |
+
+规则：
+
+- **拼接归宿主**：槽位顺序（`PromptSlot::rank`）、块之间空一行、标题渲染成 `## 标题` 都在
+  `harness-core/src/prompt`，插件只提供正文，改不了顺序与分隔。
+- **保留名**：`agent` / `catalog` 是宿主自己渲染的两块，插件注册同名段会被拒并告警 ——
+  提示里标着 agent 的那一块，就必须真的是宿主从 `agents/` 取来的正文。
+  保留名只挡「按段占名」：整个 `harness:prompt` 容器仍可按服务表优先级接替（所有默认件的通用规则）。
+- **非保留名同名替换**：与 tool / pack 容器一致，替换原位置并打出「谁覆盖了谁」。
+- **全空就是空**：三个目录都没有可用内容时 system 就是空串（或只剩插件段），宿主不塞兜底文案。
+- **选择入口**：`config.json` 的 `prompt.agent` 优先，其次 `HARNESS_AGENT`，都没有用 `default`；
+  显式选择找不到时告警并回退 `default`，`default` 也不存在就静默不用 agent 规则。
+  启动时解析一次写进容器（`PromptService::set_agent`），此后 TUI 之类也能改。
+- **可观测**：`HARNESS_LOG=debug` 会把组装出的 system 全文写进日志，平时只留一行摘要
+  （字符数 / 块数 / 段数 / catalog 行数 / agent 名）。
+- **已知限制**：只在会话开始时组装，会话中途新登记的包不会进 catalog；没有 token 预算裁剪；
+  段顺序与槽位集合不开放给配置；character / skill 的 `default` 不会自动生效（要模型激活）。
+
+### 提示词编写规范
+
+三类文件都是 Markdown + front matter，但**文体不同**：agent 写约束，skill 写流程，character 写风格。
+以下规范参考 [OpenCode 的 agent / skills 约定](https://opencode.ai/docs/en/skills/)（front matter 的
+`description` 决定「模型能不能选对它」）与本项目 DSH 的分段式系统提示（有序、分节、单一职责）。
+
+三条通用要求：
+
+1. **一句话能被选中**：`summary` 要具体到「什么任务该用它」，不要写「提供帮助」。
+2. **每条都可核对**：写「交付前跑 X 命令」，不写「注意质量」；能举反例的就举反例。
+3. **不重复宿主契约**：工具边界、沙箱、审批由宿主保证，别在提示词里重新定义（写了也改不动行为）。
+
+| | agent | skill | character |
+| --- | --- | --- | --- |
+| 视角 | 第二人称「你是…」 | 祈使句「先…再…」 | 祈使句 + 正反例 |
+| 骨架 | 身份 → 目标 → 工作纪律 → 工具约定 → 边界 | 适用场景 → 步骤（有序） → 检查清单 → 交付模板 | 语气 → 格式 → 示例（正/反） → 不要做 |
+| 长度 | 20–40 行，宁短勿长 | 30–60 行，步骤可执行 | 15–30 行，例子比形容词有用 |
+| 常见错误 | 把流程写进 agent（该进 skill） | 写成散文，没有可勾的检查项 | 用形容词代替示例 |
+
+三类骨架（照它写就不会串味）：
+
+```text
+agents/x.md          characters/x.md        skills/x.md
+---                  ---                    ---
+summary: …           summary: …             summary: …
+---                  ---                    ---
+你是…                ## 语气                ## 适用场景
+## 目标                - 结论先行…             - 什么时候用
+## 工作纪律          ## 格式                ## 步骤
+## 工具约定          ## 示例                 1. …
+## 边界                - 反例 / 正例         ## 检查清单
+                     ## 不要                ## 交付模板
+```
+
 ## 沙箱（文件围栏与程序执行）
 
 两条能力线，两个服务身份：
@@ -922,7 +1094,7 @@ Windows 上是对应的 `.dll`，由 `DLL_PREFIX` / `DLL_SUFFIX` 拼出），日
 | 事项 | 现状 |
 | --- | --- |
 | 通信方式 | **待定**（候选：子进程 stdio JSON-RPC、本地 HTTP、原生扩展） |
-| 契约位置 | `anon_harness/harness-api/src/lib.rs` 的 `ABI_VERSION`（当前为 `8`）—— 它是**整个跨 dylib 契约**的版本，不只属于某个模块 |
+| 契约位置 | `anon_harness/harness-api/src/lib.rs` 的 `ABI_VERSION`（**开发阶段固定为 `1`**）—— 它是**整个跨 dylib 契约**的版本，不只属于某个模块 |
 | 启动方式 | 待定，主模块暂不在启动流程中拉起 harness |
 | 当前耦合 | 无。两侧互不导入源码，可独立构建运行 |
 
@@ -935,14 +1107,17 @@ Windows 上是对应的 `.dll`，由 `DLL_PREFIX` / `DLL_SUFFIX` 拼出），日
 | --- | --- |
 | 跨 dylib 契约（边界类型、生命周期、元数据 getter、契约版本） | **已完成**，链路已跑通 |
 | 插件加载器（`dlopen`、版本校验、逐插件容错） | **已完成**（按固定列表加载示例插件；目录扫描与依赖编排未做） |
-| 服务（类型擦除句柄、接口即 key、`NamespacedKey` 身份） | **已完成**（宿主提供七个默认件：`harness:event`、`harness:model`、`harness:provider`、`harness:fs`、`harness:exec`、`harness:tool`、`harness:proxy`；都可被插件接替） |
+| 服务（类型擦除句柄、接口即 key、`NamespacedKey` 身份） | **已完成**（宿主提供九个默认件：`harness:event`、`harness:model`、`harness:provider`、`harness:fs`、`harness:exec`、`harness:tool`、`harness:proxy`、`harness:pack`、`harness:prompt`；都可被插件接替） |
 | 事件（`EventId` 派生自类型全路径、取消位、监听器、`harness:event` 服务） | **已完成**：事件本身就是一个服务，宿主提供默认实现；内置 9 个 agent 对话事件；监听器累积、按优先级与注册序派发 |
 | 模型层（能力契约 / 提供商 / 目录） | **已完成**：`LlmModel`（生成）+ `DecisionModel`（判别）+ `Embedding`（向量）三层契约；提供商 `deepseek` 等六个预设（共用 `chat` 基座）、`llama`（本地，托管/外部两形态）；目录 `harness:model` 挂 `harness:llm` / `harness:decision` / `harness:embedding` 三个 canonical key，判别 / 向量只有降级件；配置见 `~/.harness/config.json` |
-| 提供商契约与注册表（插件可自带后端） | **已完成**：契约在 `harness-api/src/provider/`，注册表是服务 `harness:provider`（key = `kind`，同名覆盖）；插件 `register` 后宿主按配置调用它的 `load` —— 无需新增契约字段、不动 ABI。示例插件注册了 `hello:plugin-llm` 并实测接替默认件 |
+| 提供商契约与容器（插件可自带后端） | **已完成**：契约在 `harness-api/src/provider/`，容器是服务 `harness:provider`（key = `kind`，同名覆盖、带注册来源）；统一入口 `load(kind, spec)`；内置件由宿主经服务表登记（预设 + llama），装配器不再直连静态容器。示例插件注册了 `hello:plugin-llm` 并实测装配到 |
 | 文本后端基座（`chat`：传输 / wire / 方言 / 预设 / 流式） | **已完成**：`Chat` 给出 `encode(消息, 工具) → post → decode` 与 SSE `stream` 唯一骨架；六个 OpenAI 兼容服务商只加预设常量；DeepSeek 的 `thinking` 走方言钩子；新增服务商只加预设/方言，不动 ABI |
 | 本地 llama.cpp 后端（GGUF + llama-server） | **已完成**：外部常驻（探活 `/health`）与托管（挑空闲端口、异步 `prewarm`、显式 `shutdown_all`）两种形态；`chat_template_kwargs` 关思考；真实 0.6B 权重实测拉起/就绪/调用/回收 |
 | 生成后端接入（OpenAI 兼容，含 DeepSeek） | **已完成**：上下文快照进、回复出；**SSE 流式增量**（正文 / 推理内容）与**工具调用**（分片归并）可用；`finish_reason` 当数据处理；无后端时走降级件并报出原因。自动重试**未做** |
-| 工具服务（`harness:tool`：契约 / 容器 / 内置工具） | **已完成**：`Tool`（name / description / parameters / execute）+ `ToolService`（登记 / 取用 / 排序清单）；宿主登记 `read_file` / `write_file`，文件访问一律走 `harness:fs`；模型请求随 `tools` 下发。`write_file` 执行前走 TUI 授权（`tool::requires_approval`） |
+| 工具服务（`harness:tool`：契约 / 容器 / 内置工具） | **已完成**：`Tool`（name / description / parameters / execute）+ `ToolService`（登记 / 取用 / 排序清单）；宿主登记 `read_file` / `write_file` / `use_pack`，文件访问一律走 `harness:fs`；模型请求随 `tools` 下发。`write_file` 执行前走 TUI 授权（`tool::requires_approval`） |
+| 包服务（`harness:pack`：character / skill / agent） | **已完成**：契约 `PackKind` / `Pack` / `PackService`，身份 `(kind, name)`、来源独立；`~/.harness/{agents,characters,skills}/*.md` 启动加载，front matter（`summary` / `applies`）可选；会话 system 带 character / skill catalog，`use_pack` 按 `(kind, name)` 激活并注入正文；agent kind 不进 catalog、`use_pack` 拒绝，只留给用户/配置选择 |
+| 系统提示服务（`harness:prompt`：槽位 / 段 / agent 选择） | **已完成**：契约 `PromptSlot`（agent / rules / catalog / extra）+ `PromptSection` + `PromptService`；**宿主代码不含提示词文本**，agent 规则 / 表达风格 / 任务流程分别来自 `~/.harness/{agents,characters,skills}/`；`agent`/`catalog` 为保留名；拼接顺序、块分隔、标题渲染归宿主；`prompt.agent` → `HARNESS_AGENT` → 缺省 `default`；`HARNESS_LOG=debug` 落 system 全文 |
+| 默认提示词种子（`FileManager::seed` + `resources/prompts/`） | **已完成**：目录级一次性种子（目录不存在才建并写默认文件，目录在就什么都不做 —— 删文件即「不用默认」）；三份默认提示词按各自的编写规范写（agent 约束 / skill 流程 / character 风格），`include_str!` 编进二进制 |
 | 启动代理（宿主内置 `tui`，插件可接替或新增） | **已完成**：`Proxy`（能力）+ `ProxyService`（容器）；落表按 `Proxy::name()`、同名覆盖并记警告；代理表与 service 表独立 |
 | 内置 TUI（两栏布局：对话记录 / 输入框 / 信息栏） | **已完成**：真实输入与光标、鼠标点击定位与滚轮滚动、粘贴（含中文）、中文按显示宽度折行、滚动与跟随、终端恢复双兜底；**对话已接线** —— Enter 进后台线程、流式增量落地、助手正文按 Markdown 渲染（代码块 / 列表 / 表格 / 引用 / 链接）、推理与工具各占独立块；**叠层** —— Ctrl+P 命令面板、运行时后端切换、写工具授权；右栏仅一行状态 |
 | 命名空间身份（`NamespacedKey`） | **已完成**：service 用它做隔离（同名可并存）；proxy 不用它 —— 名字就是 `Proxy::name()` |
@@ -961,6 +1136,9 @@ Windows 上是对应的 `.dll`，由 `DLL_PREFIX` / `DLL_SUFFIX` 拼出），日
 | 会话日志（append-only 事实源，与分发事件是两套东西） | **未开始** |
 | embedding 后端（向量能力的真实实现） | **未开始**（契约与降级件已就位） |
 
+> 以下按时间倒序记录的里程碑**按当时状态保留**：其中出现的 `ABI 7 → 8`、`8 → 9`、`ABI_VERSION` 仍为 9
+> 都是当日事实；2026-11-16 起按上文「开发阶段固定 1」的约定，版本号已收敛为 `1`，不再随变更递增。
+
 ### 2026-11-15：流式 + 工具调用 + TUI Markdown
 
 - **流式**：`LlmModel::stream` + `Delta`（ABI 7 → 8），`Chat` 走 SSE，工具调用按 `index` 分片归并；
@@ -976,7 +1154,7 @@ Windows 上是对应的 `.dll`，由 `DLL_PREFIX` / `DLL_SUFFIX` 拼出），日
 - **叠层框架**：`overlay.rs` 管状态与按键，`view.rs` 最后绘制（`Clear` + 居中矩形）；
   `App.overlays` 是栈，栈顶独占输入，`Esc` 关栈顶，`Ctrl+C` 全局退出并回绝挂起授权。
 - **命令面板**：`Ctrl+P`，过滤 + `↑↓` + `Enter`；命令有切换后端、清空输入、回到底部、退出。
-- **后端切换**：按 `ProviderRegistry::kinds()` 列出，空参数装载；成功后 `Agent` 换模型
+- **后端切换**：按 `ProviderService::kinds()` 列出，空参数装载；成功后 `Agent` 换模型
   （下一步生效）并登记回 `harness:llm`；失败原因进对话记录。
 - **工具授权**：`write_file` 执行前弹窗（允许一次 / 总是允许 / 拒绝）；对话线程阻塞等决定，
   拒绝作为失败结果回到模型。策略集中在 `tool::requires_approval`，插件工具暂不放行。
@@ -992,6 +1170,83 @@ Windows 上是对应的 `.dll`，由 `DLL_PREFIX` / `DLL_SUFFIX` 拼出），日
 - `NO_COLOR` 下颜色会被 crossterm 丢弃，改用 `Modifier::DIM`，至少保留层级感。
 - 验证：`cargo check` / `clippy` 通过；tmux 捕获确认弹窗外出现 `48;2;16;16;19` 背景与
   `38;2;118;120;128` 前景，弹窗内仍是原色（`49` / `38;5;*`）。
+
+### 2026-11-16：提供商容器对齐服务风格（ABI 8 → 9）
+
+- **契约**：`ProviderRegistry` 更名 `ProviderService`，与 `ProxyService` / `ToolService` 同构；
+  `register` 增加注册来源参数（覆盖日志能打出「谁覆盖了谁」），新增统一装载入口
+  `load(kind, spec)`（默认方法，未知 `kind` 统一报 `LoadError::UnknownKind`）；
+- **宿主**：内置提供商（六个预设 + `llama`）从容器构造时自播种改为 `main` 在容器入表后登记；
+  `provider::service()` 门面统一从服务表取用，装配器与 TUI 走同一个实例、同一条 `load`；
+- **不做**：不把每个 `Provider` 拆成独立服务条目 —— 服务表「接口类型即 key」，
+  按 `kind` 动态注册要么给每个 provider 造静态接口类型，要么给服务表加按名注册的旁路；
+  容器才是正确形状。能力类型（生成 / 判别 / 向量）由 `ModelRef` 变体表达，
+  新增能力 = 加变体 + `ABI_VERSION` +1；
+- **验证**：`cargo build` / `clippy` / `fmt --check` 通过；`cargo test` 仍为 0 个用例；
+  `HARNESS_HOME` 指向临时目录实跑：七个内置提供商登记、示例插件以 ABI 9 加载、
+  插件提供商 `hello:plugin-llm` 登记成功并被配置装配到。
+
+### 2026-11-16：包（character / skill）与系统提示
+
+- **契约**：新增服务 `harness:pack`（`PackKind` / `Pack` / `PackService`）——
+  `character`（表达风格）、`skill`（任务流程）、`agent`（规则，保留给用户/配置）共用一套容器；
+  身份是 `(kind, name)`，`source` 独立，不把类型塞进名字。
+- **加载**：`~/.harness/{agents,characters,skills}/*.md`，front matter（`summary` / `applies`）可选；
+  非法包名、空正文、未闭合 front matter 一律拒绝并告警，启动日志列出包目录摘要。
+- **提示**：会话开始组装 system（agent 规则 + character / skill catalog），
+  `Agent::new` 从空历史改为带系统提示；agent 包不进入 catalog，模型看不到也激活不了。
+- **工具**：内置 `use_pack(kind, name)`，`kind` 枚举只有 character / skill；正文作为工具结果
+  进入上下文（append-only、可审计、缓存友好）。
+- **agent 选择**：`HARNESS_AGENT=<name>` 从 `agents/<name>.md` 取 agent 包拼到 system 开头；
+  未设置时用 `default`；显式选择找不到时告警并回退 `default`。
+- **验证**：`cargo build` / `clippy` / `fmt --check` 通过；临时 `HARNESS_HOME` 实跑 ——
+  两个包加载、catalog 2 个、工具清单含 `use_pack`；另测了非法包名 / 空正文 / 未闭合 front matter
+  被拒且日志可读。
+- **已知限制**：包正文只能靠「同 kind 后激活覆盖」切换，没有显式卸载；未做按路径自动触发；
+  agent 选择只有环境变量入口（配置字段 / TUI 选择器未做）；没有 token 预算裁剪；
+  `ABI_VERSION` 仍为 9（新增契约，不改现有布局）。
+
+### 2026-11-16：系统提示服务化（`harness:prompt`）
+
+- **起因**：提示是八个默认件里唯一不能扩展的宿主能力 —— 规则是 `prompt.rs` 里的 `const`，
+  agent 选择只有环境变量，插件一行都加不进去；同时 `prompt::system()` 自己查服务表，
+  与 `Agent` 的 model / events / tools 显式注入不一致。
+- **契约**：新增 `harness_api::prompt` —— `PromptSlot`（agent / rules / catalog / extra，
+  声明顺序即渲染顺序）+ `PromptSection`（slot / name / source / title / body，全 `&'static`）
+  + `PromptService`（`register` / `list` / `agent` / `set_agent`）。
+- **宿主**：`prompt.rs` 拆成 `prompt/{mod,container,builtin}` —— 渲染器按槽位拼块、
+  块间空一行、标题渲染成 `## 标题`；容器是 `harness:prompt`，与 tool / pack 同构
+  （非保留名同名替换并打来源），`agent` 选择是容器里唯一的运行期状态。
+- **保留名**：`agent` / `rules` / `catalog` 由 `RESERVED` 声明，插件注册同名段被拒并告警；
+  宿主纪律段**不登记进容器**，由渲染器直接放在 rules 槽最前 —— 纪律没有「被替换」的路径。
+- **入口**：`config.json` 新增 `prompt` 段（`prompt.agent`），配置优先、`HARNESS_AGENT` 兜底，
+  启动时解析一次写进容器；包名规则挪到 `pack::valid_name`，文件加载与配置校验共用一份。
+- **可观测**：`HARNESS_LOG=debug` 会落 system 全文（调提示词的主要手段）；`info` 只留一行摘要。
+- **示例插件**：在 `on_enable` 里追加 `hello:note` 段（`extra` 槽），验证扩展点端到端可用。
+- **配置兼容**：`prompt` 是可选段，旧 `config.json` 不写也能用，`FORMAT_VERSION` 不变。
+- **验证**：`cargo build` / `clippy` / `fmt --check` 通过；`cargo test` 仍为 0 个用例；
+  临时 `HARNESS_HOME` 实跑 —— 配置选中 agent 包、插件段进入提示、catalog 列出 character / skill、
+  保留名探针被拒（`false` + 警告）、`HARNESS_AGENT` 兜底生效、非法包名在启动报配置错误。
+- **已知限制**：只在会话开始时组装（中途新登记的包不进 catalog）；没有 token 预算裁剪；
+  段顺序与槽位集合不开放给配置；TUI 仍不能看 / 选 agent。
+
+### 2026-11-16：提示词全部移到数据目录（默认种子）
+
+- **起因**：宿主代码里还留着一份 agent 纪律文本（`prompt/builtin.rs` 的 `RULES`），
+  与 `agents/` 目录里的规则混在一起 —— 用户改不到它，也分不清「哪句是代码、哪句是我的文件」。
+- **做法**：删掉代码里的提示词文本，agent 规则 / 表达风格 / 任务流程分别只来自
+  `~/.harness/{agents,characters,skills}/`；`render()` 不再往 rules 槽写任何内容。
+- **种子**：新增 `FileManager::seed`（**目录级**判断）+ `FileSpec::seeded`（`const` 版本的带内容声明）；
+  首次运行创建目录并写入 `resources/prompts/` 里的默认提示词，目录已存在则什么都不做 ——
+  删掉默认文件就是「我不用默认提示词」，不会被写回来。
+- **选择**：`prompt.agent` → `HARNESS_AGENT` → 缺省 `default`；显式选择找不到时告警并回退 `default`，
+  `default` 也不存在则静默不用 agent 规则（用户三个目录清空 = 不要系统提示）。
+- **保留名收敛**：`RESERVED` 从 `agent`/`rules`/`catalog` 收到 `agent`/`catalog`（宿主只渲染这两块）。
+- **规范**：新增「提示词编写规范」（三类文体各自的骨架、长度、常见错误），参考
+  [OpenCode 的 skills 约定](https://opencode.ai/docs/en/skills/)与 DSH 的分段式系统提示。
+- **验证**：`cargo build` / `clippy` / `fmt --check` 通过；临时 `HARNESS_HOME` 实跑五组 ——
+  首次运行建三目录并写入种子、改过的内容重启不被覆盖、删文件保留目录不重新生成（agent 段消失）、
+  删整个目录重新生成、显式 `prompt.agent` 生效、指向不存在的包告警并回退 `default`。
 
 ## 命名区分
 

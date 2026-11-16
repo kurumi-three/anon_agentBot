@@ -57,8 +57,30 @@ impl FileSpec {
     /// 声明首次运行要写入的内容（只对文件有意义）。
     ///
     /// 已存在时**绝不覆盖**；插件可以用 `include_str!` 把默认内容编进自己的动态库。
+    ///
+    /// 内容是运行期拼出来的（如配置模板）时用它；编译期常量用 [`seeded`](Self::seeded)。
     pub fn with_default(mut self, text: impl Into<Cow<'static, str>>) -> Self {
         self.default = Some(text.into());
         self
+    }
+
+    /// 声明一个**带种子内容**的文件（`const` 版本：内容必须是编译期常量）。
+    ///
+    /// 典型用法是把源码仓库里的默认文本编进二进制：
+    ///
+    /// ```text
+    /// pub const AGENT_DEFAULT: FileSpec = FileSpec::seeded(
+    ///     NamespacedKey::new("harness", "agent-default"),
+    ///     "agents/default.md",
+    ///     include_str!("../../../resources/prompts/agent.md"),
+    /// );
+    /// ```
+    pub const fn seeded(id: NamespacedKey, path: &'static str, text: &'static str) -> Self {
+        Self {
+            id,
+            path,
+            kind: EntryKind::File,
+            default: Some(Cow::Borrowed(text)),
+        }
     }
 }

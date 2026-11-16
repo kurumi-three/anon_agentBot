@@ -17,7 +17,7 @@
 | 策略 | **逐调用携带** `SandboxPolicy`；fs 与 exec 消费同一份，避免两边约束到不同根 |
 | 无后端 | **fail-closed**：`ExecStatus::Unavailable`，绝不静默无隔离执行 |
 | 强制执行 | 如实报告 `Enforcement::Full / Partial`，不把部分能力说成完整 |
-| ABI | 新增模块与服务**不动** `PluginVTable` / `PluginContext` / `ABI_VERSION`（当前 5） |
+| ABI | 新增模块与服务**不动** `PluginVTable` / `PluginContext` / `ABI_VERSION`（当前 1，开发阶段固定） |
 | 首版平台 | Linux 已落地（bwrap → Landlock）；Windows 首版为 fail-closed 骨架（受限令牌 + Job Object 待落地） |
 | 扩展点 | 非主流 OS / 容器 / 远程执行器：插件注册同名 `harness:exec` 接替，不动 ABI |
 
@@ -285,13 +285,13 @@ pub struct FsEntry {
 两条使用纪律：
 
 1. **工具层必须显式传 `policy`**；`None` 只用于宿主内部/无会话调用的回退，不用于模型驱动的操作。
-2. **首版不做 `edit` / `patch`**：工具层用 `read + write` 组合；等真实需求稳定再加方法（加方法即 `ABI_VERSION + 1`）。
+2. **首版不做 `edit` / `patch`**：工具层用 `read + write` 组合；等真实需求稳定再加方法（加方法是破环变更，须同批重建宿主与全部插件；开发阶段 `ABI_VERSION` 固定为 1）。
 
 ### 7.4 跨 dylib 纪律
 
-- `SandboxMode`、`Enforcement`、`ExecStatus`、`FsError` 都是**跨边界枚举**：变体只追加在末尾，追加同样必须 `ABI_VERSION + 1`（判别式移位会静默错位，见 [harness 模块](/harness)）。
+- `SandboxMode`、`Enforcement`、`ExecStatus`、`FsError` 都是**跨边界枚举**：变体只追加在末尾，追加属破环变更，须同批重建宿主与全部插件（开发阶段不递增 `ABI_VERSION`；判别式移位会静默错位，见 [harness 模块](/harness)）。
 - `String` / `Vec` / `PathBuf` 跨边界依赖"同一工具链 + 同一分配器"的既有前提，与 `Answers`、`LoadError` 同一条约定。
-- `FileSystem` / `SandboxRunner` 是跨 dylib 的 trait（vtable）：首版把方法集定完，之后新增方法要 +1。
+- `FileSystem` / `SandboxRunner` 是跨 dylib 的 trait（vtable）：首版把方法集定完，之后新增方法须同批重建宿主与全部插件（开发阶段不递增 `ABI_VERSION`）。
 
 ## 8. 文件中间层（`harness-core/src/sandbox/fs/`）
 
@@ -619,7 +619,7 @@ bwrap
 | 事项 | 结论 |
 | --- | --- |
 | 服务 | 新增 `harness:fs` 与 `harness:exec`，**都由宿主提供默认件**；服务表机制不变，插件注册同名身份（优先级 >= 当前条目）即可接替（非主流 OS / 容器 / 远程） |
-| ABI | 新增模块与 trait **不动** `PluginVTable` / `PluginContext` / `ABI_VERSION`；后续给 trait 加方法或枚举追加变体才 +1 |
+| ABI | 新增模块与 trait **不动** `PluginVTable` / `PluginContext` / `ABI_VERSION`；后续给 trait 加方法或枚举追加变体属破环变更（开发阶段固定 1，改为同批重建） |
 | 事件 | 首版不发事件；后续在 fs 变更/exec 前发可取消事件做审批（`harness:event` 已有） |
 | 配置 | 复用 `config.json` 的 `sandbox` 段（`config/sandbox.rs` + `config/exec.rs`）；模板由 `Default` 生成，自动带上 |
 | 数据目录 | 审计 `~/.harness/sandbox/*.jsonl`；默认工作区 `~/.harness/workspace/`；不读 `.personai/` |
@@ -650,7 +650,7 @@ cargo run --manifest-path anon_harness/Cargo.toml -p harness-core -- __none__
 
 ## 14. 风险与已知限制
 
-1. **`FileSystem` / `SandboxRunner` 是跨 dylib trait**：方法集首版定完再发布；之后加 `edit/patch` 等方法要 `ABI_VERSION + 1`。
+1. **`FileSystem` / `SandboxRunner` 是跨 dylib trait**：方法集首版定完再发布；之后加 `edit/patch` 等方法须同批重建宿主与全部插件（开发阶段 `ABI_VERSION` 固定 1，不递增）。
 2. **Landlock 的 `pre_exec` 安全**：已按"父进程构造 ruleset、子进程只做两个 syscall"实现；改 `landlock.rs` 时仍须守住这条，任何分配/加锁/格式化字符串都不允许进 `pre_exec`。
 3. **bwrap 依赖**：用户机器没装 bwrap 就落 Landlock；两者都没有时 fail-closed，工具层要有清楚的提示。
 4. **Windows 首版是 fail-closed 骨架**：受限令牌与 Job Object 尚未落地，`exec` 返回 `Unavailable`；交叉 `cargo check` 只证明 `cfg(windows)` 分支能编译，**不代表隔离成立**。
@@ -728,7 +728,7 @@ harness-core/src/sandbox/exec/        执行能力：mod / runner / bwrap / land
 9. **全权模式不经过任何后端**：`danger-full-access` 直接 spawn，`backend = "direct"`，
    `enforcement = Full`（"没有承诺要管控的效果"），与"后端缺失 → `Unavailable`"严格区分。
 10. **执行能力从插件改回宿主内置**：主流平台开箱即用；`harness:exec` 仍是服务，插件可按优先级接替。
-    配置直接读宿主的 `AppConfig`，不再需要"插件另读一份"；`ABI_VERSION` 当前为 5。
+    配置直接读宿主的 `AppConfig`，不再需要"插件另读一份"；`ABI_VERSION` 当前为 1（开发阶段固定）。
 
 ### 17.3 验收命令与结果
 

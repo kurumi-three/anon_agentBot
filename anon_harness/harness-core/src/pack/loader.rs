@@ -25,12 +25,10 @@ use harness_api::config::FileManager;
 use harness_api::pack::{Pack, PackKind, PackService};
 
 use crate::config::files;
+use crate::pack::MAX_NAME_LEN;
 
 /// 文件加载的来源标记。
 const SOURCE: &str = "local";
-
-/// 包名上限：与工具名的协议约束一致，够用且不会在日志里撑行。
-const MAX_NAME_LEN: usize = 64;
 
 /// summary 的字符上限（CJK 按字符算）。
 const MAX_SUMMARY_CHARS: usize = 120;
@@ -122,7 +120,7 @@ fn load_file(kind: PackKind, path: &Path) -> Result<&'static Pack, String> {
         .and_then(|stem| stem.to_str())
         .ok_or_else(|| "文件名不是合法 UTF-8".to_string())?;
 
-    if !valid_name(name) {
+    if !crate::pack::valid_name(name) {
         return Err(format!(
             "包名「{name}」非法：只允许 ASCII 字母、数字、下划线与连字符，且不超过 {MAX_NAME_LEN} 字节"
         ));
@@ -251,15 +249,6 @@ fn truncate(text: &str, max: usize) -> String {
     truncated.push('…');
 
     truncated
-}
-
-/// 包名约束：与工具名的协议约束一致。
-fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= MAX_NAME_LEN
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
 /// 启动期一次性泄漏：与模型、插件句柄同一生命周期。

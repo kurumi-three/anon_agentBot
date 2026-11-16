@@ -1,6 +1,7 @@
 //! 界面会话：装配依赖 → 进终端 → 主循环。
 //!
-//! 依赖只有两个服务：事件服务（挂界面监听器）与模型目录（取生成模型）。
+//! 依赖是几个服务：事件服务（挂界面监听器）、模型目录（取生成模型）、
+//! 工具与提示容器（各自进 `Agent`）。
 //! 对话在后台线程跑，进展经 channel 回到界面线程 —— 界面从不阻塞等模型。
 
 use std::io;
@@ -18,6 +19,7 @@ use harness_api::event::agent::{ToolCallRequested, TurnEnd, TurnStart};
 use harness_api::event::{Event as BusEvent, EventId, EventListener, EventService};
 use harness_api::model::{Delta, KEY_LLM, ModelRef, ModelService};
 use harness_api::priority::Priority;
+use harness_api::prompt::PromptService;
 use harness_api::provider::{LoadSpec, ProviderService};
 use harness_api::tool::ToolService;
 
@@ -61,6 +63,9 @@ impl Session {
         let tools =
             unsafe { service::get::<dyn ToolService>() }.ok_or("工具容器不可用（harness:tool）")?;
 
+        let prompts = unsafe { service::get::<dyn PromptService>() }
+            .ok_or("系统提示容器不可用（harness:prompt）")?;
+
         let providers = unsafe { service::get::<dyn ProviderService>() };
         let backends = match providers {
             Some(container) => container.kinds(),
@@ -88,7 +93,7 @@ impl Session {
             events.register(id, Priority::Normal, listener);
         }
 
-        let agent = Agent::new(model, events, tools);
+        let agent = Agent::new(model, events, tools, prompts);
         let always_allow = Arc::new(AtomicBool::new(false));
         let app = App::new(
             agent.model_label(),
