@@ -5,9 +5,9 @@
 //!
 //! 分层：
 //!
-//! - [`files`]：数据目录（根路径解析 + 全局文件系统 + 宿主条目声明）；
+//! - [`files`]：数据目录（根路径解析 + 全局文件系统 + 宿主条目声明 + 默认提示词种子）；
 //! - [`Config`]：在本进程的 `FileManager` 上加载配置 —— 解析 → 版本闸门 → 形状校验；
-//! - 各段（[`models`] / [`sandbox`] / [`exec`]）：形状、默认值与校验。
+//! - 各段（[`models`] / [`sandbox`] / [`exec`] / [`prompt`]）：形状、默认值与校验。
 //!
 //! 两条纪律：
 //!
@@ -21,6 +21,7 @@ mod template;
 
 pub mod exec;
 pub mod models;
+pub mod prompt;
 pub mod sandbox;
 
 pub use error::{ConfigError, Problem};
@@ -36,6 +37,7 @@ use serde::{Deserialize, Serialize};
 
 use self::exec::Exec;
 use self::models::Models;
+use self::prompt::Prompt;
 use self::sandbox::Sandbox;
 
 /// 配置文件名。
@@ -57,6 +59,8 @@ pub struct AppConfig {
     pub models: Models,
     /// 沙箱段。
     pub sandbox: Sandbox,
+    /// 系统提示段。
+    pub prompt: Prompt,
 }
 
 impl Default for AppConfig {
@@ -65,6 +69,7 @@ impl Default for AppConfig {
             version: FORMAT_VERSION,
             models: Models::default(),
             sandbox: Sandbox::default(),
+            prompt: Prompt::default(),
         }
     }
 }
@@ -77,6 +82,7 @@ impl AppConfig {
     pub fn validate(&self) -> Vec<Problem> {
         let mut problems = self.models.validate();
         problems.extend(self.sandbox.validate());
+        problems.extend(self.prompt.validate());
 
         problems
     }
@@ -127,6 +133,11 @@ impl Config {
         &self.app.sandbox.exec
     }
 
+    /// 系统提示段。
+    pub fn prompt(&self) -> &Prompt {
+        &self.app.prompt
+    }
+
     fn with_files(files: Arc<FileManager>) -> Result<Self, ConfigError> {
         let spec = config_spec();
         files.ensure(&spec)?;
@@ -136,6 +147,41 @@ impl Config {
 
         Ok(Self { files, path, app })
     }
+}
+
+/// 一次提示词种子的安装结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeedReport {
+    /// 目录相对路径（`agents` / `characters` / `skills`）。
+    pub dir: &'static str,
+    /// 实际写入的条目路径；空表示目录本来就在、什么都没做。
+    pub written: Vec<&'static str>,
+}
+
+/// 安装默认提示词种子：**目录不存在**时创建并写入默认文件，目录已存在则什么都不做。
+///
+/// 这是「目录级一次性种子」，不是 `ensure` 的「文件级补齐」：用户删掉某个默认文件
+/// 就是明确表示不用它，下次启动不会被写回来。宿主的提示词文本因此全部来自数据目录，
+/// 代码里只剩渲染逻辑。
+pub fn seed_prompts(files: &FileManager) -> Result<Vec<SeedReport>, ConfigError> {
+    let seeds = [
+        (&files::AGENTS, &files::AGENT_DEFAULT),
+        (&files::CHARACTERS, &files::CHARACTER_DEFAULT),
+        (&files::SKILLS, &files::SKILL_DEFAULT),
+    ];
+
+    let mut reports = Vec::with_capacity(seeds.len());
+
+    for (dir, default) in seeds {
+        let written = files.seed(dir, &[default])?;
+
+        reports.push(SeedReport {
+            dir: dir.path,
+            written,
+        });
+    }
+
+    Ok(reports)
 }
 
 /// 配置文件自己的声明（默认内容是动态生成的模板，所以不是常量）。

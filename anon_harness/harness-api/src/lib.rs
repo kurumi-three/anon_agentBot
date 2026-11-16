@@ -1,7 +1,8 @@
 //! harness 的契约层 + 可复用基座。
 //!
 //! 契约模块（`abi` / `plugin` / `service` / `proxy` / `tool` / `event` / `context` /
-//! `agent` / `model` / `provider` / `pack` / `sandbox`）零第三方依赖；可复用基座有两个：
+//! `agent` / `model` / `provider` / `pack` / `prompt` / `sandbox`）零第三方依赖；
+//! 可复用基座有两个：
 //!
 //! - [`config`]：配置文件系统（登记 / 首次生成 / 原子读写），**不依赖宿主也不依赖插件**；
 //! - [`chat`]：插件开发 API（依赖 `serde` / `ureq`），放这里是因为插件依赖不到 bin crate。
@@ -23,6 +24,7 @@ pub mod model;
 pub mod pack;
 pub mod plugin;
 pub mod priority;
+pub mod prompt;
 pub mod provider;
 pub mod proxy;
 pub mod sandbox;

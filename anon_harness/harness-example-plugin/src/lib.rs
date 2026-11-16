@@ -4,6 +4,7 @@
 //! - 宿主只在 `on_load` 传入一次 [`PluginContext`]，**框架自动保存**；
 //!   插件用 `self.context()` 取（等价于 Bukkit 的 `this.getLogger()`），不用声明字段；
 //! - 挂事件监听器、往模型目录里加模型（接替宿主的降级件）；
+//! - 往 `harness:prompt` 追加一段静态约定（宿主按槽位拼接，插件只提供正文）；
 //! - 自带一个提供商（[`PluginLlmProvider`]）：不自己构造模型，交给宿主按配置调用；
 //! - 插件作者不碰跨 dylib 样板 —— `export_plugin!` 一行导出。
 //!
@@ -20,10 +21,22 @@ use harness_api::model::{
     DecisionModel, Fatal, KEY_DECISION, LlmModel, Model, ModelRef, ModelService, Reply,
 };
 use harness_api::plugin::{LogLevel, Plugin, PluginContext, PluginMeta};
+use harness_api::prompt::{PromptSection, PromptService, PromptSlot};
 use harness_api::provider::{LoadError, LoadSpec, Provider, ProviderService};
 use harness_api::proxy::{Proxy, ProxyService};
 use harness_api::service::{self, ServiceInterface};
 use harness_api::tool::Tool;
+
+/// 插件往 system 提示里加的段：宿主按槽位拼接，插件只提供静态文本。
+///
+/// 与工具 / 包 / 提供商同一条路 —— 加段不碰拼接规则，也覆盖不了宿主保留名。
+static PROMPT_SECTION: PromptSection = PromptSection {
+    slot: PromptSlot::Extra,
+    name: "hello:note",
+    source: "hello",
+    title: "插件约定",
+    body: "示例插件加的段：本项目的改动先跑测试再交付。",
+};
 
 /// 示例服务接口：接口名挂在 [`ServiceInterface`] 上。
 ///
@@ -336,6 +349,26 @@ impl Plugin for HelloPlugin {
                 if accepted { "成功" } else { "被拒" }
             ),
         );
+
+        // 往系统提示里加一段：槽位由插件选，拼接与保留名归宿主
+        match unsafe { service::get::<dyn PromptService>(context) } {
+            Some(prompts) => {
+                let accepted = prompts.register(&PROMPT_SECTION);
+                context.log(
+                    if accepted {
+                        LogLevel::Info
+                    } else {
+                        LogLevel::Error
+                    },
+                    &format!(
+                        "on_enable：提示段 {} 登记{}",
+                        PROMPT_SECTION.name,
+                        if accepted { "成功" } else { "被拒" }
+                    ),
+                );
+            }
+            None => context.log(LogLevel::Error, "on_enable：系统提示容器不可用"),
+        }
 
         // 登记一种启动方式：容器本身就是服务（harness:proxy），不需要额外的上下文通道。
         // 宿主默认启动 `tui`，所以它不会被启动 —— 登记成功即可。

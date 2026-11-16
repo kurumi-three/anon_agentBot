@@ -5,14 +5,14 @@
 > 只在第 8 节一句话带过。
 >
 > 实现位置：`anon_harness/harness-api/src/service/`；跨 dylib 的底层类型在 `anon_harness/harness-api/src/abi.rs`。
-> 契约版本 `ABI_VERSION = 5`（定义在 `harness-api/src/lib.rs`，约束整个宿主 ⇄ 插件契约）。
+> 契约版本 `ABI_VERSION = 1`（开发阶段固定值；定义在 `harness-api/src/lib.rs`，约束整个宿主 ⇄ 插件契约）。
 > 逐项签名与 rustdoc 示例见
 > `cargo doc --manifest-path anon_harness/Cargo.toml --open`。
 
 ## 1. 这套机制解决什么
 
 宿主做三件事：加载插件、维护服务注册表、转发查找请求；同时为事件、模型目录、提供商、
-文件、执行提供默认件。**业务能力由插件以服务形式提供**，插件之间通过接口互相取用 ——
+文件、执行、工具、启动代理、包目录与系统提示提供默认件。**业务能力由插件以服务形式提供**，插件之间通过接口互相取用 ——
 插件注册同名身份即可接替默认件，宿主自己要用服务也经服务表取。
 
 ```
@@ -45,7 +45,8 @@ impl ServiceInterface for dyn UserService + 'static {
 
 > 为什么挂在 `dyn` 上：注册的是实现、取用的是接口，换实现时使用方代码不用改。
 > 而 `ServiceInterface` 本身不是被存储的 trait（被存的是 `dyn UserService`），
-> 所以关联常量可以留在它身上 —— 这一点与 `proxy` 的 `ProxyIdentity` 不同（见第 7 节末尾）。
+> 所以关联常量可以留在它身上 —— 容器型服务（proxy / tool / provider / pack）也是这样，
+> 只是它们的条目 key 由能力 trait 自带的 `name()` / `kind()` / 名字字段给出（见第 8 节）。
 
 真实项目里这个 trait 属于**服务提供方发布的接口包**（独立 crate），
 由宿主、插件 A、插件 B 共同依赖；示例放在插件内只是为了少一个 crate。
@@ -228,16 +229,12 @@ service::register::<dyn UserService>(context, &FANCY_USERS);
 
 这些类型是公开的，但属于宏与宿主实现之间的通道；正常写插件不需要碰。
 
-上下文里携带的管理器（`PluginContext::services()` / `proxies()`）：
+上下文里携带的管理器（`PluginContext::services()`）：
 
 ```rust
 pub trait ServiceManager: Send + Sync {
     fn register(&self, key: NamespacedKey, service: RawService, priority: Priority) -> bool;
     fn get(&self, key: NamespacedKey) -> RawService;
-}
-
-pub trait ProxyManager: Send + Sync {
-    fn register(&self, key: NamespacedKey, proxy: RawService) -> bool;
 }
 ```
 
@@ -245,11 +242,10 @@ pub trait ProxyManager: Send + Sync {
 `service::get::<dyn I>` 里，它们先算 `I::NAME`、擦除句柄，再转调管理器。
 `get` 未命中返回 `RawService::NULL`；日志不在管理器里，用 `context.log(...)`。
 
-> **service 与 proxy 的表是分开的**：`ServiceManager` 落 service 表、`ProxyManager` 落代理表 ——
-> 两张表互不可见。落表规则两边不同：
-> service 用**完整 key**（命名空间参与隔离，同名可并存）；proxy 先**归一化成名字**
-> （`harness:tui` → `tui`，同名即同一启动方式，后者覆盖）。因此 proxy 侧没有 `priority`，
-> 也没有查找（挑哪种启动方式是宿主的事，插件不需要查找）。
+> **条目不是服务**：`ServiceManager` 只认「接口类型」，一条接口同时只有一个实现在位。
+> 启动代理、工具、提供商这类「按名字取用多个条目」的能力，走各自的服务（`harness:proxy` /
+> `harness:tool` / `harness:provider`）：服务表里放的是**容器**，容器再按名字登记条目。
+> 容器与普通服务一样经 `service::get::<dyn XxxService>()` 取用，没有第二套 ABI 通道。
 
 类型擦除句柄 `harness_api::RawService`：
 
@@ -259,40 +255,42 @@ pub trait ProxyManager: Send + Sync {
 | `unsafe load<T: ?Sized>() -> Option<&'static T>` | 取回引用；空句柄返回 `None`。**必须用存进去时的同一类型** |
 | `is_null()` / `NULL` | 是否空句柄 |
 
-## 8. 机制内部：宿主侧入口与 proxy（**不是本文档的公开 API**）
+## 8. 机制内部：宿主侧入口与容器型服务（**不是本文档的公开 API**）
 
-`harness-core` 里还有一份进程内入口（`service::{register, get, names}` 与 `SERVICE_REGISTRY`），
+`harness-core` 里还有一份进程内入口（`service::{register, get}` 与 `SERVICE_REGISTRY`），
 直连 service 表、不过 C ABI，可见性限于 crate 内，用于转发与诊断。
 它**不构成契约**，插件作者不应依赖；模块设计见 [harness 模块](/harness)。
 
-**启动代理（proxy）是另一套东西**，不要与 service 混用：它有独立的身份 trait（`ProxyIdentity`）、
-独立的表（`PROXY_REGISTRY`）与独立的 ABI 通道。用法（插件侧）：
+**容器型服务**（启动代理、工具、提供商、包目录）不是「另一套东西」，而是服务表里的一条普通服务
+（系统提示容器 `harness:prompt` 同形，只是它的段名带保留规则，见下）：
+
+| 服务 | 契约 | 条目 key | 插件用法 |
+| --- | --- | --- | --- |
+| `harness:proxy` | `Proxy` + `ProxyService` | `Proxy::name()` | `service::get::<dyn ProxyService>()` → `register(&IMPL, "<插件名>")` |
+| `harness:tool` | `Tool` + `ToolService` | `Tool::name()` | 同上，第 2 参是注册来源 |
+| `harness:provider` | `Provider` + `ProviderService` | `Provider::kind()` | `register(&IMPL, "<插件名>")`；宿主按配置调 `load(kind, spec)` |
+| `harness:pack` | `Pack` + `PackService` | `(PackKind, Pack::name)` | `register(&PACK)`；正文由宿主 `use_pack` 注入，模型不能激活 agent kind |
+| `harness:prompt` | `PromptSection` + `PromptService` | `PromptSection::name`（`agent` / `catalog` 是宿主渲染的块，同名注册被拒） | `register(&SECTION)`；宿主决定槽位顺序与拼接，插件只提供正文 |
 
 ```rust
-use harness_api::NamespacedKey;
-use harness_api::proxy::{self, Proxy, ProxyIdentity};
+use harness_api::provider::ProviderService;
 
-struct Web;
+let Some(providers) = (unsafe { service::get::<dyn ProviderService>(context) }) else {
+    return;
+};
 
-impl Proxy for Web {
-    fn start(&self) { /* … */ }
-}
-
-impl ProxyIdentity for Web {
-    const NAME: NamespacedKey = NamespacedKey::new("my-plugin", "web");
-}
-
-proxy::register(&Web);
+// 与内置同名的 kind 即接替；覆盖会打印「谁覆盖了谁」
+providers.register(&MY_PROVIDER, "my-plugin");
 ```
 
-> 为什么 service 能直接挂 `const NAME`、而 proxy 要拆两层：`Proxy` 是被宿主**类型擦除存储**的
-> 那个 trait（`&'static dyn Proxy`），而 `dyn` 兼容要求 trait 里没有关联常量（E0038）；
-> 身份只能落到另一个 trait 上。service 则不同 —— 被存的是插件定义的 `dyn UserService`，
-> `ServiceInterface` 只是身份，可以带常量。
+> 为什么是容器而不是「每个条目一条服务」：服务表是「接口类型即 key」，一条接口只有一个
+> 实现在位；而代理 / 工具 / 提供商的条目集合是**运行期动态**的（名字来自代码或配置），
+> 逐条注册要么给每个条目造静态接口类型，要么给服务表加按名注册的旁路。容器把动态性收在
+> 表里，服务表只多一条固定身份，登记来源也就能在覆盖时打印出来。
 
 ## 9. 已知限制
 
-1. **没有服务注销**。表上只有 `register` / `get` / `names`，没有 `unregister` ——
+1. **没有服务注销**。表上只有 `register` / `get`，没有 `unregister` ——
    插件停用后它的服务仍留在表里。因此**不要在服务句柄还可能被取用时 `dlclose` 插件库**，
    否则句柄会变成悬垂引用（Rust 侧不会报错，只会是未定义行为）。
 2. **没有服务版本协商**。两个插件注册同名身份时后注册者覆盖，宿主察觉不到冲突。
@@ -314,5 +312,6 @@ proxy::register(&Web);
 
 - 服务接口的**源码级**变更（`ServiceInterface`、`service::*` 的签名）影响所有插件源码；
 - `RawService` / `PluginContext` / `PluginVTable` 的**布局级**变更属于 ABI 破坏 ——
-  跨边界结构体字段、枚举判别式、能力 trait 的 vtable 槽位一旦变化，必须 +1 `ABI_VERSION`（版本历史见 `lib.rs`）；所有插件必须同步重编译；
+  跨边界结构体字段、枚举判别式、能力 trait 的 vtable 槽位一旦变化，必须**同批重建宿主与全部插件**
+  （开发阶段 `ABI_VERSION` 固定为 1，不递增；沿革见 `lib.rs` 注释）；插件产物不跨构建复用；
 - 服务实现本身可以随意替换 —— 这正是「接口即 key」要买到的东西。

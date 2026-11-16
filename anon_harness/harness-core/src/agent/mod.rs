@@ -31,6 +31,7 @@ use harness_api::context::{History, Message, ToolCall, user};
 use harness_api::event::agent::{StepEnd, StepStart, ToolCallRequested, TurnEnd, TurnStart};
 use harness_api::event::{Cancellable, Event, EventService};
 use harness_api::model::{Delta, LlmModel};
+use harness_api::prompt::PromptService;
 use harness_api::tool::{ToolContext, ToolOutcome, ToolService};
 
 use crate::sandbox::fs::DEFAULT_HUB;
@@ -55,13 +56,17 @@ pub struct Agent {
 }
 
 impl Agent {
-    /// 装配：系统提示（agent 规则 + 包 catalog）+ 空对话。
+    /// 装配：系统提示（agent 规则 + 包 catalog + 插件段）+ 空对话。
+    ///
+    /// 提示容器显式传入（与 model / events / tools 一样）：插件接替了
+    /// `harness:prompt` 时，这里拿到的就是接替者，不需要再查一次服务表。
     pub fn new(
         model: &'static dyn LlmModel,
         events: &'static dyn EventService,
         tools: &'static dyn ToolService,
+        prompts: &'static dyn PromptService,
     ) -> Self {
-        let messages = vec![Message::system(crate::prompt::system())];
+        let messages = vec![Message::system(crate::prompt::render(prompts))];
 
         Self::with_history(
             model,

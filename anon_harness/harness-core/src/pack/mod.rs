@@ -14,6 +14,21 @@ pub mod loader;
 pub use container::SERVICE;
 pub use harness_api::pack::{PackKind, PackService};
 
+/// 包名的协议约束：ASCII 字母、数字、下划线、连字符，最长 64 字节。
+///
+/// 名字同时是文件名（`<name>.md`）与 `use_pack` 的入参，所以规则只在这里写一次 ——
+/// 文件加载与配置校验都取它，不各写一套。
+pub const MAX_NAME_LEN: usize = 64;
+
+/// 包名是否合法。
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_NAME_LEN
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
 /// 从服务表取容器：宿主启动阶段与插件走的是同一条路、同一个实例。
 pub fn service() -> Result<&'static dyn PackService, String> {
     let packs = unsafe { crate::service::get::<dyn PackService>() };

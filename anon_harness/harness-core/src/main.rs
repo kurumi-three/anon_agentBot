@@ -23,6 +23,7 @@ use harness_api::event::EventService;
 use harness_api::model::{KEY_LLM, ModelRef, ModelService};
 use harness_api::pack::PackService;
 use harness_api::plugin::PluginContext;
+use harness_api::prompt::PromptService;
 use harness_api::provider::ProviderService;
 use harness_api::proxy::{Proxy, ProxyService};
 use harness_api::sandbox::exec::SandboxRunner;
@@ -32,6 +33,7 @@ use harness_api::tool::{Tool, ToolService};
 
 use self::config::Config;
 use self::config::files as config_files;
+use self::config::seed_prompts as prompt_seeds;
 use self::plugin::LoadedPlugin;
 
 /// 宿主自己的注册来源名：内置件统一用它标注（与 `harness:` 命名空间一致）。
@@ -51,6 +53,8 @@ fn run() -> Startup {
     let config = open_config()?;
 
     install_sandbox(&config)?;
+    // 默认提示词种子必须在包加载之前：首次启动就要能被 `harness:pack` 读到
+    install_prompt_seeds(&config)?;
     register_builtins(&config)?;
 
     // 插件库必须活到 run() 结束，否则函数表指向已卸载的代码
@@ -119,6 +123,28 @@ fn install_sandbox(config: &Config) -> Startup {
     Ok(())
 }
 
+/// 安装默认提示词种子，并报告哪些目录是这次新建的。
+fn install_prompt_seeds(config: &Config) -> Startup {
+    let reports =
+        prompt_seeds(config.files()).map_err(|error| format!("默认提示词不可用：{error}"))?;
+
+    for report in &reports {
+        if report.written.is_empty() {
+            log::info!(target: "prompt", "提示词目录：{}（已存在，不做处理）", report.dir);
+            continue;
+        }
+
+        log::info!(
+            target: "prompt",
+            "提示词目录：{}（新建，写入 {}）",
+            report.dir,
+            report.written.join("、"),
+        );
+    }
+
+    Ok(())
+}
+
 fn register_builtins(config: &Config) -> Startup {
     // 启动代理：容器先入服务表，再登记内置方式
     require::<dyn ProxyService>(&*proxy::SERVICE, "启动代理")?;
@@ -164,6 +190,27 @@ fn register_builtins(config: &Config) -> Startup {
         pack::label(packs),
         report.loaded,
         report.failed,
+    );
+
+    // 系统提示：容器先入服务表，再写入 agent 选择
+    // （宿主纪律段不经过容器，插件在 on_enable 里追加自己的段，但覆盖不了保留名）
+    require::<dyn PromptService>(&*prompt::SERVICE, "系统提示")?;
+
+    let prompts = prompt::service()?;
+
+    // 配置优先，环境变量兜底；都没有时渲染阶段缺省用 agents/default.md
+    let agent = config
+        .prompt()
+        .agent
+        .clone()
+        .or_else(|| std::env::var(prompt::ENV_AGENT).ok());
+
+    prompts.set_agent(agent.as_deref());
+
+    log::info!(
+        target: "host",
+        "系统提示：段容器已就绪（宿主保留名 {}；插件段在 on_enable 里追加）",
+        harness_api::prompt::RESERVED.join("、"),
     );
 
     // 工具表：容器先入服务表，再登记宿主自带的工具（插件可登记同名工具接替）
