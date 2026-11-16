@@ -15,13 +15,12 @@ import {
 import { LineChart } from './LineChart';
 import { SpaceIcon } from './SpaceNav';
 import { UsageGuide } from './UsageGuide';
-import { UsageBars, UsageKpis } from './UsageOverview';
+import { USAGE_RANGES, UsageBars, UsageKpis } from './UsageOverview';
 
 type Props = { bridge: TaskBridgeClient | null; onOpenSettings: () => void };
-const RANGES = [7, 14, 30] as const;
 
 export function UsagePage({ bridge, onOpenSettings }: Props) {
-  const [days, setDays] = useState<number>(14);
+  const [days, setDays] = useState<number>(30);
   const [stats, setStats] = useState<UsageStats | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -46,7 +45,10 @@ export function UsagePage({ bridge, onOpenSettings }: Props) {
 
   const currency = stats?.currency || 'CNY';
   const totals = stats?.totals;
-  const labels = axisLabels((stats?.series || []).map((bucket) => bucket.day));
+  // 按小时的桶键是 YYYY-MM-DDTHH，轴上只写钟点
+  const labels = stats?.bucket === 'hour'
+    ? axisLabels((stats.series || []).map((bucket) => bucket.day)).map(item => ({ ...item, label: `${Number(item.label.slice(6, 8))} 时` }))
+    : axisLabels((stats?.series || []).map((bucket) => bucket.day));
   const sourceTotal = (stats?.bySource || []).reduce(
     (sum, row) => sum + row.promptTokens + row.completionTokens, 0,
   );
@@ -55,8 +57,8 @@ export function UsagePage({ bridge, onOpenSettings }: Props) {
 
   return <section className="dashboard usage-page" aria-label="用量统计">
     <div className="dashboard-toolbar">
-      <div className="dashboard-tabs" aria-label="统计时间范围">{RANGES.map(range => <button key={range} type="button"
-        className={`dashboard-tab${range === days ? ' active' : ''}`} aria-pressed={range === days} onClick={() => setDays(range)}>{range} 天</button>)}</div>
+      <div className="dashboard-tabs" aria-label="统计时间范围">{USAGE_RANGES.map(range => <button key={range.days} type="button"
+        className={`dashboard-tab${range.days === days ? ' active' : ''}`} aria-pressed={range.days === days} onClick={() => setDays(range.days)}>{range.label}</button>)}</div>
       <div className="dashboard-toolbar-spacer" />
       {totals && <span className="usage-total-cost">{totals.cost == null
         ? <button type="button" className="usage-price-link" onClick={onOpenSettings}>填写单价后显示花费</button>
@@ -71,7 +73,7 @@ export function UsagePage({ bridge, onOpenSettings }: Props) {
       <button className="toolbar-btn" onClick={onOpenSettings}><SpaceIcon name="settings" size={16} />打开模型设置</button>
     </div>}
     <UsageKpis totals={totals} loading={loading} />
-    <UsageBars series={stats?.series || []} loading={loading} />
+    <UsageBars series={stats?.series || []} loading={loading} bucket={stats?.bucket} />
     {totals?.cost != null && totals.cost > 0 && <article className="dashboard-panel">
       <div className="panel-heading"><div><h3>每日花费</h3><p>按当前单价估算，改价会影响历史</p></div></div>
       <LineChart series={[{ label: `花费（${currency === 'USD' ? '$' : '¥'}）`, values: usageSeriesValues(stats, 'cost'), color: 'var(--red)', area: true }]}

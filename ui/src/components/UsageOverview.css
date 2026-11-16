@@ -26,6 +26,8 @@
 .uo-labels { display: flex; gap: 3px; margin-top: 5px; font-size: 10.5px; color: var(--muted, #85858d);
   font-variant-numeric: tabular-nums; }
 .uo-labels span { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: visible; }
+/* 最后一个标签右对齐到最后一根柱的右缘，不然会伸出图外（柱多时一格只有几像素宽） */
+.uo-labels span:last-child { direction: rtl; }
 .uo-legend { display: flex; gap: 14px; margin-top: 8px; font-size: 10.5px; color: var(--muted, #85858d); }
 .uo-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .uo-legend i { width: 9px; height: 9px; border-radius: 2px; }
