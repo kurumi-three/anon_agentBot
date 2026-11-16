@@ -2,7 +2,8 @@
 
 Registered when the plugin service loads the package, whether or not the
 plugin is enabled or running: settings, the routes that manage the plugin's
-own data, and data-format answers the core needs for old sessions. Turning
+own data, data-format answers the core needs for old sessions, and (decision
+0017) the admin pages, status cards and extra settings fields it declares. Turning
 QQ off, or QQ failing to connect, must leave its settings reachable so it can
 be turned back on or fixed.
 
@@ -57,8 +58,56 @@ class AdminRoutes:
     upload_limits: dict[str, tuple[int, bool]] = field(default_factory=dict)
 
 
+# Navigation groups of the admin page a plugin page may join (ui/src/admin/navigation.ts),
+# and the panels the core frontend knows how to draw (decision 0017). A plugin
+# declares; it never supplies code to the admin page.
+ADMIN_GROUPS = ('models', 'pet', 'memory', 'plugins', 'workspace', 'system')
+ADMIN_PANELS = ('qq-emoji',)
+# The core's own admin page ids (ui/src/admin/navigation.ts and its aliases);
+# a plugin page may not take one.
+CORE_PAGES = frozenset({
+    'settings', 'usage', 'decision', 'appearance', 'speech', 'vision', 'privacy', 'behavior',
+    'memories', 'memory-behavior', 'recall', 'conversation-memory', 'packs', 'learning', 'plugins',
+    'projects', 'deliveries', 'execution', 'diagnostics', 'logs', 'data', 'permissions',
+    'models', 'pet', 'memory', 'workspace', 'system', 'capabilities', 'workspaces', 'overview', 'coding',
+})
+
+
+@dataclass(frozen=True)
+class AdminPage:
+    """An admin page a plugin package declares (decision 0017). The core draws
+    it: the plugin's settings section, then the named core panels."""
+
+    id: str
+    owner: str
+    group: str
+    label: str
+    title: str
+    description: str = ''
+    settings: str = ''              # the plugin's settings section shown on the page
+    panels: tuple[str, ...] = ()    # core panels below it, from ADMIN_PANELS
+    # The plugin's own status and error codes -> text, for its status card and page.
+    status_text: dict[str, str] = field(default_factory=dict)
+    # () -> {"state", "error", ...}: the diagnostics card. None: no card.
+    status: Optional[Callable[[], dict]] = None
+
+
+@dataclass(frozen=True)
+class ExtraFields:
+    """Settings fields a plugin adds to a core settings page (decision 0017):
+    shown after the core's own while the package is loaded."""
+
+    section: str
+    owner: str
+    fields: tuple[dict, ...]
+    # After a successful save of that page, outside the settings lock.
+    after_save: Optional[Callable[[], None]] = None
+
+
 _lock = threading.Lock()
 _sections: dict[str, SettingsSection] = {}
+_pages: dict[str, AdminPage] = {}
+_extra_fields: dict[str, ExtraFields] = {}
 _routes: dict[str, AdminRoutes] = {}
 # Channel -> () -> the owner's namespace for memory eligibility ("" when unset).
 _owner_namespaces: dict[str, Callable[[], str]] = {}
@@ -83,6 +132,29 @@ def register_section(section: SettingsSection) -> Callable[[], None]:
 
 def register_routes(routes: AdminRoutes) -> Callable[[], None]:
     return _add(_routes, routes.owner, routes, '管理接口')
+
+
+def register_page(page: AdminPage) -> Callable[[], None]:
+    """Only an official plugin's page, in a known group, with known panels, not
+    over a core page (decision 0017)."""
+    from personai.plugins.official import load_catalog
+    if page.owner not in load_catalog():
+        raise ValueError(f'只有官方插件可以登记后台页面：{page.owner}')
+    if not page.id or page.id in CORE_PAGES:
+        raise ValueError(f'后台页面 {page.id or "（空）"} 与核心页面重名')
+    if page.group not in ADMIN_GROUPS:
+        raise ValueError(f'未知的后台导航分组：{page.group}')
+    unknown = [name for name in page.panels if name not in ADMIN_PANELS]
+    if unknown:
+        raise ValueError(f'未知的后台面板：{", ".join(unknown)}')
+    return _add(_pages, page.id, page, '后台页面')
+
+
+def register_fields(extra: ExtraFields) -> Callable[[], None]:
+    from personai.plugins.official import load_catalog
+    if extra.owner not in load_catalog():
+        raise ValueError(f'只有官方插件可以向核心设置页添加字段：{extra.owner}')
+    return _add(_extra_fields, f'{extra.section}:{extra.owner}', extra, '附加设置字段')
 
 
 def register_owner_namespace(channel: str, resolve: Callable[[], str]) -> Callable[[], None]:
@@ -116,6 +188,22 @@ def section(name: str) -> Optional[SettingsSection]:
 def sections() -> dict[str, SettingsSection]:
     with _lock:
         return dict(_sections)
+
+
+def pages() -> list[AdminPage]:
+    with _lock:
+        return sorted(_pages.values(), key=lambda page: (page.group, page.id))
+
+
+def page(page_id: str) -> Optional[AdminPage]:
+    with _lock:
+        return _pages.get(page_id)
+
+
+def extra_fields(section: str) -> list[ExtraFields]:
+    with _lock:
+        return sorted((extra for extra in _extra_fields.values() if extra.section == section),
+                      key=lambda extra: extra.owner)
 
 
 def all_routes() -> list[AdminRoutes]:

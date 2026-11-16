@@ -130,6 +130,12 @@ def register_admin_routes(app, *, require_auth, success, sanitizer, tasks):
     def usage(request: Request, days: int = 30):
         return success(request, usage_stats.usage_overview(max(0, days)))
 
+    @router.get('/pages')
+    def pages(request: Request):
+        """Admin pages declared by installed official plugins (decision 0017)."""
+        from personai.services.plugin_host_service import get_application_plugins
+        return success(request, {'items': get_application_plugins().admin_pages()})
+
     @router.get('/balances')
     def balances(request: Request, refresh: bool = False):
         from personai.providers.balances import provider_balances

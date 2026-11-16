@@ -36,14 +36,14 @@
         "members.py": "a40d97b11ef4036e9535ef4f862ca2cf0f0adb8ad74b806b3ff880e43abfaa7a",
         "onebot_v11.py": "8f4096bd9c23a0ca0fb75d65f5fb2364dfea6ca1483d15305e14e86afbbe1cf0",
         "owner_access.py": "b25549c068dd2892520ef820fc69f2dc20902378d270532e8b2bdd4a075e2ade",
-        "package.py": "7d8147561fdccb74ccbf9c3a1b1bf49b5972640b308f93d3ca566aae4f19d03b",
+        "package.py": "0658f38dad6ae55dc370ca781dd2cb6c55dbce55ea030893d841380e20984797",
         "plugin.py": "608421289525483c0a5bd4ae3ef66d88866dbab54a46d97881ec750f8913fc23",
         "service.py": "ba08103fd6997c6d7c0137ece09b073d98c6a9cecf70047f17f4682b98bf55bd",
         "text.py": "c7ce73778ea468d6a9bcc036f6a4f4980656e7d03d9d2a99243c39547e3890a8",
         "turns.py": "711637d8f4384eb000fd5236a9fe09818955e331500798f45a55e1c495792738"
       },
       "archive": "personai-plugin-qq-0.3.0.zip",
-      "sha256": "8dccf31b09941b59a1d201789de647e875362290ffcf29d33f32285a444a1c1d"
+      "sha256": "cbc530a2086926f50d859c55888c8519873b405e9af91235040bfd6c16ad8bb4"
     },
     {
       "id": "builtin.gal",
@@ -68,6 +68,7 @@
         "gal_commentary_agent.py": "85a6f895feba377fc6006a4eb9fab80bb6be4d907350276dfa2516417d7270da",
         "galgame_detector.py": "83d0e848ba7c2741ea0d80de9feb9417cb0f968405cc614466401f754fbc687b",
         "input_sender.py": "2853991ba75893cb5ca1cf22f3fc694fd4cb99c91e8d8750270a1b8c474ba549",
+        "package.py": "24ceac1612b76f4dcffbb7a1e723c2fadeeb50d0fc0aef3e5185a13a0ca93bb5",
         "player.py": "59e1f72e0c2b1b4059e3cc42fc9809ca047f9eabced1d9e29b6baa4bd5ac2b31",
         "plugin.py": "1aa1bf569c953b3cb1484c5153de9f53cdd57c8eeec3bbe1448852dea8ca70c1",
         "safety_guard.py": "9745abbbaedadfe01b955b74310d8cc981bc776909ea11a9a5af469338fb3418",
@@ -77,7 +78,7 @@
         "window_control.py": "ae75a1552c0f7547f20364278b1f0fc756df0347757332d62db5dbfdeeda1a91"
       },
       "archive": "personai-plugin-gal-0.3.0.zip",
-      "sha256": "b5124bad6cb8e1f51b715522c53e96f30ba167fab78d89524bb3347af87e21d3"
+      "sha256": "b4ba7a5e6c2bf8da36de0dd30f2193faaba816da44b7dc54fe35cdda77a1de23"
     }
   ]
 }

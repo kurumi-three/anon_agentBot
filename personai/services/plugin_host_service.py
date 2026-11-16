@@ -143,16 +143,20 @@ class ApplicationPluginService:
         self.host.register(MEMORY_MANIFEST, MemoryPlugin(owner_namespace=_owner_namespace))
         self.host.register(_OFFICIAL_MANIFESTS[QQ_PLUGIN_ID], self._qq,
                            enabled=lambda: QQ_PLUGIN_ID not in self._removed and self._qq.enabled())
-        # Settings, data routes and the owner namespace follow the installed
-        # package, not the running plugin (decision 0014): they stay available
-        # while QQ is off or cannot connect.
-        self._package_hooks = self._register_qq_package(qq_loaded) if qq_loaded is not None else []
         gal_loaded = self._loaded(GAL_PLUGIN_ID)
         self.gal_installed = gal_plugin is not None or gal_loaded is not None
         self._gal = gal_plugin if gal_plugin is not None else (
             gal_loaded.plugin() if gal_loaded is not None else _AbsentPlugin())
         self.host.register(_OFFICIAL_MANIFESTS[GAL_PLUGIN_ID], self._gal,
                            enabled=lambda: GAL_PLUGIN_ID not in self._removed and self._gal.enabled())
+        # Settings, data routes, admin pages and the owner namespace follow the
+        # installed package, not the running plugin (decisions 0014, 0017):
+        # they stay available while a plugin is off or cannot connect.
+        self._package_hooks = []
+        for plugin_id, loaded, status in ((QQ_PLUGIN_ID, qq_loaded, lambda: self.qq_status()),
+                                          (GAL_PLUGIN_ID, gal_loaded, None)):
+            if loaded is not None:
+                self._package_hooks += self._register_package(plugin_id, loaded, status)
         self._condition = threading.Condition()
         self._pending: set[str] = set()
         self._closed = False
@@ -163,17 +167,19 @@ class ApplicationPluginService:
         result = self.official.get(plugin_id)
         return result if result is not None and result.state == 'loaded' else None
 
-    def _register_qq_package(self, loaded) -> list:
+    def _register_package(self, plugin_id, loaded, status) -> list:
+        """The package's own ``package.register_package`` (decision 0014), from
+        the same checked package. ``status()`` reports the plugin for its admin
+        page and card; ``restart()`` re-reads its enabled setting after a save."""
         import importlib
         try:
-            # The package's hooks module, from the same checked package.
             hooks = importlib.import_module(loaded.module.__package__ + '.package')
             # Late-bound: looked up on the service at call time.
-            return hooks.register_package(status=lambda: self.qq_status(), restart=lambda: self.restart_qq())
+            return hooks.register_package(status=status, restart=lambda: self.restart(plugin_id))
         except Exception:  # noqa: BLE001 - a broken package leaves the core running
             # register_package() has already removed whatever it registered
             # before failing, so there is nothing to keep for shutdown.
-            _log.warning('QQ 插件包的设置与管理接口登记失败', exc_info=True)
+            _log.warning('%s 插件包的设置与后台页面登记失败', plugin_id, exc_info=True)
             return []
 
     def start_background(self) -> bool:
@@ -181,10 +187,6 @@ class ApplicationPluginService:
 
     def restart_qq(self) -> bool:
         return self.restart(QQ_PLUGIN_ID)
-
-    def reload_app_config_plugins(self) -> bool:
-        """Re-read the switches kept in app-config (the permissions page)."""
-        return self.restart(GAL_PLUGIN_ID)
 
     def restart(self, *plugin_ids: str) -> bool:
         """Coalesce settings changes; never join a plugin worker on the Qt thread.
@@ -260,6 +262,33 @@ class ApplicationPluginService:
         elif lifecycle['state'] == 'failed' and not status.get('error'):
             status = {**status, 'state': 'failed', 'error': 'plugin_lifecycle'}
         return {**status, 'plugin': lifecycle, 'restartPending': pending, 'installed': self.qq_installed}
+
+    def admin_pages(self) -> list[dict]:
+        """The admin pages official packages declare (decision 0017), for the
+        navigation: only those of plugins whose code is here and still installed."""
+        from personai.plugins import official, package_hooks
+        return [{'id': page.id, 'owner': page.owner, 'group': page.group, 'label': page.label,
+                 'title': page.title, 'description': page.description, 'settings': page.settings,
+                 'panels': list(page.panels), 'statusText': dict(page.status_text)}
+                for page in package_hooks.pages() if official.is_available(page.owner)]
+
+    def plugin_cards(self) -> list[dict]:
+        """Diagnostics cards of the official packages that report a status
+        (decision 0017): the plugin's own words, a link to its page. A status
+        that fails to read shows as an error rather than breaking the page."""
+        from personai.plugins import official, package_hooks
+        cards = []
+        for page in package_hooks.pages():
+            if page.status is None or not official.is_available(page.owner):
+                continue
+            try:
+                status = dict(page.status())
+            except Exception:  # noqa: BLE001
+                _log.warning('%s 状态读取失败', page.owner, exc_info=True)
+                status = {'state': 'failed', 'error': 'status_unavailable'}
+            cards.append({'owner': page.owner, 'title': page.title.split(' · ')[-1], 'page': page.id,
+                          'status': status, 'statusText': dict(page.status_text)})
+        return cards
 
     def uninstall_official(self, plugin_id: str) -> dict:
         """Stop the running plugin, then remove its installed package. The

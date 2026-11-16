@@ -249,11 +249,11 @@ class _TaskCanvasBridge(QObject):
 
     @Slot(str, str, result=str)
     def openSettings(self, page_key: str, request_id: str) -> str:
-        from personai.admin.desktop import PAGES
+        from personai.admin.desktop import page_target
 
         if not request_id or len(request_id) > 100:
             return self._json({"ok": False, "reason": "无效的设置请求"})
-        if page_key not in PAGES:
+        if page_target(page_key) is None:
             return self._json({"ok": False, "requestId": request_id, "reason": "未知的设置页面"})
         with self._settings_lock:
             if self._settings_closed:

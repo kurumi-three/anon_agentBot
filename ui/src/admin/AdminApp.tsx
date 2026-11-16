@@ -8,7 +8,7 @@ import { DeliveryPage } from './DeliveryPage';
 import { PluginsPage } from './PluginsPage';
 import { ConfigPage } from './ManagementPages';
 import { ProjectsPage, PacksPage, BackupPage, DiagnosticsPage } from './ResourcePages';
-import { resolvePage, sectionFor, sections } from './navigation';
+import { resolvePage, sectionFor, withPluginPages, type PluginPage } from './navigation';
 import { BrandMark, Icon, type IconName } from './icons';
 import { useAdminTheme, type AdminTheme } from './appearance';
 import { useWheelSelectGuard } from './wheel-guard';
@@ -23,17 +23,35 @@ const configPages: Record<string, { title: string; description: string }> = {
   decision: { title: '本地模型', description: '保留本地模型与显式调用接口，当前聊天和任务不自动使用。' },
   execution: { title: '执行设置', description: '管理定时任务、自动验收和会话保留时间。任务过程在 Harness 中查看。' },
   permissions: { title: '工具权限', description: '选择桌宠可以申请使用的工具能力。' },
-  qq: { title: '外部连接 · QQ', description: '配置 QQ 私聊、群白名单和群内工具，连接同一个桌宠。' },
 };
 
 export function AdminApp({ token, logout }: { token: string; logout: () => void }) {
   // 滚轮悬停未聚焦的 select 不得改值（详见 wheel-guard.ts）。
   useWheelSelectGuard();
   const client = useMemo(() => new AdminClient(token, logout), [token, logout]);
-  const [page, setPage] = useState(() => resolvePage(new URLSearchParams(window.location.search).get('page')));
+  // Pages installed official plugins declare (decision 0017), read once: an
+  // install or uninstall takes effect after a restart (0014).
+  const [pluginPages, setPluginPages] = useState<PluginPage[]>([]);
+  const nav = useMemo(() => withPluginPages(pluginPages), [pluginPages]);
+  const requestedPage = useRef(new URLSearchParams(window.location.search).get('page'));
+  const [page, setPage] = useState(() => resolvePage(requestedPage.current));
   const [navOpen, setNavOpen] = useState(() => window.innerWidth > 760);
   const [narrow, setNarrow] = useState(() => window.innerWidth <= 760);
   const [expandedGroup, setExpandedGroup] = useState(() => sectionFor(page).id);
+  useEffect(() => {
+    let active = true;
+    client.request<{ items: PluginPage[] }>('/pages').then(data => {
+      if (!active) return;
+      const pages = data.items || [];
+      setPluginPages(pages);
+      // A plugin page asked for in the URL (or by the desktop) before the list arrived.
+      const wanted = requestedPage.current;
+      if (wanted && pages.some(item => item.id === wanted)) {
+        setPage(wanted); setExpandedGroup(sectionFor(wanted, withPluginPages(pages)).id);
+      }
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [client]);
   const [query, setQuery] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
   const mainRef = useRef<HTMLElement>(null);
@@ -41,13 +59,14 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
   const workspaceRef = useRef<HTMLDivElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const { theme, changeTheme } = useAdminTheme();
-  const section = sectionFor(page);
+  const section = sectionFor(page, nav);
   const navigate = useCallback((next: string) => {
-    const resolved = resolvePage(next);
-    setPage(resolved); setExpandedGroup(sectionFor(resolved).id); setQuery('');
+    requestedPage.current = next;
+    const resolved = resolvePage(next, nav);
+    setPage(resolved); setExpandedGroup(sectionFor(resolved, nav).id); setQuery('');
     if (window.innerWidth <= 760) setNavOpen(false);
-  }, []);
-  const searchResults = sections.flatMap(group => group.pages
+  }, [nav]);
+  const searchResults = nav.flatMap(group => group.pages
     .filter(item => (group.label + item.label).includes(query.trim()))
     .map(item => ({ ...item, group })));
 
@@ -102,11 +121,12 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
     const url = new URL(window.location.href);
     url.searchParams.set('page', page);
     window.history.replaceState({}, '', url.pathname + url.search);
-    document.title = (sectionFor(page).pages.find(item => item.id === page)?.label || '管理后台') + ' · PersonAI';
+    document.title = (sectionFor(page, nav).pages.find(item => item.id === page)?.label || '管理后台') + ' · PersonAI';
     mainRef.current?.scrollTo({ top: 0 });
-  }, [page]);
+  }, [page, nav]);
 
   const config = configPages[page];
+  const pluginPage = pluginPages.find(item => item.id === page);
   const body = page === 'settings' ? <SettingsPage client={client} />
     : page === 'usage' ? <UsagePage client={client} />
     : page === 'memories' ? <><PendingMemoryPanel client={client} /><MemoryPage client={client} /></>
@@ -121,7 +141,9 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
     : page === 'diagnostics' ? <DiagnosticsPage client={client} />
     : page === 'logs' ? <LogsPage client={client} />
     : page === 'data' ? <BackupPage client={client} />
-    : config ? <ConfigPage client={client} section={page} {...config} /> : null;
+    : config ? <ConfigPage client={client} section={page} {...config} />
+    : pluginPage ? <ConfigPage client={client} section={pluginPage.settings} title={pluginPage.title} description={pluginPage.description}
+        panels={pluginPage.panels} statusText={pluginPage.statusText} /> : null;
 
   return <div className={'admin-shell' + (navOpen ? ' nav-open' : '')}>
     <a className="skip-link" href="#admin-content">跳到页面内容</a>
@@ -146,7 +168,7 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
       </div>
       <nav aria-label="主要功能">
         <div className="nav-caption">{query.trim() ? '查找结果' : '管理空间'}</div>
-        {query.trim() ? <div className="nav-results">{searchResults.map(item => <button key={item.id} className={'nav-result' + (page === item.id ? ' active' : '')} aria-current={page === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><Icon name={item.group.id as IconName} /><span>{item.label}<small>{item.group.label}</small></span><Icon name="chevron" size={14} /></button>)}{!searchResults.length && <p className="nav-empty">没有找到相关设置</p>}</div> : sections.map(item => <div className="nav-group" key={item.id}>
+        {query.trim() ? <div className="nav-results">{searchResults.map(item => <button key={item.id} className={'nav-result' + (page === item.id ? ' active' : '')} aria-current={page === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><Icon name={item.group.id as IconName} /><span>{item.label}<small>{item.group.label}</small></span><Icon name="chevron" size={14} /></button>)}{!searchResults.length && <p className="nav-empty">没有找到相关设置</p>}</div> : nav.map(item => <div className="nav-group" key={item.id}>
           <button data-section={item.id} className={'nav-section' + (section.id === item.id ? ' active' : '')} aria-expanded={item.pages.length > 1 ? expandedGroup === item.id : undefined} aria-controls={item.pages.length > 1 ? 'nav-group-' + item.id : undefined} aria-current={item.pages.length === 1 && section.id === item.id ? 'page' : undefined} onClick={() => { if (item.pages.length > 1) setExpandedGroup(value => value === item.id ? '' : item.id); else navigate(item.pages[0].id); }}><Icon name={item.id as IconName} /><span>{item.label}</span>{item.pages.length > 1 && <span className={'nav-chevron' + (expandedGroup === item.id ? ' expanded' : '')}><Icon name="chevron" size={14} /></span>}</button>
           {item.pages.length > 1 && <div className="nav-children" id={'nav-group-' + item.id} hidden={expandedGroup !== item.id}>{item.pages.map(child => <button key={child.id} data-page={child.id} className={page === child.id ? 'active' : ''} aria-current={page === child.id ? 'page' : undefined} onClick={() => navigate(child.id)}>{child.label}{page === child.id && <span className="nav-current-dot" />}</button>)}</div>}
         </div>)}

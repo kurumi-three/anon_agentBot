@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type ReactElement } from 'react';
 import type { AdminClient } from './api';
 import { Notice, ResourceStatus, useResource, useToast } from './common';
 import { ActionStatus, useAdminAction } from './actions';
@@ -48,7 +48,21 @@ function ToolChoiceList({ id, disabled, field, values, onChange }: {
 type LocalModel = { key:string; label:string; sizeHint:number; purpose:'asr'|'kws'; ready:boolean; downloading:boolean; downloaded:number; total:number; error:string };
 type Config = { section:string; revision:string; fields:Field[]; values:Record<string,any>; applyHint?:string; memory?:MemoryHealthData; status?:string | { state?: string; error?: string }; localModels?: Record<string, LocalModel> };
 
-export function ConfigPage({ client, section, title, description = '调整配置后点击保存。' }: { client:AdminClient; section:string; title:string; description?:string }) {
+/**
+ * Panels a plugin page may name (decision 0017): the core draws them, the plugin
+ * only declares which. A name not listed here draws nothing.
+ */
+const PLUGIN_PANELS: Record<string, (props: { client: AdminClient; revision: string; dirty: boolean }) => ReactElement> = {
+  'qq-emoji': ({ client, revision, dirty }) => <QQEmojiLibrary client={client} settingsRevision={revision} settingsDirty={dirty} />,
+};
+
+export function ConfigPage({ client, section, title, description = '调整配置后点击保存。', panels = [], statusText = {} }: {
+  client: AdminClient; section: string; title: string; description?: string;
+  /** A plugin page's core panels, by name (decision 0017). */
+  panels?: string[];
+  /** A plugin's own status and error codes -> text. */
+  statusText?: Record<string, string>;
+}) {
   const resource = useResource<Config>(client, '/config/' + section);
   const [draft, setDraft] = useState<Record<string, any>>({});
   const { toast, show } = useToast();
@@ -147,9 +161,9 @@ export function ConfigPage({ client, section, title, description = '调整配置
       </section>}
       {section === 'speech' && <div className="form-actions"><button type="button" disabled={busy || dirty} onClick={() => run('speech.probe', '检查语音服务')}>检查语音服务</button></div>}
     </form>}
-    {section === 'qq' && resource.data && <QQEmojiLibrary client={client} settingsRevision={resource.data.revision} settingsDirty={dirty} />}
+    {resource.data && panels.map(name => { const Panel = Object.prototype.hasOwnProperty.call(PLUGIN_PANELS, name) ? PLUGIN_PANELS[name] : null; return Panel ? <Panel key={name} client={client} revision={resource.data!.revision} dirty={dirty} /> : null; })}
     {section === 'appearance' && <Live2DLibrary client={client} settingsDirty={!!resource.data && dirty} onChanged={resource.reload} />}
     {section === 'speech' && <VoicePreview client={client} disabled={dirty || busy} />}
-    {resource.data?.status && <Notice>{typeof resource.data.status === 'string' ? resource.data.status : serviceStatusText(resource.data.status)}</Notice>}
+    {resource.data?.status && <Notice>{typeof resource.data.status === 'string' ? resource.data.status : serviceStatusText(resource.data.status, statusText)}</Notice>}
   </>;
 }
