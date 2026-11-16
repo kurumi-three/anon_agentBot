@@ -49,9 +49,11 @@ class ChatCompletionsDecoder:
     def __init__(self) -> None:
         self.usage = None
         self.done = False
+        self.served = ''
 
     def feed(self, value: dict) -> str:
         self.usage = _chunk_usage(value) or self.usage
+        self.served = wire.served_model('openai', value) or self.served
         return _chunk_delta(value)
 
 
@@ -89,6 +91,9 @@ class BuiltinProtocolAdapter:
 
     def response_usage(self, data: dict) -> dict | None:
         return wire.response_usage(self.protocol, data)
+
+    def served_model(self, data: dict) -> str:
+        return wire.served_model(self.protocol, data)
 
     def decoder(self) -> ResponseDecoder:
         return ChatCompletionsDecoder() if self.protocol == 'openai' else wire.StreamDecoder(self.protocol)

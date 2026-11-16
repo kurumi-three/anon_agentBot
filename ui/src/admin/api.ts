@@ -23,7 +23,7 @@ export class AdminClient {
   }
 }
 export type UsageBucket = { calls: number; promptTokens: number; completionTokens: number; cachedTokens: number; cacheReportedCalls?: number; cacheInputTokens?: number; cacheMissTokens?: number; reasoningTokens?: number; cost: number | null };
-export type Usage = { days: number; currency: string; totals: UsageBucket & { unpricedCalls: number; estimatedCalls: number }; series: (UsageBucket & { day: string })[]; byModel: (UsageBucket & { model: string; providerName: string; providerId: string })[]; bySource: (UsageBucket & { source: string })[] };
+export type Usage = { days: number; currency: string; totals: UsageBucket & { unpricedCalls: number; estimatedCalls: number }; series: (UsageBucket & { day: string })[]; byModel: (UsageBucket & { model: string; providerName: string; providerId: string; servedCalls?: number; swappedCalls?: number; servedAs?: { model: string; calls: number }[] })[]; bySource: (UsageBucket & { source: string })[] };
 export type MemoryCategory = 'facts' | 'habits' | 'conversations';
 export type PendingMemory = { id: string; type: string; key: string; value: unknown; confidence: number; workspaceId?: string; createdAt?: string; policyHint?: string; };
 export type MemoryRow = { locator: Record<string, string | number>; title: string; text: string; revision: string; label?: string; channel?: string; scope?: string; createdAt?: string; active?: boolean; policyHint?: string };

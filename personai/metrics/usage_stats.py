@@ -7,6 +7,7 @@ from typing import Any, Mapping, Optional
 from personai.metrics import usage_store
 from personai.common.log import get_logger
 from personai.metrics.reporting_time import DEFAULT_DAYS, MAX_DAYS, day_bounds, local_logical_day
+from personai.metrics.served_model import swapped
 from personai.metrics.usage_values import cost_of, nonnegative_int, normalize_pricing
 
 _log = get_logger('usage_stats')
@@ -111,9 +112,18 @@ def usage_overview(days: int = DEFAULT_DAYS) -> dict[str, Any]:
                 "providerName": str(row["provider_name"] or ""),
                 "model": model_key[1],
                 "priced": price is not None,
+                # 2026-11-16, after magpie: calls whose reply named another
+                # model, and those models' names with their call counts
+                "servedCalls": 0, "swappedCalls": 0, "servedAs": {},
                 **_empty_bucket(),
             })
             _add(model_bucket, row, cost)
+            served = str(row["served_model"] or "").strip()
+            if served:
+                model_bucket["servedCalls"] += 1
+                if swapped(model_key[1], served):
+                    model_bucket["swappedCalls"] += 1
+                    model_bucket["servedAs"][served] = model_bucket["servedAs"].get(served, 0) + 1
             source = str(row["source"] or "other")
             _add(by_source.setdefault(source, {"source": source, **_empty_bucket()}), row, cost)
 
@@ -121,6 +131,9 @@ def usage_overview(days: int = DEFAULT_DAYS) -> dict[str, Any]:
         return item["promptTokens"] + item["completionTokens"]
 
     result["series"] = [_round_costs(bucket) for bucket in series.values()]
+    for item in by_model.values():
+        item["servedAs"] = [{"model": name, "calls": calls} for name, calls in
+                            sorted(item["servedAs"].items(), key=lambda pair: (-pair[1], pair[0]))[:5]]
     result["byModel"] = [_round_costs(item) for item in sorted(by_model.values(), key=weight, reverse=True)]
     result["bySource"] = [_round_costs(item) for item in sorted(by_source.values(), key=weight, reverse=True)]
     _round_costs(totals)

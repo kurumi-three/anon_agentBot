@@ -39,13 +39,14 @@ def current_source() -> str:
 
 def record(usage: Optional[Usage], *, provider_id: str = '', provider_name: str = '',
            model: str = '', source: Optional[str] = None, session_id: Optional[str] = None,
-           streamed: bool = False, status: str = 'ok', latency_ms: Optional[float] = None) -> None:
+           streamed: bool = False, status: str = 'ok', latency_ms: Optional[float] = None,
+           served_model: str = '') -> None:
     """Persist only counters and labels; accounting failures never fail a model call."""
     try:
         if usage is None or not (usage.prompt_tokens or usage.completion_tokens):
             return
         usage_store.append(usage, provider_id=provider_id, provider_name=provider_name,
-            model=model, source=source or _source.get(),
+            model=model, served_model=served_model, source=source or _source.get(),
             session_id=_session.get() if session_id is None else session_id,
             streamed=streamed, status=status, latency_ms=latency_ms)
     except Exception:  # noqa: BLE001
@@ -55,7 +56,8 @@ def record(usage: Optional[Usage], *, provider_id: str = '', provider_name: str 
 def record_call(raw_usage: Any, *, messages: list[dict], output_text: str = '',
                 tool_calls=None, tools=None, provider_id: str = '', provider_name: str = '',
                 model: str = '', source: Optional[str] = None, session_id: Optional[str] = None,
-                streamed: bool = False, status: str = 'ok', latency_ms: Optional[float] = None) -> None:
+                streamed: bool = False, status: str = 'ok', latency_ms: Optional[float] = None,
+                served_model: str = '') -> None:
     """Normalize a transport response, or estimate text-only usage without image payloads."""
     try:
         parsed = parse_usage(raw_usage)
@@ -68,7 +70,7 @@ def record_call(raw_usage: Any, *, messages: list[dict], output_text: str = '',
                 completion_tokens=estimate_text_tokens(output_text + extra), estimated=True)
         record(parsed, provider_id=provider_id, provider_name=provider_name, model=model,
                source=source, session_id=session_id, streamed=streamed, status=status,
-               latency_ms=latency_ms)
+               latency_ms=latency_ms, served_model=served_model)
     except Exception:  # noqa: BLE001
         _log.warning('用量解析失败', exc_info=True)
 

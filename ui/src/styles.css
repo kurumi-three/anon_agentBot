@@ -2617,6 +2617,7 @@ button.topbar-stat.review {
 .usage-row-name { display: flex; flex-direction: column; min-width: 0; flex: 1 1 40%; }
 .usage-row-name strong { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .usage-row-name small, .usage-row-metrics small { color: var(--muted); font-size: 10px; }
+.usage-row-metrics small.usage-row-swap { color: var(--gold-ink); }
 .usage-row-metrics { display: flex; gap: 12px; }
 .usage-row-cost { margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums; }
 .usage-row-cost.unpriced { color: var(--muted); }
