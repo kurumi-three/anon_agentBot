@@ -49,14 +49,25 @@ class BudgetReport:
         return self.context_window - self.output_reserve - self.headroom_tokens
 
     @property
+    def misconfigured(self) -> bool:
+        """The window cannot hold the output reserve plus headroom (DSH: no pressure
+        budget). A verdict would then call every request over budget, so none is given."""
+        budget = self.input_budget
+        return budget is not None and budget <= 0
+
+    @property
     def over_budget(self) -> Optional[bool]:
         budget = self.input_budget
-        return None if budget is None else self.total_tokens > budget
+        if budget is None or self.misconfigured:
+            return None
+        return self.total_tokens > budget
 
     def as_log_line(self) -> str:
         budget = self.input_budget
         if budget is None:
             verdict = "unknown-window"
+        elif self.misconfigured:
+            verdict = "window-too-small-for-reserve-and-headroom"
         else:
             verdict = "OVER" if self.over_budget else "ok"
         return (
