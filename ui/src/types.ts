@@ -709,6 +709,29 @@ export type UsageStats = {
   firstRecordAt: string | null;
 };
 
+/** 一个账户的余额卡片，与 Python providers/balances.py 的 BalanceCard 一一对应。 */
+export type BalanceCard = {
+  id: string;
+  /** 共用这个账户（同一地址与密钥）的服务名。 */
+  names: string[];
+  host: string;
+  kind: 'official' | 'relay' | 'account';
+  ok: boolean;
+  text: string;
+  amount: number | null;
+  currency: string;
+  parts: Array<{ label: string; text: string }>;
+  /** 「账户余额」「令牌剩余」等口径说明。 */
+  note: string;
+  error: string;
+  hint: string;
+  checkedAt: string;
+  /** 这次没查到（超时、限流），显示的是上次的值。 */
+  stale: boolean;
+};
+
+export type BalancesReply = { ok: boolean; reason?: string; cards: BalanceCard[] };
+
 export type UsageStatsReply = {
   ok: boolean;
   reason?: string;

@@ -95,6 +95,9 @@ function ProviderEditor({ client, settings, initial, onClose, onSaved }:{ client
   const [outPrice, setOutPrice] = useState(initial?.pricing ? String(initial.pricing.output) : '');
   const [cachePrice, setCachePrice] = useState(initial?.pricing?.cachedInput != null && initial.pricing.cachedInput !== initial.pricing.input ? String(initial.pricing.cachedInput) : '');
   const typedPricing = pricingValue(inPrice, outPrice, cachePrice);
+  const [balanceToken, setBalanceToken] = useState('');
+  const [clearBalanceToken, setClearBalanceToken] = useState(false);
+  const [balanceUserId, setBalanceUserId] = useState(initial?.balanceUserId || '');
   const [credential, setCredential] = useState('');
   const [models, setModels] = useState<string[]>([]);
   const [result, setResult] = useState<Check | null>(null);
@@ -116,8 +119,9 @@ function ProviderEditor({ client, settings, initial, onClose, onSaved }:{ client
       if (windowValue === undefined) { setResult({ ok: false, message: '上下文窗口须为 1000 到 10000000 之间的整数，或留空。' }); return; }
       if (rateValue === undefined) { setResult({ ok: false, message: '标价倍率须为 0.001 到 100 之间的数字，或留空。' }); return; }
       if (typedPricing === undefined) { setResult({ ok: false, message: '自填单价须同时填写输入和输出（元 / 百万 token），或全部留空。' }); return; }
+      if (!/^\d*$/.test(balanceUserId.trim())) { setResult({ ok: false, message: '用户 ID 只能是数字，或留空。' }); return; }
       setBusy('save'); setResult(null);
-      try { await client.request('/providers', 'PUT', { revision: settings.revision, id: initial?.id || '', name, baseUrl, model, protocol, thinkingMode: supportsThinking ? thinkingMode : 'default', temperature, enabled, supportsImages, contextWindow: windowValue, priceRate: rateValue, pricing: typedPricing, credential: credential || null }); onSaved(); }
+      try { await client.request('/providers', 'PUT', { revision: settings.revision, id: initial?.id || '', name, baseUrl, model, protocol, thinkingMode: supportsThinking ? thinkingMode : 'default', temperature, enabled, supportsImages, contextWindow: windowValue, priceRate: rateValue, pricing: typedPricing, balanceToken: balanceToken.trim() ? balanceToken.trim() : clearBalanceToken ? '' : null, balanceUserId: balanceUserId.trim(), credential: credential || null }); onSaved(); }
       catch (error) { setResult({ ok: false, message: error instanceof Error ? error.message : '保存失败' }); }
       finally { setBusy(''); }
     }}>
@@ -149,6 +153,14 @@ function ProviderEditor({ client, settings, initial, onClose, onSaved }:{ client
           <label>输出<input inputMode="decimal" value={outPrice} onChange={e => setOutPrice(e.target.value)} disabled={!!busy} /></label>
           <label>缓存命中<input inputMode="decimal" value={cachePrice} onChange={e => setCachePrice(e.target.value)} disabled={!!busy} /></label>
         </div>
+      </details>
+      <details className="provider-pricing" open={!!initial?.hasBalanceToken}><summary>余额查询（中转站，可选）</summary>
+        <p className="muted">官方服务和多数中转站用上面的 API Key 就能查余额。中转站的密钥设成「不限额度」时，按密钥查不到账户还剩多少，需要填这个站的访问令牌和用户 ID（new-api 类站点在「个人设置」里生成令牌、看到用户 ID）。只用于查余额，加密保存。</p>
+        <div className="pricing-row balance-row">
+          <label>访问令牌{initial?.hasBalanceToken ? '（留空保留）' : ''}<input type="password" value={balanceToken} onChange={e => { setBalanceToken(e.target.value); setClearBalanceToken(false); }} autoComplete="new-password" disabled={!!busy} /></label>
+          <label>用户 ID<input inputMode="numeric" value={balanceUserId} onChange={e => setBalanceUserId(e.target.value)} disabled={!!busy} /></label>
+        </div>
+        {initial?.hasBalanceToken && <label className="switch"><input type="checkbox" checked={clearBalanceToken} onChange={e => { setClearBalanceToken(e.target.checked); if (e.target.checked) setBalanceToken(''); }} disabled={!!busy} />删除已保存的访问令牌</label>}
       </details>
       <label className="switch"><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} disabled={!!busy} />启用</label>
       <p className="muted">测试使用当前表单，不会保存配置。连接测试最多等待 60 秒，会发送一条固定短消息，可能产生少量费用；不会发送聊天记录。</p>

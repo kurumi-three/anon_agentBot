@@ -23,6 +23,7 @@ import type {
   Snapshot,
   Task,
   UsageStats,
+  BalanceCard,
 } from '../types';
 
 import type {TaskContract} from '../types';
@@ -419,6 +420,20 @@ function mockStats(days: number, sessionCount: number): DashboardStats {
 }
 
 /** 浏览器回退用的假用量：形状与 Python usage_overview 一致。 */
+function mockBalances(): BalanceCard[] {
+  const at = new Date().toISOString();
+  const card = (over: Partial<BalanceCard>): BalanceCard => ({
+    id: '', names: [], host: '', kind: 'official', ok: true, text: '', amount: null, currency: '', parts: [],
+    note: '', error: '', hint: '', checkedAt: at, stale: false, ...over,
+  });
+  return [
+    card({ id: 'p_mock_deepseek', names: ['DeepSeek'], host: 'api.deepseek.com', text: '¥86.40', amount: 86.4, currency: 'CNY' }),
+    card({ id: 'p_mock_relay', names: ['中转站'], host: 'relay.example.com', kind: 'relay', text: '$23.75', amount: 23.75, currency: 'USD', note: '账户余额' }),
+    card({ id: 'p_mock_unlimited', names: ['另一个中转'], host: 'api.example.net', kind: 'relay', ok: false,
+      error: '这个令牌不限额度，按令牌查不到账户余额', hint: '在「设置 → 模型 → 余额查询」里填这个站的访问令牌和用户 ID（站点「个人设置」里能找到）' }),
+  ];
+}
+
 function mockUsage(days: number): UsageStats {
   const total = Math.max(1, Math.min(days, 30));
   const series = Array.from({ length: total }, (_, index) => {
@@ -480,6 +495,7 @@ export function createMockBridge(): NativeBridge {
   const signal = new MockSignal();
   const eventSignal = new MockSignal();
   const modelSignal = new MockSignal();
+  const balanceSignal = new MockSignal();
   let modelVersion = 1;
   const modelChoices = [
     { id: 'preview-default', name: '预览服务', model: 'chat-default' },
@@ -2172,6 +2188,11 @@ export function createMockBridge(): NativeBridge {
     },
     usageStats(days, callback) {
       callback(asJson({ ok: true, stats: mockUsage(days) }));
+    },
+    balancesReady: balanceSignal,
+    providerBalances(_refresh, requestId, callback) {
+      callback(asJson({ ok: true }));
+      window.setTimeout(() => balanceSignal.emit(asJson({ requestId, ok: true, cards: mockBalances() })), 300);
     },
     beginEvaluation(sessionId, criteriaJson, callback) {
       const found = mockSessions.find((s) => s.id === sessionId);

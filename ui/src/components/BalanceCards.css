@@ -1,0 +1,19 @@
+/* 余额卡片，参照 magpie 用量页顶部的余额卡。颜色取页面已有的变量，
+   空间页（--panel/--line/--ink/--muted）与管理后台（--surface/--border/--ink/--muted）各自定义。 */
+.bc-row { --bc-card: var(--panel, var(--surface, #fff)); --bc-line: var(--line, var(--border, #e3e3e8));
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; flex: none; }
+.bc-card { background: var(--bc-card); border: 1px solid var(--bc-line); border-radius: 12px; padding: 12px 14px 11px;
+  display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.bc-card header { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.bc-card header strong { font-size: 14px; font-weight: 600; color: var(--ink, inherit); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bc-card header small { font-size: 11px; color: var(--muted, #85858d); white-space: nowrap; }
+.bc-amount { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-top: auto; }
+.bc-amount span { font-size: 12px; color: var(--muted, #85858d); white-space: nowrap; }
+.bc-amount b { font-size: 20px; font-weight: 600; letter-spacing: -.01em; font-variant-numeric: tabular-nums;
+  color: var(--ink, inherit); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bc-stale .bc-amount b { opacity: .6; }
+.bc-parts { display: flex; gap: 10px; flex-wrap: wrap; font-size: 11px; color: var(--muted, #85858d); font-variant-numeric: tabular-nums; }
+.bc-error { display: flex; flex-direction: column; gap: 4px; margin-top: auto; font-size: 12px; color: var(--muted, #85858d); }
+.bc-error span { color: var(--ink, inherit); opacity: .8; }
+.bc-error small { font-size: 11px; line-height: 1.45; }
+.bc-wait { color: var(--muted, #85858d); font-size: 12px; text-align: center; }

@@ -1,4 +1,4 @@
-import type {AgentEvent, SessionInputResponse, Snapshot} from '../types';
+import type {AgentEvent, BalancesReply, SessionInputResponse, Snapshot} from '../types';
 
 import type {
   ToolExecutionPage,
@@ -100,6 +100,31 @@ export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBri
         if (!ack.ok) done(ack);
       });
     } catch { done({ ok: false, reason: 'check_unavailable' } as T); }
+  });
+
+  // The balance read asks every service's host on a Python thread; the cards
+  // arrive on balancesReady tagged with our request id.
+  const balances = (refresh: boolean) => new Promise<BalancesReply>((resolve) => {
+    const requestId = `balance-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const signal = nativeBridge.balancesReady;
+    let settled = false;
+    const done = (reply: BalancesReply) => {
+      if (settled) return;
+      settled = true; window.clearTimeout(timer); signal?.disconnect?.(handler); resolve(reply);
+    };
+    const handler: NativeCallback = (payload) => {
+      const value = parseJson<BalancesReply & { requestId?: string }>(payload, { ok: false, cards: [] });
+      if (value.requestId === requestId) done({ ok: value.ok, reason: value.reason, cards: value.cards || [] });
+    };
+    const timer = window.setTimeout(() => done({ ok: false, reason: 'timeout', cards: [] }), 30000);
+    if (!signal || !nativeBridge.providerBalances) { done({ ok: false, reason: 'unavailable', cards: [] }); return; }
+    signal.connect(handler);
+    try {
+      nativeBridge.providerBalances(refresh, requestId, (payload) => {
+        const ack = parseJson<{ ok: boolean; reason?: string }>(payload, { ok: false });
+        if (!ack.ok) done({ ok: false, reason: ack.reason, cards: [] });
+      });
+    } catch { done({ ok: false, reason: 'unavailable', cards: [] }); }
   });
 
   const modelCall = (method: 'chatModels' | 'selectChatModel', ...args: string[]) =>
@@ -402,6 +427,7 @@ export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBri
     setTheme: (presetId, mode) => call('setTheme', presetId, mode),
     dashboardStats: (days) => callJson('dashboardStats', { ok: false, stats: null }, days),
     usageStats: (days) => callJson('usageStats', { ok: false, stats: null }, days),
+    providerBalances: (refresh) => balances(refresh),
     beginEvaluation: (sessionId, criteria) =>
       callJson(
         'beginEvaluation',

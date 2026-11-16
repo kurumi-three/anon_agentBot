@@ -54,6 +54,10 @@ class ProviderEdit(Revision):
     # The user's own prices, yuan per million tokens; they beat the list price.
     # None = use the list price. Both input and output, or neither.
     pricing: ProviderPricing | None = None
+    # A relay site's access token and user id for its account balance
+    # (new-api /api/user/self). None = keep; "" = remove.
+    balanceToken: str | None = Field(default=None, max_length=8000, repr=False)
+    balanceUserId: str | None = Field(default=None, max_length=40, pattern=r'^\d*$')
     credential: str | None = Field(default=None, max_length=8000, repr=False)
 
     @field_validator('name', 'model', 'baseUrl')
@@ -125,6 +129,11 @@ def register_admin_routes(app, *, require_auth, success, sanitizer, tasks):
     @router.get('/usage')
     def usage(request: Request, days: int = 30):
         return success(request, usage_stats.usage_overview(max(0, days)))
+
+    @router.get('/balances')
+    def balances(request: Request, refresh: bool = False):
+        from personai.providers.balances import provider_balances
+        return success(request, {'cards': provider_balances(refresh=refresh)})
 
     @router.get('/memories')
     def memories(request: Request, category: Literal['facts', 'habits', 'conversations'] = 'facts',

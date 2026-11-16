@@ -13,6 +13,7 @@ import type {
   SessionInputResponse,
   Snapshot,
   UsageStatsReply,
+  BalancesReply,
   FilePolicyReply,
 } from '../types';
 
@@ -67,6 +68,8 @@ export type NativeBridge = {
   workspacePage?(callback: NativeCallback): void;
   workspaceNavigation?: NativeSignal;
   artifactChecked?: NativeSignal;
+  balancesReady?: NativeSignal;
+  providerBalances?(refresh: boolean, requestId: string, callback: NativeCallback): void;
   messageImageLoaded?: NativeSignal;
   messageImage?(sessionId: string, messageId: string, attachmentId: string, thumbnail: boolean, requestId: string, callback: NativeCallback): void;
   artifacts(sessionId: string, before: number, limit: number, callback: NativeCallback): void;
@@ -276,6 +279,7 @@ export type TaskBridgeClient = {
   setTheme(presetId: string, mode: string): Promise<Snapshot>;
   dashboardStats(days: number): Promise<DashboardStatsReply>;
   usageStats(days: number): Promise<UsageStatsReply>;
+  providerBalances(refresh: boolean): Promise<BalancesReply>;
   beginEvaluation(
     sessionId: string,
     criteria: Array<string | { id?: string; label: string; required?: boolean }>,

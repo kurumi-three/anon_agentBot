@@ -75,6 +75,38 @@ def _provider_secret_store() -> ProviderSecretStore:
     return ProviderSecretStore()
 
 
+def _balance_token_store() -> ProviderSecretStore:
+    """A relay site's access token for its balance query, encrypted like API keys, never in JSON."""
+    from personai.config import get_personai_dir
+    return ProviderSecretStore(get_personai_dir() / "balance-secrets.json", service="PersonAI balance")
+
+
+def _attach_balance_tokens(providers: list[dict[str, Any]]) -> None:
+    store = _balance_token_store()
+    try:
+        tokens, _ids = store.load_all()
+    except SecretStoreError as exc:
+        _log.warning("读取余额访问令牌失败: %s", exc)
+        tokens = {}
+    for provider in providers:
+        token = tokens.get(str(provider.get("id") or ""), "")
+        if token:
+            provider["balanceToken"] = token
+
+
+def _save_balance_tokens(providers: list[dict[str, Any]]) -> None:
+    """``balanceToken`` set: store it; set to "": remove it; absent: keep what is stored."""
+    store = _balance_token_store()
+    valid = {str(p.get("id") or "") for p in providers if str(p.get("id") or "")}
+    if not store.available:
+        if any(p.get("balanceToken") for p in providers):
+            raise SecretStoreError("安全密钥存储不可用，无法保存余额访问令牌。")
+        return
+    updates = {str(p["id"]): str(p["balanceToken"]) for p in providers
+               if str(p.get("id") or "") in valid and "balanceToken" in p}
+    store.update(updates, valid_ids=valid, preserve_ids=valid - set(updates))
+
+
 def _provider_for_disk(
     provider: dict[str, Any],
     stored_secret_ids: set[str],
@@ -83,6 +115,7 @@ def _provider_for_disk(
     provider_id = str(item.get("id") or "")
     item.pop("apiKey", None)
     item.pop("apiKeyStored", None)
+    item.pop("balanceToken", None)
     if provider_id in stored_secret_ids:
         item["apiKeyStored"] = True
     return item
@@ -128,6 +161,7 @@ def load_provider_settings() -> ProviderSettings:
         provider["apiKey"] = key
         if key or bool(raw.get("apiKeyStored")):
             provider["apiKeyStored"] = True
+        provider.pop("balanceToken", None)  # never read from the JSON
         providers.append(provider)
 
     # One-time migration: encrypt legacy plaintext first, then sanitize JSON.
@@ -159,6 +193,7 @@ def load_provider_settings() -> ProviderSettings:
     if not isinstance(app_config, dict):
         app_config = {}
 
+    _attach_balance_tokens(providers)
     return ProviderSettings(
         providers=providers,
         selected_provider_id=app_config.get("selectedProviderId"),
@@ -181,6 +216,7 @@ def save_provider_settings(settings: ProviderSettings) -> None:
             target.pop(key, None)
 
     set_or_remove(settings.app_config, "selectedProviderId", settings.selected_provider_id)
+    _save_balance_tokens(settings.providers)
 
     store = _provider_secret_store()
     if store.available:
@@ -214,6 +250,7 @@ def save_provider_settings(settings: ProviderSettings) -> None:
         for provider in settings.providers:
             item = dict(provider)
             item.pop("apiKeyStored", None)
+            item.pop("balanceToken", None)
             providers_for_disk.append(item)
 
     _write_json("model-providers.json", providers_for_disk)
