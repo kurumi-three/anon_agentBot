@@ -671,7 +671,9 @@ export type UsageBucket = {
   cost: number | null;
 };
 
+/** day 是桶的起点：按天/按周为 YYYY-MM-DD，按小时为 YYYY-MM-DDTHH。 */
 export type UsageDayBucket = UsageBucket & { day: string };
+export type UsageBucketUnit = 'hour' | 'day' | 'week';
 
 /** The model a reply named instead of the one asked for, and how often. */
 export type ServedAs = { model: string; calls: number };
@@ -694,6 +696,8 @@ export type UsageSourceRow = UsageBucket & { source: string };
 export type UsageStats = {
   generatedAt: string;
   days: number;
+  /** 柱子的粒度：今天按小时，全部超过 60 天按周，其余按天。旧后端没有这个字段。 */
+  bucket?: UsageBucketUnit;
   currency: string;
   totals: UsageBucket & { estimatedCalls: number; unpricedCalls: number };
   series: UsageDayBucket[];

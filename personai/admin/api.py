@@ -113,7 +113,7 @@ def register_admin_routes(app, *, require_auth, success, sanitizer, tasks):
 
     @router.get('/usage')
     def usage(request: Request, days: int = 30):
-        return success(request, usage_stats.usage_overview(max(1, min(90, days))))
+        return success(request, usage_stats.usage_overview(max(0, days)))
 
     @router.get('/memories')
     def memories(request: Request, category: Literal['facts', 'habits', 'conversations'] = 'facts',
