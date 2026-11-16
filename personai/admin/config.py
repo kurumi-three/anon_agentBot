@@ -20,11 +20,6 @@ FIELDS = {
     ],
     'permissions': [
         field('tools.webAccess.enabled', '联网搜索与网页读取', False),
-        field('plugins.gal.enabled', 'Gal 陪玩插件', True,
-              hint='识别游戏窗口文字与状态的工具；关闭后这些工具和下面的界面自动化都不再提供。'),
-        field('tools.uiAutomation.enabled', '界面自动化', False, hint='允许对白名单窗口点击和按键；白名单为空时拒绝所有操作。需要 Gal 陪玩插件开启。'),
-        field('tools.uiAutomation.allowedProcesses', '允许操作的进程（每行一个进程名）', [], kind='lines',
-              hint='例如 notes.exe。留空会拒绝所有自动化操作，也不能通过对话开启；支持名称前缀加 *，请填写需要操作的应用。'),
         field('tools.selfConfig.enabled', '允许桌宠申请调整权限', False),
         field('tools.learnSkill.enabled', '自学技能', False),
     ],
@@ -135,13 +130,6 @@ FIELDS = {
     ],
 }
 
-# Settings that belong to an optional official plugin (decisions 0013, 0014).
-# They are listed only while the plugin is loaded and still installed; without
-# it they would switch on nothing.
-PLUGIN_FIELDS = {
-    'builtin.gal': ('plugins.gal.enabled', 'tools.uiAutomation.enabled', 'tools.uiAutomation.allowedProcesses'),
-}
-
 APPLY_HINTS = {
     'decision': '开关仅影响显式接口调用；程序启动、聊天和任务均不预热或自动调用本地模型。',
     'permissions': '后续工具调用使用新权限；已经执行的操作不会撤销。',
@@ -181,6 +169,19 @@ def _plugin_section(section):
     return package_hooks.section(section)
 
 
+def _extra_fields(section):
+    from personai.plugins import official, package_hooks
+    from personai.services.plugin_host_service import get_application_plugins
+    get_application_plugins()
+    return [extra for extra in package_hooks.extra_fields(section) if official.is_available(extra.owner)]
+
+
+def _plugin_field(f):
+    return field(f['key'], f['label'], f['default'], kind=f.get('kind'), choices=f.get('choices'),
+                 minimum=f.get('minimum'), maximum=f.get('maximum'), hint=f.get('hint', ''),
+                 advanced=f.get('advanced', False))
+
+
 def snapshot(section):
     owned = _plugin_section(section)
     if section not in FIELDS and owned is None:
@@ -188,13 +189,14 @@ def snapshot(section):
         # unknown page; the diagnostics page says which plugins are missing.
         raise ValueError('未知配置页，或提供它的插件未安装')
     if owned is not None:
-        fields = [field(f['key'], f['label'], f['default'], kind=f.get('kind'), choices=f.get('choices'),
-                        minimum=f.get('minimum'), maximum=f.get('maximum'), hint=f.get('hint', ''),
-                        advanced=f.get('advanced', False)) for f in owned.fields]
+        fields = [_plugin_field(f) for f in owned.fields]
     else:
-        from personai.plugins import official
-        absent = {key for plugin_id, keys in PLUGIN_FIELDS.items() if not official.is_available(plugin_id) for key in keys}
-        fields = [dict(f) for f in FIELDS[section] if f['key'] not in absent]
+        # Fields an official plugin adds to a core page (decision 0017), after
+        # the core's own, only while the plugin is loaded and still installed:
+        # without it they would switch on nothing, and saving the page leaves
+        # their stored values as they are.
+        fields = [dict(f) for f in FIELDS[section]] + [
+            _plugin_field(f) for extra in _extra_fields(section) for f in extra.fields]
     raw = load_app_config()
     extra = {}
     if owned is not None:
@@ -331,11 +333,11 @@ def save(section, expected, values):
         event_bus.publish('admin.settings_changed', {'section': section}, source='admin')
     if owned is not None and owned.after_save is not None:
         owned.after_save()
-    elif section == 'permissions':
-        # The page holds optional plugins' switches (e.g. plugins.gal.enabled).
-        from personai.services.plugin_host_service import get_application_plugins
-        get_application_plugins().reload_app_config_plugins()
-    elif section == 'recall':
+    for extra in _extra_fields(section) if owned is None else ():
+        # A plugin whose switches are on this page re-reads them.
+        if extra.after_save is not None:
+            extra.after_save()
+    if section == 'recall':
         from personai.services.local_embedding_service import get_local_embedding_service
         get_local_embedding_service().restart()
     return snapshot(section)

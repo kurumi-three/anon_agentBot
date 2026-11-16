@@ -19,15 +19,26 @@ PAGES = {'overview': 'settings', 'coding': 'projects', 'models': 'settings', 'se
          'pet': 'appearance', 'workspace': 'projects', 'system': 'diagnostics',
          'workspaces': 'projects', 'projects': 'projects', 'capabilities': 'permissions',
          **{key: key for key in ('logs', 'usage', 'vision', 'speech', 'appearance',
-             'recall', 'qq', 'packs', 'plugins', 'data', 'diagnostics', 'deliveries',
+             'recall', 'packs', 'plugins', 'data', 'diagnostics', 'deliveries',
              'permissions', 'decision', 'behavior', 'privacy', 'execution')}}
 _preview_lock = threading.RLock()
 _previews = {}
 _desktop_count = 0
 
 
+def page_target(page):
+    """The admin page a desktop request opens: a core page, or one an installed
+    official plugin declares (decision 0017); None when neither."""
+    if page in PAGES:
+        return PAGES[page]
+    from personai.plugins import official, package_hooks
+    declared = package_hooks.page(page)
+    return declared.id if declared is not None and official.is_available(declared.owner) else None
+
+
 def admin_url(service, page='models', *, embedded: bool = False):
-    if page not in PAGES:
+    target = page_target(page)
+    if target is None:
         raise ValueError('未知的管理页面')
     if not service.running or not service._admin_token:
         raise ValueError('管理后台尚未启动')
@@ -39,11 +50,11 @@ def admin_url(service, page='models', *, embedded: bool = False):
     if ':' in host:
         host = '[' + host + ']'
     entry = '/admin/embed' if embedded else '/admin/'
-    return f'http://{host}:{service.settings.port}{entry}?page={PAGES[page]}#token={quote(service._admin_token, safe="")}'
+    return f'http://{host}:{service.settings.port}{entry}?page={target}#token={quote(service._admin_token, safe="")}'
 
 
 def ensure_admin_url(page='models', *, embedded: bool = False):
-    if page not in PAGES:
+    if page_target(page) is None:
         raise ValueError('未知的管理页面')
     from dataclasses import replace
     from personai.services.agent_api_service import get_agent_api_service
@@ -75,7 +86,7 @@ class AdminLauncher(QObject):
             window.shutdown()
 
     def open(self, page=None):
-        if page is not None and page not in PAGES:
+        if page is not None and page_target(page) is None:
             raise ValueError('未知的管理页面')
         if self._closed:
             return
@@ -103,7 +114,7 @@ class AdminLauncher(QObject):
             return
         if not error:
             try:
-                page = PAGES.get(self._requested_page)
+                page = page_target(self._requested_page) if self._requested_page else None
                 target = QUrl(url)
                 if page is not None:
                     query = QUrlQuery(target)

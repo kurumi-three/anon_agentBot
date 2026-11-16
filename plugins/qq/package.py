@@ -1,8 +1,9 @@
 """What the installed QQ package provides to the core (decision 0014).
 
 Registered when the plugin service loads the QQ package, whether or not QQ is
-enabled or connected: the settings page, the emoji library routes and the
-owner's namespace for memory eligibility. ``register_package()`` returns the
+enabled or connected: the settings page, the emoji library routes, the
+owner's namespace for memory eligibility, and (decision 0017) the admin page
+"系统 → 外部连接" with its diagnostics card. ``register_package()`` returns the
 functions that remove them.
 
 It lives on the admin side because it carries the QQ admin pages and routes;
@@ -47,6 +48,21 @@ FIELDS = (
          hint='可选联网搜索、本群历史、成员查询和受控表情发送；本机操作、保存记忆及需要确认的工具始终禁用。'),
 )
 APPLY_HINT = '保存后重新建立 QQ 连接。'
+# The QQ connection's own status and error codes, for its page and status card
+# (decision 0017: the core frontend no longer words QQ's errors).
+STATUS_TEXT = {
+    'unreachable': '连不上 QQ 接入端：请确认 NapCat 或 LLOneBot 已启动，且地址和端口与接入端一致。会自动重试。',
+    'connection_lost': '与 QQ 接入端的连接中断，正在自动重连。',
+    'authentication': 'Access Token 与接入端不一致，连接被拒绝。',
+    'redirect_refused': '接入端返回了重定向，为保护口令已拒绝连接。',
+    'bot_mismatch': '接入端登录的账号与“机器人 QQ 号”不一致。',
+    'configuration_or_storage': 'QQ 配置无效，或渠道数据库无法打开。',
+    'reply_backlog': '待发送的回复积压过多，暂停接收新消息。',
+    'storage_error': '渠道数据库读写失败，请查看日志。',
+    'delivery_unconfirmed': '有消息发出后没有收到回执，未自动重发。',
+    'stop_timeout': '旧连接仍在退出，暂不启动新连接。',
+    'plugin_lifecycle': 'QQ 插件启停异常，请查看日志。',
+}
 GROUP_TOOL_CHOICES = (
     {'id': 'web_search', 'label': '联网搜索（需同时开启联网工具）'},
     {'id': 'recall_memory', 'label': '回忆当前群聊历史'},
@@ -127,6 +143,10 @@ def register_package(*, status, restart):
         after_save=restart)
     routes = hooks.AdminRoutes(owner='builtin.qq', register=_register_emoji_routes,
                                upload_limits={'/api/v1/admin/qq/emojis/import': (MAX_IMPORT_BYTES, False)})
+    page = hooks.AdminPage(id='qq', owner='builtin.qq', group='system', label='外部连接',
+                           title='外部连接 · QQ', description='配置 QQ 私聊、群白名单和群内工具，连接同一个桌宠。',
+                           settings='qq', panels=('qq-emoji',), status_text=STATUS_TEXT, status=status)
     return hooks.register_all(lambda: hooks.register_section(section),
                               lambda: hooks.register_routes(routes),
-                              lambda: hooks.register_owner_namespace('qq', _owner_namespace))
+                              lambda: hooks.register_owner_namespace('qq', _owner_namespace),
+                              lambda: hooks.register_page(page))
