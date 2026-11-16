@@ -5,7 +5,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 
 from personai.admin import store as store
 
@@ -41,6 +41,8 @@ class ProviderEdit(Revision):
     temperature: float = Field(default=0.7, ge=0, le=2, allow_inf_nan=False)
     enabled: StrictBool = True
     supportsImages: StrictBool = False
+    # 0016: the model's context window in tokens, from the provider's docs. None = unknown.
+    contextWindow: StrictInt | None = Field(default=None, ge=1_000, le=10_000_000)
     credential: str | None = Field(default=None, max_length=8000, repr=False)
 
     @field_validator('name', 'model', 'baseUrl')

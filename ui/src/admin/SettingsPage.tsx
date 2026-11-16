@@ -47,7 +47,16 @@ export function SettingsPage({ client }: { client: AdminClient }) {
 }
 
 type Check = { ok: boolean; message: string; models?: string[] };
-function ProviderEditor({ client, settings, initial, onClose, onSaved }: { client: AdminClient; settings: Settings; initial: Provider | null; onClose: () => void; onSaved: () => void }) {
+/** The typed context window: null when blank, undefined when invalid (decision 0016). */
+export function contextWindowValue(text: string): number | null | undefined {
+  const value = text.trim().replace(/[,，_\s]/g, '');
+  if (!value) return null;
+  if (!/^\d+$/.test(value)) return undefined;
+  const parsed = Number(value);
+  return parsed >= 1000 && parsed <= 10_000_000 ? parsed : undefined;
+}
+
+function ProviderEditor({ client, settings, initial, onClose, onSaved }:{ client: AdminClient; settings: Settings; initial: Provider | null; onClose: () => void; onSaved: () => void }) {
   const [name, setName] = useState(initial?.name || '');
   const [baseUrl, setBaseUrl] = useState(initial?.baseUrl || 'https://api.openai.com');
   const [model, setModel] = useState(initial?.model || '');
@@ -57,6 +66,8 @@ function ProviderEditor({ client, settings, initial, onClose, onSaved }: { clien
   const temperature = initial?.temperature ?? 0.7;
   const [enabled, setEnabled] = useState(initial?.enabled ?? true);
   const [supportsImages, setSupportsImages] = useState(initial?.supportsImages ?? false);
+  const [contextWindow, setContextWindow] = useState(initial?.contextWindow ? String(initial.contextWindow) : '');
+  const windowValue = contextWindowValue(contextWindow);
   const [credential, setCredential] = useState('');
   const [models, setModels] = useState<string[]>([]);
   const [result, setResult] = useState<Check | null>(null);
@@ -74,8 +85,10 @@ function ProviderEditor({ client, settings, initial, onClose, onSaved }: { clien
   };
   return <Modal title={initial ? '编辑模型服务' : '添加模型服务'} onClose={onClose}>
     <form className="form-stack" onSubmit={async e => {
-      e.preventDefault(); if (busy) return; setBusy('save'); setResult(null);
-      try { await client.request('/providers', 'PUT', { revision: settings.revision, id: initial?.id || '', name, baseUrl, model, protocol, thinkingMode: supportsThinking ? thinkingMode : 'default', temperature, enabled, supportsImages, credential: credential || null }); onSaved(); }
+      e.preventDefault(); if (busy) return;
+      if (windowValue === undefined) { setResult({ ok: false, message: '上下文窗口须为 1000 到 10000000 之间的整数，或留空。' }); return; }
+      setBusy('save'); setResult(null);
+      try { await client.request('/providers', 'PUT', { revision: settings.revision, id: initial?.id || '', name, baseUrl, model, protocol, thinkingMode: supportsThinking ? thinkingMode : 'default', temperature, enabled, supportsImages, contextWindow: windowValue, credential: credential || null }); onSaved(); }
       catch (error) { setResult({ ok: false, message: error instanceof Error ? error.message : '保存失败' }); }
       finally { setBusy(''); }
     }}>
@@ -96,6 +109,8 @@ function ProviderEditor({ client, settings, initial, onClose, onSaved }: { clien
       </select></label><p className="muted">日常聊天建议快速回复；复杂推理可开启深度思考，等待时间通常更长。需要服务商支持此模型的思考模式切换。</p></>}
       <label className="switch"><input type="checkbox" checked={supportsImages} onChange={e => setSupportsImages(e.target.checked)} disabled={!!busy} />支持图片</label>
       <p className="muted">按服务商提供的模型能力设置。勾选后，作为主模型时直接处理图片，不切换到备用视觉模型；连接测试只验证文字请求。</p>
+      <label>上下文窗口（token，可留空）<input inputMode="numeric" value={contextWindow} onChange={e => setContextWindow(e.target.value)} placeholder="例如 128000" disabled={!!busy} /></label>
+      <p className="muted">照服务商文档填写该模型的上下文长度。只用于日志里估算请求是否可能超出窗口，不会拦截或删减聊天内容；留空表示未知，不做判断。</p>
       <label className="switch"><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} disabled={!!busy} />启用</label>
       <p className="muted">测试使用当前表单，不会保存配置。连接测试最多等待 60 秒，会发送一条固定短消息，可能产生少量费用；不会发送聊天记录。</p>
       {result && <Notice error={!result.ok}>{result.message}</Notice>}

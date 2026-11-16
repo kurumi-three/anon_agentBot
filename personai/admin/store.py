@@ -192,12 +192,14 @@ def logs(query, level, offset, limit, sanitize):
 
 def settings_snapshot():
     from personai.common.settings_store import load_provider_settings
+    from personai.providers.model_config import context_window_value
     settings = load_provider_settings()
     cfg = settings.app_config
     providers = [{key: p.get(key, default) for key, default in
                   (('id', ''), ('name', ''), ('baseUrl', ''), ('model', ''),
                    ('temperature', 0.7), ('enabled', True), ('protocol', 'openai'), ('thinkingMode', 'default'), ('supportsImages', False))} |
-                 {'hasCredential': bool(p.get('apiKey') or p.get('apiKeyStored'))}
+                 {'hasCredential': bool(p.get('apiKey') or p.get('apiKeyStored')),
+                  'contextWindow': context_window_value(p.get('contextWindow'))}
                  for p in settings.providers]
     return {'revision': revision([cfg, settings.providers]), 'providers': providers,
             'selectedProviderId': settings.selected_provider_id or '',
@@ -283,6 +285,12 @@ def save_provider(body):
         # Older clients omit capabilities; keep an existing declaration on edit.
         if 'supportsImages' in body.model_fields_set or 'supportsImages' not in provider:
             provider['supportsImages'] = body.supportsImages
+        # 0016: same rule for the context window. An explicit null clears it.
+        if 'contextWindow' in body.model_fields_set:
+            if body.contextWindow is None:
+                provider.pop('contextWindow', None)
+            else:
+                provider['contextWindow'] = body.contextWindow
         if body.credential is not None:
             provider['apiKey'] = body.credential
             provider['apiKeyStored'] = bool(body.credential)

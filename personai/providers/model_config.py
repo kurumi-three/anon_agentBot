@@ -63,6 +63,8 @@ class Provider:
     protocol: str = "openai"
     thinking_mode: str = "default"
     supports_images: bool = False
+    # 0016: typed in by the user from the provider's documentation. None = unknown.
+    context_window: Optional[int] = None
 
     def __repr__(self) -> str:
         return (
@@ -103,9 +105,26 @@ def load_providers() -> list[Provider]:
                 protocol=p.get("protocol", "openai"),
                 thinking_mode=p.get("thinkingMode", "default"),
                 supports_images=p.get("supportsImages") is True,
+                context_window=context_window_value(p.get("contextWindow")),
             )
         )
     return out
+
+
+# A window outside this range is a typing mistake, not a model.
+MIN_CONTEXT_WINDOW = 1_000
+MAX_CONTEXT_WINDOW = 10_000_000
+
+
+def context_window_value(raw) -> Optional[int]:
+    """The stored window as a positive integer, or None when unset or invalid.
+
+    Only a plain integer in range is accepted; anything else counts as unknown,
+    so a damaged value can never make the budget look trustworthy.
+    """
+    if type(raw) is not int or not MIN_CONTEXT_WINDOW <= raw <= MAX_CONTEXT_WINDOW:
+        return None
+    return raw
 
 
 def _get_active_provider(
@@ -185,7 +204,7 @@ def resolve_model_config(mode: Mode = "default") -> ModelConfig:
                 return ModelConfig(
                     active.base_url, active.api_key, active.model, active.temperature,
                     provider_id=active.id, provider_name=active.name, protocol=active.protocol, thinking_mode=active.thinking_mode,
-                    supports_images=active.supports_images,
+                    supports_images=active.supports_images, context_window=active.context_window,
                 )
     except Exception as e:  # 读取失败静默回退 env，不阻塞
         _log.warning(f"读配置失败，回退 env: {e}")
@@ -206,7 +225,7 @@ def resolve_model_config_by_id(provider_id: Optional[str]) -> Optional[ModelConf
                 return ModelConfig(
                     p.base_url, p.api_key, p.model, p.temperature,
                     provider_id=p.id, provider_name=p.name, protocol=p.protocol, thinking_mode=p.thinking_mode,
-                    supports_images=p.supports_images,
+                    supports_images=p.supports_images, context_window=p.context_window,
                 )
     except Exception as e:  # noqa: BLE001
         _log.warning(f"按 id 解析配置失败: {e}")
