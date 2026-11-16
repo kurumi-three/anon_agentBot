@@ -1,4 +1,4 @@
-/** 用量统计：token 消耗与按单价估算的花费。按需拉取，不轮询。 */
+/** 用量统计：token 消耗与按原厂标价估算的花费。按需拉取，不轮询。 */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { UsageStats } from '../types';
 import type { TaskBridgeClient } from '../bridge';
@@ -8,6 +8,7 @@ import {
   formatCost,
   formatHitRate,
   formatTokens,
+  priceTitle,
   swapNote,
   sourceLabel,
   usageSeriesValues,
@@ -60,22 +61,22 @@ export function UsagePage({ bridge, onOpenSettings }: Props) {
       <div className="dashboard-tabs" aria-label="统计时间范围">{USAGE_RANGES.map(range => <button key={range.days} type="button"
         className={`dashboard-tab${range.days === days ? ' active' : ''}`} aria-pressed={range.days === days} onClick={() => setDays(range.days)}>{range.label}</button>)}</div>
       <div className="dashboard-toolbar-spacer" />
-      {totals && <span className="usage-total-cost">{totals.cost == null
-        ? <button type="button" className="usage-price-link" onClick={onOpenSettings}>填写单价后显示花费</button>
-        : <><b>≈{formatCost(totals.cost, currency)}</b> 按单价估算</>}</span>}
+      {totals && totals.calls > 0 && <span className="usage-total-cost" title={priceTitle(stats)}>{totals.cost == null
+        ? '找不到这些模型的标价'
+        : <><b>≈{formatCost(totals.cost, currency)}</b> 标价</>}</span>}
       <button type="button" className="toolbar-btn tiny" onClick={() => void load(days)} disabled={!bridge || loading}>{loading ? '读取中…' : '刷新'}</button>
     </div>
     {error && <div className="dashboard-error" role="alert">{error}</div>}
     {empty && <div className="usage-empty">
       <div><strong>还没有用量记录。</strong>
         <p>从这次更新开始，桌宠聊天、QQ、空间委托以及日记、记忆提炼等后台调用都会记在这里。
-        想看到花费，先在「设置 → 模型」里给用到的模型填上单价（元/百万 token）。</p></div>
+        花费按模型原厂公布的价格估算；走中转站的可以在「设置 → 模型」里填它的倍率。</p></div>
       <button className="toolbar-btn" onClick={onOpenSettings}><SpaceIcon name="settings" size={16} />打开模型设置</button>
     </div>}
     <UsageKpis totals={totals} loading={loading} />
     <UsageBars series={stats?.series || []} loading={loading} bucket={stats?.bucket} />
     {totals?.cost != null && totals.cost > 0 && <article className="dashboard-panel">
-      <div className="panel-heading"><div><h3>每日花费</h3><p>按当前单价估算，改价会影响历史</p></div></div>
+      <div className="panel-heading"><div><h3>每日花费</h3><p>按原厂标价估算，以服务商账单为准</p></div></div>
       <LineChart series={[{ label: `花费（${currency === 'USD' ? '$' : '¥'}）`, values: usageSeriesValues(stats, 'cost'), color: 'var(--red)', area: true }]}
         labels={labels} height={150} emptyHint={loading ? '读取中…' : '还没有可计价的花费'} />
     </article>}
@@ -107,6 +108,6 @@ export function UsagePage({ bridge, onOpenSettings }: Props) {
       </article>
     </div>
     <p className="dashboard-footnote">{note ? `${note} ` : ''}{stats ? `更新于 ${stats.generatedAt.slice(11, 19)} · ` : ''}
-      记录保留约一年；花费按当前单价重算，因此改价后历史金额也会变。</p>
+      记录保留约一年；花费按当前价格重算，价格或倍率变了历史金额也会变。</p>
   </section>;
 }

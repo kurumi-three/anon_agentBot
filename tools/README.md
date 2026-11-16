@@ -22,6 +22,9 @@ repository root with the project virtual environment.
   import-linter layer contracts and the largest import cycle ceiling. Each only
   blocks new problems; existing debt is listed in `pyproject.toml` and `check.py`.
   Run it with `uv run --locked --group lint tools/check.py`.
+- `model_prices.py` regenerates `personai/metrics/model-prices.json`, the model
+  list prices (from models.dev) the usage page starts from offline; `--check`
+  validates it and is part of `check.py`.
 
 For example:
 

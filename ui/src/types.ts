@@ -699,7 +699,9 @@ export type UsageStats = {
   /** 柱子的粒度：今天按小时，全部超过 60 天按周，其余按天。旧后端没有这个字段。 */
   bucket?: UsageBucketUnit;
   currency: string;
-  totals: UsageBucket & { estimatedCalls: number; unpricedCalls: number };
+  totals: UsageBucket & { estimatedCalls: number; unpricedCalls: number; listPricedCalls?: number };
+  /** 价从哪来：价表日期与美元汇率。旧后端或空库没有。 */
+  prices?: { fetchedAt: string; cnyPerUsd: number; rateLearnt: boolean };
   series: UsageDayBucket[];
   byModel: UsageModelRow[];
   bySource: UsageSourceRow[];

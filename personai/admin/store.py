@@ -193,13 +193,16 @@ def logs(query, level, offset, limit, sanitize):
 def settings_snapshot():
     from personai.common.settings_store import load_provider_settings
     from personai.providers.model_config import context_window_value
+    from personai.metrics.usage_values import normalize_pricing, price_rate_value
     settings = load_provider_settings()
     cfg = settings.app_config
     providers = [{key: p.get(key, default) for key, default in
                   (('id', ''), ('name', ''), ('baseUrl', ''), ('model', ''),
                    ('temperature', 0.7), ('enabled', True), ('protocol', 'openai'), ('thinkingMode', 'default'), ('supportsImages', False))} |
                  {'hasCredential': bool(p.get('apiKey') or p.get('apiKeyStored')),
-                  'contextWindow': context_window_value(p.get('contextWindow'))}
+                  'contextWindow': context_window_value(p.get('contextWindow')),
+                  'priceRate': price_rate_value(p.get('priceRate')),
+                  'pricing': normalize_pricing(p.get('pricing'))}
                  for p in settings.providers]
     return {'revision': revision([cfg, settings.providers]), 'providers': providers,
             'selectedProviderId': settings.selected_provider_id or '',
@@ -291,6 +294,17 @@ def save_provider(body):
                 provider.pop('contextWindow', None)
             else:
                 provider['contextWindow'] = body.contextWindow
+        # Same rule for prices: an older client leaves them as they are.
+        if 'priceRate' in body.model_fields_set:
+            if body.priceRate is None or body.priceRate == 1:
+                provider.pop('priceRate', None)
+            else:
+                provider['priceRate'] = body.priceRate
+        if 'pricing' in body.model_fields_set:
+            if body.pricing is None:
+                provider.pop('pricing', None)
+            else:
+                provider['pricing'] = body.pricing.model_dump(exclude_none=True)
         if body.credential is not None:
             provider['apiKey'] = body.credential
             provider['apiKeyStored'] = bool(body.credential)

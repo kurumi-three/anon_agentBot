@@ -2621,11 +2621,11 @@ button.topbar-stat.review {
 .usage-total-cost { display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap;
   font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; }
 .usage-total-cost b { font-size: 15px; font-weight: 600; color: var(--ink); }
-.usage-price-link { border: 0; background: none; padding: 0; color: var(--brand-ink); font-size: 12px; cursor: pointer; }
-.usage-price-link:hover { text-decoration: underline; }
 .usage-guide-fold > summary { cursor: pointer; font-size: 12px; color: var(--muted); padding: 2px 0; }
 .usage-guide-fold > summary:hover { color: var(--ink); }
 .usage-page .uo-chart { margin-top: -8px; }
+/* 花费折线占满整行时，按宽度等比放大会太高；限高，横向拉伸（svg 本来就是 preserveAspectRatio=none） */
+.usage-page .line-chart svg { height: 150px; }
 .usage-row-metrics { display: flex; gap: 12px; }
 .usage-row-cost { margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums; }
 .usage-row-cost.unpriced { color: var(--muted); }

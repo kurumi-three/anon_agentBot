@@ -120,6 +120,21 @@ export function topRows<T extends UsageBucket>(rows: T[], limit: number): T[] {
   return [...rows].slice(0, Math.max(0, limit));
 }
 
+/** 总花费上的悬停说明：价从哪来、什么时候的、汇率多少。 */
+type PricedReport = Pick<UsageStats, 'prices'> & {
+  totals: { calls: number; unpricedCalls: number; listPricedCalls?: number };
+};
+
+export function priceTitle(stats: PricedReport | null): string {
+  const prices = stats?.prices;
+  if (!prices) return '';
+  const day = prices.fetchedAt ? prices.fetchedAt.slice(0, 10) : '未知';
+  const rate = `${prices.rateLearnt ? '' : '约'}1 美元 = ${prices.cnyPerUsd.toFixed(2)} 元${prices.rateLearnt ? '' : '（还没取到汇率）'}`;
+  const typed = Number(stats?.totals.listPricedCalls ?? 0) < Number(stats?.totals.calls ?? 0) - Number(stats?.totals.unpricedCalls ?? 0)
+    ? '；自己填了单价的服务按你填的算' : '';
+  return `按模型原厂在 models.dev 公布的价格估算（价表 ${day}），${rate}${typed}。中转站实际收费以它的账单为准。`;
+}
+
 /** 花费的口径说明：有没有未定价的调用，决定要不要提示「显示的是部分花费」。 */
 export function costNote(stats: UsageStats | null, currency = 'CNY'): string {
   if (!stats) return '';
@@ -127,7 +142,7 @@ export function costNote(stats: UsageStats | null, currency = 'CNY'): string {
   const estimated = Number(stats.totals.estimatedCalls || 0);
   const parts: string[] = [];
   if (unpriced > 0) {
-    parts.push(`${unpriced} 次调用没有匹配的模型单价，未计入花费`);
+    parts.push(`${unpriced} 次调用找不到模型标价，未计入花费`);
   }
   if (estimated > 0) {
     parts.push(`${estimated} 次为本地估算（仅统计文字和工具描述，不含图片或未收到的推理内容）`);
