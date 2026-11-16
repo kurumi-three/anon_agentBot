@@ -56,9 +56,53 @@ def _interruptible_sleep(seconds: float, should_stop, deadline=None) -> bool:
     return bool(should_stop and should_stop())
 
 
+def _usage_counters(raw_usage, prefix: str = '') -> dict:
+    """The numeric fields of a provider's usage object, flattened one level deep.
+
+    Numbers only: a usage object carries counts, and anything else (text, ids)
+    is dropped so the log can never hold message content.
+    """
+    out: dict = {}
+    if not isinstance(raw_usage, dict):
+        return out
+    for key, value in raw_usage.items():
+        name = f'{prefix}{key}'
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)):
+            out[name] = value
+        elif isinstance(value, dict) and not prefix:
+            out.update(_usage_counters(value, prefix=f'{key}.'))
+    return out
+
+
+def _log_raw_usage(cfg: ModelConfig, raw_usage, *, streamed: bool) -> None:
+    """Log the provider's own usage counters as received, before any normalisation.
+
+    Diagnostic for 2026-11-16: whether an Anthropic-style relay counts cached
+    tokens inside input_tokens (then parse_usage would count them twice). On by
+    default while that is unsettled; app-config ``diagnostics.rawUsage: false``
+    turns it off. Never raises.
+    """
+    try:
+        from personai.config import load_app_config
+        section = load_app_config().get('diagnostics')
+        if isinstance(section, dict) and section.get('rawUsage') is False:
+            return
+        counters = _usage_counters(raw_usage)
+        if not counters:
+            return
+        _log.info('raw-usage protocol=%s provider=%s model=%s streamed=%s %s',
+                  cfg.protocol, cfg.provider_id, cfg.model, streamed,
+                  ' '.join(f'{k}={v}' for k, v in sorted(counters.items())))
+    except Exception:  # noqa: BLE001
+        _log.debug('raw usage logging failed', exc_info=True)
+
+
 def _record_usage(cfg: ModelConfig, raw_usage, *, messages: list[dict],
                   output_text: str = '', tool_calls=None, tools=None,
                   streamed: bool, status: str, timer) -> None:
+    _log_raw_usage(cfg, raw_usage, streamed=streamed)
     from personai.metrics.usage import record_call
     record_call(raw_usage, messages=messages, output_text=output_text,
                 tool_calls=tool_calls, tools=tools, provider_id=cfg.provider_id,
