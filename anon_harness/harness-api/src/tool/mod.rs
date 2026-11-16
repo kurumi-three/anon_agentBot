@@ -69,8 +69,9 @@ pub struct ToolContext<'a> {
 ///
 /// # ⚠ 跨边界纪律
 ///
-/// 它会以值的形式过 dylib 边界，**判别式是 ABI 的一部分**：变体增删/重排必须同时
-/// +1 [`crate::ABI_VERSION`]（与 [`crate::model::ModelRef`] 同一条纪律）。
+/// 它会以值的形式过 dylib 边界，**判别式是 ABI 的一部分**：变体增删/重排是破环变更，
+/// 必须同批重建宿主与全部插件（开发阶段不递增 [`crate::ABI_VERSION`]，与
+/// [`crate::model::ModelRef`] 同一条纪律）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolOutcome {
     /// 成功，正文给模型。

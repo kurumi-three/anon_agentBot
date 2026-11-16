@@ -27,8 +27,8 @@ use crate::service::ServiceInterface;
 ///
 /// # ⚠ 跨边界纪律
 ///
-/// 它会过 dylib 边界；增删/重排变体属于 ABI 变更，必须同时 +1
-/// [`crate::ABI_VERSION`](crate::ABI_VERSION)。
+/// 它会过 dylib 边界；增删/重排变体是破环变更，必须同批重建宿主与全部插件
+/// （开发阶段不递增 [`ABI_VERSION`](crate::ABI_VERSION)）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PackKind {
     /// agent 级规则与约束；只允许用户/配置选择。

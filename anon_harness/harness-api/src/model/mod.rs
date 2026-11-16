@@ -99,7 +99,8 @@ pub trait Embedding: Model {
 /// # ⚠ 跨边界纪律
 ///
 /// 它会过 dylib 边界，**判别式是 ABI 的一部分**：变体增删/重排会让旧插件的写入被
-/// 静默读成另一个变体。任何变体变动都必须同时 +1 [`crate::ABI_VERSION`]。
+/// 静默读成另一个变体。任何变体变动都必须同批重建宿主与全部插件（开发阶段不递增
+/// [`crate::ABI_VERSION`]）。
 #[derive(Clone, Copy)]
 pub enum ModelRef {
     /// 生成模型。

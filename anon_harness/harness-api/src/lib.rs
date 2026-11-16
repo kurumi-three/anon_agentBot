@@ -37,29 +37,7 @@ pub use plugin::{
 pub use priority::Priority;
 
 /// 跨 dylib 契约版本；宿主加载插件时**第一个**校验它。
-///
-/// 判据不是"改了代码"，而是"旧插件配新宿主会不会不安全"。除了函数表增删，**布局变化**
-/// 也必须 +1：边界结构体增删字段、跨边界枚举增删/重排变体、能力 trait 增删方法
-/// （方法就是 vtable 槽位，加默认实现也照样占槽）。
-///
-/// 枚举移位最危险 —— 它不报错：`ModelRef` 多一个变体后，旧插件写入的判别值会被新宿主
-/// 读成另一个变体，静默错位到 UB 才炸。版本不一致时宿主在调用任何符号前拒绝加载
-/// （`LoadError::VersionMismatch`），把静默错位换成明确错误。
-///
-/// 版本历史：
-/// - **3 → 4**：`LlmModel` 增加 `encode` / `decode`；
-/// - **4 → 5**：删除 `HostApi` 能力表与全局 `host` 静态 —— 宿主对象直接放进 `PluginContext`；
-///   生命周期改为 **只有 `on_load` 接收上下文**（`enable` / `disable` 无参，插件用
-///   `ContextSlot` 自己保存与读取），函数表签名随之变化；
-/// - **5 → 6**：启动代理改为服务（`harness:proxy`）——`Proxy` 增加 `name()`，删除
-///   `PluginContext.proxies` 字段与 `ProxyManager`；
-/// - **6 → 7**：`LlmModel` 的 `encode` / `complete` 增加 `tools` 参数（请求带工具定义），
-///   `Reply` 增加 `tool_calls` 字段（工具调用回传与解析）；
-/// - **7 → 8**：`LlmModel` 增加 `stream`（流式增量回调），新增跨边界枚举 `Delta`；
-/// - **8 → 9**：提供商容器更名 `ProviderService` 并依附服务表 —— `register` 增加注册来源，
-///   新增统一装载入口 `load`（默认方法）；内置提供商改由宿主经服务表登记，
-///   装配器不再直连静态容器。
-pub const ABI_VERSION: u32 = 9;
+pub const ABI_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NamespacedKey {
