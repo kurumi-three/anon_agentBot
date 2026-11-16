@@ -4,8 +4,6 @@ import type { UsageStats } from '../types';
 import type { TaskBridgeClient } from '../bridge';
 import { axisLabels } from '../lib/stats';
 import {
-  cacheHitRate,
-  compactTokens,
   costNote,
   formatCost,
   formatHitRate,
@@ -17,6 +15,7 @@ import {
 import { LineChart } from './LineChart';
 import { SpaceIcon } from './SpaceNav';
 import { UsageGuide } from './UsageGuide';
+import { UsageBars, UsageKpis } from './UsageOverview';
 
 type Props = { bridge: TaskBridgeClient | null; onOpenSettings: () => void };
 const RANGES = [7, 14, 30] as const;
@@ -48,25 +47,20 @@ export function UsagePage({ bridge, onOpenSettings }: Props) {
   const currency = stats?.currency || 'CNY';
   const totals = stats?.totals;
   const labels = axisLabels((stats?.series || []).map((bucket) => bucket.day));
-  const cacheRate = cacheHitRate(totals);
   const sourceTotal = (stats?.bySource || []).reduce(
     (sum, row) => sum + row.promptTokens + row.completionTokens, 0,
   );
   const note = costNote(stats, currency);
   const empty = Boolean(stats && !stats.firstRecordAt);
-  const kpis = [
-    { label: `花费 · ${days} 天`, value: formatCost(totals?.cost, currency), hint: '按模型单价估算，未定价的不计入', icon: 'tasks' as const },
-    { label: `输入 · ${days} 天`, value: formatTokens(totals?.promptTokens), hint: stats ? `其中缓存命中 ${formatTokens(totals?.cachedTokens)}` : '等待读取用量', icon: 'workspace' as const },
-    { label: `输出 · ${days} 天`, value: formatTokens(totals?.completionTokens), hint: stats ? `其中推理 ${formatTokens(totals?.reasoningTokens)}` : '等待读取用量', icon: 'archive' as const },
-    { label: '模型调用', value: stats ? String(totals?.calls || 0) : '—', hint: cacheRate === null ? '尚无已报告缓存的输入' : `已报告请求命中率 ${formatHitRate(totals)}`, icon: 'dashboard' as const },
-  ];
 
   return <section className="dashboard usage-page" aria-label="用量统计">
-    <div className="dashboard-toolbar"><div><h3>模型用量</h3>
-      <span className="dashboard-hint">每次模型调用一行记录；花费按「设置 → 模型」里填的单价估算</span></div>
-      <div className="dashboard-toolbar-spacer" />
+    <div className="dashboard-toolbar">
       <div className="dashboard-tabs" aria-label="统计时间范围">{RANGES.map(range => <button key={range} type="button"
         className={`dashboard-tab${range === days ? ' active' : ''}`} aria-pressed={range === days} onClick={() => setDays(range)}>{range} 天</button>)}</div>
+      <div className="dashboard-toolbar-spacer" />
+      {totals && <span className="usage-total-cost">{totals.cost == null
+        ? <button type="button" className="usage-price-link" onClick={onOpenSettings}>填写单价后显示花费</button>
+        : <><b>≈{formatCost(totals.cost, currency)}</b> 按单价估算</>}</span>}
       <button type="button" className="toolbar-btn tiny" onClick={() => void load(days)} disabled={!bridge || loading}>{loading ? '读取中…' : '刷新'}</button>
     </div>
     {error && <div className="dashboard-error" role="alert">{error}</div>}
@@ -76,25 +70,14 @@ export function UsagePage({ bridge, onOpenSettings }: Props) {
         想看到花费，先在「设置 → 模型」里给用到的模型填上单价（元/百万 token）。</p></div>
       <button className="toolbar-btn" onClick={onOpenSettings}><SpaceIcon name="settings" size={16} />打开模型设置</button>
     </div>}
-    <div className="stat-grid">{kpis.map(item => <article className="stat-card" key={item.label}>
-      <div className="stat-card-heading"><span className="stat-card-label">{item.label}</span><span className="stat-card-icon"><SpaceIcon name={item.icon} size={19} /></span></div>
-      <div className="stat-card-value">{item.value}</div><div className="stat-card-hint">{item.hint}</div>
-    </article>)}</div>
-    {totals && <UsageGuide totals={totals} />}
-    <div className="dashboard-charts">
-      <article className="dashboard-panel"><div className="panel-heading"><div><h3>Token 用量</h3><p>最近 {days} 天 · 按逻辑日统计</p></div></div>
-        <LineChart series={[
-          { label: '输入', values: usageSeriesValues(stats, 'promptTokens'), color: 'var(--brand)', area: true },
-          { label: '输出', values: usageSeriesValues(stats, 'completionTokens'), color: 'var(--green)' },
-          { label: '其中缓存命中', values: usageSeriesValues(stats, 'cachedTokens'), color: 'var(--brand-accent)' },
-        ]} labels={labels} height={190} formatTick={compactTokens}
-          emptyHint={loading ? '读取中…' : error ? '用量暂不可用' : '这段时间还没有调用'} />
-      </article>
-      <article className="dashboard-panel"><div className="panel-heading"><div><h3>每日花费</h3><p>按当前单价估算，改价会影响历史</p></div></div>
-        <LineChart series={[{ label: `花费（${currency === 'USD' ? '$' : '¥'}）`, values: usageSeriesValues(stats, 'cost'), color: 'var(--red)', area: true }]}
-          labels={labels} height={190} emptyHint={loading ? '读取中…' : '还没有可计价的花费'} />
-      </article>
-    </div>
+    <UsageKpis totals={totals} loading={loading} />
+    <UsageBars series={stats?.series || []} loading={loading} />
+    {totals?.cost != null && totals.cost > 0 && <article className="dashboard-panel">
+      <div className="panel-heading"><div><h3>每日花费</h3><p>按当前单价估算，改价会影响历史</p></div></div>
+      <LineChart series={[{ label: `花费（${currency === 'USD' ? '$' : '¥'}）`, values: usageSeriesValues(stats, 'cost'), color: 'var(--red)', area: true }]}
+        labels={labels} height={150} emptyHint={loading ? '读取中…' : '还没有可计价的花费'} />
+    </article>}
+    {totals && <details className="usage-guide-fold"><summary>这些数字怎么算？</summary><UsageGuide totals={totals} /></details>}
     <div className="overview-bottom">
       <article className="dashboard-panel"><div className="panel-heading"><div><h3>按模型</h3><p>token 量降序</p></div></div>
         <div className="usage-table">{stats?.byModel.map(row => <div key={`${row.providerId}-${row.model}`} className="usage-row">

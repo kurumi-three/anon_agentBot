@@ -2618,6 +2618,14 @@ button.topbar-stat.review {
 .usage-row-name strong { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .usage-row-name small, .usage-row-metrics small { color: var(--muted); font-size: 10px; }
 .usage-row-metrics small.usage-row-swap { color: var(--gold-ink); }
+.usage-total-cost { display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap;
+  font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; }
+.usage-total-cost b { font-size: 15px; font-weight: 600; color: var(--ink); }
+.usage-price-link { border: 0; background: none; padding: 0; color: var(--brand-ink); font-size: 12px; cursor: pointer; }
+.usage-price-link:hover { text-decoration: underline; }
+.usage-guide-fold > summary { cursor: pointer; font-size: 12px; color: var(--muted); padding: 2px 0; }
+.usage-guide-fold > summary:hover { color: var(--ink); }
+.usage-page .uo-chart { margin-top: -8px; }
 .usage-row-metrics { display: flex; gap: 12px; }
 .usage-row-cost { margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums; }
 .usage-row-cost.unpriced { color: var(--muted); }
