@@ -23,12 +23,21 @@ export function formatCost(value: number | null | undefined, currency = 'CNY'): 
   return `${symbol}${value.toFixed(2)}`;
 }
 
+/** 命中率只读这三项：桌面空间与管理后台的用量行都带着它们。 */
+type CacheFields = Pick<UsageBucket, 'promptTokens' | 'cachedTokens'> & { cacheInputTokens?: number };
+
 /** 仅计算有缓存报告的请求；旧接口缺少覆盖字段时兼容原输入口径。 */
-export function cacheHitRate(bucket: UsageBucket | null | undefined): number | null {
+export function cacheHitRate(bucket: CacheFields | null | undefined): number | null {
   const prompt = Number(bucket?.cacheInputTokens ?? bucket?.promptTokens ?? 0);
   if (prompt <= 0) return null;
   const cached = Number(bucket?.cachedTokens ?? 0);
   return Math.max(0, Math.min(1, cached / prompt));
+}
+
+/** 命中率的显示文字：一位小数的百分比；没有可计算的输入时为「未报告」。 */
+export function formatHitRate(bucket: CacheFields | null | undefined): string {
+  const rate = cacheHitRate(bucket);
+  return rate === null ? '未报告' : `${(rate * 100).toFixed(1)}%`;
 }
 
 /** 纵轴刻度的紧凑写法：轴宽只有几十像素，「300000」会被裁掉，写成「30万」。 */
