@@ -31,5 +31,5 @@ export type MemoryPage = { items: MemoryRow[]; total: number; nextBefore?: numbe
 export type LogPage = { items: { id: string; source: string; level: string; text: string }[]; total: number; truncated: boolean };
 export type ModelProtocol = 'openai' | 'openai-responses' | 'anthropic';
 export type ThinkingMode = 'default' | 'disabled' | 'enabled';
-export type Provider = { protocol?: ModelProtocol; thinkingMode?: ThinkingMode; supportsImages?: boolean; contextWindow?: number | null; id: string; name: string; baseUrl: string; model: string; temperature: number; enabled: boolean; hasCredential: boolean };
+export type Provider = { protocol?: ModelProtocol; thinkingMode?: ThinkingMode; supportsImages?: boolean; usageInputIncludesCache?: boolean; contextWindow?: number | null; id: string; name: string; baseUrl: string; model: string; temperature: number; enabled: boolean; hasCredential: boolean };
 export type Settings = { revision: string; providers: Provider[]; selectedProviderId: string; autoMemoryEnabled: boolean; conversationHabitsEnabled: boolean };
