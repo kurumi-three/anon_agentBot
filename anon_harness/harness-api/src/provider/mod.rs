@@ -12,8 +12,8 @@
 //! 不按能力拆成 `LlmProvider` / `DecisionProvider` 多个 trait：每个跨 dylib 的 trait
 //! 都要独立 vtable 与登记路径，容器还得同时接受几种 trait object。能力差异体现在
 //! [`Provider::load`] 的产物 [`ModelRef`] 上（`Llm` / `Decision` / `Embedding`）——
-//! 登记一条，装载后按变体分发。新增能力 = 给 `ModelRef` 加变体并 +1
-//! [`ABI_VERSION`](crate::ABI_VERSION)。
+//! 登记一条，装载后按变体分发。新增能力 = 给 `ModelRef` 加变体，并同批重建宿主与
+//! 全部插件（开发阶段不递增 [`ABI_VERSION`](crate::ABI_VERSION)）。
 
 use std::path::{Path, PathBuf};
 
