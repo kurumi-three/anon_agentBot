@@ -241,17 +241,36 @@ def normalize_response(protocol, data):
     return {'choices': [{'message': message, 'finish_reason': reason}], 'usage': response_usage(protocol, data)}
 
 
+def served_model(protocol, data):
+    """The model the vendor's reply says answered, or ''.
+
+    OpenAI's and Anthropic's replies carry it at the top; a Responses reply
+    too, or under ``response`` in a stream event. A relay may answer with a
+    model other than the one asked for; see personai.metrics.served_model.
+    """
+    if not isinstance(data, dict):
+        return ''
+    value = data.get('model')
+    if not value and isinstance(data.get('response'), dict):
+        value = data['response'].get('model')
+    if not value and isinstance(data.get('message'), dict):
+        value = data['message'].get('model')
+    return str(value).strip()[:200] if isinstance(value, str) else ''
+
+
 class StreamDecoder:
     """Decode text-only streaming calls; tool decisions use non-stream completions."""
     def __init__(self, protocol):
         self.protocol = protocol
         self.usage = None
         self.done = False
+        self.served = ''
 
     def feed(self, obj):
         kind = obj.get('type', '')
         if kind in ('error', 'response.failed', 'response.incomplete') or obj.get('error'):
             raise RuntimeError('Provider stream reported an error or incomplete response')
+        self.served = served_model(self.protocol, obj) or self.served
         if self.protocol == 'anthropic':
             if kind == 'message_start':
                 self.usage = obj.get('message', {}).get('usage') or self.usage

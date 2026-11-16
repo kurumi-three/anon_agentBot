@@ -33,9 +33,19 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
     streamed INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'ok',
     latency_ms INTEGER,
-    cache_reported INTEGER NOT NULL DEFAULT 0
+    cache_reported INTEGER NOT NULL DEFAULT 0,
+    served_model TEXT NOT NULL DEFAULT ''
 )
 """
+
+# Columns added after the first release, with their DDL; an older usage.db
+# gains them on its next write.
+_ADDED_COLUMNS = {
+    'cache_reported': 'cache_reported INTEGER NOT NULL DEFAULT 0',
+    # The model the vendor's reply named, when it named one (2026-11-16):
+    # a relay may answer with another model than the one asked for.
+    'served_model': "served_model TEXT NOT NULL DEFAULT ''",
+}
 
 
 def db_path() -> Path:
@@ -44,7 +54,8 @@ def db_path() -> Path:
 
 def append(usage: Usage, *, source: str, session_id: str = '',
            provider_id: str = '', provider_name: str = '', model: str = '',
-           streamed: bool = False, status: str = 'ok', latency_ms=None) -> None:
+           streamed: bool = False, status: str = 'ok', latency_ms=None,
+           served_model: str = '') -> None:
     """Append one call. Schema and rows remain compatible with existing usage.db."""
     path = db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -55,19 +66,22 @@ def append(usage: Usage, *, source: str, session_id: str = '',
         # Idempotent DDL also handles a database cleared/replaced while the app
         # stays open; a path-only schema cache cannot detect that replacement.
         conn.execute(_SCHEMA)
-        if 'cache_reported' not in {r[1] for r in conn.execute(f'PRAGMA table_info({TABLE})')}:
-            conn.execute(f'ALTER TABLE {TABLE} ADD COLUMN cache_reported INTEGER NOT NULL DEFAULT 0')
+        present = {r[1] for r in conn.execute(f'PRAGMA table_info({TABLE})')}
+        for name, ddl in _ADDED_COLUMNS.items():
+            if name not in present:
+                conn.execute(f'ALTER TABLE {TABLE} ADD COLUMN {ddl}')
         conn.execute(f'CREATE INDEX IF NOT EXISTS idx_llm_usage_created ON {TABLE}(created_at)')
         conn.execute(f"""INSERT INTO {TABLE}
             (created_at, source, session_id, provider_id, provider_name, model,
              prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens,
-             estimated, streamed, status, latency_ms, cache_reported)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+             estimated, streamed, status, latency_ms, cache_reported, served_model)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (now.strftime('%Y-%m-%dT%H:%M:%S.000Z'), str(source or 'other'), str(session_id or ''),
              str(provider_id or ''), str(provider_name or ''), str(model or ''),
              usage.prompt_tokens, usage.completion_tokens, usage.cached_tokens, usage.reasoning_tokens,
              int(usage.estimated), int(streamed), str(status or 'ok'),
-             None if latency_ms is None else int(latency_ms), int(usage.cache_reported or usage.cached_tokens > 0)))
+             None if latency_ms is None else int(latency_ms), int(usage.cache_reported or usage.cached_tokens > 0),
+             str(served_model or '').strip()[:200]))
         clock = time.monotonic()
         should_prune = clock - _last_pruned.get(str(path), float('-inf')) >= 86400
         if should_prune:
@@ -99,8 +113,13 @@ def read_records(since_iso: str):
             yield None, iter(())
             return
         first = conn.execute(f'SELECT MIN(created_at) FROM {TABLE}').fetchone()[0]
-        cache_column = 'cache_reported' if 'cache_reported' in {r[1] for r in conn.execute(f'PRAGMA table_info({TABLE})')} else '0'
-        rows = conn.execute(f"""SELECT {cache_column} AS cache_reported, created_at, source, provider_id, provider_name, model,
+        # The read path never alters the table: an older database without a
+        # later column reads it as its default.
+        present = {r[1] for r in conn.execute(f'PRAGMA table_info({TABLE})')}
+        cache_column = 'cache_reported' if 'cache_reported' in present else '0'
+        served_column = 'served_model' if 'served_model' in present else "''"
+        rows = conn.execute(f"""SELECT {cache_column} AS cache_reported, {served_column} AS served_model,
+            created_at, source, provider_id, provider_name, model,
             prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens, estimated
             FROM {TABLE} WHERE created_at >= ? ORDER BY created_at, id""", (since_iso,))
         yield first, rows

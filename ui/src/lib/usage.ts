@@ -49,6 +49,20 @@ export function formatPercent(rate: number): string {
   return `${text}%`;
 }
 
+type ServedFields = { swappedCalls?: number; servedCalls?: number; servedAs?: { model: string; calls: number }[] };
+
+/**
+ * 回复里的模型和请求的不一样时的提示，例如「3/40 次实际由 gpt-4o-mini 回答」；
+ * 没有被换过、或旧记录没存回复模型时为空。
+ */
+export function swapNote(row: ServedFields | null | undefined): string {
+  const swappedCalls = Number(row?.swappedCalls || 0);
+  if (swappedCalls <= 0) return '';
+  const names = (row?.servedAs || []).map(item => item.model).filter(Boolean);
+  const shown = names.slice(0, 2).join('、') + (names.length > 2 ? ' 等' : '');
+  return `${swappedCalls}/${Number(row?.servedCalls || 0)} 次实际由 ${shown || '其他模型'} 回答`;
+}
+
 /** 命中率的显示文字；没有可计算的输入时为「未报告」。 */
 export function formatHitRate(bucket: CacheFields | null | undefined): string {
   const rate = cacheHitRate(bucket);

@@ -8,6 +8,7 @@ import httpx
 from personai.common.log import get_logger
 from .model_config import ModelConfig
 from .adapters import ProviderAdapter, _chunk_usage, _chunk_delta
+from . import provider_protocols
 from .provider_protocols import ProviderResponseError, ProviderHTTPError
 from .provider_transport import post as _post, stream as _stream, get_bytes as _get_bytes, RequestCancelled, RequestDeadlineExceeded
 
@@ -99,14 +100,18 @@ def _log_raw_usage(cfg: ModelConfig, raw_usage, *, streamed: bool) -> None:
         _log.debug('raw usage logging failed', exc_info=True)
 
 
+def _decoded_served(decoder) -> str:
+    return str(getattr(decoder, 'served', '') or '')
+
+
 def _record_usage(cfg: ModelConfig, raw_usage, *, messages: list[dict],
                   output_text: str = '', tool_calls=None, tools=None,
-                  streamed: bool, status: str, timer) -> None:
+                  streamed: bool, status: str, timer, served: str = '') -> None:
     _log_raw_usage(cfg, raw_usage, streamed=streamed)
     from personai.metrics.usage import record_call
     record_call(raw_usage, messages=messages, output_text=output_text,
                 tool_calls=tool_calls, tools=tools, provider_id=cfg.provider_id,
-                provider_name=cfg.provider_name, model=cfg.model,
+                provider_name=cfg.provider_name, model=cfg.model, served_model=served,
                 streamed=streamed, status=status, latency_ms=timer.elapsed_ms())
 
 
@@ -237,18 +242,19 @@ def complete_chat_result(
     resp = _post_with_retry(url, headers, payload, timeout, retries, should_stop)
     if resp.status_code >= 400:
         raise ProviderHTTPError(resp.status_code, resp.text)
-    raw_usage, content, tool_calls, status = None, "", [], "error"
+    raw_usage, content, tool_calls, status, served = None, "", [], "error", ""
     try:
         body = resp.text
         # 个别兼容端点会无视 stream:false 返回 SSE，仍由同一出口记一次。
         if body.lstrip().startswith("data:") and adapter.accepts_sse_completion:
-            content, raw_usage = _parse_sse_with_usage(body, require_content=False)
+            content, raw_usage, served = _parse_sse_with_usage(body, require_content=False, with_model=True)
             if not content.strip():
                 raise RuntimeError("Provider SSE response did not include content.")
             status = "ok"
             return ChatCompletionResult(content=content, finish_reason="stop")
         data = resp.json()
         raw_usage = adapter.response_usage(data) if isinstance(data, dict) else None
+        served = _served_of(adapter, data)
         data = adapter.normalize_response(data)
         choice = (data.get("choices") or [{}])[0]
         message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
@@ -274,16 +280,27 @@ def complete_chat_result(
     finally:
         # A 2xx response may contain billable usage even when its content is invalid.
         _record_usage(cfg, raw_usage, messages=messages, output_text=content,
-                      tool_calls=tool_calls, tools=tools, streamed=False, status=status, timer=timer)
+                      tool_calls=tool_calls, tools=tools, streamed=False, status=status, timer=timer,
+                      served=served)
+
+
+def _served_of(adapter, data) -> str:
+    """The model the reply names; '' when the adapter cannot say or it fails."""
+    try:
+        reader = getattr(adapter, 'served_model', None)
+        return reader(data) if callable(reader) else ''
+    except Exception:  # noqa: BLE001
+        return ''
 
 
 def _parse_sse(body: str) -> str:
     return _parse_sse_with_usage(body)[0]
 
 
-def _parse_sse_with_usage(body: str, *, require_content: bool = True) -> tuple[str, Optional[dict]]:
+def _parse_sse_with_usage(body: str, *, require_content: bool = True, with_model: bool = False):
     full = []
     usage = None
+    served = ""
     for line in body.splitlines():
         if not line.startswith("data:"):
             continue
@@ -297,13 +314,14 @@ def _parse_sse_with_usage(body: str, *, require_content: bool = True) -> tuple[s
         if not isinstance(chunk, dict):
             continue
         usage = _chunk_usage(chunk) or usage
+        served = provider_protocols.served_model('openai', chunk) or served
         delta = _chunk_delta(chunk)
         if delta:
             full.append(delta)
     text = "".join(full)
     if not text and require_content:
         raise RuntimeError("Provider SSE response did not include content.")
-    return text, usage
+    return (text, usage, served) if with_model else (text, usage)
 
 
 def stream_chat(
@@ -407,13 +425,13 @@ def stream_chat(
                 raise RuntimeError("Provider stream ended before completion")
             text = "".join(collected)
             _record_usage(cfg, usage_raw, messages=messages, output_text=text, streamed=True,
-                          status="cancelled" if cancelled else "ok", timer=timer)
+                          status="cancelled" if cancelled else "ok", timer=timer, served=_decoded_served(decoder))
             return text
         except _RETRIABLE_ERRORS as e:
             # 只有连接阶段就失败(还没产出)才重试;否则已回调过 on_delta,重试会重复
             if responded:
                 _record_usage(cfg, usage_raw, messages=messages, output_text="".join(collected),
-                              streamed=True, status="error", timer=timer)
+                              streamed=True, status="error", timer=timer, served=_decoded_served(decoder))
                 raise
             if collected or attempt >= attempts:
                 _annotate_connect_error(e, attempts, "流式连接失败")
@@ -424,13 +442,13 @@ def stream_chat(
         except RequestCancelled:
             text = "".join(collected)
             _record_usage(cfg, usage_raw, messages=messages, output_text=text, streamed=True,
-                          status="cancelled", timer=timer)
+                          status="cancelled", timer=timer, served=_decoded_served(decoder))
             return text
         except Exception:
             # 已开始产出后断流:服务端多半已计费,按已收到的内容估算记一笔
             if responded:
                 _record_usage(cfg, usage_raw, messages=messages, output_text="".join(collected),
-                              streamed=True, status="error", timer=timer)
+                              streamed=True, status="error", timer=timer, served=_decoded_served(decoder))
             raise
     raise AssertionError("unreachable")
 

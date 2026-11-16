@@ -673,11 +673,19 @@ export type UsageBucket = {
 
 export type UsageDayBucket = UsageBucket & { day: string };
 
+/** The model a reply named instead of the one asked for, and how often. */
+export type ServedAs = { model: string; calls: number };
+
 export type UsageModelRow = UsageBucket & {
   providerId: string;
   providerName: string;
   model: string;
   priced: boolean;
+  /** Calls whose reply named a model at all; older records name none. */
+  servedCalls?: number;
+  /** Calls answered by another model than the one asked for. */
+  swappedCalls?: number;
+  servedAs?: ServedAs[];
 };
 
 export type UsageSourceRow = UsageBucket & { source: string };
