@@ -4,32 +4,71 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
 
-from personai.metrics import usage_store
+from personai.metrics import model_prices, usage_store
 from personai.common.log import get_logger
 from personai.metrics.reporting_time import (
     DEFAULT_DAYS, MAX_DAYS, day_bounds, hour_bounds, local_hour, local_logical_day, span_labels, week_of,
 )
 from personai.metrics.served_model import swapped
-from personai.metrics.usage_values import cost_of, nonnegative_int, normalize_pricing
+from personai.metrics.usage_values import cost_of, nonnegative_int, normalize_pricing, price_rate_value
 
 _log = get_logger('usage_stats')
 
-def _pricing_table() -> dict[tuple[str, str], dict[str, float]]:
-    """(provider_id, model) → 单价（元 / 百万 token）。未填写的 provider 不在表里。"""
+def _provider_prices() -> tuple[dict[tuple[str, str], dict[str, float]], dict[str, float]]:
+    """(provider_id, model) → 用户填的单价（元 / 百万 token），以及 provider_id → 标价倍率。"""
     try:
         from personai.common.settings_store import load_provider_settings
 
         providers = load_provider_settings().providers
     except Exception:  # noqa: BLE001
         _log.debug("读取模型单价失败", exc_info=True)
-        return {}
+        return {}, {}
     table: dict[tuple[str, str], dict[str, float]] = {}
+    rates: dict[str, float] = {}
     for provider in providers:
-        pricing = normalize_pricing(provider.get("pricing"))
         provider_id = str(provider.get("id") or "")
-        if provider_id and pricing:
+        if not provider_id:
+            continue
+        pricing = normalize_pricing(provider.get("pricing"))
+        if pricing:
             table[(provider_id, str(provider.get("model") or ""))] = pricing
-    return table
+        rate = price_rate_value(provider.get("priceRate"))
+        if rate is not None:
+            rates[provider_id] = rate
+    return table, rates
+
+
+class _Pricer:
+    """一条记录的花费（元）。2026-11-16 起照 magpie：用户填了单价就用它，
+    否则按 models.dev 上原厂的标价（美元）乘服务商的倍率，再按汇率换成元。"""
+
+    def __init__(self) -> None:
+        self.typed, self.rates = _provider_prices()
+        model_prices.refresh_in_background()
+        self.index = model_prices.price_index()
+        self.cny, self.fx_learnt = model_prices.cny_per_usd()
+        self._list: dict[str, Optional[dict[str, Any]]] = {}
+
+    def __call__(self, row: Mapping[str, Any]) -> tuple[Optional[float], str]:
+        """(花费, 来源)：来源为 "typed"（用户单价）、"list"（标价）或 ""（未计价）。"""
+        provider_id, model = str(row["provider_id"] or ""), str(row["model"] or "")
+        typed = self.typed.get((provider_id, model))
+        if typed is not None:
+            return cost_of(row, typed), "typed"
+        # the model that answered, when the reply named another one: magpie
+        # prices what was served on a real swap, as that is what was billed
+        served = str(row["served_model"] or "").strip()
+        name = served if served and swapped(model, served) else model
+        cost = self._list_price(name) or (self._list_price(model) if name != model else None)
+        if cost is None:
+            return None, ""
+        rate = self.rates.get(provider_id, 1.0)
+        return model_prices.list_cost_usd(row, cost) * rate * self.cny, "list"
+
+    def _list_price(self, model: str) -> Optional[dict[str, Any]]:
+        if model not in self._list:
+            self._list[model] = self.index.lookup(model)
+        return self._list[model]
 
 
 def _empty_bucket() -> dict[str, Any]:
@@ -72,7 +111,8 @@ def usage_overview(days: Optional[int] = DEFAULT_DAYS) -> dict[str, Any]:
         {
           "generatedAt", "days", "bucket": "hour" | "day" | "week", "currency": "CNY",
           "totals": {calls, promptTokens, completionTokens, cachedTokens, reasoningTokens,
-                     cost, estimatedCalls, unpricedCalls},
+                     cost, estimatedCalls, unpricedCalls, listPricedCalls},
+          "prices": {fetchedAt, cnyPerUsd, rateLearnt},
           "series": [{day, calls, promptTokens, completionTokens, cachedTokens, cost}],
               # day 是桶的起点：按天/按周为 YYYY-MM-DD，按小时为 YYYY-MM-DDTHH
           "byModel": [{providerId, providerName, model, priced, ...bucket}],
@@ -81,6 +121,7 @@ def usage_overview(days: Optional[int] = DEFAULT_DAYS) -> dict[str, Any]:
         }
 
     cost 为 None 表示这部分调用都没有单价，界面显示「—」而不是 0 元。
+    listPricedCalls 是按原厂标价估算的调用数（中转站实际收费可能不同）。
     """
     days = DEFAULT_DAYS if days is None else int(days)
     everything = days <= 0
@@ -95,7 +136,7 @@ def usage_overview(days: Optional[int] = DEFAULT_DAYS) -> dict[str, Any]:
         else:
             start, labels = day_bounds(days)
         start_iso = start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-    totals = {**_empty_bucket(), "estimatedCalls": 0, "unpricedCalls": 0}
+    totals = {**_empty_bucket(), "estimatedCalls": 0, "unpricedCalls": 0, "listPricedCalls": 0}
     series = {key: {"day": key, **_empty_bucket()} for key in labels}
     result: dict[str, Any] = {
         "generatedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -126,11 +167,14 @@ def usage_overview(days: Optional[int] = DEFAULT_DAYS) -> dict[str, Any]:
                 unit = result["bucket"] = "week"
                 span = span_labels(first_day, "week")
             series = {key: {"day": key, **_empty_bucket()} for key in span}
-        pricing = _pricing_table()
+        pricer = _Pricer()
+        result["prices"] = {"fetchedAt": pricer.index.fetched_at, "cnyPerUsd": pricer.cny,
+                            "rateLearnt": pricer.fx_learnt}
         for row in rows:
-            price = pricing.get((str(row["provider_id"] or ""), str(row["model"] or "")))
-            cost = cost_of(row, price)
+            cost, priced_by = pricer(row)
             _add(totals, row, cost)
+            if priced_by == "list":
+                totals["listPricedCalls"] += 1
             if row["estimated"]:
                 totals["estimatedCalls"] += 1
             if cost is None:
@@ -149,13 +193,14 @@ def usage_overview(days: Optional[int] = DEFAULT_DAYS) -> dict[str, Any]:
                 "providerId": model_key[0],
                 "providerName": str(row["provider_name"] or ""),
                 "model": model_key[1],
-                "priced": price is not None,
+                "priced": False,
                 # 2026-11-16, after magpie: calls whose reply named another
                 # model, and those models' names with their call counts
                 "servedCalls": 0, "swappedCalls": 0, "servedAs": {},
                 **_empty_bucket(),
             })
             _add(model_bucket, row, cost)
+            model_bucket["priced"] = model_bucket["priced"] or cost is not None
             served = str(row["served_model"] or "").strip()
             if served:
                 model_bucket["servedCalls"] += 1

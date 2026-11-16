@@ -68,6 +68,7 @@ include = ["personai*"]
 "personai" = ["skills/*/SKILL.md", "skills/*/workflow.json", "skills/*/references/*.md"]
 "personai.prompts.protocols" = ["*.md"]
 "personai.plugins" = ["official-plugins.json"]
+"personai.metrics" = ["model-prices.json"]
 
 [tool.ruff]
 target-version = "py310"

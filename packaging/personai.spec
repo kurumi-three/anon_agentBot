@@ -21,6 +21,8 @@ required_data = (
     # build_portable.ps1 passes the one filtered to this build's features.
     (Path(os.environ.get("PERSONAI_OFFICIAL_CATALOG") or ROOT / "personai" / "plugins" / "official-plugins.json"),
      "personai/plugins"),
+    # Model list prices the usage page starts from offline (tools/model_prices.py).
+    (ROOT / "personai" / "metrics" / "model-prices.json", "personai/metrics"),
     (ROOT / "examples" / "plugins", "examples/plugins"),
     (ROOT / ".personai" / "packs", ".personai/packs"),
     (ROOT / "personai" / "assets" / "companions", "personai/assets/companions"),

@@ -81,6 +81,7 @@ def main() -> int:
                                "sys.exit(c(prog_name='lint-imports'))"]) and ok
     print("== official plugin catalog", flush=True)
     ok = run("official-plugins", [sys.executable, str(ROOT / "tools" / "official_plugins.py"), "--check"]) and ok
+    ok = run("model-prices", [sys.executable, str(ROOT / "tools" / "model_prices.py"), "--check"]) and ok
     print("== import cycle", flush=True)
     cycle = largest_cycle()
     print(f"largest cycle: {len(cycle)} modules (ceiling {MAX_CYCLE_MODULES})")

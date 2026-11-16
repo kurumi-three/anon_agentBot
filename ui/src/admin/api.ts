@@ -23,7 +23,7 @@ export class AdminClient {
   }
 }
 export type UsageBucket = { calls: number; promptTokens: number; completionTokens: number; cachedTokens: number; cacheReportedCalls?: number; cacheInputTokens?: number; cacheMissTokens?: number; reasoningTokens?: number; cost: number | null };
-export type Usage = { days: number; bucket?: 'hour' | 'day' | 'week'; currency: string; totals: UsageBucket & { unpricedCalls: number; estimatedCalls: number }; series: (UsageBucket & { day: string })[]; byModel: (UsageBucket & { model: string; providerName: string; providerId: string; servedCalls?: number; swappedCalls?: number; servedAs?: { model: string; calls: number }[] })[]; bySource: (UsageBucket & { source: string })[] };
+export type Usage = { days: number; bucket?: 'hour' | 'day' | 'week'; currency: string; totals: UsageBucket & { unpricedCalls: number; estimatedCalls: number; listPricedCalls?: number }; prices?: { fetchedAt: string; cnyPerUsd: number; rateLearnt: boolean }; series: (UsageBucket & { day: string })[]; byModel: (UsageBucket & { model: string; providerName: string; providerId: string; servedCalls?: number; swappedCalls?: number; servedAs?: { model: string; calls: number }[] })[]; bySource: (UsageBucket & { source: string })[] };
 export type MemoryCategory = 'facts' | 'habits' | 'conversations';
 export type PendingMemory = { id: string; type: string; key: string; value: unknown; confidence: number; workspaceId?: string; createdAt?: string; policyHint?: string; };
 export type MemoryRow = { locator: Record<string, string | number>; title: string; text: string; revision: string; label?: string; channel?: string; scope?: string; createdAt?: string; active?: boolean; policyHint?: string };
@@ -31,5 +31,7 @@ export type MemoryPage = { items: MemoryRow[]; total: number; nextBefore?: numbe
 export type LogPage = { items: { id: string; source: string; level: string; text: string }[]; total: number; truncated: boolean };
 export type ModelProtocol = 'openai' | 'openai-responses' | 'anthropic';
 export type ThinkingMode = 'default' | 'disabled' | 'enabled';
-export type Provider = { protocol?: ModelProtocol; thinkingMode?: ThinkingMode; supportsImages?: boolean; contextWindow?: number | null; id: string; name: string; baseUrl: string; model: string; temperature: number; enabled: boolean; hasCredential: boolean };
+/** 用户自填单价，元 / 百万 token；填了就不用原厂标价。 */
+export type ProviderPricing = { input: number; output: number; cachedInput?: number };
+export type Provider = { protocol?: ModelProtocol; thinkingMode?: ThinkingMode; supportsImages?: boolean; contextWindow?: number | null; priceRate?: number | null; pricing?: ProviderPricing | null; id: string; name: string; baseUrl: string; model: string; temperature: number; enabled: boolean; hasCredential: boolean };
 export type Settings = { revision: string; providers: Provider[]; selectedProviderId: string; autoMemoryEnabled: boolean; conversationHabitsEnabled: boolean };

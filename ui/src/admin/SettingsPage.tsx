@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import type { AdminClient, ModelProtocol, Provider, Settings, ThinkingMode } from './api';
+import type { AdminClient, ModelProtocol, Provider, ProviderPricing, Settings, ThinkingMode } from './api';
 import { Modal, Notice, ResourceStatus, useResource, useToast } from './common';
 import { Icon } from './icons';
+import './ProviderPricing.css';
 
 const protocolLabel = (protocol?: ModelProtocol) => ({ openai: 'OpenAI 兼容', 'openai-responses': 'OpenAI Responses', anthropic: 'Anthropic Messages' }[protocol || 'openai']);
 
@@ -56,6 +57,26 @@ export function contextWindowValue(text: string): number | null | undefined {
   return parsed >= 1000 && parsed <= 10_000_000 ? parsed : undefined;
 }
 
+/** The typed rate on list prices: null when blank or 1, undefined when invalid. */
+export function priceRateValue(text: string): number | null | undefined {
+  const value = text.trim().replace(/[倍x×\s]/gi, '');
+  if (!value) return null;
+  if (!/^\d*\.?\d+$/.test(value)) return undefined;
+  const parsed = Number(value);
+  if (parsed === 1) return null;
+  return parsed >= 0.001 && parsed <= 100 ? parsed : undefined;
+}
+
+/** Typed prices (yuan per million): null when all blank, undefined when incomplete or invalid. */
+export function pricingValue(input: string, output: string, cached: string): ProviderPricing | null | undefined {
+  const parts = [input, output, cached].map(text => text.trim());
+  if (parts.every(part => !part)) return null;
+  const numbers = parts.map(part => (part === '' ? null : /^\d*\.?\d+$/.test(part) ? Number(part) : NaN));
+  const [inPrice, outPrice, cachePrice] = numbers;
+  if (inPrice === null || outPrice === null || numbers.some(n => n !== null && (!Number.isFinite(n) || n > 100_000))) return undefined;
+  return cachePrice === null ? { input: inPrice, output: outPrice } : { input: inPrice, output: outPrice, cachedInput: cachePrice };
+}
+
 function ProviderEditor({ client, settings, initial, onClose, onSaved }:{ client: AdminClient; settings: Settings; initial: Provider | null; onClose: () => void; onSaved: () => void }) {
   const [name, setName] = useState(initial?.name || '');
   const [baseUrl, setBaseUrl] = useState(initial?.baseUrl || 'https://api.openai.com');
@@ -68,6 +89,12 @@ function ProviderEditor({ client, settings, initial, onClose, onSaved }:{ client
   const [supportsImages, setSupportsImages] = useState(initial?.supportsImages ?? false);
   const [contextWindow, setContextWindow] = useState(initial?.contextWindow ? String(initial.contextWindow) : '');
   const windowValue = contextWindowValue(contextWindow);
+  const [priceRate, setPriceRate] = useState(initial?.priceRate ? String(initial.priceRate) : '');
+  const rateValue = priceRateValue(priceRate);
+  const [inPrice, setInPrice] = useState(initial?.pricing ? String(initial.pricing.input) : '');
+  const [outPrice, setOutPrice] = useState(initial?.pricing ? String(initial.pricing.output) : '');
+  const [cachePrice, setCachePrice] = useState(initial?.pricing?.cachedInput != null && initial.pricing.cachedInput !== initial.pricing.input ? String(initial.pricing.cachedInput) : '');
+  const typedPricing = pricingValue(inPrice, outPrice, cachePrice);
   const [credential, setCredential] = useState('');
   const [models, setModels] = useState<string[]>([]);
   const [result, setResult] = useState<Check | null>(null);
@@ -87,8 +114,10 @@ function ProviderEditor({ client, settings, initial, onClose, onSaved }:{ client
     <form className="form-stack" onSubmit={async e => {
       e.preventDefault(); if (busy) return;
       if (windowValue === undefined) { setResult({ ok: false, message: '上下文窗口须为 1000 到 10000000 之间的整数，或留空。' }); return; }
+      if (rateValue === undefined) { setResult({ ok: false, message: '标价倍率须为 0.001 到 100 之间的数字，或留空。' }); return; }
+      if (typedPricing === undefined) { setResult({ ok: false, message: '自填单价须同时填写输入和输出（元 / 百万 token），或全部留空。' }); return; }
       setBusy('save'); setResult(null);
-      try { await client.request('/providers', 'PUT', { revision: settings.revision, id: initial?.id || '', name, baseUrl, model, protocol, thinkingMode: supportsThinking ? thinkingMode : 'default', temperature, enabled, supportsImages, contextWindow: windowValue, credential: credential || null }); onSaved(); }
+      try { await client.request('/providers', 'PUT', { revision: settings.revision, id: initial?.id || '', name, baseUrl, model, protocol, thinkingMode: supportsThinking ? thinkingMode : 'default', temperature, enabled, supportsImages, contextWindow: windowValue, priceRate: rateValue, pricing: typedPricing, credential: credential || null }); onSaved(); }
       catch (error) { setResult({ ok: false, message: error instanceof Error ? error.message : '保存失败' }); }
       finally { setBusy(''); }
     }}>
@@ -111,6 +140,16 @@ function ProviderEditor({ client, settings, initial, onClose, onSaved }:{ client
       <p className="muted">按服务商提供的模型能力设置。勾选后，作为主模型时直接处理图片，不切换到备用视觉模型；连接测试只验证文字请求。</p>
       <label>上下文窗口（token，可留空）<input inputMode="numeric" value={contextWindow} onChange={e => setContextWindow(e.target.value)} placeholder="例如 128000" disabled={!!busy} /></label>
       <p className="muted">照服务商文档填写该模型的上下文长度。只用于日志里估算请求是否可能超出窗口，不会拦截或删减聊天内容；留空表示未知，不做判断。</p>
+      <label>标价倍率（可留空）<input inputMode="decimal" value={priceRate} onChange={e => setPriceRate(e.target.value)} placeholder="1" disabled={!!busy} /></label>
+      <p className="muted">用量页按模型原厂公布的价格（每天从 models.dev 更新）估算花费。中转站按倍率收费时填它的倍率，例如 0.5；官方服务留空。</p>
+      <details className="provider-pricing" open={!!initial?.pricing}><summary>自己填写单价</summary>
+        <p className="muted">元 / 百万 token。填了就不用原厂标价，也不再乘倍率；缓存命中留空按输入价算。</p>
+        <div className="pricing-row">
+          <label>输入<input inputMode="decimal" value={inPrice} onChange={e => setInPrice(e.target.value)} disabled={!!busy} /></label>
+          <label>输出<input inputMode="decimal" value={outPrice} onChange={e => setOutPrice(e.target.value)} disabled={!!busy} /></label>
+          <label>缓存命中<input inputMode="decimal" value={cachePrice} onChange={e => setCachePrice(e.target.value)} disabled={!!busy} /></label>
+        </div>
+      </details>
       <label className="switch"><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} disabled={!!busy} />启用</label>
       <p className="muted">测试使用当前表单，不会保存配置。连接测试最多等待 60 秒，会发送一条固定短消息，可能产生少量费用；不会发送聊天记录。</p>
       {result && <Notice error={!result.ok}>{result.message}</Notice>}

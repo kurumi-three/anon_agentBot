@@ -1,0 +1,5 @@
+/* 服务商编辑框里的「自己填写单价」：三格并排，窄屏换行。admin.css 另有未提交改动，单独放这里。 */
+.provider-pricing > summary { cursor: pointer; font-size: 13px; font-weight: 500; }
+.provider-pricing[open] > summary { margin-bottom: 8px; }
+.provider-pricing .pricing-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 8px; }
+@media (max-width: 560px) { .provider-pricing .pricing-row { grid-template-columns: 1fr; } }

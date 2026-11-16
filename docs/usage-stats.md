@@ -12,6 +12,7 @@
 | `personai/metrics/usage_values.py` | token 字段归一化、纯文本估算和单价校验；不依赖数据库或界面 |
 | `personai/metrics/usage_store.py` | `usage.db` 的建表、写入、保留期清理和只读游标 |
 | `personai/metrics/usage_stats.py` | 按日、模型和来源聚合，匹配单价；供空间桥接读取 |
+| `personai/metrics/model_prices.py` | 原厂标价：随包价表 `model-prices.json`、按名字匹配、阶梯价、后台每日刷新与美元汇率 |
 | `personai/metrics/reporting_time.py` | 仪表盘、用量页和日记共用的凌晨 4 点日界线 |
 
 日常模块只标注来源，经 `ModelService` 调用模型，由内部请求出口调用 `record_call` 一次。
@@ -65,14 +66,29 @@ Anthropic 中转的 `input_tokens/output_tokens + cache_read_input_tokens`
 
 ## 花费
 
-按「设置 → 模型」里每个模型填的单价（元/百万 token）估算，可填输入、输出、缓存命中三项；
-缓存命中留空按输入价算。**未填单价的调用不计入花费**，页面上显示「—」并注明「N 次调用没有
-填单价」，不显示成 0 元。
+不需要手填单价。做法照 [magpie](https://github.com/yetone/magpie)（`internal/catalog`）：
+每次调用按**模型原厂的标价**估算，价格来自 [models.dev](https://models.dev)（MIT），美元/百万 token。
 
-单价按 `(provider_id, model)` 匹配后在读取时套用：同一模型先用后补价也能算出历史花费，代价是改价会重算历史金额，
-页脚对此有说明。缓存命中的输入只按缓存价计一次，不会既算缓存价又算输入价。
-若同一个 provider 配置改成另一个模型，旧模型记录保留 token，但缺少匹配单价时不计入花费。
-不再把新模型的价格套给旧模型。NaN、无穷大和负单价会被过滤。
+- **价从哪来**：只取 models.dev 里「模型原厂自己的 API」那一家（`deepseek`、`xai`、`alibaba-cn` 等：
+  provider id 等于 `canonical_model_id` 的厂商，或厂商加地区）。中转站的价表不用，所以走中转站的调用
+  按原厂价估算，页面写「≈ 标价」。
+- **匹配**：模型名去掉路径、Bedrock 地区前缀后比较；也认 `canonical_model_id`、点和横线互换、
+  快照日期后缀（`-1017`）、窗口标记（`[1m]`）和中转站的频道前缀（`claude-deepseek-v4.1-flash`）。
+  两家原厂给同一名字报不同价时不认任何一家。$0 的条目（免费额度）不算标价。
+- **阶梯价**：整次请求按其输入（含缓存）所在的最高一档计价，和 models.dev / magpie 一致。
+- **换成人民币**：汇率取自 open.er-api.com，12 小时更新；还没取到时按 7.2 估算，总价悬停处会注明。
+- **被换模型**：回复里的模型确实是另一个（见「回复模型」一节）时，按实际回答的模型计价。
+- **倍率**：「设置 → 模型」里每个服务可填「标价倍率」（中转站的 0.5 倍等），标价乘它。
+- **自填单价**（可选，元/百万 token）：填了就用它、不乘倍率，用于原厂价表里没有的模型或包月折算。
+  缓存命中留空按输入价算。
+- **找不到价**的调用不计入花费，页面显示「—」并注明次数，不显示成 0 元。
+
+价表随包附带一份（`personai/metrics/model-prices.json`，`tools/model_prices.py` 生成，只留原厂条目，
+约 30 KB）。打开用量页时若数据目录 `cache/` 里的副本超过一天，后台线程从 models.dev 取新的；
+读取从不等网络，取失败 30 分钟内不重试。`PERSONAI_PRICE_REFRESH=0` 关掉刷新（本地测试套件默认如此）。
+
+价格在读取时套用，所以价表更新、改倍率或改单价都会重算历史金额，页脚有说明。
+缓存命中的输入只按缓存价计一次，不会既算缓存价又算输入价。NaN、无穷大和负单价会被过滤。
 
 ## 读路径
 

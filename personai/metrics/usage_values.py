@@ -145,6 +145,22 @@ def normalize_pricing(raw: Any) -> Optional[dict[str, float]]:
     }
 
 
+# A provider's markup or discount on list prices: a relay's "0.5 倍". Out of
+# this range is a typo, not a price.
+PRICE_RATE_MIN, PRICE_RATE_MAX = 0.001, 100.0
+
+
+def price_rate_value(raw: Any) -> Optional[float]:
+    """A provider's rate on list prices; None when unset or invalid (= 1)."""
+    if raw in (None, "") or isinstance(raw, bool):
+        return None
+    try:
+        rate = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return rate if math.isfinite(rate) and PRICE_RATE_MIN <= rate <= PRICE_RATE_MAX else None
+
+
 def cost_of(row: Mapping[str, Any], pricing: Optional[Mapping[str, float]]) -> Optional[float]:
     """单条记录的花费（元）；未定价返回 None。"""
     if not pricing:
