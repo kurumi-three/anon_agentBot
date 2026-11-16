@@ -29,37 +29,6 @@ def _pricing_table() -> dict[tuple[str, str], dict[str, float]]:
     return table
 
 
-def _cache_inclusive_providers() -> set[str]:
-    """Anthropic-protocol services whose input_tokens already include cache reads.
-
-    The official Anthropic API excludes them, so parse_usage adds them back; a
-    relay that includes them is then counted twice (seen 2026-11-16). The user
-    marks such a service, and the report subtracts the cache at read time. The
-    stored records are never rewritten, so unticking restores the old figures.
-    """
-    try:
-        from personai.common.settings_store import load_provider_settings
-
-        providers = load_provider_settings().providers
-    except Exception:  # noqa: BLE001
-        _log.debug("读取用量口径失败", exc_info=True)
-        return set()
-    return {str(p.get("id") or "") for p in providers
-            if p.get("usageInputIncludesCache") is True and p.get("protocol") == "anthropic" and p.get("id")}
-
-
-def _corrected(row: Mapping[str, Any], inclusive: set[str]) -> Mapping[str, Any]:
-    """The row as the service meant it: prompt minus the cache added back on record."""
-    if str(row["provider_id"] or "") not in inclusive:
-        return row
-    cached = nonnegative_int(row["cached_tokens"])
-    if not cached:
-        return row
-    fixed = {key: row[key] for key in row.keys()}
-    fixed["prompt_tokens"] = max(cached, nonnegative_int(row["prompt_tokens"]) - cached)
-    return fixed
-
-
 def _empty_bucket() -> dict[str, Any]:
     return {"calls": 0, "promptTokens": 0, "completionTokens": 0, "cachedTokens": 0,
             "reasoningTokens": 0, "cost": None, "cacheReportedCalls": 0, "cacheInputTokens": 0, "cacheMissTokens": 0}
@@ -125,9 +94,7 @@ def usage_overview(days: int = DEFAULT_DAYS) -> dict[str, Any]:
         if first is None:
             return result
         pricing = _pricing_table()
-        inclusive = _cache_inclusive_providers()
-        for raw_row in rows:
-            row = _corrected(raw_row, inclusive)
+        for row in rows:
             price = pricing.get((str(row["provider_id"] or ""), str(row["model"] or "")))
             cost = cost_of(row, price)
             _add(totals, row, cost)

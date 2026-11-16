@@ -34,10 +34,25 @@ export function cacheHitRate(bucket: CacheFields | null | undefined): number | n
   return Math.max(0, Math.min(1, cached / prompt));
 }
 
-/** 命中率的显示文字：一位小数的百分比；没有可计算的输入时为「未报告」。 */
+/**
+ * 命中率写成百分比，与 magpie 的 hitPct 一致：平时取整；只有取整会显示成
+ * 100% 或 0%、而实际不是全中或全没中时，才多给一到两位小数。
+ */
+export function formatPercent(rate: number): string {
+  let digits = 0;
+  let text = (100 * rate).toFixed(digits);
+  while (digits < 2 && rate > 0 && rate < 1 && (Number(text) >= 100 || Number(text) <= 0)) {
+    text = (100 * rate).toFixed(++digits);
+  }
+  if (rate < 1 && Number(text) >= 100) text = '99.99';
+  else if (rate > 0 && Number(text) <= 0) text = '0.01';
+  return `${text}%`;
+}
+
+/** 命中率的显示文字；没有可计算的输入时为「未报告」。 */
 export function formatHitRate(bucket: CacheFields | null | undefined): string {
   const rate = cacheHitRate(bucket);
-  return rate === null ? '未报告' : `${(rate * 100).toFixed(1)}%`;
+  return rate === null ? '未报告' : formatPercent(rate);
 }
 
 /** 纵轴刻度的紧凑写法：轴宽只有几十像素，「300000」会被裁掉，写成「30万」。 */

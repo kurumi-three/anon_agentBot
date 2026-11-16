@@ -1,4 +1,5 @@
 import './UsageGuide.css';
+import { formatPercent } from '../lib/usage';
 
 type Counters = { promptTokens: number; completionTokens: number; cachedTokens: number; reasoningTokens?: number;
   cacheReportedCalls?: number; cacheInputTokens?: number; cacheMissTokens?: number; estimatedCalls?: number; unpricedCalls?: number };
@@ -28,7 +29,7 @@ export function UsageGuide({ totals }: { totals: Counters }) {
       <i className="cache-unknown" style={{ flex: 1 }} />
     </div>
     <ul className="usage-cache-legend"><li><i className="cache-hit" />已报告命中：{fmt(b.cached)}</li><li><i className="cache-miss" />已报告未命中：{b.miss === null ? '未知' : fmt(b.miss)}</li><li><i className="cache-unknown" />缓存情况未知：{b.unknown === null ? '未知' : fmt(b.unknown)}</li></ul>
-    <p>{b.rate === null ? '尚无可计算缓存命中率的输入。' : `已报告请求的缓存命中率：${(b.rate * 100).toFixed(1)}%（${fmt(b.cached)} ÷ ${fmt(b.known!)}）。`}
+    <p>{b.rate === null ? '尚无可计算缓存命中率的输入。' : `已报告请求的缓存命中率：${formatPercent(b.rate)}（${fmt(b.cached)} ÷ ${fmt(b.known!)}）。`}
       {totals.cacheReportedCalls !== undefined && ` ${fmt(totals.cacheReportedCalls)} 次调用提供了可识别的缓存信息。`} 未报告或无法区分的旧记录不会被当成确定未命中。</p>
     <details><summary>为什么说一句话会有多次调用？费用怎么算？</summary>
       <p>一次对话可能包含选择工具、读取结果后继续回复等多次模型请求。这里统计请求次数，不是你发消息的次数。</p>

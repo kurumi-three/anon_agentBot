@@ -66,7 +66,6 @@ function ProviderEditor({ client, settings, initial, onClose, onSaved }:{ client
   const temperature = initial?.temperature ?? 0.7;
   const [enabled, setEnabled] = useState(initial?.enabled ?? true);
   const [supportsImages, setSupportsImages] = useState(initial?.supportsImages ?? false);
-  const [usageInputIncludesCache, setUsageInputIncludesCache] = useState(initial?.usageInputIncludesCache ?? false);
   const [contextWindow, setContextWindow] = useState(initial?.contextWindow ? String(initial.contextWindow) : '');
   const windowValue = contextWindowValue(contextWindow);
   const [credential, setCredential] = useState('');
@@ -89,7 +88,7 @@ function ProviderEditor({ client, settings, initial, onClose, onSaved }:{ client
       e.preventDefault(); if (busy) return;
       if (windowValue === undefined) { setResult({ ok: false, message: '上下文窗口须为 1000 到 10000000 之间的整数，或留空。' }); return; }
       setBusy('save'); setResult(null);
-      try { await client.request('/providers', 'PUT', { revision: settings.revision, id: initial?.id || '', name, baseUrl, model, protocol, thinkingMode: supportsThinking ? thinkingMode : 'default', temperature, enabled, supportsImages, usageInputIncludesCache: protocol === 'anthropic' && usageInputIncludesCache, contextWindow: windowValue, credential: credential || null }); onSaved(); }
+      try { await client.request('/providers', 'PUT', { revision: settings.revision, id: initial?.id || '', name, baseUrl, model, protocol, thinkingMode: supportsThinking ? thinkingMode : 'default', temperature, enabled, supportsImages, contextWindow: windowValue, credential: credential || null }); onSaved(); }
       catch (error) { setResult({ ok: false, message: error instanceof Error ? error.message : '保存失败' }); }
       finally { setBusy(''); }
     }}>
@@ -110,8 +109,6 @@ function ProviderEditor({ client, settings, initial, onClose, onSaved }:{ client
       </select></label><p className="muted">日常聊天建议快速回复；复杂推理可开启深度思考，等待时间通常更长。需要服务商支持此模型的思考模式切换。</p></>}
       <label className="switch"><input type="checkbox" checked={supportsImages} onChange={e => setSupportsImages(e.target.checked)} disabled={!!busy} />支持图片</label>
       <p className="muted">按服务商提供的模型能力设置。勾选后，作为主模型时直接处理图片，不切换到备用视觉模型；连接测试只验证文字请求。</p>
-      {protocol === 'anthropic' && <><label className="switch"><input type="checkbox" checked={usageInputIncludesCache} onChange={e => setUsageInputIncludesCache(e.target.checked)} disabled={!!busy} />用量里的输入已包含缓存</label>
-      <p className="muted">Anthropic 官方接口的输入不含缓存，保持不勾选。有些中转按 OpenAI 口径把缓存算进输入，勾选后用量页按服务商的实际口径显示输入、命中率和费用；只影响统计显示，不改动已保存的记录。</p></>}
       <label>上下文窗口（token，可留空）<input inputMode="numeric" value={contextWindow} onChange={e => setContextWindow(e.target.value)} placeholder="例如 128000" disabled={!!busy} /></label>
       <p className="muted">照服务商文档填写该模型的上下文长度。只用于日志里估算请求是否可能超出窗口，不会拦截或删减聊天内容；留空表示未知，不做判断。</p>
       <label className="switch"><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} disabled={!!busy} />启用</label>

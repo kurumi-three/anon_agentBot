@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { AdminClient, LogPage, Usage } from './api';
 import { UsageGuide } from '../components/UsageGuide';
-import { cacheHitRate, formatHitRate, sourceLabel } from '../lib/usage';
+import { cacheHitRate, formatHitRate, formatPercent, sourceLabel } from '../lib/usage';
 import { Empty, Pager, ResourceStatus, money, number, useResource } from './common';
 export function UsageChart({ usage }: { usage: Usage }) { const max = Math.max(1, ...usage.series.map(d => d.promptTokens + d.completionTokens)); const last = usage.series[usage.series.length - 1]; return <div className="chart" aria-label={usage.days + ' 天 Token 趋势'}><div className="chart-bars">{usage.series.map(day => <div className="chart-column" key={day.day} title={day.day + ': ' + number(day.promptTokens + day.completionTokens) + ' Token'}><i style={{ height: Math.max(2, 100 * (day.promptTokens + day.completionTokens) / max) + '%' }} /></div>)}</div><div className="chart-axis"><span>{usage.series[0]?.day}</span><span>{last?.day}</span></div></div>; }
 function cacheHint(usage: Usage): string {
@@ -13,7 +13,7 @@ function cacheHint(usage: Usage): string {
     cacheInputTokens: usage.totals.cacheInputTokens,
   } as Parameters<typeof cacheHitRate>[0]);
   if (rate === null) return '历史、技能说明和工具结果也计入';
-  return `历史、技能说明和工具结果也计入 · 已报告请求命中 ${(rate * 100).toFixed(1)}%`;
+  return `历史、技能说明和工具结果也计入 · 已报告请求命中 ${formatPercent(rate)}`;
 }
 
 function Metrics({ usage }: { usage: Usage }) {
