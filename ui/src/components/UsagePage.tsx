@@ -1,6 +1,6 @@
 /** 用量统计：token 消耗与按原厂标价估算的花费。按需拉取，不轮询。 */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { UsageStats } from '../types';
+import type { BalanceCard, UsageStats } from '../types';
 import type { TaskBridgeClient } from '../bridge';
 import { axisLabels } from '../lib/stats';
 import {
@@ -13,6 +13,7 @@ import {
   sourceLabel,
   usageSeriesValues,
 } from '../lib/usage';
+import { BalanceCards } from './BalanceCards';
 import { LineChart } from './LineChart';
 import { SpaceIcon } from './SpaceNav';
 import { UsageGuide } from './UsageGuide';
@@ -44,6 +45,21 @@ export function UsagePage({ bridge, onOpenSettings }: Props) {
   }, [bridge]);
   useEffect(() => { void load(days); return () => { ++generation.current; }; }, [days, load]);
 
+  // 余额和用量分开取：余额要问各家服务商，慢且可能失败，不能拖住用量。
+  const [balances, setBalances] = useState<BalanceCard[] | null>(null);
+  const [balanceLoading, setBalanceLoading] = useState(false);
+  const balanceRequest = useRef(0);
+  const loadBalances = useCallback(async (refresh: boolean) => {
+    const request = ++balanceRequest.current;
+    if (!bridge) return;
+    setBalanceLoading(true);
+    const reply = await bridge.providerBalances(refresh);
+    if (request !== balanceRequest.current) return;
+    if (reply.ok) setBalances(reply.cards);
+    setBalanceLoading(false);
+  }, [bridge]);
+  useEffect(() => { void loadBalances(false); return () => { ++balanceRequest.current; }; }, [loadBalances]);
+
   const currency = stats?.currency || 'CNY';
   const totals = stats?.totals;
   // 按小时的桶键是 YYYY-MM-DDTHH，轴上只写钟点
@@ -64,9 +80,10 @@ export function UsagePage({ bridge, onOpenSettings }: Props) {
       {totals && totals.calls > 0 && <span className="usage-total-cost" title={priceTitle(stats)}>{totals.cost == null
         ? '找不到这些模型的标价'
         : <><b>≈{formatCost(totals.cost, currency)}</b> 标价</>}</span>}
-      <button type="button" className="toolbar-btn tiny" onClick={() => void load(days)} disabled={!bridge || loading}>{loading ? '读取中…' : '刷新'}</button>
+      <button type="button" className="toolbar-btn tiny" onClick={() => { void load(days); void loadBalances(true); }} disabled={!bridge || loading}>{loading ? '读取中…' : '刷新'}</button>
     </div>
     {error && <div className="dashboard-error" role="alert">{error}</div>}
+    <BalanceCards cards={balances} loading={balanceLoading} />
     {empty && <div className="usage-empty">
       <div><strong>还没有用量记录。</strong>
         <p>从这次更新开始，桌宠聊天、QQ、空间委托以及日记、记忆提炼等后台调用都会记在这里。

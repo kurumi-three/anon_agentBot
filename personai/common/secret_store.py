@@ -145,11 +145,14 @@ class ProviderSecretStore:
         self,
         path: Path | None = None,
         *,
+        service: str = "PersonAI",
         available: bool | None = None,
         protector: Callable[[str], str] | None = None,
         unprotector: Callable[[str], str] | None = None,
     ) -> None:
         self.path = path or (get_personai_dir() / "provider-secrets.json")
+        # The keyring entry name: each store of its own (API keys, balance tokens).
+        self.service = service
         self.backend = _backend_name()
         self._keyring = _load_keyring() if self.backend == "keyring" else None
         self.available = (self.backend != "keyring" or self._keyring is not None) if available is None else available
@@ -188,7 +191,7 @@ class ProviderSecretStore:
                 raise SecretStoreError("未安装 keyring，无法访问系统钥匙环。")
             raw = load_json_guarded(self.path, {})
             ids = {str(x) for x in (raw.get("providers", []) if isinstance(raw, dict) else []) if isinstance(x, str)}
-            values = {pid: self._keyring.get_password("PersonAI", pid) for pid in ids}
+            values = {pid: self._keyring.get_password(self.service, pid) for pid in ids}
             return {k: v for k, v in values.items() if v}, ids
         encrypted = self._encrypted()
 

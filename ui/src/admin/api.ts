@@ -33,5 +33,5 @@ export type ModelProtocol = 'openai' | 'openai-responses' | 'anthropic';
 export type ThinkingMode = 'default' | 'disabled' | 'enabled';
 /** 用户自填单价，元 / 百万 token；填了就不用原厂标价。 */
 export type ProviderPricing = { input: number; output: number; cachedInput?: number };
-export type Provider = { protocol?: ModelProtocol; thinkingMode?: ThinkingMode; supportsImages?: boolean; contextWindow?: number | null; priceRate?: number | null; pricing?: ProviderPricing | null; id: string; name: string; baseUrl: string; model: string; temperature: number; enabled: boolean; hasCredential: boolean };
+export type Provider = { protocol?: ModelProtocol; thinkingMode?: ThinkingMode; supportsImages?: boolean; contextWindow?: number | null; priceRate?: number | null; pricing?: ProviderPricing | null; hasBalanceToken?: boolean; balanceUserId?: string; id: string; name: string; baseUrl: string; model: string; temperature: number; enabled: boolean; hasCredential: boolean };
 export type Settings = { revision: string; providers: Provider[]; selectedProviderId: string; autoMemoryEnabled: boolean; conversationHabitsEnabled: boolean };

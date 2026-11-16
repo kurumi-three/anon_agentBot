@@ -13,6 +13,7 @@
 | `personai/metrics/usage_store.py` | `usage.db` 的建表、写入、保留期清理和只读游标 |
 | `personai/metrics/usage_stats.py` | 按日、模型和来源聚合，匹配单价；供空间桥接读取 |
 | `personai/metrics/model_prices.py` | 原厂标价：随包价表 `model-prices.json`、按名字匹配、阶梯价、后台每日刷新与美元汇率 |
+| `personai/providers/balances.py` | 余额卡片：官方服务按地址识别、中转站探测、访问令牌查账户、一分钟缓存与上次读数 |
 | `personai/metrics/reporting_time.py` | 仪表盘、用量页和日记共用的凌晨 4 点日界线 |
 
 日常模块只标注来源，经 `ModelService` 调用模型，由内部请求出口调用 `record_call` 一次。
@@ -89,6 +90,31 @@ Anthropic 中转的 `input_tokens/output_tokens + cache_read_input_tokens`
 
 价格在读取时套用，所以价表更新、改倍率或改单价都会重算历史金额，页脚有说明。
 缓存命中的输入只按缓存价计一次，不会既算缓存价又算输入价。NaN、无穷大和负单价会被过滤。
+
+## 余额卡片
+
+用量页顶部每个账户一张余额卡，做法照 magpie（`internal/provider/balance.go`、`balance_probe.go`）。
+同一地址和密钥的多个模型服务合并成一张。停用的、没有密钥的、本机或内网地址的服务不查。
+
+- **官方服务按地址识别**，用服务的 API Key 问它自己的余额接口：DeepSeek（`/user/balance`，人民币和美元
+  分别列出，有赠送额时拆成赠送 / 充值）、Kimi（`.cn` 元 / `.ai` 美元）、OpenRouter（额度减已用）、
+  硅基流动（该接口已于 2026-08 停用，卡片说明去控制台看）、阶跃、智谱与 Z.ai（Coding Plan 地址不查）、
+  魔搭（魔粒）、AiHubMix。
+- **中转站自动探测**：先 sub2api 的 `/v1/usage`（`remaining`，美元），再 new-api / one-api 的
+  `/api/usage/token`（`data.total_available`，new-api 额度 500000 = 1 美元）。答过的接口记一天，
+  都没有的记六小时、期间不再问，也不出卡片。
+- **不限额度的令牌**：new-api 令牌设成不限额度时，按令牌查到的剩余没有意义（常为负数）。有的站会在同一回复里附上
+  账户额度（`user_quota`），就显示它；否则卡片提示到「设置 → 模型 → 余额查询」填该站的**访问令牌和用户 ID**，
+  改问 `/api/user/self`（`data.quota`，带 `New-Api-User` 头）；该地址不存在时再试 sub2api 的
+  `/api/v1/user/profile`（`data.balance`）。访问令牌和 API Key 一样加密保存（Windows DPAPI，
+  `balance-secrets.json`），不写进 `model-providers.json`，界面也不回显。
+- 请求都是对服务自己的地址（或厂商文档里的余额地址）发 GET，10 秒超时，不跟随重定向；唯一例外是同一地址末尾
+  加斜杠的跳转（有的中转站把 `/api/usage/token` 301 到 `/api/usage/token/`）。
+- 结果缓存一分钟，页面的「刷新」会强制重查；保存服务设置后也会重查。超时、429、5xx、连不上时显示上次查到的值
+  并注明时间，密钥被拒（401/403）则直接报错。读数缓存在数据目录的 `cache/balances.json`，
+  探测结果在 `cache/balance-probes.json`（按地址和密钥的摘要记录，不含密钥本身）。
+- 桌宠空间经 `providerBalances` 槽在后台线程查询，结果从 `balancesReady` 信号带请求号回来；
+  管理后台经 `GET /api/v1/admin/balances`。
 
 ## 读路径
 

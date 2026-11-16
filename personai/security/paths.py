@@ -10,7 +10,7 @@ SENSITIVE_DIRECTORIES = frozenset({
     '.config/gcloud',  # matched as adjacent components below
 })
 SENSITIVE_NAMES = frozenset({
-    'model-providers.json', 'provider-secrets.json', 'agent-api-token', 'secrets.json',
+    'model-providers.json', 'provider-secrets.json', 'balance-secrets.json', 'agent-api-token', 'secrets.json',
     '.netrc', '_netrc', '.git-credentials', '.npmrc', '.pypirc',
     'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'identity',
     'cookies', 'cookies.sqlite', 'login data', 'logins.json', 'key3.db', 'key4.db',

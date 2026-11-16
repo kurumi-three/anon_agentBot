@@ -202,7 +202,9 @@ def settings_snapshot():
                  {'hasCredential': bool(p.get('apiKey') or p.get('apiKeyStored')),
                   'contextWindow': context_window_value(p.get('contextWindow')),
                   'priceRate': price_rate_value(p.get('priceRate')),
-                  'pricing': normalize_pricing(p.get('pricing'))}
+                  'pricing': normalize_pricing(p.get('pricing')),
+                  'hasBalanceToken': bool(p.get('balanceToken')),
+                  'balanceUserId': str(p.get('balanceUserId') or '')}
                  for p in settings.providers]
     return {'revision': revision([cfg, settings.providers]), 'providers': providers,
             'selectedProviderId': settings.selected_provider_id or '',
@@ -305,10 +307,19 @@ def save_provider(body):
                 provider.pop('pricing', None)
             else:
                 provider['pricing'] = body.pricing.model_dump(exclude_none=True)
+        if body.balanceToken is not None:
+            provider['balanceToken'] = body.balanceToken.strip()
+        if body.balanceUserId is not None:
+            if body.balanceUserId:
+                provider['balanceUserId'] = body.balanceUserId
+            else:
+                provider.pop('balanceUserId', None)
         if body.credential is not None:
             provider['apiKey'] = body.credential
             provider['apiKeyStored'] = bool(body.credential)
         store.save_provider_settings(settings)
+        from personai.providers.balances import forget_balances
+        forget_balances()
         event_bus.publish('admin.settings_changed', {'section': 'models'}, source='admin')
         return settings_snapshot()
 

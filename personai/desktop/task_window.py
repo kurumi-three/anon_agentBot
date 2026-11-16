@@ -82,6 +82,8 @@ def _frontend_url() -> QUrl | None:
 
 
 _artifact_check_gate = threading.BoundedSemaphore(1)
+# One balance read at a time; each asks every service's host and can take seconds.
+_balance_gate = threading.BoundedSemaphore(1)
 _message_image_gate = threading.BoundedSemaphore(2)
 
 
@@ -127,6 +129,7 @@ class _TaskCanvasBridge(QObject):
     settingsReady = Signal(str)
     settingsError = Signal(str)
     chatModelsChanged = Signal(str)
+    balancesReady = Signal(str)
     _modelSettingsReceived = Signal()
     _sessionEventReceived = Signal(str)
     _taskEventReceived = Signal()
@@ -334,6 +337,32 @@ class _TaskCanvasBridge(QObject):
             return self._json({"ok": True, "stats": stats_service.stats_overview(int(days))})
         except Exception as exc:  # noqa: BLE001
             return self._json({"ok": False, "reason": str(exc), "stats": None})
+
+    @Slot(bool, str, result=str)
+    def providerBalances(self, refresh: bool, request_id: str) -> str:
+        """余额卡片：在后台线程里查各服务商，结果从 balancesReady 带 requestId 回来。"""
+        if not request_id or len(request_id) > 100 or not _balance_gate.acquire(blocking=False):
+            return self._json({'ok': False, 'reason': 'busy'})
+
+        def work():
+            try:
+                from personai.providers.balances import provider_balances
+                result = {'ok': True, 'cards': provider_balances(refresh=bool(refresh))}
+            except Exception:  # noqa: BLE001
+                _log.warning('余额查询失败', exc_info=True)
+                result = {'ok': False, 'reason': 'failed', 'cards': []}
+            finally:
+                _balance_gate.release()
+            try:
+                self.balancesReady.emit(self._json({'requestId': request_id, **result}))
+            except RuntimeError:
+                pass
+        try:
+            threading.Thread(target=work, name='provider-balances', daemon=True).start()
+        except Exception:  # noqa: BLE001
+            _balance_gate.release()
+            return self._json({'ok': False, 'reason': 'failed'})
+        return self._json({'ok': True})
 
     @Slot(int, result=str)
     def usageStats(self, days: int) -> str:

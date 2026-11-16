@@ -2,4 +2,5 @@
 .provider-pricing > summary { cursor: pointer; font-size: 13px; font-weight: 500; }
 .provider-pricing[open] > summary { margin-bottom: 8px; }
 .provider-pricing .pricing-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 8px; }
+.provider-pricing .balance-row { grid-template-columns: 2fr 1fr; }
 @media (max-width: 560px) { .provider-pricing .pricing-row { grid-template-columns: 1fr; } }
