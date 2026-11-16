@@ -199,7 +199,6 @@ def settings_snapshot():
                   (('id', ''), ('name', ''), ('baseUrl', ''), ('model', ''),
                    ('temperature', 0.7), ('enabled', True), ('protocol', 'openai'), ('thinkingMode', 'default'), ('supportsImages', False))} |
                  {'hasCredential': bool(p.get('apiKey') or p.get('apiKeyStored')),
-                  'usageInputIncludesCache': p.get('usageInputIncludesCache') is True,
                   'contextWindow': context_window_value(p.get('contextWindow'))}
                  for p in settings.providers]
     return {'revision': revision([cfg, settings.providers]), 'providers': providers,
@@ -286,8 +285,6 @@ def save_provider(body):
         # Older clients omit capabilities; keep an existing declaration on edit.
         if 'supportsImages' in body.model_fields_set or 'supportsImages' not in provider:
             provider['supportsImages'] = body.supportsImages
-        if 'usageInputIncludesCache' in body.model_fields_set:
-            provider['usageInputIncludesCache'] = body.usageInputIncludesCache
         # 0016: same rule for the context window. An explicit null clears it.
         if 'contextWindow' in body.model_fields_set:
             if body.contextWindow is None:
