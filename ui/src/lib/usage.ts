@@ -49,7 +49,22 @@ export function formatPercent(rate: number): string {
   return `${text}%`;
 }
 
-type ServedFields = { swappedCalls?: number; servedCalls?: number; servedAs?: { model: string; calls: number }[] };
+type ServedFields = { swappedCalls?: number; servedCalls?: number; servedAs?: { model: string; calls: number }[]; servedNames?: { model: string; calls: number }[] };
+
+/**
+ * 回复里自报的模型名，例如「实际回答：deepseek-ai/DeepSeek-V4.1-Flash-1017」；
+ * 不论是否被换都显示。没有任何回复报过模型名（旧记录、或服务不报）时为空。
+ */
+export function servedNote(row: ServedFields | null | undefined): string {
+  const names = (row?.servedNames || []).map(item => item.model).filter(Boolean);
+  if (!names.length) return '';
+  return `实际回答：${names.slice(0, 2).join('、')}${names.length > 2 ? ' 等' : ''}`;
+}
+
+/** 悬停提示：每个自报模型名各回答了几次。 */
+export function servedTitle(row: ServedFields | null | undefined): string {
+  return (row?.servedNames || []).map(item => `${item.model}：${item.calls} 次`).join('；');
+}
 
 /**
  * 回复里的模型和请求的不一样时的提示，例如「3/40 次实际由 gpt-4o-mini 回答」；
