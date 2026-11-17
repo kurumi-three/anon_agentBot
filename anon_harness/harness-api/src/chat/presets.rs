@@ -33,6 +33,8 @@ pub struct Preset {
     pub key_required: bool,
     /// 这一家的方言。
     pub dialect: &'static dyn Dialect,
+    /// 模型收不收图片的默认规则；配置里的 `params.images` 显式声明优先。
+    pub images_for: fn(&str) -> bool,
 }
 
 impl Provider for Preset {
@@ -61,16 +63,20 @@ impl Provider for Preset {
             });
         }
 
+        let model = params.model.unwrap_or_else(|| self.model.to_string());
+        let supports_images = params.images.unwrap_or_else(|| (self.images_for)(&model));
+
         let chat = Chat::new(ChatSpec {
             kind: self.kind,
             dialect: self.dialect,
             endpoint: params.endpoint.unwrap_or_else(|| self.endpoint.to_string()),
             api_key: api_key.unwrap_or_default(),
-            model: params.model.unwrap_or_else(|| self.model.to_string()),
+            model,
             options: ChatOptions {
                 thinking: params.thinking,
             },
             timeout: REMOTE_TIMEOUT,
+            supports_images,
         });
 
         // 进程期模型：与目录只存 `&'static` 对齐
@@ -91,6 +97,7 @@ pub static DEEPSEEK: Preset = Preset {
     env_keys: &[deepseek::ENV_API_KEY, deepseek::ENV_API_KEY_ALIAS],
     key_required: true,
     dialect: &deepseek::DIALECT,
+    images_for: deepseek::supports_images,
 };
 
 /// 阿里云百炼 DashScope 的 OpenAI 兼容模式（Qwen 系列）。
@@ -101,6 +108,7 @@ pub static QWEN: Preset = Preset {
     env_keys: &["DASHSCOPE_API_KEY"],
     key_required: true,
     dialect: &super::dialect::OpenAi,
+    images_for: |_model| false,
 };
 
 /// Moonshot（Kimi）。
@@ -111,6 +119,7 @@ pub static MOONSHOT: Preset = Preset {
     env_keys: &["MOONSHOT_API_KEY"],
     key_required: true,
     dialect: &super::dialect::OpenAi,
+    images_for: |_model| false,
 };
 
 /// 智谱 GLM。
@@ -121,6 +130,7 @@ pub static ZHIPU: Preset = Preset {
     env_keys: &["ZHIPU_API_KEY"],
     key_required: true,
     dialect: &super::dialect::OpenAi,
+    images_for: |_model| false,
 };
 
 /// OpenRouter：一个端点转发多家模型。
@@ -131,6 +141,7 @@ pub static OPENROUTER: Preset = Preset {
     env_keys: &["OPENROUTER_API_KEY"],
     key_required: true,
     dialect: &super::dialect::OpenAi,
+    images_for: |_model| false,
 };
 
 /// 本机 ollama：无需密钥，默认走 OpenAI 兼容端点。
@@ -141,6 +152,7 @@ pub static OLLAMA: Preset = Preset {
     env_keys: &[],
     key_required: false,
     dialect: &super::dialect::OpenAi,
+    images_for: |_model| false,
 };
 
 /// 全部内置预设（诊断与列举用）。

@@ -125,10 +125,11 @@ pub fn names_label() -> String {
 
 /// 执行前是否需要用户明确同意（TUI 的授权弹窗）。
 ///
-/// 只认**会改动磁盘**的内置工具；插件工具暂不拦截 —— 工具契约里还没有权限声明，
-/// 等它有了（`Tool::permission` 之类），这个函数改成读工具自报的值。
+/// 只认**有副作用**的内置工具：`write_file` 会改动磁盘，`run_command` 会执行任意程序。
+/// 插件工具暂不拦截 —— 工具契约里还没有权限声明，等它有了（`Tool::requires_approval`
+/// 之类），这个函数改成读工具自报的值。
 pub fn requires_approval(name: &str) -> bool {
-    name == builtin::write_file::NAME
+    name == builtin::write_file::NAME || name == builtin::run_command::NAME
 }
 
 /// 工具名是否合法：ASCII 字母、数字、下划线、连字符，长度 1..=[`MAX_NAME_LEN`]。

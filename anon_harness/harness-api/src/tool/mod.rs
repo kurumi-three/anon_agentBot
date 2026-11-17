@@ -19,6 +19,7 @@
 
 use crate::NamespacedKey;
 use crate::agent::{StepId, TurnId};
+use crate::context::message::ImagePart;
 use crate::sandbox::SandboxPolicy;
 use crate::service::ServiceInterface;
 
@@ -60,6 +61,11 @@ pub struct ToolContext<'a> {
     pub step: StepId,
     /// 本次调用的沙箱策略。文件 / 执行工具必须原样传给 `harness:fs` / `harness:exec`。
     pub policy: &'a SandboxPolicy,
+    /// 当前模型路线收不收图片输入。
+    ///
+    /// 收图时工具才值得把图片字节读进结果（`page_render` / `read_image`）；
+    /// 不收时省掉这份内存与模型请求的体积。
+    pub accepts_images: bool,
 }
 
 /// 执行结果。
@@ -74,16 +80,32 @@ pub struct ToolContext<'a> {
 /// [`crate::model::ModelRef`] 同一条纪律）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolOutcome {
-    /// 成功，正文给模型。
-    Ok(String),
+    /// 成功，正文与（可选的）图片一起给模型。
+    Ok {
+        /// 正文。
+        text: String,
+        /// 随结果进入模型的图片。
+        images: Vec<ImagePart>,
+    },
     /// 失败 / 被拒，正文是原因，由循环翻成 `is_error = true` 的结果。
     Failed(String),
 }
 
 impl ToolOutcome {
-    /// 成功结果。
+    /// 成功结果（纯文本）。
     pub fn ok(content: impl Into<String>) -> Self {
-        Self::Ok(content.into())
+        Self::Ok {
+            text: content.into(),
+            images: Vec::new(),
+        }
+    }
+
+    /// 成功结果（正文 + 图片）。
+    pub fn ok_with_images(content: impl Into<String>, images: Vec<ImagePart>) -> Self {
+        Self::Ok {
+            text: content.into(),
+            images,
+        }
     }
 
     /// 失败结果（工具抛错、参数非法、服务缺失、被拒等）。
@@ -99,7 +121,15 @@ impl ToolOutcome {
     /// 正文：成功是输出，失败是原因。
     pub fn content(&self) -> &str {
         match self {
-            Self::Ok(content) | Self::Failed(content) => content,
+            Self::Ok { text, .. } | Self::Failed(text) => text,
+        }
+    }
+
+    /// 随结果进入模型的图片（失败结果恒为空）。
+    pub fn images(&self) -> &[ImagePart] {
+        match self {
+            Self::Ok { images, .. } => images,
+            Self::Failed(_) => &[],
         }
     }
 }

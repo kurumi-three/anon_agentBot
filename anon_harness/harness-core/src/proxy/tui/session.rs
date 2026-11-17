@@ -177,6 +177,15 @@ impl Session {
 
                 let action = input::map(key);
 
+                // 一轮正在跑时 Esc 是"取消本轮"：置取消标志，由对话线程在步边界收尾。
+                // 叠层打开时 Esc 仍然交给叠层（例如拒绝授权弹窗）。
+                if action == Action::Cancel && self.app.pending && self.app.overlays.is_empty() {
+                    self.agent.cancel_turn();
+                    self.app.push_note("已请求取消本轮（当前步骤结束后生效）");
+
+                    return;
+                }
+
                 match self.app.apply(action) {
                     Some(Effect::Submit(text)) => self.spawn_turn(text),
                     Some(Effect::SwitchBackend(kind)) => self.switch_backend(&kind),

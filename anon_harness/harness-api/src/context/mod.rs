@@ -1,9 +1,11 @@
 pub mod event;
 pub mod history;
 pub mod message;
+pub mod session;
 
 pub use history::History;
-pub use message::{FunctionCall, Message, Role, ToolCall};
+pub use message::{FunctionCall, ImageMediaType, ImagePart, Message, Role, ToolCall};
+pub use session::{Session, SessionId};
 
 /// 构造一条系统提示消息（人设、规则、当前环境）。
 pub fn system(content: impl Into<String>) -> Message {

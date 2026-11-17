@@ -58,6 +58,8 @@ pub const ENV_MODEL: &str = "HARNESS_MODEL";
 pub const ENV_ENDPOINT: &str = "HARNESS_ENDPOINT";
 /// 思考模式开关（`enabled` 打开，默认关闭）。
 pub const ENV_THINKING: &str = "HARNESS_THINKING";
+/// 收不收图片的显式开关（`1` / `0`）；缺省按模型规则（如 `deepseek-flash` 收图）。
+pub const ENV_IMAGES: &str = "HARNESS_IMAGES";
 
 /// 按环境变量装配生成模型；没配置密钥时返回 `None`（调用方保持目录里的默认件）。
 ///
@@ -65,21 +67,34 @@ pub const ENV_THINKING: &str = "HARNESS_THINKING";
 /// 没写才看环境变量 —— "开箱即用"（配了密钥就能聊）与"显式配置可覆盖"两者都在。
 pub fn from_env() -> Option<&'static dyn LlmModel> {
     let api_key = read_env(ENV_API_KEY).or_else(|| read_env(ENV_API_KEY_ALIAS))?;
+    let model = read_env(ENV_MODEL).unwrap_or_else(|| DEFAULT_MODEL.to_string());
+    let supports_images = read_flag(ENV_IMAGES)
+        .unwrap_or_else(|| harness_api::chat::deepseek::supports_images(&model));
 
     let chat = Chat::new(ChatSpec {
         kind: "deepseek",
         dialect: &DIALECT,
         endpoint: read_env(ENV_ENDPOINT).unwrap_or_else(|| DEFAULT_ENDPOINT.to_string()),
         api_key,
-        model: read_env(ENV_MODEL).unwrap_or_else(|| DEFAULT_MODEL.to_string()),
+        model,
         options: ChatOptions {
             thinking: thinking_enabled(),
         },
         timeout: REMOTE_TIMEOUT,
+        supports_images,
     });
 
     // 与提供商装载同一手法：目录只存 `&'static`，进程期模型故意泄漏
     Some(Box::leak(Box::new(chat)))
+}
+
+/// 读一个布尔开关：`1/true/yes/on` 为真，`0/false/no/off` 为假，其它或缺失为 `None`。
+fn read_flag(name: &str) -> Option<bool> {
+    match read_env(name)?.to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
 }
 
 /// 思考模式默认**关闭**：基础对话要的是快与省 token，而不是推理过程。

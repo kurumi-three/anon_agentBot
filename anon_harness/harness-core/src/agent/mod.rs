@@ -12,6 +12,9 @@
 //! 纪律（见 [`harness_api::agent`]）：**判据都是数据** —— 步结束 = 没有工具调用；
 //! 轮结束 = 某步给出结论。循环不靠钩子顺序表达结束。
 //!
+//! 没有固定步数上限（对齐 dsh）：跑多久由模型自己的工具调用决定。刹车有三个 ——
+//! 用户取消（步边界生效）、重复调用提醒与止损、单次模型 / 工具各自的超时。
+//!
 //! 授权：执行工具前调用调用方给的 `approve` 回调（策略在调用方，循环不预设哪些算危险）。
 //! 拒绝不终止轮，原因作为失败结果回到模型，由它改道。
 //!
@@ -23,11 +26,11 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use harness_api::agent::{StepOutcome, TurnEndReason, TurnId, Usage};
 use harness_api::context::event::{AssistantMessage, ToolResult, UserMessage};
-use harness_api::context::{History, Message, ToolCall, user};
+use harness_api::context::{Message, Session, ToolCall, user};
 use harness_api::event::agent::{StepEnd, StepStart, ToolCallRequested, TurnEnd, TurnStart};
 use harness_api::event::{Cancellable, Event, EventService};
 use harness_api::model::{Delta, LlmModel};
@@ -36,13 +39,16 @@ use harness_api::tool::{ToolContext, ToolOutcome, ToolService};
 
 use crate::sandbox::fs::DEFAULT_HUB;
 
-/// 一轮最多走多少步：防止模型在工具之间无限循环（步数预算）。
-const MAX_STEPS: u64 = 32;
+/// 同一工具 + 相同参数连续重复多少次，先往上下文里插一条提醒。
+const REPEAT_REMIND_AT: usize = 5;
+/// 连续重复多少次直接结束本轮（硬止损，防止无人值守时一直烧 token）。
+const REPEAT_STOP_AT: usize = 10;
 
 /// 对话的执行者。
 ///
-/// 持有生成模型、事件服务、工具容器与**跨轮存在的上下文** ——
-/// 上下文放在这里，而不是每次调用现拼，这是多轮能成立的原因。
+/// 持有生成模型、事件服务、工具容器，以及**跨轮存在的上下文**（`Session`）。
+/// 上下文由容器携带、执行器只引用它：多轮因此成立，将来多个执行器共用一份会话
+/// 或各自持有一份，都不需要改这里。
 pub struct Agent {
     /// 生成模型：可被 TUI 的后端选择器换掉，所以放在读写锁里。
     ///
@@ -50,9 +56,12 @@ pub struct Agent {
     model: RwLock<&'static dyn LlmModel>,
     events: &'static dyn EventService,
     tools: &'static dyn ToolService,
-    history: Arc<History>,
+    /// 上下文容器：身份 + 消息序列都在里面，执行器本身不持状态。
+    session: Arc<Session>,
     /// 轮号计数器：从 1 开始，单调递增。
     turns: AtomicU64,
+    /// 用户请求取消当前轮：在下一个步边界生效，用后即清。
+    cancel: AtomicBool,
 }
 
 impl Agent {
@@ -68,28 +77,37 @@ impl Agent {
     ) -> Self {
         let messages = vec![Message::system(crate::prompt::render(prompts))];
 
-        Self::with_history(
+        Self::with_session(
             model,
             events,
             tools,
-            Arc::new(History::from_messages(messages)),
+            Arc::new(Session::from_messages(messages)),
         )
     }
 
-    /// 装配（带既有上下文：恢复出来的历史、自定系统提示等）。
-    pub fn with_history(
+    /// 装配（带既有上下文：恢复出来的会话、自定系统提示等）。
+    pub fn with_session(
         model: &'static dyn LlmModel,
         events: &'static dyn EventService,
         tools: &'static dyn ToolService,
-        history: Arc<History>,
+        session: Arc<Session>,
     ) -> Self {
         Self {
             model: RwLock::new(model),
             events,
             tools,
-            history,
+            session,
             turns: AtomicU64::new(0),
+            cancel: AtomicBool::new(false),
         }
+    }
+
+    /// 请求取消当前轮。
+    ///
+    /// 在**下一个步边界**生效：正在进行的模型调用与工具调用会跑完，避免上下文里
+    /// 留下没有结果的工具调用（那会让下一次请求直接非法）。
+    pub fn cancel_turn(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
     }
 
     /// 换掉生成模型（下一步生效）。
@@ -125,6 +143,8 @@ impl Agent {
         approve: &mut dyn FnMut(&ToolCall) -> bool,
     ) {
         let turn = self.turns.fetch_add(1, Ordering::Relaxed) + 1;
+        // 上一轮残留的取消请求不能带进新的一轮
+        self.cancel.store(false, Ordering::Relaxed);
 
         let mut start = TurnStart::new(turn);
         self.emit(&mut start);
@@ -137,7 +157,7 @@ impl Agent {
 
         // 用户消息先落上下文：即便模型调用失败，这句话也确实进过上下文
         let message = user(input);
-        self.history.push(message.clone());
+        self.session.history().push(message.clone());
         self.emit(&mut UserMessage::new(turn, message));
 
         self.run_turn(turn, on_delta, approve);
@@ -152,8 +172,23 @@ impl Agent {
     ) {
         let mut step = 1;
         let mut total_usage = None;
+        let mut repeat = RepeatGuard::default();
 
         loop {
+            // 用户取消：步边界生效，当前步已经跑完，上下文是完整的
+            if self.cancel.swap(false, Ordering::Relaxed) {
+                let mut end = self.end_with(
+                    turn,
+                    TurnEndReason::Aborted,
+                    Some("用户取消了本轮".to_string()),
+                    total_usage,
+                );
+
+                self.emit(&mut end);
+
+                return;
+            }
+
             let mut start = StepStart::new(turn, step);
             self.emit(&mut start);
 
@@ -166,7 +201,7 @@ impl Agent {
 
             let tools = self.tools.list();
             let model = self.current_model();
-            let reply = match model.stream(&self.history.snapshot(), &tools, on_delta) {
+            let reply = match model.stream(&self.session.history().snapshot(), &tools, on_delta) {
                 Ok(reply) => reply,
                 Err(error) => {
                     self.emit(&mut StepEnd::new(turn, step, StepOutcome::Failed));
@@ -186,7 +221,7 @@ impl Agent {
 
             // 助手消息先落上下文：解码失败时上下文不留半条消息，成功则工具结果要接在它后面
             let message = Message::from(reply);
-            self.history.push(message.clone());
+            self.session.history().push(message.clone());
 
             let mut assistant = AssistantMessage::new(turn, step, message);
 
@@ -207,6 +242,7 @@ impl Agent {
 
             for call in &calls {
                 let outcome = self.run_tool(turn, step, call, approve);
+                let images = outcome.images().to_vec();
                 let mut result = if outcome.is_error() {
                     ToolResult::failed(turn, step, call, outcome.content())
                 } else {
@@ -214,20 +250,23 @@ impl Agent {
                 };
 
                 self.emit(&mut result);
-                self.history
-                    .push(Message::tool(call.id.clone(), result.content.clone()));
+                self.session.history().push(Message::tool_with_images(
+                    call.id.clone(),
+                    result.content.clone(),
+                    images,
+                ));
+
+                // 连续重复：先提醒模型换路，达到硬止损阈值再结束本轮
+                if let Some(note) = repeat.observe(call) {
+                    self.session.history().push(user(note));
+                }
             }
 
             self.emit(&mut StepEnd::new(turn, step, StepOutcome::Continue));
 
-            if step >= MAX_STEPS {
-                let error = format!("步数预算耗尽（{MAX_STEPS} 步）");
-                let mut end = self.end_with(
-                    turn,
-                    TurnEndReason::BudgetExhausted,
-                    Some(error),
-                    total_usage,
-                );
+            if let Some(reason) = repeat.stop_reason() {
+                let mut end =
+                    self.end_with(turn, TurnEndReason::Blocked, Some(reason), total_usage);
                 self.emit(&mut end);
                 return;
             }
@@ -267,6 +306,7 @@ impl Agent {
             turn,
             step,
             policy: DEFAULT_HUB.default_policy(),
+            accepts_images: self.current_model().accepts_images(),
         };
 
         // 工具实现由插件提供：panic 必须在这里兜住，不能让一次调用把宿主带走
@@ -321,6 +361,68 @@ fn merge_usage(total: Option<Usage>, step: Option<Usage>) -> Option<Usage> {
             total.total_tokens.saturating_add(step.total_tokens),
         )),
     }
+}
+
+/// 重复调用保护：不设固定步数，只盯"同一工具 + 相同参数"的连续重复。
+///
+/// 与 dsh 的 `repeat-tool-reminder` 同类（先提醒），我们多一道硬止损：
+/// 达到 [`REPEAT_STOP_AT`] 次直接结束本轮，避免无人值守时一直烧 token。
+#[derive(Default)]
+struct RepeatGuard {
+    /// 上一次调用的键（工具名 + 规范化参数）。
+    key: Option<String>,
+    /// 连续次数。
+    count: usize,
+    /// 命中硬止损后的原因（只写一次）。
+    stop_reason: Option<String>,
+}
+
+impl RepeatGuard {
+    /// 观察一次工具调用；返回要插进上下文的提醒（没有就不插）。
+    fn observe(&mut self, call: &ToolCall) -> Option<String> {
+        if self.stop_reason.is_some() {
+            return None;
+        }
+
+        let key = call_key(call);
+
+        if self.key.as_deref() == Some(key.as_str()) {
+            self.count += 1;
+        } else {
+            self.key = Some(key);
+            self.count = 1;
+        }
+
+        if self.count >= REPEAT_STOP_AT {
+            self.stop_reason = Some(format!(
+                "检测到重复调用（同一工具与相同参数连续 {REPEAT_STOP_AT} 次），已停止本轮"
+            ));
+
+            return None;
+        }
+
+        if self.count == REPEAT_REMIND_AT {
+            return Some(format!(
+                "系统提醒：同一个工具调用（工具名与参数都相同）已连续重复 {REPEAT_REMIND_AT} 次。\
+                 请先检查上一次的结果，换一种做法或收尾，不要原样重试。"
+            ));
+        }
+
+        None
+    }
+
+    fn stop_reason(&self) -> Option<String> {
+        self.stop_reason.clone()
+    }
+}
+
+/// 调用键：工具名 + 规范化后的参数（JSON 对象的键顺序不影响判等）。
+fn call_key(call: &ToolCall) -> String {
+    let arguments = serde_json::from_str::<serde_json::Value>(&call.function.arguments)
+        .map(|value| value.to_string())
+        .unwrap_or_else(|_| call.function.arguments.clone());
+
+    format!("{}\u{0}{arguments}", call.function.name)
 }
 
 /// 轮的终止原因 → 本步判定：步结束与轮结束共用同一次推导，避免两处漂移。

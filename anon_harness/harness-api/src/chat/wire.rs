@@ -34,7 +34,9 @@ pub struct ChatRequest<'a> {
 pub struct WireMessage {
     pub role: &'static str,
     /// 正文；只发起工具调用的助手回合为 `null`。
-    pub content: Option<String>,
+    ///
+    /// 纯文本消息序列化成字符串，带图片的消息才用内容数组 —— 部分后端只认字符串。
+    pub content: Option<WireContent>,
     /// thinking 模式的推理内容；只在请求带 `tools` 且方言支持回传时出现。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_content: Option<String>,
@@ -44,6 +46,72 @@ pub struct WireMessage {
     /// 工具结果消息回应的调用 id。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+}
+
+/// 消息内容：纯文本或内容部件数组。
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum WireContent {
+    /// 纯文本（没有图片时的默认形状）。
+    Text(String),
+    /// 内容部件数组（带图片时）。
+    Parts(Vec<WirePart>),
+}
+
+/// 内容数组里的一项。
+#[derive(Serialize)]
+#[serde(tag = "type")]
+pub enum WirePart {
+    /// 文本部件。
+    #[serde(rename = "text")]
+    Text {
+        /// 正文。
+        text: String,
+    },
+    /// 图片部件：`data:` URL（base64）。
+    #[serde(rename = "image_url")]
+    ImageUrl {
+        /// 图片地址对象。
+        image_url: WireImageUrl,
+    },
+}
+
+/// `image_url` 部件的内容。
+#[derive(Serialize)]
+pub struct WireImageUrl {
+    /// `data:<mime>;base64,<...>`。
+    pub url: String,
+}
+
+/// 标准 base64（带填充）：图片进 `data:` URL 用。
+///
+/// 契约层零第三方依赖，这段只有二十来行，不值得为它加一个 crate。
+pub(super) fn base64_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+
+    for chunk in bytes.chunks(3) {
+        let first = u32::from(chunk[0]);
+        let second = chunk.get(1).copied().map(u32::from).unwrap_or(0);
+        let third = chunk.get(2).copied().map(u32::from).unwrap_or(0);
+        let group = (first << 16) | (second << 8) | third;
+
+        out.push(ALPHABET[(group >> 18) as usize & 0x3F] as char);
+        out.push(ALPHABET[(group >> 12) as usize & 0x3F] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[(group >> 6) as usize & 0x3F] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[group as usize & 0x3F] as char
+        } else {
+            '='
+        });
+    }
+
+    out
 }
 
 /// 一个工具声明。

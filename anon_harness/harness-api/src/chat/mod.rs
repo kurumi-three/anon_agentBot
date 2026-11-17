@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
+use crate::context::message::ImagePart;
 use crate::context::{Message, Role};
 use crate::model::{Delta, Fatal, LlmModel, Model, Reply};
 use crate::provider::{LoadError, LoadSpec};
@@ -35,7 +36,8 @@ pub use self::presets::{PRESETS, Preset};
 pub use self::transport::Transport;
 
 use self::wire::{
-    ChatRequest, WireFunctionCall, WireMessage, WireTool, WireToolCall, WireToolFunction,
+    ChatRequest, WireContent, WireFunctionCall, WireImageUrl, WireMessage, WirePart, WireTool,
+    WireToolCall, WireToolFunction,
 };
 
 /// 远端后端的一次请求时限：够慢模型跑完，又不至于把界面永远挂在"思考中"。
@@ -66,6 +68,8 @@ pub struct ChatSpec {
     pub options: ChatOptions,
     /// 一次请求的时限。
     pub timeout: Duration,
+    /// 这条路线收不收图片输入（配置 `params.images`）。
+    pub supports_images: bool,
 }
 
 /// 通用文本后端：协议 + 传输 + 方言组合出的一个 [`LlmModel`]。
@@ -78,6 +82,8 @@ pub struct Chat {
     model: String,
     options: ChatOptions,
     transport: Transport,
+    /// 这条路线收不收图片输入。
+    supports_images: bool,
     /// 探活缓存：`(采样时刻, 结论)`。
     health: Mutex<Option<(Instant, bool)>>,
 }
@@ -94,6 +100,7 @@ impl Chat {
         let api_key = spec.api_key;
         let model = spec.model;
         let options = spec.options;
+        let supports_images = spec.supports_images;
 
         let chat = Self {
             kind,
@@ -103,6 +110,7 @@ impl Chat {
             model,
             options,
             transport,
+            supports_images,
             health: Mutex::new(None),
         };
 
@@ -135,9 +143,24 @@ impl Chat {
         let echo_reasoning = !tools.is_empty() && self.dialect.echo_reasoning();
 
         let mut wire = Vec::with_capacity(messages.len());
+        let mut pending_images: Vec<ImagePart> = Vec::new();
+
         for message in messages {
-            wire.push(encode_message(message, echo_reasoning)?);
+            // 图片只能在工具结果之后整批发：OpenAI 兼容协议里 tool 消息的内容收字符串，
+            // 且多条工具结果必须连续，插在中间会破坏配对
+            if !pending_images.is_empty() && message.role != Role::Tool {
+                flush_images(&mut wire, &mut pending_images);
+            }
+
+            wire.push(encode_message(
+                message,
+                echo_reasoning,
+                self.supports_images,
+                &mut pending_images,
+            )?);
         }
+
+        flush_images(&mut wire, &mut pending_images);
 
         let request = ChatRequest {
             model: &self.model,
@@ -210,6 +233,10 @@ impl LlmModel for Chat {
         self.dialect.is_live()
     }
 
+    fn accepts_images(&self) -> bool {
+        self.supports_images
+    }
+
     /// canonical 上下文 + 工具清单 → OpenAI 兼容请求体（含方言附加字段）。
     ///
     /// 整请求级：逐条过 [`encode_message`]，而不是散在各处的字段映射。
@@ -271,7 +298,12 @@ impl LlmModel for Chat {
 /// 3. `reasoning_content` 只在 `echo_reasoning` 为真时回传（请求带工具且方言要求）；
 /// 4. canonical 里有、这里编码不了的字段一律 [`Fatal::Unsupported`] 并**点名字段**。
 ///    静默丢弃会让一条本该 400 的请求看起来成功了。
-fn encode_message(message: &Message, echo_reasoning: bool) -> Result<WireMessage, Fatal> {
+fn encode_message(
+    message: &Message,
+    echo_reasoning: bool,
+    allow_images: bool,
+    pending_images: &mut Vec<ImagePart>,
+) -> Result<WireMessage, Fatal> {
     if message.name.is_some() {
         return Err(Fatal::unsupported(
             "name",
@@ -302,9 +334,51 @@ fn encode_message(message: &Message, echo_reasoning: bool) -> Result<WireMessage
         ));
     }
 
+    let mut text = message.content.clone();
+    let mut parts: Vec<WirePart> = Vec::new();
+
+    if !message.images.is_empty() {
+        match message.role {
+            Role::User => {
+                if allow_images {
+                    // 用户消息本身就是 user：正文与图片可以同一条 content 数组
+                    if let Some(content) = text.take().filter(|content| !content.is_empty()) {
+                        parts.push(WirePart::Text { text: content });
+                    }
+
+                    for image in &message.images {
+                        parts.push(image_part(image));
+                    }
+                } else {
+                    text = Some(omitted_images_text(text));
+                }
+            }
+            Role::Tool => {
+                if allow_images {
+                    // 工具结果的内容在协议里只收字符串：图片攒起来，等这一批工具结果之后再发
+                    pending_images.extend(message.images.iter().cloned());
+                } else {
+                    text = Some(omitted_images_text(text));
+                }
+            }
+            Role::Assistant | Role::System => {
+                return Err(Fatal::unsupported(
+                    "images",
+                    "只有 user / tool 消息能带图片",
+                ));
+            }
+        }
+    }
+
+    let content = if parts.is_empty() {
+        text.map(WireContent::Text)
+    } else {
+        Some(WireContent::Parts(parts))
+    };
+
     Ok(WireMessage {
         role: message.role.as_str(),
-        content: message.content.clone(),
+        content,
         reasoning_content: if echo_reasoning {
             message
                 .reasoning_content
@@ -333,6 +407,56 @@ fn encode_message(message: &Message, echo_reasoning: bool) -> Result<WireMessage
         },
         tool_call_id: message.tool_call_id.clone(),
     })
+}
+
+/// 把一批工具结果的图片补成一条 `user` 消息（协议里图片只在 user 内容数组可用）。
+fn flush_images(wire: &mut Vec<WireMessage>, images: &mut Vec<ImagePart>) {
+    if images.is_empty() {
+        return;
+    }
+
+    let mut parts = Vec::with_capacity(images.len() + 1);
+    let mut text = String::from("Images produced by the preceding tool result(s):");
+
+    for (index, image) in images.iter().enumerate() {
+        let label = image.label.as_deref().unwrap_or("image");
+        text.push_str(&format!("\n{}. {label}", index + 1));
+        parts.push(image_part(image));
+    }
+
+    parts.insert(0, WirePart::Text { text });
+    wire.push(WireMessage {
+        role: "user",
+        content: Some(WireContent::Parts(parts)),
+        reasoning_content: None,
+        tool_calls: None,
+        tool_call_id: None,
+    });
+    images.clear();
+}
+
+/// 一张图片 → `image_url` 数据 URL 部件。
+fn image_part(image: &ImagePart) -> WirePart {
+    let data = self::wire::base64_encode(&image.data);
+
+    WirePart::ImageUrl {
+        image_url: WireImageUrl {
+            url: format!("data:{};base64,{data}", image.media_type.mime()),
+        },
+    }
+}
+
+/// 路线不收图时，把丢弃事实写进正文（不静默丢数据）。
+fn omitted_images_text(text: Option<String>) -> String {
+    let mut text = text.unwrap_or_default();
+
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+
+    text.push_str("[image omitted: this model route does not accept images]");
+
+    text
 }
 
 /// 工具清单 → wire 声明；空表返回 `None`（请求体里不出现 `tools`）。
@@ -400,6 +524,8 @@ pub struct ChatParams {
     pub endpoint: Option<String>,
     /// 思考模式；缺省关闭（基础对话要的是快与省 token）。
     pub thinking: bool,
+    /// 这条路线收不收图片输入；`None` 时按预设的模型规则（如 `deepseek-flash` 收图）。
+    pub images: Option<bool>,
 }
 
 /// 解析 `LoadSpec.params` 成通用 chat 参数；没写参数视为全用默认值。
