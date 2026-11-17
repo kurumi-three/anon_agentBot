@@ -36,14 +36,14 @@
         "members.py": "a40d97b11ef4036e9535ef4f862ca2cf0f0adb8ad74b806b3ff880e43abfaa7a",
         "onebot_v11.py": "8f4096bd9c23a0ca0fb75d65f5fb2364dfea6ca1483d15305e14e86afbbe1cf0",
         "owner_access.py": "b25549c068dd2892520ef820fc69f2dc20902378d270532e8b2bdd4a075e2ade",
-        "package.py": "0658f38dad6ae55dc370ca781dd2cb6c55dbce55ea030893d841380e20984797",
+        "package.py": "ba0225c9d30842c3e4c5d3adc1e673f75d7f60512ecc2dcf60c85180c0a79400",
         "plugin.py": "608421289525483c0a5bd4ae3ef66d88866dbab54a46d97881ec750f8913fc23",
         "service.py": "ba08103fd6997c6d7c0137ece09b073d98c6a9cecf70047f17f4682b98bf55bd",
         "text.py": "c7ce73778ea468d6a9bcc036f6a4f4980656e7d03d9d2a99243c39547e3890a8",
-        "turns.py": "711637d8f4384eb000fd5236a9fe09818955e331500798f45a55e1c495792738"
+        "turns.py": "188df0161b5249a1a5ef529a6fc527b2e6e0bc732ea152155bd71c80c13b331e"
       },
       "archive": "personai-plugin-qq-0.3.0.zip",
-      "sha256": "cbc530a2086926f50d859c55888c8519873b405e9af91235040bfd6c16ad8bb4"
+      "sha256": "a45394249fac9c5a1e37e4afa451d7a25a723995980e50fc8bf2b6b8016450bb"
     },
     {
       "id": "builtin.gal",

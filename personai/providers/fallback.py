@@ -161,7 +161,11 @@ def rests() -> RestTable:
 
 
 def load_settings(app_config: Optional[dict] = None) -> dict[str, Any]:
-    """{"enabled": bool, "providers": [ids]} with bad entries dropped."""
+    """{"enabled": bool, "providers": [ids]} with bad entries dropped.
+
+    0020: no switch. A non-empty list is the user's choice to fall back;
+    ``enabled`` is derived from it and an old stored ``enabled`` is ignored.
+    """
     if app_config is None:
         from personai.config import load_app_config
         app_config = load_app_config()
@@ -171,7 +175,8 @@ def load_settings(app_config: Optional[dict] = None) -> dict[str, Any]:
     for item in raw.get("providers") or []:
         if isinstance(item, str) and item.strip() and item.strip() not in ids:
             ids.append(item.strip())
-    return {"enabled": raw.get("enabled") is True, "providers": ids[:MAX_FALLBACKS]}
+    ids = ids[:MAX_FALLBACKS]
+    return {"enabled": bool(ids), "providers": ids}
 
 
 @dataclass(frozen=True)

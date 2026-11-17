@@ -35,7 +35,7 @@ QQ 主人私聊现在拿到的是全局工具表，只把表情工具换成规�
 | --- | --- | --- |
 | 聊天与表情 | `search_emojis`、`send_emoji` | 仍按 QQ 表情设置开关，使用规范实现 |
 | 本人记忆 | `recall_memory`、`save_memory` | 主人的事实记忆与本会话范围的对话回忆；记忆归属由主人身份决定，与桌面相同 |
-| 公开搜索 | `web_search` | 仅在 `tools.webAccess.enabled` 打开时存在于全局表 |
+| 公开搜索 | `web_search` | 全局表总是有它（[0020](0020-fewer-switches.md) 去掉了联网开关前，仅在 `tools.webAccess.enabled` 打开时存在） |
 | 系统状态 | `get_system_status` | 时间、电量等本机指标，不含文件与进程列表 |
 
 不在名单上（默认排除）：

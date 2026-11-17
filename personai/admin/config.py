@@ -15,14 +15,10 @@ def field(key, label, default, *, kind=None, choices=None, minimum=None, maximum
 
 
 FIELDS = {
-    'decision': [
-        field('decision.enabled', '允许显式调用本地模型', False, hint='保留已安装模型与调用接口，供后续扩展使用；当前聊天和任务不会自动调用。'),
-    ],
-    'permissions': [
-        field('tools.webAccess.enabled', '联网搜索与网页读取', False),
-        field('tools.selfConfig.enabled', '允许桌宠申请调整权限', False),
-        field('tools.learnSkill.enabled', '自学技能', False),
-    ],
+    # 0020: the switches for web access, self-adjusted permissions, learning
+    # skills, managing scheduled tasks and the local model are gone. The page
+    # keeps plugin fields (Gal's UI automation, decision 0017).
+    'permissions': [],
     'behavior': [
         field('deskNotes.enabled', '书桌笺巡检', True),
         field('notifications.enabled', '系统通知', True),
@@ -34,7 +30,6 @@ FIELDS = {
               hint='例如 notes.exe。前台为列表中的应用时暂停后台截图，窗口截图工具也拒绝这些目标。忽略大小写和 .exe 后缀，不支持通配符；不会对其他截图中的可见窗口逐个遮罩。'),
     ],
     'execution': [
-        field('scheduler.enabled', '定时任务', True),
         field('autoReview.enabled', '自动验收', False, hint='委托完成后额外调用评审模型。'),
         field('autoReview.readArtifacts', '验收时读取交付文件', False, hint='文件正文节选会发送给评审模型。'),
         field('agentSessionRetentionDays', '终态会话保留天数', 60, minimum=0, maximum=3650, hint='0 表示不自动清理。'),
@@ -131,11 +126,10 @@ FIELDS = {
 }
 
 APPLY_HINTS = {
-    'decision': '开关仅影响显式接口调用；程序启动、聊天和任务均不预热或自动调用本地模型。',
     'permissions': '后续工具调用使用新权限；已经执行的操作不会撤销。',
     'behavior': '通知和巡检在下次触发时读取新配置。',
     'privacy': '保存后约 2 秒内应用免打扰状态，截图前也会重新检查。可从托盘关闭后台屏幕感知或手动显示、隐藏桌宠；已发出的模型请求无法撤回。',
-    'execution': '定时任务和验收在下次触发时读取；会话保留天数在下次启动清理时生效；工具工作区根目录与外部 Runner 设置在新任务启动时生效。',
+    'execution': '验收在下次触发时读取；会话保留天数在下次启动清理时生效；工具工作区根目录与外部 Runner 设置在新任务启动时生效。',
     'memory': '后续记忆提取和习惯学习使用新配置。',
     'vision': '桌宠运行时会重启屏幕感知；带图聊天在下次调用时使用新模型。',
     'speech': '朗读在下次播放时使用新配置；语音输入和持续监听设置请重启桌宠后使用。试听使用已保存配置。',

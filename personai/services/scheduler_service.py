@@ -4,7 +4,7 @@
 把三种动作分派下去，并且**先记账再执行**——动作失败也算跑过，
 避免一条坏任务在每一轮里反复重试。
 
-开关：app-config `scheduler.enabled`，默认 true。
+0020 去掉了全局开关 `scheduler.enabled`：不想跑的任务删掉或停用那一条。
 """
 from __future__ import annotations
 
@@ -14,19 +14,11 @@ from typing import Any, Optional
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from personai.workspace import scheduled_tasks
-from ..config import load_app_config
 from personai.common.log import get_logger
 
 _log = get_logger("services.scheduler")
 
 _CHECK_INTERVAL_MS = 30_000  # 半分钟看一眼；真正频率由每条任务的 schedule 决定
-
-
-def _scheduler_enabled() -> bool:
-    cfg = load_app_config().get("scheduler")
-    if not isinstance(cfg, dict):
-        return True
-    return bool(cfg.get("enabled", True))
 
 
 class SchedulerService(QObject):
@@ -60,9 +52,7 @@ class SchedulerService(QObject):
         except Exception:  # noqa: BLE001
             _log.warning("播默认定时任务失败", exc_info=True)
 
-        _log.info(
-            "定时任务心跳启动（当前%s）", "开启" if _scheduler_enabled() else "关闭"
-        )
+        _log.info("定时任务心跳启动")
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
         self._timer.start(_CHECK_INTERVAL_MS)
@@ -76,8 +66,6 @@ class SchedulerService(QObject):
 
     def _tick(self) -> None:
         try:
-            if not _scheduler_enabled():
-                return  # 设置页关掉后立即停摆
             for job in scheduled_tasks.due_jobs():
                 job_id = str(job.get("id") or "")
                 with self._lock:

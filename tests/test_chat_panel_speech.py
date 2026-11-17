@@ -155,8 +155,8 @@ class ConfirmFlowButtonTests(unittest.TestCase):
             "interactionId": "tool-confirm-qt-1",
             "strongConfirm": True,
             "risk": "high",
-            "action": {"name": "set_capability",
-                       "arguments": {"capability": "webAccess", "enabled": True}},
+            "action": {"name": "send_game_key",
+                       "arguments": {"window_title": "Game", "key": "space"}},
         }
 
     def _button(self, label):

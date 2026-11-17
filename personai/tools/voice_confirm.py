@@ -252,21 +252,6 @@ def _question_body(interaction: dict[str, Any]) -> str:
     args = action.get("arguments")
     args = args if isinstance(args, dict) else {}
 
-    if name == "set_capability":
-        from .policy import capability_label
-
-        capability = str(args.get("capability") or "").strip()
-        label = capability_label(capability) or capability or "某项能力"
-        raw_enabled = args.get("enabled")
-        opening = raw_enabled is True or str(raw_enabled).strip().lower() in (
-            "true",
-            "1",
-            "yes",
-            "on",
-        )
-        verb = "开启" if opening else "关闭"
-        return f"我想{verb}{label}，可以吗？"
-
     if name == "learn_skill":
         skill = str(args.get("name") or "").strip() or "一个新技能"
         return f"我想学会『{skill}』，学完会记进我的知识库，可以吗？"

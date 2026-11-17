@@ -1,7 +1,7 @@
 """联网工具：web_search（找链接）+ web_fetch（读正文）。
 
-默认不注册：tools.webAccess.enabled 缺省 false，关着时模型连 schema 都看不到
-（与 uiAutomation 同一套门控哲学）。
+始终注册（0020 去掉了 tools.webAccess.enabled）。会话封网、域名黑白名单与
+按渠道的工具名单决定能不能用。
 
 依赖都是可选的，缺了不影响主程序启动，只是对应工具返回「不可用」而非崩：
 - ddgs（Apache-2.0）：免 key 聚合搜索，某家限流了自动换一家
@@ -378,8 +378,6 @@ def tool_web_fetch(args: dict[str, Any]) -> ToolResult:
     except ValueError:
         return ToolResult(False, '', '会话执行权限不可用，请在桌面检查会话工作区与配置。')
     cfg = load_webaccess_config()
-    if not cfg.enabled:
-        return _err("联网未开启（tools.webAccess.enabled=false）")
 
     url = str(args.get("url") or "").strip()
     ok, why = check_url(url, cfg)
@@ -547,8 +545,6 @@ def tool_web_search(args: dict[str, Any], *, allow_fetch: bool = True) -> ToolRe
     except ValueError:
         return ToolResult(False, '', '会话执行权限不可用，请在桌面检查会话工作区与配置。')
     cfg = load_webaccess_config()
-    if not cfg.enabled:
-        return _err("联网未开启（tools.webAccess.enabled=false）")
 
     query = str(args.get("query") or "").strip()
     if not query:
@@ -635,7 +631,7 @@ def web_search_spec() -> ToolSpec:
         description=(
             "联网搜索关键词，返回标题 / 链接 / 摘要列表。"
             "适合回答需要新信息或你不确定的问题；拿到链接后可用 web_fetch 读正文。"
-            "此工具出现即代表用户已开启联网；受域名黑白名单限制、拒绝内网地址。"
+            "受域名黑白名单限制、拒绝内网地址。"
         ),
         parameters={
             "type": "object",
@@ -654,13 +650,7 @@ def web_search_spec() -> ToolSpec:
 
 
 def maybe_register_web_tools(registry: Any) -> None:
-    """仅当 tools.webAccess.enabled 时注册联网工具。"""
-    try:
-        if not load_webaccess_config().enabled:
-            return
-    except Exception:  # noqa: BLE001
-        return
-
+    """注册联网工具（0020 起总是注册；名字保留给现有调用方）。"""
     registry.register(web_search_spec(), replace=True)
     registry.register(
         ToolSpec(capabilities=ToolCapabilities(network=True),

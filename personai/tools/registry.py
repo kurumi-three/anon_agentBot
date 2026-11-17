@@ -358,12 +358,6 @@ def get_default_registry() -> ToolRegistry:
         except Exception:  # noqa: BLE001
             _log.warning("webAccess 工具注册失败", exc_info=True)
         try:
-            from .self_config import maybe_register_self_config_tool
-
-            maybe_register_self_config_tool(reg)
-        except Exception:  # noqa: BLE001
-            _log.warning("selfConfig 工具注册失败", exc_info=True)
-        try:
             from .learn_skill import maybe_register_learn_skill_tool
 
             maybe_register_learn_skill_tool(reg)
