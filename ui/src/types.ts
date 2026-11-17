@@ -688,6 +688,8 @@ export type UsageModelRow = UsageBucket & {
   /** Calls answered by another model than the one asked for. */
   swappedCalls?: number;
   servedAs?: ServedAs[];
+  /** Every name the replies gave, swapped or not, most calls first (top five). */
+  servedNames?: ServedAs[];
 };
 
 export type UsageSourceRow = UsageBucket & { source: string };

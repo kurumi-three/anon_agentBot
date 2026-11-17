@@ -197,6 +197,9 @@ def usage_overview(days: Optional[int] = DEFAULT_DAYS) -> dict[str, Any]:
                 # 2026-11-16, after magpie: calls whose reply named another
                 # model, and those models' names with their call counts
                 "servedCalls": 0, "swappedCalls": 0, "servedAs": {},
+                # 2026-11-17: every name the replies gave, swapped or not, so
+                # each row can say which model actually answered
+                "servedNames": {},
                 **_empty_bucket(),
             })
             _add(model_bucket, row, cost)
@@ -204,6 +207,7 @@ def usage_overview(days: Optional[int] = DEFAULT_DAYS) -> dict[str, Any]:
             served = str(row["served_model"] or "").strip()
             if served:
                 model_bucket["servedCalls"] += 1
+                model_bucket["servedNames"][served] = model_bucket["servedNames"].get(served, 0) + 1
                 if swapped(model_key[1], served):
                     model_bucket["swappedCalls"] += 1
                     model_bucket["servedAs"][served] = model_bucket["servedAs"].get(served, 0) + 1
@@ -215,8 +219,9 @@ def usage_overview(days: Optional[int] = DEFAULT_DAYS) -> dict[str, Any]:
 
     result["series"] = [_round_costs(bucket) for bucket in series.values()]
     for item in by_model.values():
-        item["servedAs"] = [{"model": name, "calls": calls} for name, calls in
-                            sorted(item["servedAs"].items(), key=lambda pair: (-pair[1], pair[0]))[:5]]
+        for key in ("servedAs", "servedNames"):
+            item[key] = [{"model": name, "calls": calls} for name, calls in
+                         sorted(item[key].items(), key=lambda pair: (-pair[1], pair[0]))[:5]]
     result["byModel"] = [_round_costs(item) for item in sorted(by_model.values(), key=weight, reverse=True)]
     result["bySource"] = [_round_costs(item) for item in sorted(by_source.values(), key=weight, reverse=True)]
     _round_costs(totals)

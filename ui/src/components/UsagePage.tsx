@@ -9,6 +9,8 @@ import {
   formatHitRate,
   formatTokens,
   priceTitle,
+  servedNote,
+  servedTitle,
   swapNote,
   sourceLabel,
   usageSeriesValues,
@@ -107,7 +109,8 @@ export function UsagePage({ bridge, onOpenSettings }: Props) {
             <small>输入 {formatTokens(row.promptTokens)}</small>
             <small>输出 {formatTokens(row.completionTokens)}</small>
             <small>缓存命中率 {formatHitRate(row)}</small>
-            {swapNote(row) && <small className="usage-row-swap" title={(row.servedAs || []).map(item => `${item.model}：${item.calls} 次`).join('；')}>⚠ {swapNote(row)}</small>}
+            {servedNote(row) && <small className="usage-row-served" title={servedTitle(row)}>{servedNote(row)}</small>}
+            {swapNote(row) &&<small className="usage-row-swap" title={(row.servedAs || []).map(item => `${item.model}：${item.calls} 次`).join('；')}>⚠ {swapNote(row)}</small>}
           </span>
           <span className={`usage-row-cost${row.priced ? '' : ' unpriced'}`}>{formatCost(row.cost, currency)}</span>
         </div>)}{!stats?.byModel.length && <div className="chart-empty">{loading ? '读取中…' : '暂无模型用量'}</div>}</div>

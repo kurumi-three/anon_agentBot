@@ -143,5 +143,8 @@ Anthropic 中转的 `input_tokens/output_tokens + cache_read_input_tokens`
 
 侧栏「工作记录」组内的「用量统计」页（`ui/src/components/UsagePage.tsx`）：
 4 张 KPI（花费、输入、输出、调用次数）、Token 折线、每日花费折线、按模型表、按来源占比条。
+按模型表的每一行在有记录时写出回复自报的模型名（「实际回答：deepseek-ai/DeepSeek-V4.1-Flash-1017」，
+最多两个，悬停看各自次数），不论是否被换；真的换成了另一个模型时另有一行警告。
+11-16 之前的记录、或不在回复里报模型名的服务，没有这一行。管理后台的用量页显示同样的内容。
 纵轴刻度用 `compactTokens` 写成「30万」，因为原来只画消息数的 `LineChart`
 左留白放不下六位数字。
