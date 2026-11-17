@@ -30,7 +30,7 @@ use crate::model::{Delta, Fatal, LlmModel, Model, Reply};
 use crate::provider::{LoadError, LoadSpec};
 use crate::tool::Tool;
 
-pub use self::dialect::{ChatOptions, Dialect, OpenAi};
+pub use self::dialect::{ChatOptions, Dialect, OpenAi, Reasoning};
 pub use self::presets::{PRESETS, Preset};
 
 pub use self::transport::Transport;
@@ -166,6 +166,7 @@ impl Chat {
             model: &self.model,
             messages: wire,
             stream,
+            max_tokens: self.options.max_tokens,
             tools: encode_tools(tools)?,
             extra,
         };
@@ -522,8 +523,10 @@ pub struct ChatParams {
     pub model: Option<String>,
     /// 端点；缺省用预设的默认值。
     pub endpoint: Option<String>,
-    /// 思考模式；缺省关闭（基础对话要的是快与省 token）。
-    pub thinking: bool,
+    /// 推理档位：`off` / `low` / `high` / `max`（也认 `true` / `false`）；缺省 `high`。
+    pub reasoning: Option<Reasoning>,
+    /// 输出上限（token）；缺省交给服务端的默认值。
+    pub max_tokens: Option<u32>,
     /// 这条路线收不收图片输入；`None` 时按预设的模型规则（如 `deepseek-flash` 收图）。
     pub images: Option<bool>,
 }

@@ -23,7 +23,7 @@ use harness_api::tool::Tool;
 
 use self::server::{Server, ServerSpec};
 use crate::provider::parse_params;
-use harness_api::chat::{Chat, ChatOptions, ChatSpec};
+use harness_api::chat::{Chat, ChatOptions, ChatSpec, Reasoning};
 
 pub use self::dialect::DIALECT;
 
@@ -54,8 +54,12 @@ pub struct LlamaParams {
     pub gpu_layers: Option<u32>,
     /// `llama-server` 可执行文件；缺省依次找 `~/.local/bin/llama-server` 与 PATH。
     pub server_bin: Option<String>,
-    /// 思考模式；缺省关闭（Qwen3 默认开，正文会被 reasoning 吃掉）。
-    pub thinking: bool,
+    /// 推理档位；`off` 关掉思考模板（Qwen3 默认开，正文会被 reasoning 吃掉）。
+    ///
+    /// llama.cpp 只分开关，没有强度：`low` / `high` / `max` 在这里等价。
+    pub reasoning: Option<Reasoning>,
+    /// 输出上限（token）；缺省交给服务端。
+    pub max_tokens: Option<u32>,
     /// 等就绪的上限（秒）；缺省 [`DEFAULT_BOOT_TIMEOUT_SECS`]。
     pub boot_timeout_secs: Option<u64>,
 }
@@ -273,7 +277,8 @@ impl Provider for LlamaProvider {
     fn load(&self, spec: &LoadSpec) -> Result<ModelRef, LoadError> {
         let params: LlamaParams = parse_params(spec)?;
         let options = ChatOptions {
-            thinking: params.thinking,
+            reasoning: params.reasoning.unwrap_or_default(),
+            max_tokens: params.max_tokens,
         };
 
         if !params.managed {

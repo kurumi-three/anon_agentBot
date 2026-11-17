@@ -18,7 +18,7 @@ mod assemble;
 mod container;
 pub mod llama;
 
-use harness_api::chat::{Chat, ChatOptions, ChatSpec, REMOTE_TIMEOUT, read_env};
+use harness_api::chat::{Chat, ChatOptions, ChatSpec, REMOTE_TIMEOUT, Reasoning, read_env};
 use harness_api::model::LlmModel;
 use harness_api::provider::{LoadError, LoadSpec};
 use serde::de::DeserializeOwned;
@@ -56,8 +56,10 @@ pub fn parse_params<T: DeserializeOwned + Default>(spec: &LoadSpec) -> Result<T,
 pub const ENV_MODEL: &str = "HARNESS_MODEL";
 /// 端点覆盖，默认 [`DEFAULT_ENDPOINT`]。
 pub const ENV_ENDPOINT: &str = "HARNESS_ENDPOINT";
-/// 思考模式开关（`enabled` 打开，默认关闭）。
-pub const ENV_THINKING: &str = "HARNESS_THINKING";
+/// 推理档位（`off` / `low` / `high` / `max`，也认 `true` / `false`）；缺省 `high`。
+pub const ENV_REASONING: &str = "HARNESS_REASONING";
+/// 输出上限（token）；缺省交给服务端的默认值。
+pub const ENV_MAX_TOKENS: &str = "HARNESS_MAX_TOKENS";
 /// 收不收图片的显式开关（`1` / `0`）；缺省按模型规则（如 `deepseek-flash` 收图）。
 pub const ENV_IMAGES: &str = "HARNESS_IMAGES";
 
@@ -78,7 +80,8 @@ pub fn from_env() -> Option<&'static dyn LlmModel> {
         api_key,
         model,
         options: ChatOptions {
-            thinking: thinking_enabled(),
+            reasoning: reasoning(),
+            max_tokens: max_tokens(),
         },
         timeout: REMOTE_TIMEOUT,
         supports_images,
@@ -97,8 +100,14 @@ fn read_flag(name: &str) -> Option<bool> {
     }
 }
 
-/// 思考模式默认**关闭**：基础对话要的是快与省 token，而不是推理过程。
-fn thinking_enabled() -> bool {
-    read_env(ENV_THINKING)
-        .is_some_and(|value| matches!(value.as_str(), "enabled" | "on" | "true" | "1" | "yes"))
+/// 推理档位缺省 `high`：与 DeepSeek 服务端默认一致；要省就显式写 `off`。
+fn reasoning() -> Reasoning {
+    read_env(ENV_REASONING)
+        .and_then(|value| Reasoning::parse(&value))
+        .unwrap_or_default()
+}
+
+/// 输出上限缺省不设：交给服务端按模型与推理档位自己决定。
+fn max_tokens() -> Option<u32> {
+    read_env(ENV_MAX_TOKENS)?.parse().ok()
 }
