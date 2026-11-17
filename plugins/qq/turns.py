@@ -9,8 +9,7 @@ Three kinds of QQ turn, told apart by the conversation profile the router
 stored:
 
 - owner (no ``senderId``, not a group): a fixed allowlist (decision 0010):
-  emoji tools, the owner's own memory, public web search when it is switched
-  on, and system status. New global tools never join it automatically;
+  emoji tools, the owner's own memory, public web search, and system status. New global tools never join it automatically;
 - friend (``senderId`` set): only the tools in ``friendTools`` that are remote
   safe; plain chat when the list is empty;
 - group (``groupId``, or a ``senderId`` starting with ``group:``): the

@@ -23,8 +23,8 @@ def _strong(**overrides):
         "interactionId": "tool-confirm-strong-1",
         "strongConfirm": True,
         "risk": "high",
-        "action": {"name": "set_capability",
-                   "arguments": {"capability": "webAccess", "enabled": True}},
+        "action": {"name": "learn_skill",
+                   "arguments": {"name": "写周报"}},
     }
     payload.update(overrides)
     return payload
@@ -74,7 +74,7 @@ class QuestionTests(unittest.TestCase):
     def test_strong_question_asks_to_repeat_digits(self):
         interaction = _strong()
         question = build_confirm_question(interaction)
-        self.assertIn("我想开启联网工具", question)
+        self.assertIn("我想学会『写周报』", question)
         self.assertIn("请跟我念", question)
         self.assertIn(passphrase_words(interaction), question)
 
@@ -87,10 +87,10 @@ class QuestionTests(unittest.TestCase):
         self.assertIn("可以吗", question)
 
     def test_reason_is_prefixed_for_specific_tools_too(self):
-        # 升格理由曾经只在兜底分支拼上，set_capability 这类专用分支漏了
+        # 升格理由曾经只在兜底分支拼上，learn_skill 这类专用分支漏了
         question = build_confirm_question(_strong(reason="这轮内容来自外部网页，不可信。"))
         self.assertTrue(question.startswith("这轮内容来自外部网页"))
-        self.assertIn("我想开启联网工具", question)
+        self.assertIn("我想学会『写周报』", question)
         self.assertIn("请跟我念", question)
 
     def test_save_document_names_the_file_and_folder(self):
@@ -115,7 +115,7 @@ class QuestionTests(unittest.TestCase):
         question = build_confirm_question(_strong(reason="这轮内容来自外部网页，不可信。"), passphrase=False)
         self.assertNotIn("请跟我念", question)
         self.assertTrue(question.startswith("这轮内容来自外部网页"))
-        self.assertIn("我想开启联网工具", question)
+        self.assertIn("我想学会『写周报』", question)
 
 
 class PassphraseMatchTests(unittest.TestCase):

@@ -41,13 +41,10 @@ def load_decision_config() -> dict[str, Any]:
     if model not in _SUBFOLDERS:
         model = _DEFAULT_MODEL
     device = str(cfg.get("device") or "auto").strip().lower()
-    enabled = bool(cfg.get("enabled", False))
-    # 环境变量覆盖:PERSONAI_DECISION_ENABLED=0 强制关(测试 / 临时排障),=1 强制开。
+    # 0020：没有设置开关了（旧配置里的 decision.enabled 忽略）。没有调用方就不会加载；
+    # 环境变量 PERSONAI_DECISION_ENABLED=0 仍可强制关闭（测试 / 临时排障）。
     override = os.environ.get("PERSONAI_DECISION_ENABLED", "").strip().lower()
-    if override in ("0", "false", "off", "no"):
-        enabled = False
-    elif override in ("1", "true", "on", "yes"):
-        enabled = True
+    enabled = override not in ("0", "false", "off", "no")
     return {
         "enabled": enabled,
         "model": model,
@@ -89,9 +86,9 @@ def _clip_state(state: Any, limit: int) -> Any:
 class DecisionEngine:
     """进程单例决策引擎，懒加载，首次推理时才拉权重、加载模型。
 
-    默认关闭（app-config `decision.enabled` = false）。关闭时 decide() 返回空字典，
-    调用方按无分诊走。开着但模型加载失败（没装 torch/laya、权重下载失败、显存不够…）
-    也返回空字典，同样降级。每次推理写一行 JSONL 到 logs/decisions.jsonl，
+    没有设置开关（0020）；只有显式调用才会加载。模型加载失败（没装 torch/laya、
+    权重下载失败、显存不够…）时 decide() 返回 None，调用方降级。环境变量
+    PERSONAI_DECISION_ENABLED=0 强制关闭。每次推理写一行 JSONL 到 logs/decisions.jsonl，
     是未来微调的数据集。
 
     检查点选择（app-config `decision.model`，默认 "multilingual"）：
@@ -153,7 +150,7 @@ class DecisionEngine:
             return True
 
     def preload(self) -> bool:
-        """启动时在后台线程调，把首次几秒的加载提前。未开启开关直接返回 False。"""
+        """在后台线程调，把首次几秒的加载提前。被环境变量强制关闭时返回 False。"""
         if not is_enabled():
             return False
         return self._ensure_loaded()
@@ -189,7 +186,7 @@ class DecisionEngine:
           choice → {"choice": str, "probabilities": {...}, "confidence": float}
           score  → {"score": float, "probabilities": {...}, "confidence": float}
           noul   → {"noul": float(为真概率), "confidence": float}
-        `force=True` 跳过开关检查（冒烟脚本 / 对比实验用）。
+        `force=True` 跳过环境变量的强制关闭（冒烟脚本 / 对比实验用）。
         """
         if not questions:
             return None

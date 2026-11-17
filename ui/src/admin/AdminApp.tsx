@@ -20,9 +20,8 @@ const configPages: Record<string, { title: string; description: string }> = {
   vision: { title: '视觉', description: '选择看图模型，设置屏幕感知频率。' },
   privacy: { title: '隐私与免打扰', description: '设置全屏时的桌宠显示和截图排除应用。' },
   behavior: { title: '行为与通知', description: '调整桌宠巡检和系统通知。' },
-  decision: { title: '本地模型', description: '保留本地模型与显式调用接口，当前聊天和任务不自动使用。' },
   execution: { title: '执行设置', description: '管理定时任务、自动验收和会话保留时间。任务过程在 Harness 中查看。' },
-  permissions: { title: '工具权限', description: '选择桌宠可以申请使用的工具能力。' },
+  permissions: { title: '工具权限', description: '联网、自学技能、定时任务等工具始终可用，由会话权限与逐次确认管控；这里只放需要单独开启的能力。' },
 };
 
 export function AdminApp({ token, logout }: { token: string; logout: () => void }) {

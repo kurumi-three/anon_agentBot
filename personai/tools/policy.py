@@ -478,7 +478,8 @@ def load_uiautomation_config(cfg: Optional[dict[str, Any]] = None) -> UIAutomati
     )
 
 
-# ── 联网(webAccess):默认关闭；关着时模型连 web_search/web_fetch 的 schema 都看不到 ──
+# ── 联网(webAccess)：web_search/web_fetch 始终可用（0020 去掉了开关）；
+# 管控靠会话封网、域名黑白名单与按渠道的工具名单 ──
 
 # 内网与云元数据端点:模型被提示词注入时最容易被诱导去打的地方,硬编码进默认拒绝。
 # 用户改配置也不该把这些放出去,所以另有一份 _HARD_DENIED_HOSTS 在 web.py 里兜底。
@@ -496,9 +497,9 @@ _DEFAULT_DENIED_DOMAINS = [
 
 @dataclass(frozen=True)
 class WebAccessConfig:
-    """联网权限。enabled 默认 False —— 关着时连工具 schema 都不注册。"""
+    """联网工具的参数。0020 起没有开关：enabled 恒为 True，只为旧调用方保留。"""
 
-    enabled: bool = False
+    enabled: bool = True
     max_results: int = 5
     max_page_bytes: int = 120_000
     timeout_seconds: float = 20.0
@@ -515,14 +516,12 @@ class WebAccessConfig:
 
 
 def load_webaccess_config(cfg: Optional[dict[str, Any]] = None) -> WebAccessConfig:
-    """读 tools.webAccess 段。缺省全关。"""
+    """读 tools.webAccess 段。旧配置里的 enabled 忽略（0020）。"""
     root_cfg = cfg if isinstance(cfg, dict) else load_app_config()
     tools = root_cfg.get("tools") if isinstance(root_cfg, dict) else None
     section = tools.get("webAccess") if isinstance(tools, dict) else None
     if not isinstance(section, dict):
         section = {}
-
-    enabled = bool(section.get("enabled", False))
 
     max_results = int(section.get("maxResults") or 5)
     max_results = max(1, min(max_results, 20))
@@ -551,7 +550,6 @@ def load_webaccess_config(cfg: Optional[dict[str, Any]] = None) -> WebAccessConf
     site_rules = bool(section.get("siteRules", True))
 
     return WebAccessConfig(
-        enabled=enabled,
         max_results=max_results,
         max_page_bytes=max_page_bytes,
         timeout_seconds=timeout_s,
@@ -562,59 +560,40 @@ def load_webaccess_config(cfg: Optional[dict[str, Any]] = None) -> WebAccessConf
     )
 
 
-# ── 自管权限(selfConfig):桌宠自己开关能力。默认关闭 ──
-
-# 桌宠只能开关这两类能力。编码委托与 selfConfig 自身由用户配置，
-# 不允许模型通过此工具开启编码执行或自我提权。
-SELF_CONFIG_ALLOWED_CAPABILITIES: tuple[str, ...] = ("webAccess", "uiAutomation")
-
-# 由可选官方插件提供工具的能力（决定 0013、0014）：插件包没有安装时，
-# 这项能力没有任何工具，不能开启。
-CAPABILITY_PLUGINS: dict[str, str] = {"uiAutomation": "builtin.gal"}
-
-# 报给用户听的中文名（语音确认时念这个，不念驼峰英文）
-CAPABILITY_LABELS: dict[str, str] = {
-    "webAccess": "联网工具",
-    "uiAutomation": "界面自动化点击",
-}
-
-
-def capability_label(name: str) -> str:
-    key = str(name or "").strip()
-    return CAPABILITY_LABELS.get(key, key or "未知能力")
+# ── 确认等待时长（tools.selfConfig.confirmTimeoutSeconds）──
+# 0020 删除了 set_capability 与它的开关；这一段只剩所有工具确认共用的等待时长。
 
 
 @dataclass(frozen=True)
 class SelfConfigConfig:
-    """自管权限。enabled 默认 False —— 关着时连 set_capability 的 schema 都不注册。"""
+    """确认等待时长。enabled 恒为 False，只为旧调用方保留（0020）。"""
 
     enabled: bool = False
-    # 语音确认等待用户回答的秒数；超时视作拒绝
+    # 等待用户回答确认的秒数；超时视作拒绝
     confirm_timeout_seconds: float = 25.0
 
 
 def load_selfconfig_config(cfg: Optional[dict[str, Any]] = None) -> SelfConfigConfig:
-    """读 tools.selfConfig 段。缺省全关。"""
+    """读 tools.selfConfig.confirmTimeoutSeconds。"""
     root_cfg = cfg if isinstance(cfg, dict) else load_app_config()
     tools = root_cfg.get("tools") if isinstance(root_cfg, dict) else None
     section = tools.get("selfConfig") if isinstance(tools, dict) else None
     if not isinstance(section, dict):
         section = {}
 
-    enabled = bool(section.get("enabled", False))
     timeout_s = float(section.get("confirmTimeoutSeconds") or 25.0)
     timeout_s = max(5.0, min(timeout_s, 120.0))
-    return SelfConfigConfig(enabled=enabled, confirm_timeout_seconds=timeout_s)
+    return SelfConfigConfig(confirm_timeout_seconds=timeout_s)
 
 
-# ── 自学技能(learnSkill):默认关闭。开启后模型可把审查通过的笔记装进 knowledge/ ──
+# ── 自学技能(learnSkill)：始终可用（0020），每次学习都要确认 ──
 
 
 @dataclass(frozen=True)
 class LearnSkillConfig:
-    """自学技能。enabled 默认 False —— 关着时连 learn_skill 的 schema 都不注册。"""
+    """自学技能的参数。0020 起没有开关：enabled 恒为 True，只为旧调用方保留。"""
 
-    enabled: bool = False
+    enabled: bool = True
     # 单个技能内容上限（对齐 HanaAgent 的 50KB）
     max_bytes: int = 50_000
     # 安全审查超时
@@ -623,34 +602,26 @@ class LearnSkillConfig:
 
 @dataclass(frozen=True)
 class ScheduleConfig:
-    """定时任务管理。桌宠可按用户口头要求建/删定时任务；建删都要确认。"""
+    """定时任务管理。0020 起没有开关：enabled 恒为 True；建/删都要确认。"""
 
-    enabled: bool = False
+    enabled: bool = True
 
 
 def load_schedule_config(cfg: Optional[dict[str, Any]] = None) -> ScheduleConfig:
-    """读 tools.schedule 段。缺省全关。"""
-    root_cfg = cfg if isinstance(cfg, dict) else load_app_config()
-    tools = root_cfg.get("tools") if isinstance(root_cfg, dict) else None
-    section = tools.get("schedule") if isinstance(tools, dict) else None
-    if not isinstance(section, dict):
-        section = {}
-    return ScheduleConfig(enabled=bool(section.get("enabled", False)))
+    """旧配置里的 tools.schedule.enabled 忽略（0020）。"""
+    return ScheduleConfig()
 
 
 def load_learnskill_config(cfg: Optional[dict[str, Any]] = None) -> LearnSkillConfig:
-    """读 tools.learnSkill 段。缺省全关。"""
+    """读 tools.learnSkill 段。旧配置里的 enabled 忽略（0020）。"""
     root_cfg = cfg if isinstance(cfg, dict) else load_app_config()
     tools = root_cfg.get("tools") if isinstance(root_cfg, dict) else None
     section = tools.get("learnSkill") if isinstance(tools, dict) else None
     if not isinstance(section, dict):
         section = {}
 
-    enabled = bool(section.get("enabled", False))
     max_bytes = int(section.get("maxBytes") or 50_000)
     max_bytes = max(1_000, min(max_bytes, 500_000))
     review_timeout = float(section.get("reviewTimeoutSeconds") or 30.0)
     review_timeout = max(5.0, min(review_timeout, 120.0))
-    return LearnSkillConfig(
-        enabled=enabled, max_bytes=max_bytes, review_timeout_seconds=review_timeout
-    )
+    return LearnSkillConfig(max_bytes=max_bytes, review_timeout_seconds=review_timeout)

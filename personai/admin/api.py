@@ -32,7 +32,8 @@ class SettingsEdit(Revision):
 
 
 class FallbackEdit(Revision):
-    enabled: StrictBool
+    # 0020: no switch; the list is the choice. Accepted from older pages, ignored.
+    enabled: StrictBool | None = None
     providers: list[str] = Field(max_length=10)
 
 

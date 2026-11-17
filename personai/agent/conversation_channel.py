@@ -122,14 +122,8 @@ class ConversationChannel:
         self._require_session(session_id)
         if not self._accepts_confirmation(session_id):
             raise PermissionError('此渠道不接受工具授权，请在桌宠空间确认')
-        payload = next((item for item in self.pending(session_id)
-                        if item.get('interactionId') == interaction_id and item.get('status') == 'waiting'), None)
-        result = self._service.host.respond_to_interaction(session_id, interaction_id, decision,
+        return self._service.host.respond_to_interaction(session_id, interaction_id, decision,
             content=content, client_submit_id=client_submit_id or 'desktop:' + uuid.uuid4().hex)
-        if result.get('ok') and decision == 'approve' and payload is not None:
-            from personai.tools.self_config import remember_approval_if_capability
-            remember_approval_if_capability(payload)
-        return result
 
     def latest_reply(self, session_id):
         self._require_session(session_id)

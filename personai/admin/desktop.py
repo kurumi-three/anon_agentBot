@@ -20,7 +20,7 @@ PAGES = {'overview': 'settings', 'coding': 'projects', 'models': 'settings', 'se
          'workspaces': 'projects', 'projects': 'projects', 'capabilities': 'permissions',
          **{key: key for key in ('logs', 'usage', 'vision', 'speech', 'appearance',
              'recall', 'packs', 'plugins', 'data', 'diagnostics', 'deliveries',
-             'permissions', 'decision', 'behavior', 'privacy', 'execution')}}
+             'permissions', 'behavior', 'privacy', 'execution')}}
 _preview_lock = threading.RLock()
 _previews = {}
 _desktop_count = 0

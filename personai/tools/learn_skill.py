@@ -3,14 +3,13 @@
 「学会」= 把一份笔记装进仓库 knowledge/learned/，knowledge_loader 会按相关度
 自动注入后续对话的 system 提示词——学过的东西下次自然会用。
 
-三道闸（与项目其它能力同一套门控哲学）：
-  1. tools.learnSkill.enabled 缺省 false，关着时模型连 schema 都看不到；
-  2. **安全审查**：内容先交给协调器/默认模型判定是否含提示词注入、危险指令，
+两道闸（0020 去掉了 tools.learnSkill.enabled 开关）：
+  1. **安全审查**：内容先交给协调器/默认模型判定是否含提示词注入、危险指令，
      不安全或审查失败一律拒绝（fail-closed，没有「风险自担」通道）；
-  3. requires_confirmation=True：每次学习都要用户点头（语音确认）。
+  2. requires_confirmation=True：每次学习都要用户点头。
 
-来源两种：直接给 content 文本，或给 url（受 webAccess 门控——联网关着就
-不能从网上学）。
+来源两种：直接给 content 文本，或给 url（工具声明联网能力，封网会话里
+由策略引擎拒绝）。
 """
 from __future__ import annotations
 from personai.tools.capabilities import ToolCapabilities
@@ -66,8 +65,6 @@ def _fetch_url_content(url: str) -> tuple[str, str]:
     from .web import _extract_text, _fetch_once, check_url
 
     web_cfg = load_webaccess_config()
-    if not web_cfg.enabled:
-        return "", "从网址学习需要先开启联网（tools.webAccess）"
     ok, why = check_url(url, web_cfg)
     if not ok:
         return "", f"网址被拒绝：{why}"
@@ -147,10 +144,7 @@ def install_skill(
 
 def tool_learn_skill(args: dict[str, Any]) -> ToolResult:
     """学一个新技能：取内容 → 安全审查 → 装进 knowledge/learned/。"""
-    # 注册后用户可能又把开关关了 —— 每次都重查
     cfg = load_learnskill_config()
-    if not cfg.enabled:
-        return _err("自学技能未开启（tools.learnSkill.enabled）")
 
     name = str(args.get("name") or "").strip()
     if not name:
@@ -204,12 +198,7 @@ def tool_learn_skill(args: dict[str, Any]) -> ToolResult:
 
 
 def maybe_register_learn_skill_tool(registry: Any) -> None:
-    """仅当 tools.learnSkill.enabled 时注册；默认关闭、零暴露。"""
-    try:
-        if not load_learnskill_config().enabled:
-            return
-    except Exception:  # noqa: BLE001 — 配置损坏视同关闭
-        return
+    """注册 learn_skill（0020 起总是注册；名字保留给现有调用方）。"""
     registry.register(
         ToolSpec(capabilities=ToolCapabilities(data=('knowledge.write',), network=True),
             name="learn_skill",
@@ -217,7 +206,7 @@ def maybe_register_learn_skill_tool(registry: Any) -> None:
                 "学习一个新技能：把一份笔记/教程/方法论存进你的本地知识库，"
                 "之后相关对话会自动带上它。内容可直接给 content，"
                 "或给 url 从网页学习（需联网已开启）。"
-                "内容会先经过安全审查，且每次学习都需要用户口头确认。"
+                "内容会先经过安全审查，且每次学习都需要用户确认。"
                 "适合用户说「学会这个」「记下这套方法」时使用；"
                 "先把内容提炼成要点再学，不要整页塞进去。"
             ),

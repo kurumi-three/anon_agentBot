@@ -80,7 +80,7 @@ class ShellConfig:
 
 def load_shell_config(cfg: Optional[dict] = None) -> ShellConfig:
     """``tools.shell.enabled``; off when missing. Set by hand in app-config.json
-    (first version: no admin page field); not in set_capability's list."""
+    (first version: no admin page field). Kept by 0020: unisolated execution."""
     from personai.config import load_app_config
 
     root = cfg if isinstance(cfg, dict) else load_app_config()

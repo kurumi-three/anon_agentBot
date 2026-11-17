@@ -64,7 +64,7 @@ STATUS_TEXT = {
     'plugin_lifecycle': 'QQ 插件启停异常，请查看日志。',
 }
 GROUP_TOOL_CHOICES = (
-    {'id': 'web_search', 'label': '联网搜索（需同时开启联网工具）'},
+    {'id': 'web_search', 'label': '联网搜索'},
     {'id': 'recall_memory', 'label': '回忆当前群聊历史'},
     {'id': 'get_group_members', 'label': '查询本群成员（昵称、群名片、群角色）'},
     {'id': 'send_emoji', 'label': '发送表情（需开启表情发送）'},

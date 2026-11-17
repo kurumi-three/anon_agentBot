@@ -301,9 +301,8 @@ def save_fallback(body):
             raise ValueError(f'备用模型最多 {fallback.MAX_FALLBACKS} 个。')
         if any(pid not in allowed for pid in ids):
             raise ValueError('备用模型只能选择已启用且配置完整的聊天模型。')
-        if body.enabled and not ids:
-            raise ValueError('开启前请至少选择一个备用模型。')
-        settings.app_config['modelFallback'] = {'enabled': body.enabled, 'providers': ids}
+        # 0020: the list is the switch; a stored "enabled" is no longer written.
+        settings.app_config['modelFallback'] = {'providers': ids}
         store.save_app_config(settings.app_config)
         event_bus.publish('admin.settings_changed', {'section': 'models'}, source='admin')
     return fallback_snapshot()

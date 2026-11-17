@@ -53,7 +53,7 @@ new-api 的自动禁用关键词：`Your credit balance is too low`、`This orga
 ## 决定
 
 **开关与名单**
-- app-config 新增 `modelFallback: {"enabled": false, "providers": [供应商 ID, ...]}`，默认关闭。
+- app-config 新增 `modelFallback: {"enabled": false, "providers": [供应商 ID, ...]}`，默认关闭。（[0020](0020-fewer-switches.md) 修订：去掉 `enabled`，名单非空即生效，清空即关闭。）
 - 名单在管理页“模型配置 → 备用模型”里按顺序选择，最多 3 个。只接受已启用、配置完整的聊天模型，与快捷切换的可选范围一致（`admin/store.py` 的 `chat_models_snapshot`）。名单为空时不能开启。
 - 换家意味着对话内容会发给另一家，所以不会自动把所有已启用的供应商都当作备用。开关关闭或名单为空时，候选只有默认模型，行为与现在一致。
 - 名单里的服务之后被删除、停用或配置不完整时，本轮跳过它并记日志，管理页标出“会跳过”。

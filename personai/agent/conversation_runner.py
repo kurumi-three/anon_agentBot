@@ -13,14 +13,10 @@ from personai.channels.conversation_contracts import ConversationEvents
 def request_desktop_confirmation(interaction, *, notify, via_voice, should_stop):
     """Bridge the existing text/voice confirmation UI to Host's pending request."""
     from personai.tools.policy import load_selfconfig_config
-    from personai.tools.self_config import precheck_capability_confirmation
     from personai.tools.voice_confirm import rejected
 
     if should_stop():
         return {'decision': 'cancel'}
-    fast = precheck_capability_confirmation(interaction)
-    if fast is not None:
-        return fast
     try:
         timeout = load_selfconfig_config().confirm_timeout_seconds
     except Exception:
