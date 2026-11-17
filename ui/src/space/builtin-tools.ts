@@ -23,6 +23,9 @@ export function registerBuiltinToolDisplays(): void {
   registerToolDisplay({ name: 'web_search', label: '搜索网页', kind: 'search' });
   registerToolDisplay({ name: 'web_fetch', label: '阅读网页' });
   registerToolDisplay({ name: 'save_document', label: '保存文档' });
+  // 0019: the pet changes project files itself.
+  registerToolDisplay({ name: 'write_file', label: '写入文件', kind: 'change' });
+  registerToolDisplay({ name: 'edit_file', label: '修改文件', kind: 'change' });
   registerToolDisplay({ name: 'get_code_context', label: '查看代码' });
   registerToolDisplay({ name: 'get_screen_summary', label: '查看屏幕' });
   registerToolDisplay({ name: 'external_command', label: '运行命令', kind: 'command' });

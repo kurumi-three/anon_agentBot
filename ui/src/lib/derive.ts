@@ -332,6 +332,8 @@ const TOOL_LABELS: Record<string, string> = {
   list_files: '列出文件',
   search_knowledge: '查本地知识',
   run_shell: '运行命令',
+  write_file: '写入文件',
+  edit_file: '修改文件',
 };
 
 // tool_call 事件是「进行中的动作」而非「等待你确认」。返回 running 提示串；

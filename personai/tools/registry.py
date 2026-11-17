@@ -339,6 +339,8 @@ def get_default_registry() -> ToolRegistry:
         # Gal 的游戏窗口工具由插件 builtin.gal 提供（0013），见 _register_contributions。
         from .documents import register_document_tool
         register_document_tool(reg)
+        from .file_edit import register_file_edit_tools
+        register_file_edit_tools(reg)
         from personai.learning.tools import register_learning_tools
         register_learning_tools(reg)
         from personai.tools.delivery import register_delivery_tools

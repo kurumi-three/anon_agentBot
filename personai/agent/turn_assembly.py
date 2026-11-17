@@ -191,10 +191,25 @@ def assemble(inp: AssemblyInput) -> TurnAssembly:
     return _without_refused_owner_tools(result, inp.session_id)
 
 
+def _refused_editing_tools(registry, session_id: str) -> dict[str, str]:
+    """write_file / edit_file (0019) in this table that the session may not use."""
+    from personai.security.execution import editing_source
+    from personai.tools.file_edit import EDIT, WRITE
+    present = [name for name in (WRITE, EDIT) if registry.get(name) is not None]
+    if not present:
+        return {}
+    try:
+        allowed, label = editing_source(session_id)
+    except Exception:  # noqa: BLE001 - leave the tools out rather than fail the turn
+        allowed, label = False, '会话来源读取失败'
+    return {} if allowed else {name: label for name in present}
+
+
 def _without_refused_owner_tools(result: TurnAssembly, session_id: str) -> TurnAssembly:
     """Whatever the assembler, leave out owner process tools (the owner shell,
-    0009) that this session may not use, so the model never sees them. The
-    policy engine still refuses them on its own; this only trims the table."""
+    0009) and the project-editing tools (0019) that this session may not use,
+    so the model never sees them. The tools still refuse on their own; this
+    only trims the table."""
     from dataclasses import replace
 
     inner = result.tool_loop
@@ -204,6 +219,7 @@ def _without_refused_owner_tools(result: TurnAssembly, session_id: str) -> TurnA
         from personai.tools.policy_engine import refused_owner_tools
 
         refused = refused_owner_tools(plan.registry, session_id)
+        refused.update(_refused_editing_tools(plan.registry, session_id))
         if not refused:
             return plan
         for name, why in refused.items():

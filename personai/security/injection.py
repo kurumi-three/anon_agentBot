@@ -59,9 +59,13 @@ UNTRUSTED_TOOLS: frozenset[str] = frozenset({
 })
 
 # —— 被污染后需要升格成「必须确认」的工具 ——
-# 只放「静默执行也会造成外泄/污染」的那些：读文件、联网、读屏幕、写记忆。
-# 本来就 requires_confirmation 的工具不必列进来（它们已经会问）。
+# 只放「静默执行也会造成外泄/污染」的那些：读文件、联网、读屏幕、写记忆、改项目文件。
+# 本来就 requires_confirmation 的工具不必列进来（它们已经会问）；但工作区可写的会话
+# 对文件工具不再询问（policy_engine 的 standing_file_permission），所以改项目文件的
+# 两个工具（0019）要列进来，否则被注入的一轮可以直接改代码。
 SENSITIVE_TOOLS: frozenset[str] = frozenset({
+    "write_file",
+    "edit_file",
     "web_fetch",
     "web_search",
     "read_file",
