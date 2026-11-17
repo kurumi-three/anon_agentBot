@@ -277,7 +277,7 @@ impl Session {
         }
     }
 
-    /// 鼠标：滚轮滚动对话区，左键点击把光标放到点击处。
+    /// 鼠标：滚轮一次滚 3 行，左键点击把光标放到点击处。
     fn mouse(&mut self, mouse: MouseEvent) {
         match mouse.kind {
             MouseEventKind::ScrollUp => {
