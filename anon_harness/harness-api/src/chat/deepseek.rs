@@ -20,7 +20,8 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::chat::{ChatOptions, Dialect};
+use crate::chat::Dialect;
+use crate::model::ModelOptions;
 
 /// 官方端点（不含路径）。
 pub const DEFAULT_ENDPOINT: &str = "https://api.deepseek.com";
@@ -50,7 +51,7 @@ impl Dialect for DeepSeekDialect {
     ///
     /// 官方文档把强度写成 `reasoning_effort`，缺省即 `high`；关闭时只发
     /// `thinking.type = disabled`，不发强度（两者同时出现没有意义）。
-    fn extend_request(&self, body: &mut Map<String, Value>, options: &ChatOptions) {
+    fn extend_request(&self, body: &mut Map<String, Value>, options: &ModelOptions) {
         let kind = if options.reasoning.enabled() {
             "enabled"
         } else {

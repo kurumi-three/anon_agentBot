@@ -85,6 +85,92 @@ pub enum Delta {
     Reasoning(String),
 }
 
+/// 推理档位：取值与 DeepSeek 的 `reasoning_effort` 对齐。
+///
+/// 缺省 [`High`](Self::High)：既对齐 DeepSeek 服务端自己的默认（开思考、effort=high），
+/// 也让"配置没写"与"服务端默认"这两件事不必靠猜。
+///
+/// 本类型在**契约层**且不引第三方依赖；配置解析要的 `Deserialize` 实现在 `chat` 里。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Reasoning {
+    /// 关掉思考模式。
+    Off,
+    /// 低强度。
+    Low,
+    /// 高强度（默认）。
+    #[default]
+    High,
+    /// 最高强度。
+    Max,
+}
+
+impl Reasoning {
+    /// 配置值 → 档位；大小写不敏感，额外认几个别名（`true` / `false`、`minimal` / `ultra` 等）。
+    ///
+    /// 别名只在这儿放宽：发出去的值永远是 [`Self::effort`] 的 `low` / `high` / `max`，
+    /// 各家服务端看到的形状是固定的。
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "disabled" | "false" | "0" => Some(Self::Off),
+            "low" | "minimal" => Some(Self::Low),
+            "high" | "medium" | "xhigh" | "true" | "1" => Some(Self::High),
+            "max" | "ultra" => Some(Self::Max),
+            _ => None,
+        }
+    }
+
+    /// 是否打开思考模式；llama.cpp 这类只有开关的后端看它。
+    pub const fn enabled(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    /// 请求里的强度值；[`Off`](Self::Off) 没有强度（思考已关）。
+    pub const fn effort(self) -> Option<&'static str> {
+        match self {
+            Self::Off => None,
+            Self::Low => Some("low"),
+            Self::High => Some("high"),
+            Self::Max => Some("max"),
+        }
+    }
+
+    /// 档位名（与配置值同形，日志、状态文字与参数面板用它）。
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Low => "low",
+            Self::High => "high",
+            Self::Max => "max",
+        }
+    }
+
+    /// 全部档位，按强度从弱到强（界面循环取值用）。
+    pub const ALL: [Self; 4] = [Self::Off, Self::Low, Self::High, Self::Max];
+
+    /// 在 [`Self::ALL`] 里挪一格（循环）；界面上 `←→` 改值走这里。
+    pub fn cycle(self, step: isize) -> Self {
+        let index = Self::ALL
+            .iter()
+            .position(|level| *level == self)
+            .unwrap_or(Self::ALL.len() - 1);
+        let next = (index as isize + step).rem_euclid(Self::ALL.len() as isize) as usize;
+
+        Self::ALL[next]
+    }
+}
+
+/// 生成后端的运行时可调参数。
+///
+/// 只有"参数在进程内状态里"的后端能改（[`crate::chat::Chat`] 装的远端后端）；
+/// 托管权重、本地进程内模型、降级件不参与 —— [`LlmModel::options`] 返回 `None`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ModelOptions {
+    /// 推理档位。
+    pub reasoning: Reasoning,
+    /// 输出上限（token）；`None` 交给服务端默认。
+    pub max_tokens: Option<u32>,
+}
+
 /// 生成模型：一次调用换一条回复。身份（`name` / `ready` / `prewarm`）继承自 [`Model`]。
 pub trait LlmModel: Model {
     /// 是否真的会调用远端/本地推理（降级件返回 `false`）。
@@ -95,6 +181,22 @@ pub trait LlmModel: Model {
     /// 默认 `false`：降级件、本地文本后端、只声明文本的远端模型都不收；远端视觉模型由
     /// 装配方按配置声明（`params.images`）。请求编码与工具据此决定要不要带图。
     fn accepts_images(&self) -> bool {
+        false
+    }
+
+    /// 运行时可调参数；不支持运行时调整的后端返回 `None`。
+    ///
+    /// 这是给界面用的能力自述：返回 `Some` 的后端承诺实现 [`configure`](Self::configure)，
+    /// 参数面板据此决定要不要给出入口。
+    fn options(&self) -> Option<ModelOptions> {
+        None
+    }
+
+    /// 应用一组运行参数；不支持的取值返回 `false`（模型保持原样）。
+    ///
+    /// 返回 `true` 表示下一次请求就按新参数走。与 `accepts_images` 一样属于**追加能力**：
+    /// 带默认实现，但仍占 vtable 槽位，`ABI_VERSION` 固定期间宿主与全部插件同批重建。
+    fn configure(&self, _options: ModelOptions) -> bool {
         false
     }
 

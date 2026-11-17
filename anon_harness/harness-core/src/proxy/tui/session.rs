@@ -17,7 +17,7 @@ use harness_api::context::ToolCall;
 use harness_api::context::event::{AssistantMessage, ToolResult, UserMessage};
 use harness_api::event::agent::{ToolCallRequested, TurnEnd, TurnStart};
 use harness_api::event::{Event as BusEvent, EventId, EventListener, EventService};
-use harness_api::model::{Delta, KEY_LLM, ModelRef, ModelService};
+use harness_api::model::{Delta, KEY_LLM, ModelOptions, ModelRef, ModelService};
 use harness_api::priority::Priority;
 use harness_api::prompt::PromptService;
 use harness_api::provider::{LoadSpec, ProviderService};
@@ -95,12 +95,16 @@ impl Session {
 
         let agent = Agent::new(model, events, tools, prompts);
         let always_allow = Arc::new(AtomicBool::new(false));
-        let app = App::new(
+        let mut app = App::new(
             agent.model_label(),
             agent.is_live(),
             backends,
             Arc::clone(&always_allow),
         );
+        app.model_options = match models.get(KEY_LLM) {
+            Some(ModelRef::Llm(model)) => model.options(),
+            _ => None,
+        };
 
         // 全屏之后标准输出就是画面本身：日志只留文件去处
         crate::logging::mute_console();
@@ -189,6 +193,7 @@ impl Session {
                 match self.app.apply(action) {
                     Some(Effect::Submit(text)) => self.spawn_turn(text),
                     Some(Effect::SwitchBackend(kind)) => self.switch_backend(&kind),
+                    Some(Effect::Configure(options)) => self.configure(options),
                     None => {}
                 }
             }
@@ -265,6 +270,7 @@ impl Session {
             Ok(ModelRef::Llm(model)) => {
                 self.agent.set_model(model);
                 let _ = self.models.register(KEY_LLM, ModelRef::Llm(model));
+                self.app.model_options = model.options();
                 self.app.status = format!("就绪：{}", model.label());
                 self.app
                     .push_note(format!("已切换生成后端：{kind}（{}）", model.label()));
@@ -275,6 +281,38 @@ impl Session {
             )),
             Err(error) => self.app.push_note(format!("切换「{kind}」失败：{error}")),
         }
+    }
+
+    /// 把参数面板改的值应用到当前生成模型。
+    ///
+    /// 模型自己说了算（`LlmModel::configure`）：拒绝时只提示，不动状态 ——
+    /// 界面显示的永远是从模型读回来的那份快照。
+    fn configure(&mut self, options: ModelOptions) {
+        let Some(ModelRef::Llm(model)) = self.models.get(KEY_LLM) else {
+            self.app.push_note("改参数失败：模型目录里没有生成模型");
+
+            return;
+        };
+
+        if !model.configure(options) {
+            self.app.push_note(format!(
+                "这个后端不接受该参数（推理 {} / 输出上限 {:?}）",
+                options.reasoning.name(),
+                options.max_tokens
+            ));
+
+            return;
+        }
+
+        self.app.model_options = model.options();
+        self.app.push_note(format!(
+            "已改参数：推理 {} · 输出上限 {}",
+            options.reasoning.name(),
+            match options.max_tokens {
+                None => "服务端默认".to_string(),
+                Some(tokens) => format!("{tokens} token"),
+            }
+        ));
     }
 
     /// 鼠标：滚轮一次滚 3 行，左键点击把光标放到点击处。

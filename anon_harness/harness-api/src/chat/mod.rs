@@ -30,8 +30,9 @@ use crate::model::{Delta, Fatal, LlmModel, Model, Reply};
 use crate::provider::{LoadError, LoadSpec};
 use crate::tool::Tool;
 
-pub use self::dialect::{ChatOptions, Dialect, OpenAi, Reasoning};
+pub use self::dialect::{Dialect, OpenAi};
 pub use self::presets::{PRESETS, Preset};
+pub use crate::model::{ModelOptions, Reasoning};
 
 pub use self::transport::Transport;
 
@@ -64,8 +65,8 @@ pub struct ChatSpec {
     pub api_key: String,
     /// 模型名（配置来的动态值，因此不进 `name`）。
     pub model: String,
-    /// 通用选项（思考开关等）。
-    pub options: ChatOptions,
+    /// 通用选项（推理档位、输出上限）；可由界面对话中修改。
+    pub options: ModelOptions,
     /// 一次请求的时限。
     pub timeout: Duration,
     /// 这条路线收不收图片输入（配置 `params.images`）。
@@ -80,7 +81,8 @@ pub struct Chat {
     endpoint: OnceLock<String>,
     api_key: String,
     model: String,
-    options: ChatOptions,
+    /// 运行参数；界面可以随时改（`Mutex` 而不是 `OnceLock`）。
+    options: Mutex<ModelOptions>,
     transport: Transport,
     /// 这条路线收不收图片输入。
     supports_images: bool,
@@ -108,7 +110,7 @@ impl Chat {
             endpoint: OnceLock::new(),
             api_key,
             model,
-            options,
+            options: Mutex::new(options),
             transport,
             supports_images,
             health: Mutex::new(None),
@@ -135,8 +137,10 @@ impl Chat {
         tools: &[&'static dyn Tool],
         stream: bool,
     ) -> Result<String, Fatal> {
+        // 参数可以在对话中改（界面面板），每次请求取一次当时的快照
+        let options = *self.options.lock().unwrap();
         let mut extra = serde_json::Map::new();
-        self.dialect.extend_request(&mut extra, &self.options);
+        self.dialect.extend_request(&mut extra, &options);
 
         // 思考模式回传规则：请求带工具时历史轮次的 reasoning_content 必须回传，
         // 否则 DeepSeek 直接 400；不带工具时各家会忽略、个别后端会拒收，所以只在需要时带上
@@ -166,7 +170,7 @@ impl Chat {
             model: &self.model,
             messages: wire,
             stream,
-            max_tokens: self.options.max_tokens,
+            max_tokens: options.max_tokens,
             tools: encode_tools(tools)?,
             extra,
         };
@@ -236,6 +240,22 @@ impl LlmModel for Chat {
 
     fn accepts_images(&self) -> bool {
         self.supports_images
+    }
+
+    /// 远端后端把参数放在进程内：推理档位与输出上限都能在对话中改。
+    fn options(&self) -> Option<ModelOptions> {
+        Some(*self.options.lock().unwrap())
+    }
+
+    /// 只做基本校验：输出上限为 0 没有意义（当成非法值拒绝），其余原样收下。
+    fn configure(&self, options: ModelOptions) -> bool {
+        if options.max_tokens == Some(0) {
+            return false;
+        }
+
+        *self.options.lock().unwrap() = options;
+
+        true
     }
 
     /// canonical 上下文 + 工具清单 → OpenAI 兼容请求体（含方言附加字段）。
@@ -529,6 +549,30 @@ pub struct ChatParams {
     pub max_tokens: Option<u32>,
     /// 这条路线收不收图片输入；`None` 时按预设的模型规则（如 `deepseek-flash` 收图）。
     pub images: Option<bool>,
+}
+
+/// 配置里既可以写档位名，也可以写旧的开关（`true` = 高强度、`false` = 关闭）。
+///
+/// 契约层（`model`）不引第三方依赖，所以 `Deserialize` 实现放在这一侧。
+impl<'de> serde::Deserialize<'de> for Reasoning {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Text(String),
+            Flag(bool),
+        }
+
+        match Raw::deserialize(deserializer)? {
+            Raw::Text(text) => Self::parse(&text).ok_or_else(|| {
+                serde::de::Error::custom(format!(
+                    "推理档位只认 off / low / high / max（收到 {text:?}）"
+                ))
+            }),
+            Raw::Flag(true) => Ok(Self::High),
+            Raw::Flag(false) => Ok(Self::Off),
+        }
+    }
 }
 
 /// 解析 `LoadSpec.params` 成通用 chat 参数；没写参数视为全用默认值。

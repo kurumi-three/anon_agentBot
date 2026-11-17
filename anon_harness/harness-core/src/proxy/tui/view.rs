@@ -13,7 +13,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::app::{App, Role};
 use super::markdown::Cache;
-use super::overlay::{Approval, Filter, Overlay, Palette, Picker};
+use super::overlay::{Approval, Filter, Overlay, Palette, Params, Picker};
 
 /// 左栏占整屏的百分比，其余给信息栏。
 const LEFT_COLUMN_PERCENT: u16 = 70;
@@ -104,6 +104,7 @@ fn draw_overlay(frame: &mut Frame, overlay: &Overlay, area: Rect) -> OverlayLayo
     match overlay {
         Overlay::Palette(palette) => draw_palette(frame, palette, area),
         Overlay::Picker(picker) => draw_picker(frame, picker, area),
+        Overlay::Params(params) => draw_params(frame, params, area),
         Overlay::Approval(approval) => draw_approval(frame, approval, area),
     }
 }
@@ -647,6 +648,48 @@ fn draw_picker(frame: &mut Frame, picker: &Picker, area: Rect) -> OverlayLayout 
                 .min(filter_area.right().saturating_sub(1)),
             filter_area.y,
         )),
+    }
+}
+
+fn draw_params(frame: &mut Frame, params: &Params, area: Rect) -> OverlayLayout {
+    let popup = centered(area, 60, 9);
+    frame.render_widget(Clear, popup);
+
+    let block = panel(" 模型参数 ", Borders::ALL);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let [list_area, footer_area] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(2)]).areas(inner);
+
+    let mut lines = Vec::new();
+
+    for index in 0..params.rows() {
+        let selected = index == params.selected;
+        let style = item_style(selected);
+
+        lines.push(Line::from(vec![
+            Span::styled(if selected { "▶ " } else { "  " }, style),
+            Span::styled(format!("{:<8}", Params::title(index)), style),
+            Span::styled(
+                params.value(index),
+                Style::new().fg(if selected { Color::Reset } else { Color::Cyan }),
+            ),
+        ]));
+    }
+
+    frame.render_widget(Paragraph::new(lines), list_area);
+
+    draw_footer(
+        frame,
+        footer_area,
+        "改动立即生效：下一次请求就按新参数走",
+        "↑↓ 选行 · ←→ / Tab 改值 · Enter 或 Esc 关闭",
+    );
+
+    OverlayLayout {
+        area: popup,
+        cursor: None,
     }
 }
 

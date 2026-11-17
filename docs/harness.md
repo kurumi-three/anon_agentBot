@@ -554,15 +554,19 @@ harness-core/src/proxy/tui/    内置实现（界面见「内置 TUI 代理」�
 
 ### 叠层（弹窗）
 
-三个叠层共用一套栈：命令面板、模型 / 后端选择、工具授权。实现是「底层照常画 → 叠层最后画」，
+四个叠层共用一套栈：命令面板、模型 / 后端选择、模型参数、工具授权。实现是「底层照常画 → 叠层最后画」，
 没有窗口系统 —— 每个叠层是一个居中矩形，`Clear` 清掉底层字符后再画面板（`overlay.rs` 管状态与
 按键，`view.rs` 管绘制）。栈顶独占输入，底下的叠层只负责显示；`Esc` 关掉栈顶。
 
 - **命令面板**（`Ctrl+P`）：输入过滤（不区分大小写，匹配标题与描述），`↑↓` 选择、`Enter` 执行。
-  当前命令：切换模型 / 后端、清空输入、回到底部、退出。
+  当前命令：切换模型 / 后端、模型参数、清空输入、回到底部、退出。
 - **模型 / 后端选择**：列出 `ProviderService::kinds()`（已排序），`Enter` 用**空参数**装载选中的
   提供商（预设读环境变量与默认值，插件用自己参数的默认值），成功后 `Agent::set_model` 切到下一步
   生效，并把模型登记回 `harness:llm`。需要目录或密钥的后端会失败，原因写进对话记录，界面不崩。
+- **模型参数**：列出当前生成后端可在运行时改的参数 —— 推理档位（`off` / `low` / `high` / `max`）与
+  输出上限（服务端默认 / 2048 … 65536 token）。`↑↓` 选行、`←→`（或 `Tab` / `Shift+Tab`）循环改值，
+  改一次就调一次 `LlmModel::configure`，下一次请求即按新参数走；后端拒绝时只提示、不改状态。
+  入口只在模型自报 `options() -> Some(..)` 时出现（远端 `chat` 后端；本地权重与降级件没有）。
 - **工具授权**：模型请求执行有副作用的工具（内置 `write_file` / `edit_file` / `run_command`）时，对话线程在
   `ToolCallRequested` 之后阻塞，等界面回决定；`允许一次` / `本次会话总是允许` / `拒绝`，
   `Esc` 等同拒绝，`y` / `a` / `n` 是快捷键。拒绝不终止轮，原因作为失败结果回到模型。
@@ -602,7 +606,7 @@ panic hook 走同一条幂等 `restore_screen()`，因此正常退出、`?` 提�
 
 | 层 | 回答的问题 | 住哪 | 例子 |
 | --- | --- | --- | --- |
-| **能力契约** | 怎么调用 | `harness-api/src/model/`：`Model`（公共身份）/ `LlmModel` / `DecisionModel` / `Embedding` | `complete(上下文) -> Reply`、`decide(state, 问题)` |
+| **能力契约** | 怎么调用 | `harness-api/src/model/`：`Model`（公共身份）/ `LlmModel` / `DecisionModel` / `Embedding` | `complete(上下文) -> Reply`、`decide(state, 问题)`；`LlmModel` 另有 `options` / `configure` 供界面改运行参数 |
 | **提供商** | 怎么装出来 | 契约在 `harness-api/src/provider/`（`Provider::kind` + `load(LoadSpec) -> ModelRef` + `ProviderService`（容器，服务身份 `harness:provider`，统一 `load(kind, spec)`）），实现在 `harness-core/src/provider/` 与 `harness-local/` | `deepseek` / `qwen` / `moonshot` / `zhipu` / `openrouter` / `ollama`（预设，共用基座）、`llama`（本地 llama.cpp 托管/外部）、`bge` / `laya` / `qwen3-local`（本地进程内推理），以及**插件自带的**（示例插件注册了 `hello:plugin-llm`） |
 | **目录** | 现在谁在位 | 契约在 `harness-api`、默认实现在 `harness-core/src/model/`，服务身份 `harness:model` | `harness:llm`、`harness:decision`、`harness:embedding` |
 
@@ -817,6 +821,7 @@ impl Provider for MyProvider {
   环境变量回退用 `HARNESS_REASONING`。DeepSeek 映射成 `thinking.type` + `reasoning_effort`，
   llama.cpp 只有开关（`chat_template_kwargs.enable_thinking`，非 `off` 即开）。
 - **输出上限**：`params.maxTokens`（环境回退 `HARNESS_MAX_TOKENS`）；不写就交给服务端默认值。
+- **运行时改**：这两项在 TUI 里也能改（`Ctrl+P` → 模型参数），装配值只是初始值，改完立即生效。
 - **收不收图片**：预设按模型规则给默认值（`deepseek-flash` 收图，`deepseek-v4-pro` 与其它预设默认不收），
   `params.images` 可显式覆盖（`true` / `false`）；环境变量回退路径用 `HARNESS_IMAGES=1/0` 覆盖。
   不收图时工具不读图、请求里也不会出现图片部件。
@@ -1264,7 +1269,7 @@ summary: …           summary: …             summary: …
 | 系统提示服务（`harness:prompt`：槽位 / 段 / agent 选择） | **已完成**：契约 `PromptSlot`（agent / rules / catalog / extra）+ `PromptSection` + `PromptService`；**宿主代码不含提示词文本**，agent 规则 / 表达风格 / 任务流程分别来自 `~/.harness/{agents,characters,skills}/`；`agent`/`catalog` 为保留名；拼接顺序、块分隔、标题渲染归宿主；`prompt.agent` → `HARNESS_AGENT` → 缺省 `default`；`HARNESS_LOG=debug` 落 system 全文 |
 | 默认提示词种子（`FileManager::seed` + `harness-core/resources/prompts/`） | **已完成**：目录级一次性种子（目录不存在才建并写默认文件，目录在就什么都不做 —— 删文件即「不用默认」）；三份默认提示词按各自的编写规范写（agent 约束 / skill 流程 / character 风格），`include_str!` 编进二进制 |
 | 启动代理（宿主内置 `tui`，插件可接替或新增） | **已完成**：`Proxy`（能力）+ `ProxyService`（容器）；落表按 `Proxy::name()`、同名覆盖并记警告；代理表与 service 表独立 |
-| 内置 TUI（两栏布局：对话记录 / 输入框 / 信息栏） | **已完成**：真实输入与光标、鼠标点击定位与滚轮滚动、粘贴（含中文）、中文按显示宽度折行、滚动与跟随、终端恢复双兜底；**对话已接线** —— Enter 进后台线程、流式增量落地、助手正文按 Markdown 渲染（代码块 / 列表 / 表格 / 引用 / 链接）、推理与工具各占独立块；**叠层** —— Ctrl+P 命令面板、运行时后端切换、写工具授权；右栏仅一行状态 |
+| 内置 TUI（两栏布局：对话记录 / 输入框 / 信息栏） | **已完成**：真实输入与光标、鼠标点击定位与滚轮滚动、粘贴（含中文）、中文按显示宽度折行、滚动与跟随、终端恢复双兜底；**对话已接线** —— Enter 进后台线程、流式增量落地、助手正文按 Markdown 渲染（代码块 / 列表 / 表格 / 引用 / 链接）、推理与工具各占独立块；**叠层** —— Ctrl+P 命令面板、运行时后端切换、模型参数（推理档位 / 输出上限）、写工具授权；右栏仅一行状态 |
 | 命名空间身份（`NamespacedKey`） | **已完成**：service 用它做隔离（同名可并存）；proxy 不用它 —— 名字就是 `Proxy::name()` |
 | 数据目录与文件系统（`~/.harness`、`HARNESS_HOME` 覆盖、声明即登记、首次生成不覆盖、原子写） | **已完成**：`FileManager` 在 `harness-api`，宿主条目全部经它取路径 |
 | 自动化测试 | 按当前约定**不在源码里写测试模块**（`cargo test` 跑 0 个）：验证靠宿主实跑 + `clippy`。曾有的 347 个内嵌测试已全部移除（2026-11-04） |
@@ -1532,6 +1537,21 @@ summary: …           summary: …             summary: …
   `max` + `maxTokens` 时多出 `"max_tokens":4096` 与 `"reasoning_effort":"max"`、
   `off` 时只剩 `{"thinking":{"type":"disabled"}}`；配置解析实跑覆盖 `off/low/HIGH/max/minimal/ultra/true/false`
   与非法值（`banana` 报错）。
+
+### 2026-11-18：TUI 模型参数面板
+
+- **起因**：推理档位与输出上限配在 `config.json` / 环境变量里，改一次要退出重开；而调这两项正是
+  "边聊边试"的场景。
+- **形状**：`Ctrl+P` → 模型参数 → `↑↓` 选行、`←→`（或 `Tab` / `Shift+Tab`）循环改值，改一次就调一次
+  `LlmModel::configure`，下一次请求即生效；面板打开时从模型取快照，宿主把成功的结果写回 `App`。
+- **能力自述**：契约层 `LlmModel` 追加 `options() -> Option<ModelOptions>` / `configure(ModelOptions) -> bool`
+  （都带默认实现）。只有远端 `chat` 后端返回 `Some`（参数放在进程内的 `Mutex` 里），本地权重与降级件
+  返回 `None`，面板据此决定给不给入口。`ModelOptions` = 推理档位 + 输出上限。
+- **ABI**：这两个方法占 vtable 槽位，`ABI_VERSION` 固定期间仍按"宿主与全部插件同批重建"处理。
+- **验证**：`build` / `clippy`（0 警告）/ `fmt --check` 通过；pty 实跑：打开面板 → `→` 两次再 `←` 一次
+  （档位按 high → max → off → max 循环）→ `Esc` → 提交一轮，假服务收到的请求体里 `reasoning_effort`
+  为 `max`；另一轮 `↓` 到「输出上限」改一档，请求体 `max_tokens` 为 2048；没有密钥（降级件）时选同一条
+  命令得到「当前生成后端不支持运行时改参数」的旁注。
 
 ### 2026-11-18：`edit_file` 局部替换工具
 

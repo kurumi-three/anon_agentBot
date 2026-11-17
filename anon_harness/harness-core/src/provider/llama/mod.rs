@@ -23,7 +23,8 @@ use harness_api::tool::Tool;
 
 use self::server::{Server, ServerSpec};
 use crate::provider::parse_params;
-use harness_api::chat::{Chat, ChatOptions, ChatSpec, Reasoning};
+use harness_api::chat::{Chat, ChatSpec};
+use harness_api::model::{ModelOptions, Reasoning};
 
 pub use self::dialect::DIALECT;
 
@@ -276,7 +277,7 @@ impl Provider for LlamaProvider {
 
     fn load(&self, spec: &LoadSpec) -> Result<ModelRef, LoadError> {
         let params: LlamaParams = parse_params(spec)?;
-        let options = ChatOptions {
+        let options = ModelOptions {
             reasoning: params.reasoning.unwrap_or_default(),
             max_tokens: params.max_tokens,
         };
@@ -290,7 +291,7 @@ impl Provider for LlamaProvider {
 }
 
 /// 外部常驻：只连端点，不管进程。
-fn load_external(params: &LlamaParams, options: ChatOptions) -> Result<ModelRef, LoadError> {
+fn load_external(params: &LlamaParams, options: ModelOptions) -> Result<ModelRef, LoadError> {
     let chat = Chat::new(ChatSpec {
         kind: "llama",
         dialect: &DIALECT,
@@ -316,7 +317,7 @@ fn load_external(params: &LlamaParams, options: ChatOptions) -> Result<ModelRef,
 fn load_managed(
     spec: &LoadSpec,
     params: &LlamaParams,
-    options: ChatOptions,
+    options: ModelOptions,
 ) -> Result<ModelRef, LoadError> {
     let dir = spec.required_dir("llama")?;
     let weights = resolve_weights(dir, params.model.as_deref())?;

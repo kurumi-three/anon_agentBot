@@ -9,11 +9,13 @@ use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
 
 use harness_api::agent::{TurnEndReason, TurnId, Usage};
-use harness_api::model::Delta;
+use harness_api::model::{Delta, ModelOptions};
 use ratatui::layout::{Position, Rect};
 
 use super::editor::Editor;
-use super::overlay::{Approval, CommandId, Decision, Overlay, OverlayOutcome, Palette, Picker};
+use super::overlay::{
+    Approval, CommandId, Decision, Overlay, OverlayOutcome, Palette, Params, Picker,
+};
 
 /// reducer 需要外部执行的效果（界面循环负责落地）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +24,8 @@ pub enum Effect {
     Submit(String),
     /// 装载并切换生成后端（`Provider::kind`）。
     SwitchBackend(String),
+    /// 把参数面板改过的值应用到当前生成模型。
+    Configure(ModelOptions),
 }
 
 /// 对话线程回流的进展。
@@ -199,6 +203,8 @@ pub struct App {
     pub overlays: Vec<Overlay>,
     /// 可选的生成后端（`Provider::kind` 快照，打开选择器时用）。
     backends: Vec<String>,
+    /// 当前生成模型可在运行时改的参数；`None` 表示这个后端不支持（面板不给入口）。
+    pub model_options: Option<ModelOptions>,
     /// "本次会话总是允许"：授权弹窗与会话线程共享。
     always_allow: Arc<AtomicBool>,
     pub status: String,
@@ -234,6 +240,7 @@ impl App {
             live_reasoning: None,
             overlays: Vec::new(),
             backends,
+            model_options: None,
             always_allow,
             status: format!("就绪{suffix}：{model}"),
             quit: false,
@@ -304,6 +311,7 @@ impl App {
                 self.overlays.pop();
                 Some(Effect::SwitchBackend(kind))
             }
+            OverlayOutcome::Configure(options) => Some(Effect::Configure(options)),
             OverlayOutcome::Approval(decision) => {
                 let Some(Overlay::Approval(approval)) = self.overlays.pop() else {
                     return None;
@@ -329,6 +337,10 @@ impl App {
                 self.overlays
                     .push(Overlay::Picker(Picker::new(self.backends.clone())));
             }
+            CommandId::Params => match self.model_options {
+                Some(options) => self.overlays.push(Overlay::Params(Params::new(options))),
+                None => self.push_note("当前生成后端不支持运行时改参数（只有远端 chat 后端可调）"),
+            },
             CommandId::ClearInput => self.editor.clear(),
             CommandId::Bottom => {
                 self.follow = true;
