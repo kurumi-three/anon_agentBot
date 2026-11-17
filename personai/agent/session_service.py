@@ -139,8 +139,13 @@ def _card(session: dict) -> dict:
     pending_interactions = get_agent_host().list_pending_interactions(
         root_session_id=root_session_id,
     )
+    spec = agent_sessions.get_harness_spec(session_id)
+    conversation = spec.get("conversation") if isinstance(spec, dict) else None
     return {
         **session,
+        # The saved chat channel ("desktop", "pet", "qq", ...): the pet space
+        # lists outside channels in their own group, apart from project work.
+        "channel": str(conversation.get("channel") or "") if isinstance(conversation, dict) else "",
         "participants": participants,
         "participantCount": len(participants),
         "childCount": len(children),

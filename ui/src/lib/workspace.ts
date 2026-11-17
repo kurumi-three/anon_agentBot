@@ -19,6 +19,24 @@ export function workspaceAttentionLabel(reasons: string[]): string {
   return reasons.map((reason) => attentionLabels[reason] || reason).join(' · ');
 }
 
+const channelLabels: Record<string, string> = { qq: 'QQ' };
+
+/** Chats from outside channels (QQ, …): listed apart from project work. The
+ * host already leaves the pet chat out of the pet space. */
+export function isChannelSession(session: AgentSessionCard): boolean {
+  return Boolean(session.channel) && !['desktop', 'pet'].includes(session.channel || '');
+}
+
+export function channelLabel(channel?: string): string {
+  return channelLabels[channel || ''] || channel || '外部';
+}
+
+/** "QQ 聊天" when every session comes from one channel, otherwise "外部聊天". */
+export function channelGroupLabel(sessions: AgentSessionCard[]): string {
+  const channels = new Set(sessions.map((session) => session.channel || ''));
+  return channels.size === 1 ? `${channelLabel([...channels][0])} 聊天` : '外部聊天';
+}
+
 export function selectWorkspace(
   sessions: AgentSessionCard[],
   workspace?: WorkspaceSnapshot,
@@ -67,10 +85,14 @@ export function selectWorkspace(
     if (artifact && (artifact.status !== session.status ||
         artifact.latestVersion !== session.latestVersion)) artifacts.delete(session.id);
   }
+  const local = sessions.filter((session) => !isChannelSession(session));
   return {
     facts, artifacts,
-    running: sessions.filter((session) => facts.get(session.id)?.active),
-    archive: sessions.filter((session) => !facts.get(session.id)?.active),
+    running: local.filter((session) => facts.get(session.id)?.active),
+    archive: local.filter((session) => !facts.get(session.id)?.active),
+    // Outside chats keep their own group; one waiting for a confirmation still
+    // shows under attention so it can be answered on this computer.
+    channels: sessions.filter(isChannelSession),
     attention: sessions.filter((session) => facts.get(session.id)?.needsAttention),
     // 执行已结束但还没有人确认交付的会话（含旧结论已过期的）。
     awaitingAcceptance: sessions.filter((session) =>

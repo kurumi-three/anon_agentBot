@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { planStatusLabel } from './PlanReviewDialog';
 import type { AgentSessionCard, Task, WorkspaceArtifact, WorkspaceFact } from '../types';
-import { workspaceAttentionLabel } from '../lib/workspace';
+import { channelGroupLabel, workspaceAttentionLabel } from '../lib/workspace';
 import {
   acceptanceLabel,
   acceptanceState,
   acceptanceTone,
   compact,
+  sessionIsActive,
   sessionStatusLabel,
   sessionTime,
   sessionTone,
@@ -22,6 +23,8 @@ export function SessionList(props: {
   onQuery: (value: string) => void;
   runningSessions: AgentSessionCard[];
   visibleArchivedSessions: AgentSessionCard[];
+  /** Chats from outside channels (QQ), shown in their own group. */
+  channelSessions?: AgentSessionCard[];
   selectedArchiveIds: ReadonlySet<string>;
   archiveBulkMode: boolean;
   onToggleArchiveSelection: (id: string) => void;
@@ -98,7 +101,7 @@ export function SessionList(props: {
     onOpenComposer,
   } = props;
 
-  const [contextMenu, setContextMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ id: string; x: number; y: number; channel?: boolean } | null>(null);
 
   useEffect(() => {
     if (!contextMenu) return undefined;
@@ -123,6 +126,8 @@ export function SessionList(props: {
 
   const shownRunning = runningSessions.filter(matchSession);
   const shownArchived = visibleArchivedSessions.filter(matchSession);
+  const channelSessions = props.channelSessions || [];
+  const shownChannels = channelSessions.filter(matchSession);
   const pendingTasks = tasks.filter((t) => !taskIsRunning(t) && t.status !== 'done');
   const runningTasks = tasks.filter((t) => taskIsRunning(t));
 
@@ -352,6 +357,37 @@ export function SessionList(props: {
           )}
         </div>
 
+        {/* ── 外部渠道（QQ）：单独一组，不和项目对话混排 ── */}
+        {shownChannels.length > 0 && (
+          <div className="pane-group">
+            <div className="pane-group-head">{channelGroupLabel(channelSessions)} · {channelSessions.length}</div>
+            {shownChannels.map((s) => (
+              <div
+                key={s.id}
+                className={`convo-row ${s.status === 'failed' ? 'failed' : ''} ${focusedSessionId === s.id ? 'active' : ''}`.trim()}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setContextMenu({ id: s.id, x: event.clientX, y: event.clientY, channel: true });
+                }}
+              >
+                <button className="convo-pick" onClick={() => onPickSession(s.id)}>
+                  <span className={`convo-badge${sessionIsActive(s.status) ? ' live-ring' : ''}`}>💬</span>
+                  <span className="convo-main">
+                    <span className="convo-title">{compact(s.title || s.topic || '未命名对话', 14)}</span>
+                    <span className="convo-sub">{sessionTime(s.updated_at)}</span>
+                  </span>
+                  {Boolean(unreadBySession[s.id]) && (
+                    <span className="unread-badge">
+                      {unreadBySession[s.id] > 99 ? '99+' : unreadBySession[s.id]}
+                    </span>
+                  )}
+                  <span className={`state-pill ${sessionTone(s.status)}`}>{sessionStatusLabel(s.status, s.kind)}</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* ── 任务计划:待确认/进行中的委托 ── */}
         {!props.scope && (pendingTasks.length > 0 || runningTasks.length > 0) && (
           <div className="pane-group">
@@ -413,7 +449,7 @@ export function SessionList(props: {
           >
             删除
           </button>
-          <button
+          {!contextMenu.channel && <button
             disabled={!bridgeReady || bulkDeleteBusy}
             onClick={() => {
               onEnterBulkDelete(contextMenu.id);
@@ -421,7 +457,7 @@ export function SessionList(props: {
             }}
           >
             批量删除
-          </button>
+          </button>}
         </div>
       )}
 

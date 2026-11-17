@@ -1048,6 +1048,7 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
           query={query}
           onQuery={setQuery}
           runningSessions={runningSessions}
+          channelSessions={workspace.channels}
           visibleArchivedSessions={view === 'archive' ? visibleArchivedSessions : query.trim() ? archivedSessions : archivedSessions.slice(0, 8)}
           selectedArchiveIds={archiveList.selectedIds}
           archiveBulkMode={archiveList.bulkMode}

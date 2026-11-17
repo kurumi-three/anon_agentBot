@@ -205,6 +205,8 @@ export type ReworkResponse = {
 };
 
 export type AgentSessionCard = AgentSessionRecord & {
+  /** Saved chat channel ("desktop", "qq", …); empty for tasks and discussions. */
+  channel?: string;
   error?: string;
   errorReason?: 'provider_error' | 'network_error' | 'agent_error' | 'execution_error' | 'tool_budget' | 'tool_protocol' | null;
   participants: AgentSessionParticipant[];
