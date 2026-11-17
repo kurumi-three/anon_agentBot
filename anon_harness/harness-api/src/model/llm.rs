@@ -90,6 +90,14 @@ pub trait LlmModel: Model {
     /// 是否真的会调用远端/本地推理（降级件返回 `false`）。
     fn is_live(&self) -> bool;
 
+    /// 这条路线收不收图片输入。
+    ///
+    /// 默认 `false`：降级件、本地文本后端、只声明文本的远端模型都不收；远端视觉模型由
+    /// 装配方按配置声明（`params.images`）。请求编码与工具据此决定要不要带图。
+    fn accepts_images(&self) -> bool {
+        false
+    }
+
     /// canonical 上下文 + 工具清单 → 本后端的实际请求体。
     ///
     /// 返回 `String`：各家请求形状差异极大，且本 crate 零第三方依赖，序列化由实现者自己做。

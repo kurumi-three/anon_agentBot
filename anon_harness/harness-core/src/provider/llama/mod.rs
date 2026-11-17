@@ -297,6 +297,7 @@ fn load_external(params: &LlamaParams, options: ChatOptions) -> Result<ModelRef,
         model: params.model.clone().unwrap_or_else(|| "local".to_string()),
         options,
         timeout: LOCAL_TIMEOUT,
+        supports_images: false,
     });
     let llama = Llama {
         chat: Arc::new(chat),
@@ -343,6 +344,7 @@ fn load_managed(
         model,
         options,
         timeout: LOCAL_TIMEOUT,
+        supports_images: false,
     });
 
     let managed = Arc::new(Managed {

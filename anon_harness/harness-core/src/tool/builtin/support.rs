@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use harness_api::sandbox::SandboxPolicy;
+use harness_api::sandbox::exec::SandboxRunner;
 use harness_api::sandbox::fs::FileSystem;
 
 /// 取 `harness:fs`。
@@ -12,6 +13,15 @@ pub fn fs() -> Result<&'static dyn FileSystem, String> {
     let fs = unsafe { crate::service::get::<dyn FileSystem>() };
 
     fs.ok_or_else(|| "文件服务不可用（harness:fs）".to_string())
+}
+
+/// 取 `harness:exec`。
+///
+/// 与 [`fs`] 同一条纪律：执行时才取，插件接替执行后端后，工具立刻跟着换实现。
+pub fn exec() -> Result<&'static dyn SandboxRunner, String> {
+    let runner = unsafe { crate::service::get::<dyn SandboxRunner>() };
+
+    runner.ok_or_else(|| "执行服务不可用（harness:exec）".to_string())
 }
 
 /// 解析模型给的路径：绝对路径原样用，相对路径按会话工作区拼接。

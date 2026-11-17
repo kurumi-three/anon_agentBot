@@ -31,6 +31,17 @@ pub const ENV_API_KEY: &str = "DEEPSEEK_API_KEY";
 /// 密钥（兼容别名）。
 pub const ENV_API_KEY_ALIAS: &str = "HARNESS_API_KEY";
 
+/// 模型收不收图片输入（OpenAI 兼容 Chat Completions 的视觉能力）。
+///
+/// 官方文档：`deepseek-flash` 在文本之外接收图片（content 块数组 + data URL）；
+/// `deepseek-v4-pro` 不支持图片；旧名 `deepseek-v4-flash-vision-exp` 由 Flash 承接。
+/// 配置里的 `params.images` 可以显式覆盖这条默认规则。
+pub fn supports_images(model: &str) -> bool {
+    model == "deepseek-flash"
+        || model.starts_with("deepseek-flash-")
+        || model.starts_with("deepseek-v4-flash")
+}
+
 /// DeepSeek 的方言。
 pub struct DeepSeekDialect;
 

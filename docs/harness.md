@@ -11,8 +11,10 @@
 
 > **当前状态（2026-11-16）**：生成后端支持**流式补全**（SSE）与**工具调用**；TUI 已接线 ——
 > Enter 把输入交给后台对话线程，助手正文按 Markdown 渲染，工具调用与结果各占一块。
-> 工具经服务 `harness:tool` 登记，宿主内置 `read_file` / `write_file` / `use_pack`，文件访问一律走
-> `harness:fs`。包目录 `harness:pack` 提供 character / skill：会话 system 带 catalog，
+> 工具经服务 `harness:tool` 登记，宿主内置 `read_file` / `write_file` / `use_pack` / `page_render` / `run_command`：
+> 文件类工具一律走 `harness:fs`，`page_render` 与 `run_command` 经 `harness:exec`（前者起无头 chromium，后者执行一次程序）。
+> 多模态：模型路线声明 `params.images` 后，工具结果里的图片以 `image_url` 内容进请求，模型能自己看图验证效果。
+> 包目录 `harness:pack` 提供 character / skill：会话 system 带 catalog，
 > 模型用 `use_pack` 按 `(kind, name)` 激活。跨 dylib 契约 `ABI_VERSION` **固定为 1**
 > （2026-11-16 起：项目未发布版本，开发阶段不递增；破环变更改为宿主与全部插件**同批重建**，
 > 历史递增沿革只留在 `lib.rs` 注释里作记录）。
@@ -29,8 +31,6 @@
 anon_harness/
   Cargo.toml            workspace 虚拟清单（不产出根包；dev profile 只留行号、关闭增量）
   Cargo.lock            workspace 统一锁文件
-  resources/            随二进制发布的文本资源（`include_str!` 编进产物）
-    prompts/            默认提示词种子：agents / characters / skills 各一份 default.md
   harness-api/          契约层 + 可复用基座（chat 模块依赖 serde / ureq）
     src/lib.rs            NamespacedKey（注册身份）+ ABI_VERSION + 公共导出 + export_plugin! 宏
     src/abi.rs            边界类型：RawStr / RawStrSlice / RawService
@@ -51,6 +51,7 @@ anon_harness/
     src/context/message.rs  消息类型（harness 中立格式，与 OpenAI 兼容 chat 协议对齐）
     src/context/event.rs    消息进出上下文的事件（UserMessage / AssistantMessage / ToolResult）
     src/context/history.rs  上下文管理 History（多轮成立的关键）
+    src/context/session.rs  会话容器：身份 SessionId + 消息序列（暂只当容器用）
     src/model/mod.rs      能力契约：Model（公共身份）+ DecisionModel / Embedding + ModelRef + ModelService
     src/model/llm.rs      生成能力契约：LlmModel + Reply + Delta（流式增量）+ Fatal
     src/model/protocol.rs 判别协议：Question / Answer / Response / Answers
@@ -73,6 +74,8 @@ anon_harness/
     src/sandbox/exec.rs   执行契约：ExecRequest / ExecOutcome / SandboxRunner
     src/memory/mod.rs     占位：待后继功能实现
   harness-core/         宿主：数据目录 + 服务注册表 + 插件加载器 + 内置件 + TUI
+    resources/            随二进制发布的文本资源（`include_str!` 编进产物，与 `src/` 同级）
+      prompts/            默认提示词种子：agents / characters / skills 各一份 default.md
     src/main.rs           入口：配置 → 沙箱 → 内置件注册 → 插件加载 → 模型装配 → 启动代理
     src/config/           数据目录与系统配置：全局文件系统 + Config（强类型配置）+ 默认提示词种子
       prompt.rs           prompt 段：agent 选择（配置优先，ENV 兜底）
@@ -105,11 +108,14 @@ anon_harness/
           table.rs           表格列宽 / 对齐 / 截断
     src/tool/               工具容器与内置工具
       mod.rs                DefaultToolService：名字校验 + 登记 + 排序清单
-      builtin/mod.rs        内置工具登记：read_file / write_file / use_pack
+      builtin/mod.rs        内置工具登记：read_file / write_file / use_pack / page_render / run_command / read_image
       builtin/read_file.rs  读 UTF-8 文本（行号窗口，默认 2000 行 / 50 KiB）
       builtin/write_file.rs 整体覆盖写（父目录按需创建，回确认信封）
       builtin/use_pack.rs   按 (kind, name) 激活 character / skill，正文进上下文（agent kind 被拒）
-      builtin/support.rs    共用件：fs 取用、路径解析、参数解析、模型可见信封
+      builtin/page_render.rs 离屏渲染本地 HTML / SVG 成 PNG（exec 起 chromium，产物落 renders/）
+      builtin/run_command.rs 在沙箱里执行一次程序（exec 直通，输出 / 退出状态回给模型）
+      builtin/read_image.rs  读本地图片交给模型看（扩展名 + 文件头校验，上限 8 MiB）
+      builtin/support.rs    共用件：fs / exec 取用、路径解析、参数解析、模型可见信封
     src/pack/              包目录（harness:pack）：容器 + 文件加载
       mod.rs                service() 门面 + 启动日志摘要
       container.rs          DefaultPackService：key 是 (kind, name)，同名覆盖打来源
@@ -118,7 +124,7 @@ anon_harness/
       mod.rs               render：槽位顺序 + 块分隔 + 汇总日志（debug 落全文）
       container.rs         DefaultPromptService：段表（保留名拒收、同名替换打来源）+ agent 选择
       builtin.rs           agent 包取用（缺省 default）+ 包 catalog 渲染（只列 character / skill）
-    src/agent/mod.rs         对话执行：上下文 → 流式调模型 → 工具步进（门禁 / panic 兜底 / 预算）→ 回写
+    src/agent/mod.rs         对话执行：上下文 → 流式调模型 → 工具步进（门禁 / panic 兜底 / 取消 / 重复止损）→ 回写
     src/event/mod.rs         事件服务默认实现（harness:event）
     src/model/mod.rs         模型目录默认实现（harness:model）：三个 canonical key 的默认件
     src/model/offline.rs     生成 / 判别 / 向量的降级默认件
@@ -145,7 +151,6 @@ anon_harness/
         process.rs          spawn / stdin / 输出截断 / 超时杀进程组 / 回收
         probe.rs            后端探测（一次，缓存）
         settings.rs         从 sandbox.exec 派生的执行限额
-    src/context/mod.rs      占位：LLM agent 的上下文装配（窗口预算 / 压缩 / 遗忘）
   harness-example-plugin/  示例插件（cdylib，测试用；也可接替宿主服务）
   target/               统一构建产物（已忽略，不提交）
 ```
@@ -308,8 +313,8 @@ pub struct PluginMeta {
 > 全局变量本来就不可能共享。服务由入口持有、按需传递，既可靠又不会被全局状态绑死
 > （参考 LiveGet 主类的做法：管理器在 `initialize()` 里建好，显式传给需要它的对象）。
 
-> 别与 `harness-core/src/context/` 混淆：那是 **LLM agent 的上下文装配**（窗口预算、
-> 压缩与遗忘，尚未实现），与插件契约无关。
+> 别与 `harness-api/src/context/` 混淆：那是 **LLM agent 的上下文**（消息类型、`History`、
+> 会话容器 `Session`），与插件运行时上下文无关。
 
 ## 服务注册表
 
@@ -478,7 +483,7 @@ harness-core/src/proxy/tui/    内置实现（界面见「内置 TUI 代理」�
 | `Enter` | 提交：把输入交给后台对话线程（一轮进行中不可重复提交） |
 | `Alt+Enter` / `Shift+Enter` | 输入区换行 |
 | `Ctrl+P` | 打开 / 关闭命令面板 |
-| `Esc` | 有叠层时关闭它（授权弹窗按拒绝）；没有叠层时清空输入 |
+| `Esc` | 有叠层时关闭它（授权弹窗按拒绝）；对话线程在跑时取消本轮；否则清空输入 |
 | `Ctrl+C` | 退出（raw mode 下它不是 SIGINT，必须自己映射；挂起的授权会回成拒绝） |
 | `↑` `↓` / `Tab` / `Shift+Tab` | 叠层里逐项选择（命令面板与后端选择支持过滤） |
 | `←` `→` `↑` `↓` / `Home` / `End` | 输入框内移动光标（行首 / 行尾） |
@@ -525,7 +530,8 @@ harness-core/src/proxy/tui/    内置实现（界面见「内置 TUI 代理」�
 - 每次工具调用先显示「调用 工具名 参数」，结果块带预览（超 600 字符截断并标注总量）；
 - 结束原因决定旁注措辞：拦截 / 取消不再显示成「失败」。
 
-工具清单每步从 `harness:tool` 取（按名字排序），执行受 `harness:fs` 围栏约束。
+工具清单每步从 `harness:tool` 取（按名字排序）；文件类工具受 `harness:fs` 围栏约束，
+进程类工具（`page_render` / `run_command`）一律走 `harness:exec`，由执行后端按同一份策略隔离。
 
 ### 叠层（弹窗）
 
@@ -538,9 +544,12 @@ harness-core/src/proxy/tui/    内置实现（界面见「内置 TUI 代理」�
 - **模型 / 后端选择**：列出 `ProviderService::kinds()`（已排序），`Enter` 用**空参数**装载选中的
   提供商（预设读环境变量与默认值，插件用自己参数的默认值），成功后 `Agent::set_model` 切到下一步
   生效，并把模型登记回 `harness:llm`。需要目录或密钥的后端会失败，原因写进对话记录，界面不崩。
-- **工具授权**：模型请求执行有副作用的工具（当前是内置 `write_file`）时，对话线程在
+- **工具授权**：模型请求执行有副作用的工具（内置 `write_file` / `run_command`）时，对话线程在
   `ToolCallRequested` 之后阻塞，等界面回决定；`允许一次` / `本次会话总是允许` / `拒绝`，
   `Esc` 等同拒绝，`y` / `a` / `n` 是快捷键。拒绝不终止轮，原因作为失败结果回到模型。
+
+没有叠层、但有回合在跑时，`Esc` 是**取消本轮**：置取消标志，对话线程在下一个步边界收尾
+（正在进行的模型 / 工具调用会跑完，避免上下文里留下没有结果的工具调用）。
   「总是允许」只对本次会话生效（进程退出即失效）。
 
 叠层打开时，弹窗以外的区域会压一层**蒙版**：逐 cell 把前景色降到 55%、背景色降到 40%，
@@ -748,6 +757,9 @@ impl Provider for MyProvider {
 - 键是**能力槽位**（`llm` / `decision` / `embedding`）；值是 `kind`（提供商名）+ `dir`（权重后端需要）+ `params`（各提供商自己解释）。
 - `dir` **可省**：远端后端没有权重目录；需要它的后端会在装载时报"缺 dir"，而不是让所有后端都被迫填一个无意义的路径。
 - **密钥走环境变量**（`DEEPSEEK_API_KEY` / `HARNESS_API_KEY`），配置文件里不必写（它可能进版本库）。
+- **收不收图片**：预设按模型规则给默认值（`deepseek-flash` 收图，`deepseek-v4-pro` 与其它预设默认不收），
+  `params.images` 可显式覆盖（`true` / `false`）；环境变量回退路径用 `HARNESS_IMAGES=1/0` 覆盖。
+  不收图时工具不读图、请求里也不会出现图片部件。
 - 首次运行生成模板，**已存在就绝不覆盖**；读不懂时报错，而不是拿模板盖掉用户写的东西。
 - 装配前做**能力校验**：把判别模型写进 `llm` 槽位会被明确拦下，而不是静默到调用期才炸。
 - 生成后端的回退链：**配置的 `llm` 槽位 → 环境变量 → 目录里的降级默认件**（配了密钥就能聊，显式配置仍可覆盖；什么都没配时提交会明确报缺后端）。
@@ -846,7 +858,7 @@ harness 的运行时数据放在用户家目录下的 `.harness/`，与主模块
 | `WORKSPACE` | `workspace/` | `workspace-write` 的默认写入边界 | 首次运行 |
 | `AUDIT_LOG` | `sandbox/fs.jsonl` | 沙箱变更审计（`sandbox.audit` 打开时） | 启动时 |
 | `HARNESS_LOG` | `logs/harness.log` | 宿主 + 插件 + TUI 诊断的统一日志 | 启动时（控制台在进 TUI 前关掉） |
-| `AGENT_DEFAULT` | `agents/default.md` | 默认 agent 提示词（种子，编译自 `resources/prompts/`） | 目录首次创建时 |
+| `AGENT_DEFAULT` | `agents/default.md` | 默认 agent 提示词（种子，编译自 `harness-core/resources/prompts/`） | 目录首次创建时 |
 | `CHARACTER_DEFAULT` | `characters/default.md` | 默认表达风格（种子） | 目录首次创建时 |
 | `SKILL_DEFAULT` | `skills/default.md` | 默认任务流程（种子） | 目录首次创建时 |
 | `LOGS` | `logs/` | 本地后端服务日志的目录 | 用到本地后端时 |
@@ -990,12 +1002,12 @@ applies: *.rs, *.toml
 ### 默认提示词种子
 
 首次运行（或目录被整个删掉后）宿主会**创建目录并写入一份默认提示词**，
-内容编译自源码仓库的 `anon_harness/resources/prompts/`（`include_str!` 编进二进制，运行时不需要附带文件）：
+内容编译自源码仓库的 `anon_harness/harness-core/resources/prompts/`（`include_str!` 编进二进制，运行时不需要附带文件）：
 
 ```text
-resources/prompts/agents/default.md      →  ~/.harness/agents/default.md
-resources/prompts/characters/default.md  →  ~/.harness/characters/default.md
-resources/prompts/skills/default.md      →  ~/.harness/skills/default.md
+harness-core/resources/prompts/agents/default.md      →  ~/.harness/agents/default.md
+harness-core/resources/prompts/characters/default.md  →  ~/.harness/characters/default.md
+harness-core/resources/prompts/skills/default.md      →  ~/.harness/skills/default.md
 ```
 
 判断单位是**目录**，不是文件（`FileManager::seed`）：
@@ -1072,6 +1084,77 @@ summary: …           summary: …             summary: …
                      ## 不要                ## 交付模板
 ```
 
+## 工具：`harness:tool` 与内置工具
+
+模型可调用的动作按名字登记在 `harness:tool`，容器只维护表与转发；插件登记同名工具即可接替。
+宿主内置六个：
+
+| 工具 | 做什么 | 走哪个服务 |
+| --- | --- | --- |
+| `read_file` | 读 UTF-8 文本，一次一个带行号的窗口 | `harness:fs` |
+| `write_file` | 整体覆盖写，父目录按需创建 | `harness:fs` |
+| `use_pack` | 按 `(kind, name)` 激活 character / skill | 只读包目录 |
+| `page_render` | 把本地 HTML / SVG 离屏渲染成 PNG，默认用系统默认程序打开 | `harness:fs` + `harness:exec` |
+| `run_command` | 在沙箱里执行一次程序，回 stdout / stderr / 退出状态 | `harness:exec` |
+| `read_image` | 读本地图片，交给支持视觉的模型查看 | `harness:fs` |
+
+### `page_render`（离屏渲染 / 截图）
+
+形状对齐 dsh 的 `office_render`：工具只做参数校验、输入读取与结果整理，渲染交给浏览器自己完成。
+
+- **静默**：`--headless=new`，没有窗口、不抢焦点 —— 渲染不打扰用户当前的操作；
+  `HOME` / `XDG_*` 全部指到临时目录，不读也不写用户自己的浏览器数据。
+- **真实渲染**：页面 JS 真实执行，SVG 真实渲染；`viewports` 给视口，`scale` 给设备像素比。
+- **对照证据**：`reduced_motion` 强制 `prefers-reduced-motion: reduce`；`at_ms` 把动画 / 过渡定格到
+  指定毫秒（注入脚本暂停全部动画并统一 `currentTime`，不覆盖各动画原有的延迟；SMIL 走
+  `pauseAnimations` / `setCurrentTime`）。
+- **产物**：`<workspace>/renders/<源主名>/<宽>x<高>[-s<scale>][-rm][-t<at_ms>].png`，同参数重跑覆盖。
+- **随结果带图**：当前模型路线收图时，产物字节随结果返回（最多 4 张、单张 8 MiB、合计 16 MiB），
+  模型能直接看到画面；超限的图跳过并在文本里说明。
+- **给人看**：默认 `open: true`，经 `harness:exec` 用系统默认程序打开产物
+  （`xdg-open` / `open` / `cmd /c start`）；打开失败只追加告警，不让渲染失败。
+- **上限**：一次最多 6 个视口；单张 8 MiB 像素（宽 × 高 × scale²）、8192 边长、32 MiB 字节，
+  超限报错而不是截断。
+- **路径**：`input` 只认工作区相对或绝对路径下的 `.html` / `.htm` / `.svg`，读取走 `harness:fs`
+  （围栏与读拒绝名单生效）；临时渲染页与 chromium profile 在平台临时区，调用结束即清理。
+- **边界**：只截视口，不做整页（整页要 `captureBeyondViewport`，属后续 CDP 方案）；
+  结果只回路径与尺寸，模型看不到像素（多模态契约是另一条任务）。
+
+### `run_command`（命令执行）
+
+形状对齐 dsh 的 `bash`：执行一次程序，把 stdout / stderr 与退出状态如实带回。
+
+- **argv 直通**：`program` + `args` 直接进 `ExecRequest`，不经过 shell；要管道 / 重定向就自己
+  `program: "bash", args: ["-c", "..."]`（Windows 用 `cmd /c`）。
+- **环境全量给出**：只带宿主 `PATH` / locale 与临时区 `HOME` / `TMPDIR`，`env` 追加或覆盖；
+  宿主其它变量（尤其凭据类）不传给命令。
+- **结果**：输出体 → `[stderr]` → `[timed out]` / `[killed by signal]` / `[exit code: N]`；
+  非零退出、超时、信号都**不是**工具失败；只有命令没跑（后端不可用、spawn 失败、沙箱拒绝）才是失败。
+- **上限**：`stdin` ≤ 64 KiB；`timeout_ms` 只可能被 `sandbox.exec.timeoutMs` 收紧；
+  输出上限用执行配置（默认每流 256 KiB），只保留**前缀**，超限时明确标记。
+- **审批**：与 `write_file` 同一道 TUI 授权弹窗（`tool::requires_approval`）。
+- **边界**：`cwd` 必须存在且是目录，相对路径按工作区解析；命令在沙箱内运行，
+  越界写由执行后端拒绝（命令会看到 `Read-only file system` 之类的错误）。
+
+### 多模态：图片进请求
+
+图片走的是"canonical 消息带图 → 编码器按路线投影"这一条：
+
+- **契约**：`Message.images: Vec<ImagePart>`（`ImagePart` = 媒体类型 + 字节 + 给模型看的 label）；
+  `ToolOutcome::Ok { text, images }`；`LlmModel::accepts_images()` 声明路线能力；
+  `ToolContext.accepts_images` 让工具自己决定要不要读图。
+- **进请求**：纯文本消息仍是字符串；带图消息编码成内容数组
+  `[{type:"text"},{type:"image_url",image_url:{url:"data:image/png;base64,..."}}]`。
+  OpenAI 兼容协议的 `role:"tool"` 内容只收字符串，所以工具结果的图片在**整批工具结果之后**
+  补一条 `user` 消息承载（多个工具调用的图合并成一条，避免插在 tool 消息中间）。
+- **降级**：路线不收图时丢弃图片并在正文写 `[image omitted: this model route does not accept images]`，
+  不报错、也不静默丢数据。
+- **路线能力**：预设按模型规则默认（`deepseek-flash` 收图、`deepseek-v4-pro` 不收），
+  `params.images` 显式覆盖，环境回退用 `HARNESS_IMAGES=1/0`；不收图时走上面的文本占位降级。
+- **上限**：单图 8 MiB；`page_render` 单次结果最多 4 张、合计 16 MiB。不做解码缩放 / 转码
+  （不引图片依赖），大图靠调用方控制视口与 scale。
+- **不做的部分**：附件库 / 持久化、历史回放、TUI 渲染图片、用户粘贴图片、本地 llama 视觉。
+
 ## 沙箱（文件围栏与程序执行）
 
 两条能力线，两个服务身份：
@@ -1114,17 +1197,18 @@ summary: …           summary: …             summary: …
 | 文本后端基座（`chat`：传输 / wire / 方言 / 预设 / 流式） | **已完成**：`Chat` 给出 `encode(消息, 工具) → post → decode` 与 SSE `stream` 唯一骨架；六个 OpenAI 兼容服务商只加预设常量；DeepSeek 的 `thinking` 走方言钩子；新增服务商只加预设/方言，不动 ABI |
 | 本地 llama.cpp 后端（GGUF + llama-server） | **已完成**：外部常驻（探活 `/health`）与托管（挑空闲端口、异步 `prewarm`、显式 `shutdown_all`）两种形态；`chat_template_kwargs` 关思考；真实 0.6B 权重实测拉起/就绪/调用/回收 |
 | 生成后端接入（OpenAI 兼容，含 DeepSeek） | **已完成**：上下文快照进、回复出；**SSE 流式增量**（正文 / 推理内容）与**工具调用**（分片归并）可用；`finish_reason` 当数据处理；无后端时走降级件并报出原因。自动重试**未做** |
-| 工具服务（`harness:tool`：契约 / 容器 / 内置工具） | **已完成**：`Tool`（name / description / parameters / execute）+ `ToolService`（登记 / 取用 / 排序清单）；宿主登记 `read_file` / `write_file` / `use_pack`，文件访问一律走 `harness:fs`；模型请求随 `tools` 下发。`write_file` 执行前走 TUI 授权（`tool::requires_approval`） |
+| 工具服务（`harness:tool`：契约 / 容器 / 内置工具） | **已完成**：`Tool`（name / description / parameters / execute）+ `ToolService`（登记 / 取用 / 排序清单）；宿主登记 `read_file` / `write_file` / `use_pack` / `page_render` / `run_command` / `read_image`，文件访问一律走 `harness:fs`，`page_render` / `run_command` 另经 `harness:exec`；模型请求随 `tools` 下发。`write_file` / `run_command` 执行前走 TUI 授权（`tool::requires_approval`） |
+| 多模态（图片进请求） | **已完成**：`Message.images` + `ImagePart`、`ToolOutcome` 带图、`ToolContext.accepts_images`、`LlmModel::accepts_images()`；OpenAI 兼容 wire 用内容数组 + `image_url` data URL，工具结果图片在整批结果之后补 `user` 消息；路线不收图时降级成文本占位；由 `params.images` 声明路线能力。附件库 / 缩放转码 / 持久化**未做** |
 | 包服务（`harness:pack`：character / skill / agent） | **已完成**：契约 `PackKind` / `Pack` / `PackService`，身份 `(kind, name)`、来源独立；`~/.harness/{agents,characters,skills}/*.md` 启动加载，front matter（`summary` / `applies`）可选；会话 system 带 character / skill catalog，`use_pack` 按 `(kind, name)` 激活并注入正文；agent kind 不进 catalog、`use_pack` 拒绝，只留给用户/配置选择 |
 | 系统提示服务（`harness:prompt`：槽位 / 段 / agent 选择） | **已完成**：契约 `PromptSlot`（agent / rules / catalog / extra）+ `PromptSection` + `PromptService`；**宿主代码不含提示词文本**，agent 规则 / 表达风格 / 任务流程分别来自 `~/.harness/{agents,characters,skills}/`；`agent`/`catalog` 为保留名；拼接顺序、块分隔、标题渲染归宿主；`prompt.agent` → `HARNESS_AGENT` → 缺省 `default`；`HARNESS_LOG=debug` 落 system 全文 |
-| 默认提示词种子（`FileManager::seed` + `resources/prompts/`） | **已完成**：目录级一次性种子（目录不存在才建并写默认文件，目录在就什么都不做 —— 删文件即「不用默认」）；三份默认提示词按各自的编写规范写（agent 约束 / skill 流程 / character 风格），`include_str!` 编进二进制 |
+| 默认提示词种子（`FileManager::seed` + `harness-core/resources/prompts/`） | **已完成**：目录级一次性种子（目录不存在才建并写默认文件，目录在就什么都不做 —— 删文件即「不用默认」）；三份默认提示词按各自的编写规范写（agent 约束 / skill 流程 / character 风格），`include_str!` 编进二进制 |
 | 启动代理（宿主内置 `tui`，插件可接替或新增） | **已完成**：`Proxy`（能力）+ `ProxyService`（容器）；落表按 `Proxy::name()`、同名覆盖并记警告；代理表与 service 表独立 |
 | 内置 TUI（两栏布局：对话记录 / 输入框 / 信息栏） | **已完成**：真实输入与光标、鼠标点击定位与滚轮滚动、粘贴（含中文）、中文按显示宽度折行、滚动与跟随、终端恢复双兜底；**对话已接线** —— Enter 进后台线程、流式增量落地、助手正文按 Markdown 渲染（代码块 / 列表 / 表格 / 引用 / 链接）、推理与工具各占独立块；**叠层** —— Ctrl+P 命令面板、运行时后端切换、写工具授权；右栏仅一行状态 |
 | 命名空间身份（`NamespacedKey`） | **已完成**：service 用它做隔离（同名可并存）；proxy 不用它 —— 名字就是 `Proxy::name()` |
 | 数据目录与文件系统（`~/.harness`、`HARNESS_HOME` 覆盖、声明即登记、首次生成不覆盖、原子写） | **已完成**：`FileManager` 在 `harness-api`，宿主条目全部经它取路径 |
 | 自动化测试 | 按当前约定**不在源码里写测试模块**（`cargo test` 跑 0 个）：验证靠宿主实跑 + `clippy`。曾有的 347 个内嵌测试已全部移除（2026-11-04） |
 | 插件运行时上下文 `PluginContext` | **已实现**：仅在 `on_load` 传入一次，由宏自动保存；插件用 `self.context()` 读取（`ContextSlot` 是宏的生成物，`on_load` 默认空实现） |
-| 上下文装配（窗口预算、压缩与遗忘） | 消息类型与模板、`History` 上下文管理**已落地**（多轮因此成立）；窗口预算、压缩、遗忘**未做** |
+| 上下文（消息 / `History` / 会话容器） | **已落地**：消息类型与模板、`History`（多轮成立的关键）、`Session`（`SessionId` + 消息序列，暂只当容器用，不承担预算 / 压缩 / 持久化）；窗口预算、压缩、遗忘**未做** |
 | 依赖图（`depends` / `soft_depends` 拓扑排序） | 未开始（数据已在 `PluginMeta` 里） |
 | 插件清单文件（id / version / api_version / entry + 指纹） | 未开始 |
 | 插件目录扫描与多插件编排 | 未开始 |
@@ -1132,7 +1216,7 @@ summary: …           summary: …             summary: …
 | 模型层（能力契约 / 提供商 / 目录 三层） | **已完成**，见上文「模型层」章节。旧单 crate 探索代码（原 `harness-backup/`）已删除，仅存于 git 历史 |
 | 沙箱：文件中间层 `harness:fs` | **已完成**：围栏（canonicalize + 词法 + dev/ino 身份兜底）、原子写、结构化 `Denied`、变更审计；`read-only` / `workspace-write` / `danger-full-access` 三模式 |
 | 沙箱：程序执行 `harness:exec` | **已完成（Linux）**：bwrap → Landlock 后端链、真实探测、超时杀进程组、输出截断、无后端 fail-closed；Windows 仅 fail-closed 骨架 |
-| 对话循环（turn / step 骨架、多步、工具、预算、取消） | **已完成**：`Agent` 按步调模型，步内执行工具（先过 `ToolCallRequested` 门禁、`catch_unwind` 兜 panic），32 步预算，跨步累计用量；轮结束由"没有工具调用"判定 |
+| 对话循环（turn / step 骨架、多步、工具、取消） | **已完成**：`Agent` 按步调模型，步内执行工具（先过 `ToolCallRequested` 门禁、`catch_unwind` 兜 panic），跨步累计用量；轮结束由"没有工具调用"判定。**没有固定步数上限**（对齐 dsh）：刹车是用户取消（`Esc`，步边界生效）与重复调用保护（同一工具 + 相同参数连续 5 次先提醒、10 次结束本轮） |
 | 会话日志（append-only 事实源，与分发事件是两套东西） | **未开始** |
 | embedding 后端（向量能力的真实实现） | **未开始**（契约与降级件已就位） |
 
@@ -1237,7 +1321,7 @@ summary: …           summary: …             summary: …
 - **做法**：删掉代码里的提示词文本，agent 规则 / 表达风格 / 任务流程分别只来自
   `~/.harness/{agents,characters,skills}/`；`render()` 不再往 rules 槽写任何内容。
 - **种子**：新增 `FileManager::seed`（**目录级**判断）+ `FileSpec::seeded`（`const` 版本的带内容声明）；
-  首次运行创建目录并写入 `resources/prompts/` 里的默认提示词，目录已存在则什么都不做 ——
+  首次运行创建目录并写入 `harness-core/resources/prompts/` 里的默认提示词，目录已存在则什么都不做 ——
   删掉默认文件就是「我不用默认提示词」，不会被写回来。
 - **选择**：`prompt.agent` → `HARNESS_AGENT` → 缺省 `default`；显式选择找不到时告警并回退 `default`，
   `default` 也不存在则静默不用 agent 规则（用户三个目录清空 = 不要系统提示）。
@@ -1247,6 +1331,99 @@ summary: …           summary: …             summary: …
 - **验证**：`cargo build` / `clippy` / `fmt --check` 通过；临时 `HARNESS_HOME` 实跑五组 ——
   首次运行建三目录并写入种子、改过的内容重启不被覆盖、删文件保留目录不重新生成（agent 段消失）、
   删整个目录重新生成、显式 `prompt.agent` 生效、指向不存在的包告警并回退 `default`。
+
+### 2026-11-16：`page_render` 离屏渲染工具
+
+- **起因**：高优先级 TODO「截图 / 渲染工具」—— 填「视觉效果验证」的缺口（最刚需）。
+- **形状**：对齐 dsh 的 `office_render`：工具只做参数校验、输入读取与结果整理，
+  `harness:exec` 起 `--headless=new` 的 chromium 渲染，`harness:fs` 写产物；
+  不新增服务、不动 `ABI_VERSION`。
+- **静默**：全程无窗口、不抢焦点；`HOME` / `XDG_*` / `TMPDIR` 指向临时目录，渲染进程不碰用户浏览器数据。
+- **视口与证据**：`viewports`（最多 6 个）、`scale`（1..=3）、`reduced_motion`
+  （`--force-prefers-reduced-motion`）、`at_ms`（注入脚本暂停动画并统一 `currentTime`，SMIL 走
+  `pauseAnimations`）；注入在**字节层**完成，不破坏非 UTF-8 页面。
+- **产物**：`<workspace>/renders/<源主名>/<宽>x<高>[-s<scale>][-rm][-t<at_ms>].png`；
+  默认 `open: true`，经 `harness:exec` 用系统默认程序打开，打开失败只告警。
+- **上限**：6 视口 / 8 MiB 像素 / 8192 边长 / 32 MiB 字节，超限报错不截断；只读沙箱直接拒绝。
+- **已知限制**：只截视口不做整页（要 `captureBeyondViewport`，属后续 CDP 方案）；
+  结果只有文本路径，模型看不到像素（多模态契约另立一条）。
+- **验证**：`cargo build` / `clippy` / `fmt --check` 通过；本地临时冒烟（验证后已删除）实跑
+  定格 1200 ms、reduced-motion、scale 2、SVG（CSS + SMIL）、默认程序打开六组，
+  产物尺寸与画面符合预期，临时目录与源目录副本均无残留。
+
+### 2026-11-16：`run_command` 命令执行工具
+
+- **起因**：高优先级 TODO「命令执行工具」—— 填「跑校验脚本」的缺口。
+- **形状**：对齐 dsh 的 `bash`：`ExecRequest` 薄封装，一律走 `harness:exec`；
+  非零退出 / 超时 / 信号只是结果标记，基础设施失败才报错。
+- **参数**：`program` + `args`（不绑 shell）、`cwd`、`env`（追加 / 覆盖）、`stdin`（≤ 64 KiB）、
+  `timeout_ms`（只可能被配置收紧）。
+- **环境**：宿主只提供 `PATH` / locale，`HOME` / `TMPDIR` 指临时区，不泄漏宿主凭据变量。
+- **审批**：`tool::requires_approval` 扩到 `write_file` / `run_command`。
+- **已知限制**：执行是批式的，没有后台任务、没有流式输出；输出只保留前缀（执行器边读边截断），
+  不是 dsh 的截尾 + spill 文件。
+- **验证**：`build` / `clippy` / `fmt --check` 通过；本地临时冒烟（验证后已删除）实跑
+  stdout/stderr/非零退出、env、stdin、cwd、超时、缺命令、只读文件系统拒绝写入八组，
+  输出与标记符合预期。
+
+### 2026-11-16：多模态（图片进请求）
+
+- **起因**：`page_render` 落盘后模型看不到像素，"截图 → 效果验证"的闭环断在模型这一头。
+- **契约**：`Message.images: Vec<ImagePart>`（`Arc<[u8]>` 让快照克隆不复制字节）、
+  `ToolOutcome::Ok { text, images }`、`ToolContext.accepts_images`、`LlmModel::accepts_images()`。
+- **编码**：纯文本消息仍发字符串；带图消息发内容数组 + `image_url` `data:` URL（base64 自带实现，
+  零新增依赖）；工具结果的图片因协议限制改为"整批工具结果之后补一条 user 消息"；路线不收图时
+  丢弃图片并写 `[image omitted: ...]` 占位。
+- **工具**：`page_render` 结果随图（4 张 / 8 MiB / 16 MiB 上限）；新增 `read_image`
+  （扩展名 + 文件头校验、8 MiB 上限、PNG 报宽高、不支持视觉时明确报错）。
+- **配置**：`params.images: true` 声明该路线收图（不改配置结构、不升 `FORMAT_VERSION`）。
+- **验证**：`build` / `clippy` / `fmt --check` 通过；本地临时冒烟（验证后已删除）验证
+  base64 与 Python 输出一致、带图/不带图的请求体形状、工具结果拆成 tool + user、
+  `page_render` 与 `read_image` 的图片字节与 label、文本模型拒绝读图、伪造 PNG 被拒。
+- **已知限制**：没有图片解码 / 缩放 / 转码（不做像素级压缩）；没有附件库与持久化；
+  TUI 不渲染图片；真实"视觉模型看图"需要配置一条声明 `params.images` 的路线。
+
+### 2026-11-16：`deepseek-flash` 默认收图
+
+- **问题**：`read_image` 报"当前模型不支持图片输入" —— 不是 DeepSeek 没有视觉能力，
+  而是收图能力此前只认 `params.images`，环境变量回退路径还把 `supports_images` 写死成 `false`。
+- **依据**：官方文档 `deepseek-flash` 支持 OpenAI 兼容 Chat Completions 的图片输入
+  （内容块数组 + data URL），`deepseek-v4-pro` 不收；旧名 `deepseek-v4-flash-vision-exp` 由 Flash 承接。
+- **做法**：`deepseek::supports_images(model)` 按模型名给默认规则；`Preset` 增加 `images_for` 钩子，
+  `params.images` 从 `bool` 改为 `Option<bool>` 以支持显式关掉；环境回退路径用 `HARNESS_IMAGES=1/0`
+  覆盖，且不再写死 `false`。
+- **验证**：`build` / `clippy` / `fmt` 通过；本地临时冒烟（验证后已删除）验证
+  `deepseek` 默认收图、`deepseek-v4-pro` 不收、显式 `images` 可开可关、其它预设默认不收、
+  环境回退默认收图且 `HARNESS_IMAGES=0` 可关闭。
+- **剩余**：真正的看图还得配一条视觉路线；DeepSeek 的 Anthropic 兼容 Messages API
+  （`/anthropic`，图片 block 形状不同）尚未接入，当前走 OpenAI 兼容 `/chat/completions`。
+
+### 2026-11-16：去掉固定步数预算
+
+- **起因**：一轮最多 32 步是自己加的上限，多次工具往返就会撞上"步数预算耗尽"；
+  dsh 的 turn 循环没有步数上限，靠用户中止、`repeat-tool-reminder` 与超时收住。
+- **做法**：删掉 `MAX_STEPS`；新增 `Agent::cancel_turn()`（TUI 在回合进行中按 `Esc` 触发），
+  在**步边界**检查并收尾（`TurnEndReason::Aborted`），保证上下文里不出现没有结果的工具调用；
+  新增 `RepeatGuard`：同一工具 + 相同参数（JSON 规范化后比较）连续 5 次插入一条提醒、
+  连续 10 次以 `Blocked` 结束本轮。
+- **验证**：`build` / `clippy` / `fmt` 通过；本地临时冒烟（验证后已删除）用脚本模型验证
+  40 个不同工具步不再被截断、相同调用第 10 次触发停止并给出原因、`cancel_turn` 在步边界
+  结束为 `Aborted`。
+- **已知限制**：取消只在步边界生效，正在进行的模型请求（最长 120s）与工具调用不会被中断；
+  真正打断网络请求需要 transport 层支持，另起。
+
+### 2026-11-16：会话容器落到上下文层
+
+- **起因**：`Session` 原名指界面运行器（`proxy/tui/session.rs`），而 `harness-core/src/context/`
+  里还有个空壳 `Session`，两处共用同一个名字；更根本的是**上下文没有身份** ——
+  "这段对话写到哪、谁在跑"无法表达，多任务与多界面都无从挂靠。
+- **做法**：删掉 `harness-core/src/context/`（从未接线的空壳）；在 `harness-api/src/context/`
+  新增 `session.rs`：`SessionId`（进程内单调递增）+ `Session`（身份 + `History`）。
+  `Agent` 改为持有 `Arc<Session>`（`with_history` → `with_session`），执行器不再拥有上下文。
+- **范围**：这一步只把会话**当容器**用 —— 不做窗口预算、压缩、遗忘、持久化，也不做服务容器；
+  界面运行器暂时仍叫 `Session`，改名与接线等下一步安排。
+- **验证**：`build` / `clippy` / `fmt` 通过；本地临时冒烟（验证后已删除）确认两个 `Session`
+  身份不同、消息互不串台、`Display` 形如 `session-N`。
 
 ## 命名区分
 

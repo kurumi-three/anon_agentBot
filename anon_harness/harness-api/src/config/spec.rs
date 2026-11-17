@@ -72,7 +72,7 @@ impl FileSpec {
     /// pub const AGENT_DEFAULT: FileSpec = FileSpec::seeded(
     ///     NamespacedKey::new("harness", "agent-default"),
     ///     "agents/default.md",
-    ///     include_str!("../../../resources/prompts/agent.md"),
+    ///     include_str!("../../resources/prompts/agents/default.md"),
     /// );
     /// ```
     pub const fn seeded(id: NamespacedKey, path: &'static str, text: &'static str) -> Self {
