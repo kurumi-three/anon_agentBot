@@ -55,25 +55,25 @@ pub const SKILLS: FileSpec = FileSpec::directory(NamespacedKey::new("harness", "
 // 种子的内容是 crate 里的 `resources/prompts/`（与 `src/` 同级），编译期编进二进制；
 // 用户删掉文件就是「我不用默认提示词」，框架不会补回来 —— 那是目录级种子（`FileManager::seed`）的语义。
 
-/// 默认 agent 提示词（`agents/default.md`）。
+/// 默认 agent 提示词（`agents/default/AGENT.md`）。
 pub const AGENT_DEFAULT: FileSpec = FileSpec::seeded(
     NamespacedKey::new("harness", "agent-default"),
-    "agents/default.md",
-    include_str!("../../resources/prompts/agents/default.md"),
+    "agents/default/AGENT.md",
+    include_str!("../../resources/prompts/agents/default/AGENT.md"),
 );
 
-/// 默认表达风格（`characters/default.md`）。
+/// 默认表达风格（`characters/default/CHARACTER.md`）。
 pub const CHARACTER_DEFAULT: FileSpec = FileSpec::seeded(
     NamespacedKey::new("harness", "character-default"),
-    "characters/default.md",
-    include_str!("../../resources/prompts/characters/default.md"),
+    "characters/default/CHARACTER.md",
+    include_str!("../../resources/prompts/characters/default/CHARACTER.md"),
 );
 
-/// 默认任务流程（`skills/default.md`）。
+/// 默认任务流程（`skills/default/SKILL.md`）。
 pub const SKILL_DEFAULT: FileSpec = FileSpec::seeded(
     NamespacedKey::new("harness", "skill-default"),
-    "skills/default.md",
-    include_str!("../../resources/prompts/skills/default.md"),
+    "skills/default/SKILL.md",
+    include_str!("../../resources/prompts/skills/default/SKILL.md"),
 );
 
 /// TUI 诊断与宿主运行日志（日志系统自己的文件，归 `crate::logging` 写）。

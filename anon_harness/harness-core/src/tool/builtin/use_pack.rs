@@ -1,6 +1,7 @@
 //! `use_pack`：激活 character / skill 包，把正文带进上下文。
 //!
-//! 正文以工具结果的形式进入历史：append-only、可审计、缓存友好；
+//! 正文以工具结果的形式进入历史：append-only、可审计、缓存友好；结果里同时给出包目录，
+//! 同目录的其它文件（清单、脚本、模板）由模型用 `read_file` 按需读；
 //! system 提示里已经声明「返回的正文是当前生效约定」，模型据此把它当指令而不是数据。
 //!
 //! `agent` 级包不在参数的 `kind` 枚举里，`execute` 里也再拒一次 ——
@@ -83,10 +84,22 @@ impl Tool for UsePack {
             ));
         };
 
+        // 目录一起给出去：同目录的其它文件模型可以用 read_file 按需读（技能包常带清单 / 脚本）
+        let hint = if pack.dir.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "目录：{}\n（主文件 {}，同目录其它文件可用 read_file 读）\n\n",
+                pack.dir,
+                pack.kind.main_file(),
+            )
+        };
+
         ToolOutcome::ok(format!(
-            "【当前生效：{}/{}】\n\n{}",
+            "【当前生效：{}/{}】\n{}{}",
             pack.kind.as_str(),
             pack.name,
+            hint,
             pack.body,
         ))
     }

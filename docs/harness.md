@@ -113,7 +113,7 @@ anon_harness/
       builtin/read_file.rs  读 UTF-8 文本（行号窗口，默认 2000 行 / 50 KiB）
       builtin/write_file.rs 整体覆盖写（父目录按需创建，回确认信封）
       builtin/edit_file.rs  局部替换（命中必须唯一，或显式 replace_all）
-      builtin/use_pack.rs   按 (kind, name) 激活 character / skill，正文进上下文（agent kind 被拒）
+      builtin/use_pack.rs   按 (kind, name) 激活 character / skill，正文 + 包目录进上下文（agent kind 被拒）
       builtin/page_render.rs 离屏渲染本地 HTML / SVG 成 PNG（exec 起 chromium，产物落 renders/）
       builtin/run_command.rs 在沙箱里执行一次程序（exec 直通，输出 / 退出状态回给模型）
       builtin/read_image.rs  读本地图片交给模型看（扩展名 + 文件头校验，上限 8 MiB）
@@ -923,9 +923,9 @@ harness 的运行时数据放在用户家目录下的 `.harness/`，与主模块
 | `WORKSPACE` | `workspace/` | `workspace-write` 的默认写入边界 | 首次运行 |
 | `AUDIT_LOG` | `sandbox/fs.jsonl` | 沙箱变更审计（`sandbox.audit` 打开时） | 启动时 |
 | `HARNESS_LOG` | `logs/harness.log` | 宿主 + 插件 + TUI 诊断的统一日志 | 启动时（控制台在进 TUI 前关掉） |
-| `AGENT_DEFAULT` | `agents/default.md` | 默认 agent 提示词（种子，编译自 `harness-core/resources/prompts/`） | 目录首次创建时 |
-| `CHARACTER_DEFAULT` | `characters/default.md` | 默认表达风格（种子） | 目录首次创建时 |
-| `SKILL_DEFAULT` | `skills/default.md` | 默认任务流程（种子） | 目录首次创建时 |
+| `AGENT_DEFAULT` | `agents/default/AGENT.md` | 默认 agent 提示词（种子，编译自 `harness-core/resources/prompts/`） | 目录首次创建时 |
+| `CHARACTER_DEFAULT` | `characters/default/CHARACTER.md` | 默认表达风格（种子） | 目录首次创建时 |
+| `SKILL_DEFAULT` | `skills/default/SKILL.md` | 默认任务流程（种子） | 目录首次创建时 |
 | `LOGS` | `logs/` | 本地后端服务日志的目录 | 用到本地后端时 |
 | 本地后端日志 | `logs/llama-server-*.log` | `llama-server` 子进程的 stdout/stderr（输出重定向，由 provider 自己命名） | 托管后端启动时 |
 | 插件命名空间 | `plugins/<命名空间>/…` | 插件自己的条目（由 `FileManager` 按命名空间隔离） | 插件登记时 |
@@ -1026,33 +1026,40 @@ Windows 上是对应的 `.dll`，由 `DLL_PREFIX` / `DLL_SUFFIX` 拼出），日
 
 ## 包（character / skill）
 
-`~/.harness/` 下三个目录，一个加载器：
+`~/.harness/` 下三个目录，一个加载器。**一个包 = 一个目录**（格式参照 opencode / dsh 的 skill 规范）：
 
 ```text
-characters/*.md   character：表达风格（语气、命名、注释、格式、正反例）
-skills/*.md       skill：任务流程（步骤、检查清单、模板）
-agents/*.md       agent：规则与约束；保留给用户/配置，模型不可激活
+agents/<name>/AGENT.md          agent：规则与约束；保留给用户/配置，模型不可激活
+characters/<name>/CHARACTER.md  character：表达风格（语气、命名、注释、格式、正反例）
+skills/<name>/SKILL.md          skill：任务流程（步骤、检查清单、模板）
 ```
 
-文件名（去扩展名）就是包名；front matter 可选：
+目录名就是包名，正文在 kind 对应的主文件里（主文件名大小写不敏感）；目录里的**其它文件**
+是包自己的资料（清单、脚本、模板），模型激活后用 `read_file` 按需读，结果里会带上包目录。
+front matter 全部可选：
 
 ```text
 ---
-summary: Rust 惯用风格
-applies: *.rs, *.toml
+name: rust-review            # 缺省取目录名
+description: Rust 惯用风格    # catalog 里给模型看的那句话（选择依据）
+applies: *.rs, *.toml        # 只作 catalog 提示，不强制
 ---
 正文……
 ```
 
-- 身份是 `(kind, name)`：不同 kind 可以同名，同 kind 同名覆盖并打印来源；`applies` 只是 catalog 提示，不强制。
+- 身份是 `(kind, name)`：不同 kind 可以同名，同 kind 同名覆盖并打印来源。
+- `description` 进 catalog（`- [skill] rust-review — Rust 惯用风格（适用于 *.rs、*.toml）`），
+  模型据此决定要不要激活；没写时取正文第一行。
 - 会话开始组装 system（agent 规则 + character / skill catalog）；模型用
   `use_pack({ "kind": "character" | "skill", "name": "…" })` 激活，正文作为工具结果进入上下文。
   同一 kind 后激活者覆盖先前者。
 - **agent 包不进 catalog**，`use_pack` 的 `kind` 枚举也不含 agent —— 约束不能由模型自己选择或关闭。
-  用户用 `config.json` 的 `prompt.agent` 指定 `agents/<name>.md`，不配时读 `HARNESS_AGENT`，
+  用户用 `config.json` 的 `prompt.agent` 指定 `agents/<name>/AGENT.md`，不配时读 `HARNESS_AGENT`，
   两者都没有用 `default`；显式选择找不到时告警并回退 `default`（TUI 选择器仍未做）。
-- 加载失败（非法包名、空正文、未闭合 front matter）只告警跳过，不影响宿主启动。
-- 已知限制：只能靠后激活覆盖，没有显式卸载；不做按路径自动触发；没有 token 预算裁剪。
+- 加载失败（目录里没有主文件、非法包名、空正文、未闭合 front matter）只告警跳过，不影响宿主启动；
+  目录下遗留的扁平 `<name>.md` 是旧格式，发现即告警跳过。
+- 已知限制：只能靠后激活覆盖，没有显式卸载；不做按路径自动触发；没有 token 预算裁剪；
+  不支持 `SKILL.md` 的 `whenToUse` / `disable-model-invocation` 之类的扩展字段（未知键忽略）。
 
 ## 提示词（目录即类别）与系统提示服务（`harness:prompt`）
 
@@ -1060,9 +1067,9 @@ applies: *.rs, *.toml
 
 | 目录 | 类别 | 回答的问题 | 生效方式 |
 | --- | --- | --- | --- |
-| `~/.harness/agents/*.md` | agent | 你是谁、守什么纪律、怎么用工具 | 选中一个（`prompt.agent` → `HARNESS_AGENT` → 缺省 `default`），自动进 system |
-| `~/.harness/characters/*.md` | character | 怎么表达（语气、格式、正反例） | 进 catalog，模型用 `use_pack` 激活 |
-| `~/.harness/skills/*.md` | skill | 怎么完成某类任务（步骤、清单、模板） | 进 catalog，模型用 `use_pack` 激活 |
+| `~/.harness/agents/<name>/AGENT.md` | agent | 你是谁、守什么纪律、怎么用工具 | 选中一个（`prompt.agent` → `HARNESS_AGENT` → 缺省 `default`），自动进 system |
+| `~/.harness/characters/<name>/CHARACTER.md` | character | 怎么表达（语气、格式、正反例） | 进 catalog，模型用 `use_pack` 激活 |
+| `~/.harness/skills/<name>/SKILL.md` | skill | 怎么完成某类任务（步骤、清单、模板） | 进 catalog，模型用 `use_pack` 激活 |
 
 ### 默认提示词种子
 
@@ -1070,9 +1077,9 @@ applies: *.rs, *.toml
 内容编译自源码仓库的 `anon_harness/harness-core/resources/prompts/`（`include_str!` 编进二进制，运行时不需要附带文件）：
 
 ```text
-harness-core/resources/prompts/agents/default.md      →  ~/.harness/agents/default.md
-harness-core/resources/prompts/characters/default.md  →  ~/.harness/characters/default.md
-harness-core/resources/prompts/skills/default.md      →  ~/.harness/skills/default.md
+harness-core/resources/prompts/agents/default/AGENT.md          →  ~/.harness/agents/default/AGENT.md
+harness-core/resources/prompts/characters/default/CHARACTER.md  →  ~/.harness/characters/default/CHARACTER.md
+harness-core/resources/prompts/skills/default/SKILL.md          →  ~/.harness/skills/default/SKILL.md
 ```
 
 判断单位是**目录**，不是文件（`FileManager::seed`）：
@@ -1084,7 +1091,12 @@ harness-core/resources/prompts/skills/default.md      →  ~/.harness/skills/def
 ### 编写规范
 
 三类提示词是三种文体，别互相抄（完整规范见下节「[提示词编写规范](#提示词编写规范)」）。
-front matter 只有一个必需字段 `summary`（进 catalog 的一句话说明，≤120 字符），`applies` 可选。
+front matter 的建议字段：`name`（缺省取目录名）、`description`（进 catalog 的一句话说明，≤120 字符；
+旧名 `summary` 仍认）、`applies`（可选）。
+
+**迁移**：旧版把默认提示词写成 `agents/default.md` 这样的扁平文件，现在是
+`agents/default/AGENT.md`。种子的判断单位仍是**目录**，所以已经有旧目录的机器不会自动生成新布局 ——
+删掉旧的扁平文件（或整个 kind 目录）重启即可重新生成；想保留内容就手动搬进 `<name>/<主文件>`。
 
 ### 系统提示怎么拼（`harness:prompt`）
 
@@ -1265,7 +1277,7 @@ summary: …           summary: …             summary: …
 | 生成后端接入（OpenAI 兼容，含 DeepSeek） | **已完成**：上下文快照进、回复出；**SSE 流式增量**（正文 / 推理内容）与**工具调用**（分片归并）可用；`finish_reason` 当数据处理；无后端时走降级件并报出原因。自动重试**未做** |
 | 工具服务（`harness:tool`：契约 / 容器 / 内置工具） | **已完成**：`Tool`（name / description / parameters / execute）+ `ToolService`（登记 / 取用 / 排序清单）；宿主登记 `read_file` / `write_file` / `edit_file` / `use_pack` / `page_render` / `run_command` / `read_image`，文件访问一律走 `harness:fs`，`page_render` / `run_command` 另经 `harness:exec`；模型请求随 `tools` 下发。`write_file` / `edit_file` / `run_command` 执行前走 TUI 授权（`tool::requires_approval`） |
 | 多模态（图片进请求） | **已完成**：`Message.images` + `ImagePart`、`ToolOutcome` 带图、`ToolContext.accepts_images`、`LlmModel::accepts_images()`；OpenAI 兼容 wire 用内容数组 + `image_url` data URL，工具结果图片在整批结果之后补 `user` 消息；路线不收图时降级成文本占位；由 `params.images` 声明路线能力。附件库 / 缩放转码 / 持久化**未做** |
-| 包服务（`harness:pack`：character / skill / agent） | **已完成**：契约 `PackKind` / `Pack` / `PackService`，身份 `(kind, name)`、来源独立；`~/.harness/{agents,characters,skills}/*.md` 启动加载，front matter（`summary` / `applies`）可选；会话 system 带 character / skill catalog，`use_pack` 按 `(kind, name)` 激活并注入正文；agent kind 不进 catalog、`use_pack` 拒绝，只留给用户/配置选择 |
+| 包服务（`harness:pack`：character / skill / agent） | **已完成**：契约 `PackKind` / `Pack` / `PackService`，身份 `(kind, name)`、来源独立；`~/.harness/{agents,characters,skills}/<name>/<主文件>` 启动加载（一个包一个目录，主文件 `AGENT.md` / `CHARACTER.md` / `SKILL.md`），front matter（`name` / `description` / `applies`）可选；会话 system 带 character / skill catalog，`use_pack` 按 `(kind, name)` 激活并注入正文；agent kind 不进 catalog、`use_pack` 拒绝，只留给用户/配置选择 |
 | 系统提示服务（`harness:prompt`：槽位 / 段 / agent 选择） | **已完成**：契约 `PromptSlot`（agent / rules / catalog / extra）+ `PromptSection` + `PromptService`；**宿主代码不含提示词文本**，agent 规则 / 表达风格 / 任务流程分别来自 `~/.harness/{agents,characters,skills}/`；`agent`/`catalog` 为保留名；拼接顺序、块分隔、标题渲染归宿主；`prompt.agent` → `HARNESS_AGENT` → 缺省 `default`；`HARNESS_LOG=debug` 落 system 全文 |
 | 默认提示词种子（`FileManager::seed` + `harness-core/resources/prompts/`） | **已完成**：目录级一次性种子（目录不存在才建并写默认文件，目录在就什么都不做 —— 删文件即「不用默认」）；三份默认提示词按各自的编写规范写（agent 约束 / skill 流程 / character 风格），`include_str!` 编进二进制 |
 | 启动代理（宿主内置 `tui`，插件可接替或新增） | **已完成**：`Proxy`（能力）+ `ProxyService`（容器）；落表按 `Proxy::name()`、同名覆盖并记警告；代理表与 service 表独立 |
@@ -1537,6 +1549,23 @@ summary: …           summary: …             summary: …
   `max` + `maxTokens` 时多出 `"max_tokens":4096` 与 `"reasoning_effort":"max"`、
   `off` 时只剩 `{"thinking":{"type":"disabled"}}`；配置解析实跑覆盖 `off/low/HIGH/max/minimal/ultra/true/false`
   与非法值（`banana` 报错）。
+
+### 2026-11-18：包改成目录格式（对齐 opencode skill 规范）
+
+- **起因**：包只能是一个扁平 `.md`，写不下「一份技能 + 它的清单/脚本/模板」；字段叫 `summary`，
+  与外部的 skill 规范（opencode / dsh：目录 + `SKILL.md` + `name` / `description`）对不上。
+- **格式**：一个包 = 一个目录，目录名即包名，正文在同名主文件里（`AGENT.md` / `CHARACTER.md` /
+  `SKILL.md`，大小写不敏感）。front matter 全部可选：`name`（缺省取目录名）、`description`
+  （catalog 里的选择依据，旧名 `summary` 仍认）、`applies`。
+- **目录里其它文件**：激活结果带上包目录，模型用 `read_file` 按需读 —— 技能包可以带清单、脚本、模板。
+- **不再兼容**：扁平 `<name>.md` 在启动时告警并跳过（迁移方式写进「包」章节）。
+- **契约**：`Pack.summary` → `Pack.description`，新增 `Pack.dir`、`PackKind::main_file()`；
+  与 ABI 同批重建处理。
+- **种子**：默认提示词挪到 `resources/prompts/{agents,characters,skills}/default/<主文件>`，
+  种子路径与磁盘布局一致。
+- **验证**：`build` / `clippy` / `fmt --check` 通过；临时 `HARNESS_HOME` 实跑只见目录格式的包被加载
+  （`skill/rust-review — Rust 代码审查清单`），扁平 `old-style.md` 与「目录里没有主文件」各告警一次，
+  catalog 4 行；`use_pack` 的结果带上了包目录（见下条验证）。
 
 ### 2026-11-18：TUI 模型参数面板
 

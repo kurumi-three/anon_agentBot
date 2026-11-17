@@ -11,6 +11,28 @@
 //! 包是**数据**：没有执行方法，正文由模型调用 `use_pack` 后注入上下文。
 //! 需要真正做事的能力属于工具（[`crate::tool`]）或宿主服务，不属于包。
 //!
+//! # 磁盘格式（参照 opencode / dsh 的 skill 规范）
+//!
+//! 一个包 = 一个目录，目录名就是包名，主文件承载正文：
+//!
+//! ```text
+//! ~/.harness/skills/coding/SKILL.md          ← 主文件（kind 定主文件名）
+//! ~/.harness/skills/coding/checklist.md      ← 同目录其它文件，模型用 read_file 读
+//! ```
+//!
+//! 主文件以 YAML front matter 开头（全部可选，`name` 缺省取目录名）：
+//!
+//! ```text
+//! ---
+//! name: coding
+//! description: 编码规范与代码质量审查
+//! applies: *.rs, *.toml
+//! ---
+//! 正文……
+//! ```
+//!
+//! `description` 是 catalog 里给模型看的那句话（选择依据），也是旧字段 `summary` 的新名字。
+//!
 //! # 身份
 //!
 //! 身份是 `(kind, name)`：同一 `kind` 内同名覆盖（覆盖打日志），不同 `kind` 可以同名。
@@ -59,6 +81,15 @@ impl PackKind {
         }
     }
 
+    /// 主文件名：目录包里承载正文的那个文件。
+    pub const fn main_file(self) -> &'static str {
+        match self {
+            Self::Agent => "AGENT.md",
+            Self::Character => "CHARACTER.md",
+            Self::Skill => "SKILL.md",
+        }
+    }
+
     /// 排序位置：catalog 与诊断输出按它分组。
     pub const fn rank(self) -> u8 {
         match self {
@@ -76,12 +107,14 @@ pub struct Pack {
     pub kind: PackKind,
     /// 名字：同 `kind` 内唯一，也是 `use_pack` 的入参。
     pub name: &'static str,
-    /// 一句话说明：catalog 里显示。
-    pub summary: &'static str,
+    /// 一句话说明：catalog 里显示，模型据此决定要不要激活。
+    pub description: &'static str,
     /// 适用提示（glob / 语言名）：只用于 catalog，不做强制。
     pub applies: &'static [&'static str],
     /// 正文：激活后注入上下文的内容。
     pub body: &'static str,
+    /// 包目录（绝对路径）：同目录的其它文件由模型 `read_file` 按需读；插件直接登记的包为空串。
+    pub dir: &'static str,
     /// 来源：`"local"`（文件加载）或插件名。
     pub source: &'static str,
 }
