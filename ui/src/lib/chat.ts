@@ -411,7 +411,9 @@ export function buildChatItems(args: {
   for (const [memberId, run] of streams) {
     const text = run.status === 'running' ? assistantMessageText(run.text, true) : '';
     const activity = run.status === 'waiting' ? '等待你确认'
-      : run.toolText ? run.toolText : !text ? '思考中' : '';
+      : run.toolText ? run.toolText
+      : run.fallbackTo ? `默认模型不可用，由 ${run.fallbackTo} 代答`
+      : !text ? '思考中' : '';
     items.push({
       type: 'member',
       id: run.messageId,

@@ -31,6 +31,11 @@ class SettingsEdit(Revision):
     conversationHabitsEnabled: StrictBool
 
 
+class FallbackEdit(Revision):
+    enabled: StrictBool
+    providers: list[str] = Field(max_length=10)
+
+
 class ProviderPricing(Input):
     input: float = Field(ge=0, le=100_000, allow_inf_nan=False)
     output: float = Field(ge=0, le=100_000, allow_inf_nan=False)
@@ -210,6 +215,18 @@ def register_admin_routes(app, *, require_auth, success, sanitizer, tasks):
     @router.put('/settings')
     def save_settings(body: SettingsEdit, request: Request):
         return success(request, operation(store.save_settings, body))
+
+    @router.get('/fallback')
+    def fallback(request: Request):
+        return success(request, store.fallback_snapshot())
+
+    @router.put('/fallback')
+    def save_fallback(body: FallbackEdit, request: Request):
+        return success(request, operation(store.save_fallback, body))
+
+    @router.delete('/fallback/rests/{provider_id}')
+    def lift_fallback_rest(provider_id: str, request: Request):
+        return success(request, store.lift_fallback_rest(provider_id))
 
     @router.put('/providers')
     def save_provider(body: ProviderEdit, request: Request):

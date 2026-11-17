@@ -84,7 +84,7 @@ class ConversationRunner:
 
     def run(self, content, *, cancel_event, on_delta, notify_confirmation,
             emotion_enabled=False, via_voice=False, on_reset=lambda: None,
-            attachments=None):
+            attachments=None, on_model_fallback=lambda _payload: None):
         if not self._lock.acquire(blocking=False):
             raise RuntimeError('上一轮对话尚未结束')
         finished = threading.Event()
@@ -114,6 +114,8 @@ class ConversationRunner:
                     return
                 if payload.get('type') == 'response_reset':
                     on_reset()
+                elif payload.get('type') == 'model_fallback':
+                    on_model_fallback(dict(payload))
                 elif payload.get('type') == 'confirmation' and payload.get('status') == 'waiting':
                     try:
                         pending.put_nowait(dict(payload))

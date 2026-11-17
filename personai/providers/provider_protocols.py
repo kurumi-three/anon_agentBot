@@ -12,6 +12,10 @@ class ProviderHTTPError(RuntimeError):
     """HTTP failure with a safe diagnostic; never persist upstream HTML or credentials."""
     def __init__(self, status_code: int, body: str = ''):
         self.status_code = status_code
+        # Decision 0018: a 400/422 naming the key, balance or model may go to a
+        # fallback provider. Only the verdict is kept, not the body.
+        from personai.providers.fallback import account_problem
+        self.account_problem = status_code in (400, 422) and account_problem(body)
         if status_code == 530 and '1033' in body and 'cloudflare' in body.lower():
             detail = '模型线路的 Cloudflare Tunnel 暂不可用（1033），请稍后重试或切换线路。'
         elif status_code >= 500:

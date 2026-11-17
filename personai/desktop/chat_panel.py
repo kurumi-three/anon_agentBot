@@ -107,6 +107,8 @@ _AUTO_GROW_BUBBLES = 2
 class _Signals(QObject):
     delta = Signal(str)
     reset = Signal()
+    # Decision 0018: the default model failed and a fallback one answers.
+    fallback = Signal(object)
     done = Signal(str, bool)
     failed = Signal(str)
     # 工具确认请求：worker 线程 → UI 线程。(interaction, box, evt)
@@ -412,6 +414,7 @@ class ChatPanel(QWidget):
         self._signals = _Signals()
         self._signals.delta.connect(self._append_delta)
         self._signals.reset.connect(self._reset_response)
+        self._signals.fallback.connect(self._on_model_fallback)
         self._signals.done.connect(self._on_done)
         self._signals.failed.connect(self._on_failed)
         self._signals.confirm.connect(self._on_confirm_request)
@@ -1267,6 +1270,7 @@ class ChatPanel(QWidget):
         self._emo_pending = True
         self._emo_buf = ""
         self._cur_bubble = self._add_bubble("▍", "assistant")
+        self._fallback_to = ""
         self._set_busy(True)
         self._set_status("正在思考…")
         self.animation_requested.emit("thinking")
@@ -1344,10 +1348,22 @@ class ChatPanel(QWidget):
                 via_voice=self._voice.last_input_via_voice,
                 on_reset=self._signals.reset.emit,
                 attachments=list(getattr(self, "_inflight_images", []) or []) or None,
+                on_model_fallback=getattr(getattr(self._signals, "fallback", None), "emit", lambda _payload: None),
             )
             self._signals.done.emit(full, cancelled)
         except Exception as exc:
             self._signals.failed.emit(str(exc))
+
+    def _on_model_fallback(self, payload) -> None:
+        """Say which model answers this turn; the reply text itself is untouched."""
+        if getattr(self, "_shutting_down", False) or not isinstance(payload, dict):
+            return
+        to = compact_label(str(payload.get("to") or ""), 34)
+        if not to:
+            return
+        self._fallback_to = to
+        self._active_model_label = to
+        self._set_status(f"默认模型不可用，由 {to} 代答")
 
     def _reset_response(self) -> None:
         """A revised requirement starts a fresh response in the same bubble."""
@@ -1429,7 +1445,8 @@ class ChatPanel(QWidget):
         else:
             self._voice.arm_reply_followup()
             hint = " · 可直接接着说" if self._voice.in_followup() else ""
-            self._set_status("已回复" + hint)
+            fallback_to = getattr(self, "_fallback_to", "")
+            self._set_status(("已由 " + fallback_to + " 代答" if fallback_to else "已回复") + hint)
         # 兜底恢复常驻监听:TTS 开着时 on_tts_state 会接管门控,
         # TTS 关着时没有别人会把监听拉起来
         self._voice.schedule_listening(600)

@@ -35,3 +35,6 @@ export type ThinkingMode = 'default' | 'disabled' | 'enabled';
 export type ProviderPricing = { input: number; output: number; cachedInput?: number };
 export type Provider = { protocol?: ModelProtocol; thinkingMode?: ThinkingMode; supportsImages?: boolean; contextWindow?: number | null; priceRate?: number | null; pricing?: ProviderPricing | null; hasBalanceToken?: boolean; balanceUserId?: string; id: string; name: string; baseUrl: string; model: string; temperature: number; enabled: boolean; hasCredential: boolean };
 export type Settings = { revision: string; providers: Provider[]; selectedProviderId: string; autoMemoryEnabled: boolean; conversationHabitsEnabled: boolean };
+/** 决定 0018：默认模型不可用时按顺序换用的备用模型，以及正在冷却的服务。 */
+export type FallbackRest = { providerId: string; category: string; secondsLeft: number; until: number };
+export type Fallback = { revision: string; enabled: boolean; providers: string[]; unusable: string[]; limit: number; rests: FallbackRest[] };

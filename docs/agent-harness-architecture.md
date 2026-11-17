@@ -10,6 +10,8 @@
 
 工作台通过 WebChannel 的 `chatModels`、`selectChatModel` 和 `chatModelsChanged` 接入，桌宠通过原生菜单调用同一存储操作。两端复用 `admin.settings_changed` 通知。切换作用于后续默认模型调用；当前运行请求已解析的模型配置和帮手显式指定的模型保持原有语义。操作说明见 [模型与语音检查](admin-web.md#模型与语音检查)。
 
+默认模型可以配有序的备用名单（[0018](decisions/0018-model-fallback.md)）。`ChatApiRuntime` 每轮开头用 `providers/fallback.py` 排出候选，`_routed` 在本轮还没有回复交给界面、也还没有一次请求成功时，遇到供应商故障就换下一个；第一次成功后本轮固定这一家，因为工具调用消息里的供应商私有内容不能跨家重放。换家时发出 `model_fallback` 交互事件，桌宠与桌宠空间据此提示，QQ 不提示。冷却只在进程内存里，保存模型设置时清空。
+
 ## 过往对话记忆（2026-09-26）
 
 桌宠闲聊、工作台对话和 QQ 在 `AgentHost` 成功持久化轮次后共用 `conversation_memory` 保存对话摘录。

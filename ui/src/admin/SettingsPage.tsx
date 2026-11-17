@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { AdminClient, ModelProtocol, Provider, ProviderPricing, Settings, ThinkingMode } from './api';
 import { Modal, Notice, ResourceStatus, useResource, useToast } from './common';
 import { Icon } from './icons';
+import { ModelFallbackSection } from './ModelFallback';
 import './ProviderPricing.css';
 
 const protocolLabel = (protocol?: ModelProtocol) => ({ openai: 'OpenAI 兼容', 'openai-responses': 'OpenAI Responses', anthropic: 'Anthropic Messages' }[protocol || 'openai']);
@@ -28,6 +29,7 @@ export function SettingsPage({ client }: { client: AdminClient }) {
     <div className="settings-feedback"><ResourceStatus {...resource} />{!resource.loading && !resource.error && toast && <Notice error={failed}>{toast}</Notice>}</div>
     {settings && <>
       <section className="default-model" aria-label="默认聊天模型"><span className="model-mark"><Icon name="models" size={23} /></span><div className="default-model-copy"><h2><label htmlFor="default-provider">默认聊天模型</label></h2><p>{selected ? selected.model + (selected.enabled ? ' · 用于日常对话与任务' : ' · 此服务已停用，请重新选择') : '选择一个已启用的模型服务，开始与你的桌宠对话。'}</p></div><div className="default-model-select"><select id="default-provider" disabled={saving || !settings} value={settings.selectedProviderId} onChange={e => void selectProvider(e.target.value)}><option value="">未选择</option>{settings.providers.filter(p => p.enabled || p.id === settings.selectedProviderId).map(p => <option key={p.id} value={p.id} disabled={!p.enabled}>{p.name}{p.enabled ? '' : '（已停用）'}</option>)}</select></div></section>
+      <ModelFallbackSection client={client} settings={settings} onSaved={resource.reload} />
       <section aria-label="模型服务"><div className="settings-section-heading"><h2>模型服务<span className="count-badge">{settings.providers.length}</span></h2><button className="primary" disabled={saving} onClick={() => setEditing('new')}><Icon name="plus" size={16} />添加模型服务</button></div>
         {settings.providers.length ? <div className="provider-list">{settings.providers.map(provider => <article className="model-provider" key={provider.id}>
           <div className="model-provider-head"><span className="provider-avatar" aria-hidden="true">{provider.name.slice(0, 1).toUpperCase()}</span><div className="provider-title"><h3>{provider.name}{provider.id === settings.selectedProviderId && <span className="provider-default">默认</span>}</h3><small>{protocolLabel(provider.protocol)}{provider.supportsImages ? ' · 支持图片' : ''}</small></div><span className={'provider-status' + (provider.enabled ? ' enabled' : '')}>{provider.enabled ? '已启用' : '已停用'}</span></div>

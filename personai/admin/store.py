@@ -273,6 +273,48 @@ def save_settings(body):
         return settings_snapshot()
 
 
+def fallback_snapshot():
+    """Decision 0018: the ordered fallback list, what each entry is, and rests."""
+    from personai.common import settings_store as store
+    from personai.providers import fallback
+    from personai.memory.local_embeddings import API_MODEL as LOCAL_EMBEDDING_MODEL
+    with store._settings_lock:
+        settings = store.load_provider_settings()
+        chosen = fallback.load_settings(settings.app_config)
+        usable = {p['id'] for p in settings.providers if p.get('id') and p.get('enabled', True)
+                  and p.get('baseUrl') and p.get('model') and p.get('model') != LOCAL_EMBEDDING_MODEL}
+        return {'revision': revision([settings.app_config, settings.providers]),
+                'enabled': chosen['enabled'], 'providers': chosen['providers'],
+                'unusable': [pid for pid in chosen['providers'] if pid not in usable],
+                'limit': fallback.MAX_FALLBACKS, 'rests': fallback.rests().snapshot()}
+
+
+def save_fallback(body):
+    from personai.common import settings_store as store
+    from personai.providers import fallback
+    with store._settings_lock:
+        settings = store.load_provider_settings()
+        check_revision([settings.app_config, settings.providers], body.revision)
+        allowed = {p['id'] for p in chat_models_snapshot()['choices']}
+        ids = list(dict.fromkeys(body.providers))
+        if len(ids) > fallback.MAX_FALLBACKS:
+            raise ValueError(f'备用模型最多 {fallback.MAX_FALLBACKS} 个。')
+        if any(pid not in allowed for pid in ids):
+            raise ValueError('备用模型只能选择已启用且配置完整的聊天模型。')
+        if body.enabled and not ids:
+            raise ValueError('开启前请至少选择一个备用模型。')
+        settings.app_config['modelFallback'] = {'enabled': body.enabled, 'providers': ids}
+        store.save_app_config(settings.app_config)
+        event_bus.publish('admin.settings_changed', {'section': 'models'}, source='admin')
+    return fallback_snapshot()
+
+
+def lift_fallback_rest(provider_id: str):
+    from personai.providers import fallback
+    fallback.rests().lift(provider_id)
+    return fallback_snapshot()
+
+
 def save_provider(body):
     from personai.common import settings_store as store
     with store._settings_lock:

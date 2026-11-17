@@ -10,7 +10,8 @@ export function eventChangesSessionDetail(
   if (!sessionId || ['agent.runtime.delta', 'agent.message.created',
     'agent.tool.updated', 'agent.artifact.updated'].includes(event.type)) return false;
   if (event.type === 'agent.runtime.interaction' &&
-    (event.payload.interaction as { type?: string } | undefined)?.type === 'tool_call') return false;
+    ['tool_call', 'model_fallback'].includes(
+      (event.payload.interaction as { type?: string } | undefined)?.type || '')) return false;
   const payload = event.payload;
   const session = (payload.session || {}) as Record<string, unknown>;
   const eventId = String(payload.sessionId || session.id || '');

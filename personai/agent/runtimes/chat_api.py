@@ -66,6 +66,12 @@ class ChatApiRuntimeHandle:
         self._vision_resolved = False
         self._vision_config: Any = None
         self._image_route = "none"
+        # Decision 0018: providers this turn may try, in order, and whether one
+        # has answered. Once one has, the rest of the turn stays with it.
+        self._candidates: list[Any] = []
+        self._turn_config: Any = None
+        self._committed = False
+        self._output_started = False
 
     # ------------------------------------------------------- image projection
 
@@ -294,6 +300,8 @@ class ChatApiRuntimeHandle:
         return not thread.is_alive()
 
     def _config(self) -> Any:
+        if self._turn_config is not None:
+            return self._turn_config
         target = getattr(self.request, "target", None) or {}
         provider_id = str(target.get("providerId") or "").strip()
         if provider_id:
@@ -302,8 +310,67 @@ class ChatApiRuntimeHandle:
                 raise RuntimeError(
                     f"provider configuration unavailable: {provider_id}"
                 )
-            return config
-        return self._resolve_default(self.request.mode)
+            # A helper bound to a model keeps it; no fallback (decision 0018).
+            self._candidates = [config]
+        else:
+            from personai.providers import fallback
+            self._candidates = fallback.candidates(
+                self._resolve_default(self.request.mode), resolve_by_id=self._resolve_by_id)
+        self._turn_config = self._candidates[0]
+        return self._turn_config
+
+    def _routed(self, messages: list[dict[str, Any]],
+                request: Callable[[list[dict[str, Any]], Any], Any]) -> Any:
+        """Shape the messages for this call and send them with request().
+
+        While the turn has shown no output and run no tool, a failure that is
+        the provider's moves the call to the next fallback provider. The first
+        answer from the turn's model fixes it for the rest of the turn. A call
+        routed to the vision model is never moved and fixes nothing
+        (decision 0018).
+        """
+        from personai.providers import fallback
+
+        self._config()
+        earlier: list[str] = []
+        while True:
+            projected, call_config, base = self._project(messages)
+            on_turn_model = call_config is base
+            index = next((i for i, c in enumerate(self._candidates) if c is base), 0)
+            try:
+                result = request(projected, call_config)
+            except Exception as exc:
+                verdict = (fallback.classify(exc) if on_turn_model and len(self._candidates) > 1
+                           else None)
+                if verdict is not None and verdict.switch:
+                    # Even when the turn cannot move any more, the next turn
+                    # starts with a provider that is not resting.
+                    fallback.rests().rest(str(getattr(base, "provider_id", "") or ""),
+                                          verdict.rest_seconds, verdict.category)
+                movable = (verdict is not None and verdict.switch and not self._committed
+                           and not self._output_started and not self._stop.is_set()
+                           and index + 1 < len(self._candidates))
+                current = f"{fallback.label(base)}：{exc}"
+                if not movable:
+                    if earlier:
+                        _note_attempts(exc, earlier + [current])
+                    raise
+                earlier.append(current)
+                _log.warning("模型 %s 不可用（%s），换下一个备用模型", fallback.label(base), verdict.category)
+                self._turn_config = self._candidates[index + 1]
+                continue
+            # Any answer, the vision model's too, may lead to tool calls, so
+            # nothing after it moves to another provider.
+            self._committed = True
+            if on_turn_model and index:
+                _safe_emit(self.events.on_interaction, {
+                    "type": "model_fallback",
+                    "from": fallback.label(self._candidates[0]),
+                    "to": fallback.label(base),
+                    "providerId": str(getattr(base, "provider_id", "") or ""),
+                    "skipped": index,
+                })
+            return result
 
     def _assemble(self):
         """This turn's assembly from the channel's assembler (agent/turn_assembly)."""
@@ -336,6 +403,9 @@ class ChatApiRuntimeHandle:
 
         def on_delta(text: str) -> None:
             if not self._stop.is_set():
+                if text:
+                    # Output the user has seen: no fallback after this (0018).
+                    self._output_started = True
                 _safe_emit(self.events.on_delta, text)
 
         try:
@@ -356,8 +426,7 @@ class ChatApiRuntimeHandle:
                 if use_tools:
                     full = self._run_with_tools(config, on_delta, assembly)
                 else:
-                    projected, call_config, _ = self._project(self._messages)
-                    full = self._stream_fn(
+                    full = self._routed(self._messages, lambda projected, call_config: self._stream_fn(
                         projected,
                         mode=self.request.mode,
                         config=call_config,
@@ -365,7 +434,7 @@ class ChatApiRuntimeHandle:
                         should_stop=self._stop.is_set,
                         max_tokens=self.request.max_tokens,
                         timeout=self.request.timeout,
-                    )
+                    ))
                 # A requirement received during the final response needs another
                 # model call. Keep context, but publish only the final deliverable.
                 incoming = self._checkpoint(finish=True)
@@ -420,8 +489,7 @@ class ChatApiRuntimeHandle:
             timeout = self.request.timeout
             if tools:
                 timeout = max(float(timeout or 0), tools_cfg.tool_timeout_seconds)
-            projected, call_config, _ = self._project(messages)
-            return self._complete_fn(
+            return self._routed(messages, lambda projected, call_config: self._complete_fn(
                 projected,
                 mode=self.request.mode,
                 config=call_config,
@@ -430,12 +498,11 @@ class ChatApiRuntimeHandle:
                 should_stop=self._stop.is_set,
                 tools=tools,
                 tool_choice=tool_choice,
-            )
+            ))
 
         def stream_fn(messages, **kwargs):
             self._messages = without_tool_loop_prompts(messages, registry)
-            projected, call_config, _ = self._project(messages)
-            return self._stream_fn(
+            return self._routed(messages, lambda projected, call_config: self._stream_fn(
                 projected,
                 mode=self.request.mode,
                 config=call_config,
@@ -443,7 +510,7 @@ class ChatApiRuntimeHandle:
                 should_stop=kwargs.get("should_stop") or self._stop.is_set,
                 max_tokens=self.request.max_tokens,
                 timeout=self.request.timeout,
-            )
+            ))
 
         def on_tool_event(event: dict) -> None:
             _safe_emit(self.events.on_interaction, event)
@@ -453,7 +520,9 @@ class ChatApiRuntimeHandle:
                 from personai.agent.tool_evidence import sanitize_event
                 # Active provider credentials are redacted even inside an
                 # otherwise unlabelled result, before persistence or events.
-                safe = sanitize_event(event, secrets=(str(getattr(config, "api_key", "") or ""),))
+                # Every provider this turn may use, fallback ones included (0018).
+                safe = sanitize_event(event, secrets=tuple(
+                    str(getattr(item, "api_key", "") or "") for item in (getattr(self, "_candidates", None) or [config])))
                 self.events.on_tool_evidence(safe)
 
         def request_approval(interaction: dict[str, Any]) -> dict[str, Any]:
@@ -504,10 +573,11 @@ class ChatApiRuntimeHandle:
 
     def _turn_model_location(self, config: Any, locate: Callable[[str], str]) -> str:
         """Where this turn's tool output can be sent. A turn with images may route
-        tool rounds to the vision model, so every model this turn can use is
+        tool rounds to the vision model, and a failing provider may hand the
+        turn to a fallback one (0018), so every model this turn can use is
         checked: any cloud model makes it cloud, and "local" needs all of them to
         be local; anything else is unknown."""
-        configs = [config]
+        configs = list(getattr(self, "_candidates", None) or [config])
         if any(message.get("_attachments") for message in self._messages):
             configs.append(self._vision_config_for_turn())
         places = {locate(str(getattr(item, "base_url", "") or "")) for item in configs if item is not None}
@@ -516,6 +586,15 @@ class ChatApiRuntimeHandle:
         if places == {"local"}:
             return "local"
         return "unknown"
+
+
+def _note_attempts(exc: BaseException, attempts: list[str]) -> None:
+    """Name every provider the turn tried, keeping the exception's type: the
+    tool loop decides by type whether a failure may get a tool-free reply."""
+    try:
+        exc.args = ("默认模型和备用模型都没能回答：" + "；".join(attempts),)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _unassembled(*_args, **_kwargs):
