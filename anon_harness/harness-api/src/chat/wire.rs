@@ -19,6 +19,9 @@ pub struct ChatRequest<'a> {
     pub model: &'a str,
     pub messages: Vec<WireMessage>,
     pub stream: bool,
+    /// 输出上限（token）。`None` 时整个字段不出现，由服务端按自己的默认值决定。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
     /// 工具声明。没有工具时**整个字段不出现** —— 部分后端拒绝空数组。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<WireTool>>,

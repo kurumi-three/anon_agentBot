@@ -25,11 +25,11 @@ impl Dialect for LlamaDialect {
     }
 
     /// Qwen3 默认开思考（实测正文为空、reasoning 占满 token），
-    /// 所以这里**总是显式传开关**，而不是让模型按默认值走。
+    /// 所以这里**总是显式传开关**，而不是让模型按默认值走；强度这边只分开关。
     fn extend_request(&self, body: &mut Map<String, Value>, options: &ChatOptions) {
         body.insert(
             "chat_template_kwargs".to_string(),
-            json!({ "enable_thinking": options.thinking }),
+            json!({ "enable_thinking": options.reasoning.enabled() }),
         );
     }
 

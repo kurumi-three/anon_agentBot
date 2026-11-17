@@ -73,7 +73,8 @@ impl Provider for Preset {
             api_key: api_key.unwrap_or_default(),
             model,
             options: ChatOptions {
-                thinking: params.thinking,
+                reasoning: params.reasoning.unwrap_or_default(),
+                max_tokens: params.max_tokens,
             },
             timeout: REMOTE_TIMEOUT,
             supports_images,

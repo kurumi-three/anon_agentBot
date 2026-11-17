@@ -46,15 +46,22 @@ pub fn supports_images(model: &str) -> bool {
 pub struct DeepSeekDialect;
 
 impl Dialect for DeepSeekDialect {
-    /// 思考模式开关：打开后请求带 `thinking.type = enabled`，响应里会多出 `reasoning_content`。
+    /// 思考模式与强度：`thinking.type` 开关 + `reasoning_effort`（`low` / `high` / `max`）。
+    ///
+    /// 官方文档把强度写成 `reasoning_effort`，缺省即 `high`；关闭时只发
+    /// `thinking.type = disabled`，不发强度（两者同时出现没有意义）。
     fn extend_request(&self, body: &mut Map<String, Value>, options: &ChatOptions) {
-        let kind = if options.thinking {
+        let kind = if options.reasoning.enabled() {
             "enabled"
         } else {
             "disabled"
         };
 
         body.insert("thinking".to_string(), json!({ "type": kind }));
+
+        if let Some(effort) = options.reasoning.effort() {
+            body.insert("reasoning_effort".to_string(), json!(effort));
+        }
     }
 
     /// 带工具的请求必须回传 `reasoning_content`，这是 DeepSeek 思考模式的硬规则。

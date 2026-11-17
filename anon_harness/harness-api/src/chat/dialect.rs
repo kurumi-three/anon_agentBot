@@ -5,7 +5,8 @@
 //!
 //! 1. 请求路径（多数 `/chat/completions`，llama.cpp 是 `/v1/chat/completions`）；
 //! 2. 鉴权头（多数 Bearer，本地服务无鉴权）；
-//! 3. 请求体的方言附加字段（DeepSeek 的 `thinking`、llama.cpp 的 `chat_template_kwargs`）。
+//! 3. 请求体的方言附加字段（DeepSeek 的 `thinking` / `reasoning_effort`、
+//!    llama.cpp 的 `chat_template_kwargs`）。
 //!
 //! [`Dialect`] 是**无状态**的：实例做成静态，per-model 的参数（如思考开关）通过
 //! [`ChatOptions`] 传进钩子 —— 否则同一个方言的静态实例没法同时服务两个不同配置的模型。
@@ -21,12 +22,95 @@ use super::wire::{ChatResponse, WireUsage};
 
 /// 一次装配的通用选项：方言自己决定怎么用。
 ///
-/// `thinking` 对 DeepSeek 映射成 `thinking.type`，对 llama.cpp 映射成
-/// `chat_template_kwargs.enable_thinking`；不认识它的方言直接忽略。
+/// `reasoning` 对 DeepSeek 映射成 `thinking.type` + `reasoning_effort`，对 llama.cpp 映射成
+/// `chat_template_kwargs.enable_thinking`（那边只有开关，没有强度）；不认识它的方言直接忽略。
+/// `max_tokens` 是请求的输出上限，`None` 表示交给服务端默认。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ChatOptions {
-    /// 是否打开思考模式。
-    pub thinking: bool,
+    /// 推理档位。
+    pub reasoning: Reasoning,
+    /// 输出上限（token）；`None` 走服务端默认。
+    pub max_tokens: Option<u32>,
+}
+
+/// 推理档位：取值与 DeepSeek 的 `reasoning_effort` 对齐。
+///
+/// 缺省 [`High`](Self::High)：既对齐 DeepSeek 服务端自己的默认值，也让"配置没写"
+/// 与"服务端默认"这两件事不必靠猜。思考模式关掉就是 [`Off`](Self::Off)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Reasoning {
+    /// 关掉思考模式。
+    Off,
+    /// 低强度。
+    Low,
+    /// 高强度（默认）。
+    #[default]
+    High,
+    /// 最高强度。
+    Max,
+}
+
+impl Reasoning {
+    /// 配置值 → 档位；大小写不敏感，额外认几个别名（`true` / `false`、`minimal` / `ultra` 等）。
+    ///
+    /// 别名只在这儿放宽：发出去的值永远是 [`Self::effort`] 的 `low` / `high` / `max`，
+    /// 各家服务端看到的形状是固定的。
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "disabled" | "false" | "0" => Some(Self::Off),
+            "low" | "minimal" => Some(Self::Low),
+            "high" | "medium" | "xhigh" | "true" | "1" => Some(Self::High),
+            "max" | "ultra" => Some(Self::Max),
+            _ => None,
+        }
+    }
+
+    /// 是否打开思考模式；llama.cpp 这类只有开关的后端看它。
+    pub const fn enabled(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    /// 请求里的强度值；[`Off`](Self::Off) 没有强度（思考已关）。
+    pub const fn effort(self) -> Option<&'static str> {
+        match self {
+            Self::Off => None,
+            Self::Low => Some("low"),
+            Self::High => Some("high"),
+            Self::Max => Some("max"),
+        }
+    }
+
+    /// 档位名（与配置值同形，日志与状态文字用它）。
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Low => "low",
+            Self::High => "high",
+            Self::Max => "max",
+        }
+    }
+}
+
+/// 配置里既可以写档位名，也可以写旧的开关（`true` = 高强度、`false` = 关闭）。
+impl<'de> serde::Deserialize<'de> for Reasoning {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Text(String),
+            Flag(bool),
+        }
+
+        match Raw::deserialize(deserializer)? {
+            Raw::Text(text) => Self::parse(&text).ok_or_else(|| {
+                serde::de::Error::custom(format!(
+                    "推理档位只认 off / low / high / max（收到 {text:?}）"
+                ))
+            }),
+            Raw::Flag(true) => Ok(Self::High),
+            Raw::Flag(false) => Ok(Self::Off),
+        }
+    }
 }
 
 /// 方言钩子。
