@@ -439,8 +439,8 @@ class _TaskCanvasBridge(QObject):
             return  # The selected execution panel consumes this bounded update.
         if event_type == "agent.runtime.interaction":
             interaction = (event.get("payload") or {}).get("interaction") or {}
-            if interaction.get("type") == "tool_call":
-                return  # Legacy live progress is not a structural session change.
+            if interaction.get("type") in {"tool_call", "model_fallback"}:
+                return  # Live progress, not a structural session change.
         if (
             not event_type.startswith("agent.runtime.")
             or event_type == "agent.runtime.interaction"

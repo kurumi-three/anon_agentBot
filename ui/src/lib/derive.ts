@@ -284,6 +284,8 @@ export type LiveRun = {
   // for a card that shows it in full; null when nothing is waiting.
   interaction?: Record<string, unknown> | null;
   toolText: string;
+  // Decision 0018: the fallback model answering this turn, '' when the default does.
+  fallbackTo?: string;
   messageId: string;
   revision: number;
 };
@@ -376,6 +378,7 @@ export function runtimeEventReducer(state: LiveRuns, event: AgentEvent): LiveRun
     interactionAction: prior?.interactionAction || {},
     interaction: prior?.interaction || null,
     toolText: prior?.toolText || '',
+    fallbackTo: prior?.fallbackTo || '',
     messageId: `runtime:${sessionId}:${turnId || sessionId}`,
     revision,
   };
@@ -391,6 +394,7 @@ export function runtimeEventReducer(state: LiveRuns, event: AgentEvent): LiveRun
     base.interactionAction = {};
     base.interaction = null;
     base.toolText = '';
+    base.fallbackTo = '';
   } else if (event.type === 'agent.runtime.delta') {
     const chunk = eventText(payload, 'text');
     if (!chunk) return state;
@@ -405,10 +409,16 @@ export function runtimeEventReducer(state: LiveRuns, event: AgentEvent): LiveRun
     base.interaction = null;
     base.toolText = '';
   } else if (event.type === 'agent.runtime.interaction') {
-    if ((payload.interaction as Record<string, unknown> | undefined)?.type === 'response_reset') {
+    const kind = (payload.interaction as Record<string, unknown> | undefined)?.type;
+    if (kind === 'response_reset') {
       base.text = '';
       base.thinking = true;
       base.toolText = '';
+      return { bySession: { ...state.bySession, [sessionId]: base }, revision };
+    }
+    if (kind === 'model_fallback') {
+      const to = (payload.interaction as Record<string, unknown>).to;
+      base.fallbackTo = typeof to === 'string' ? to : '';
       return { bySession: { ...state.bySession, [sessionId]: base }, revision };
     }
     // tool_call 是进行中的动作，走独立的 toolText 提示；不冻结为「等待确认」
