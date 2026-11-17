@@ -1,6 +1,6 @@
 # 0018：默认模型不可用时换用备用模型（模型路由第一步）
 
-状态：已实现，待真机验证。日期：2026-11-17。核对代码基线：`477bd90`。
+状态：已实现，2026-11-17 真机验收通过（`5f6456b`）。日期：2026-11-17。核对代码基线：`477bd90`。
 来源：用户 2026-11-17 说明需求——项目可配多个供应商，按提出的问题选合适的模型去做，前提是该供应商的模型能用。本记录只定“能用”这一半；“按问题选模型”另起记录（见“第二步预告”）。用户同日裁定 4 项（见“用户裁定”），并同意按 magpie 与 cc-switch 的对照补充 3 处（见“对照后的补充”）。
 
 ## 问题
@@ -157,4 +157,4 @@ new-api 的自动禁用关键词：`Your credit balance is too low`、`This orga
 | 契约证据 | 无 CI 业务测试；本记录无持续验证 |
 | 本地验证记录 | 2026-11-17，基线 `477bd90` 加本批未提交改动：`tests/test_model_fallback.py` 34 例（分类、冷却、候选顺序、运行时换家、工具环内固定一家、确认卡去向、管理页保存与校验）；9 处变异（去掉“已有输出不换”、去掉“同一轮固定”、普通 400 可换、保存不清冷却、读超时可换、504 可换、帮手也换、去向不看备用、冷却不排后）均被捕获；`tools/run_tests.py` 全量 217 模块 2990 例通过；前端 `npm --prefix ui run build` 通过，`derive`、`session-sync`、`chat`、`ModelFallback`、`SettingsPage` 5 个文件 40 例通过；`tools/check.py` 通过（最大导入环 15，未超上限）。测试文件按规则只留本地 |
 | 外部核对（2026-11-17，联网读取，取 main 分支当日版本） | LiteLLM `litellm/router_utils/cooldown_handlers.py`（`_is_cooldown_required`、`_should_cooldown_deployment`）、`litellm/constants.py`；new-api `controller/relay.go`、`service/channel.go`、`setting/operation_setting/status_code_ranges.go`、`setting/operation_setting/operation_setting.go`；OpenRouter 文档 Model Fallbacks、Provider Selection、Errors and Debugging（Mid-stream errors）；Portkey `docs-core` 的 `product/ai-gateway/fallbacks.mdx`；cc-switch `src-tauri/src/proxy/forwarder.rs`（`categorize_proxy_error`）、`circuit_breaker.rs`、`provider_router.rs`、`failover_switch.rs` 与用户手册 4.2/4.3/4.6；magpie `internal/gateway/fallback.go`（`retryable`、`fallbackCooldown`）与 `docs/subsystems/gateway-routing.md`。LiteLLM 的 routing / reliability 文档原路径返回 404，未读到，表中标“未核对”的内容不作依据 |
-| 真机验收 | 无 |
+| 真机验收 | 2026-11-17，用户机器（Windows，`5f6456b` 之前的同一份工作区）：备用名单开启、默认模型 Key 改错后由备用回答并显示提示，冷却列表与“立即重试”正常；用户确认“没啥问题” |
