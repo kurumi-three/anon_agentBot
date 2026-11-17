@@ -109,6 +109,12 @@ pub enum Role {
 /// 界面上单个工具输出保留多少字符：模型看到的是全文，界面只做预览。
 const TOOL_PREVIEW_CHARS: usize = 600;
 
+/// 一次滚轮刻度滚几行：固定 3 行，各平台一致。
+///
+/// 不做"跟随系统滚轮设置"：只有 Windows 有那个配置，Linux / macOS 没有等价项，
+/// 跟着读反而让同一个界面的手感分成两套。
+const WHEEL_LINES: u16 = 3;
+
 /// 工具输出预览：超长截断并标注总量（正文可能是一整屏文件内容）。
 fn tool_preview(text: &str) -> String {
     let total = text.chars().count();
@@ -269,8 +275,8 @@ impl App {
             Action::MoveDown => self.editor.move_down(width),
             Action::LineStart => self.editor.move_line_start(width),
             Action::LineEnd => self.editor.move_line_end(width),
-            Action::ScrollUp => self.scroll_by(-1),
-            Action::ScrollDown => self.scroll_by(1),
+            Action::ScrollUp => self.scroll_by(-(WHEEL_LINES as isize)),
+            Action::ScrollDown => self.scroll_by(WHEEL_LINES as isize),
             Action::PageUp => self.scroll_by(-(self.page() as isize)),
             Action::PageDown => self.scroll_by(self.page() as isize),
         }
