@@ -9,7 +9,8 @@
 
 use serde_json::{Map, Value, json};
 
-use harness_api::chat::{ChatOptions, Dialect, Transport};
+use harness_api::chat::{Dialect, Transport};
+use harness_api::model::ModelOptions;
 
 /// llama-server 的方言。
 pub struct LlamaDialect;
@@ -26,7 +27,7 @@ impl Dialect for LlamaDialect {
 
     /// Qwen3 默认开思考（实测正文为空、reasoning 占满 token），
     /// 所以这里**总是显式传开关**，而不是让模型按默认值走；强度这边只分开关。
-    fn extend_request(&self, body: &mut Map<String, Value>, options: &ChatOptions) {
+    fn extend_request(&self, body: &mut Map<String, Value>, options: &ModelOptions) {
         body.insert(
             "chat_template_kwargs".to_string(),
             json!({ "enable_thinking": options.reasoning.enabled() }),

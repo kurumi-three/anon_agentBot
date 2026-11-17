@@ -17,7 +17,9 @@ use crate::provider::{LoadError, LoadSpec, Provider};
 
 use super::deepseek;
 use super::dialect::Dialect;
-use super::{Chat, ChatOptions, ChatParams, ChatSpec, REMOTE_TIMEOUT, parse_chat_params, read_env};
+use super::{
+    Chat, ChatParams, ChatSpec, ModelOptions, REMOTE_TIMEOUT, parse_chat_params, read_env,
+};
 
 /// 一家 OpenAI 兼容服务商的默认配置。
 pub struct Preset {
@@ -72,7 +74,7 @@ impl Provider for Preset {
             endpoint: params.endpoint.unwrap_or_else(|| self.endpoint.to_string()),
             api_key: api_key.unwrap_or_default(),
             model,
-            options: ChatOptions {
+            options: ModelOptions {
                 reasoning: params.reasoning.unwrap_or_default(),
                 max_tokens: params.max_tokens,
             },

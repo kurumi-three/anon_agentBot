@@ -18,8 +18,9 @@ mod assemble;
 mod container;
 pub mod llama;
 
-use harness_api::chat::{Chat, ChatOptions, ChatSpec, REMOTE_TIMEOUT, Reasoning, read_env};
+use harness_api::chat::{Chat, ChatSpec, REMOTE_TIMEOUT, read_env};
 use harness_api::model::LlmModel;
+use harness_api::model::{ModelOptions, Reasoning};
 use harness_api::provider::{LoadError, LoadSpec};
 use serde::de::DeserializeOwned;
 
@@ -79,7 +80,7 @@ pub fn from_env() -> Option<&'static dyn LlmModel> {
         endpoint: read_env(ENV_ENDPOINT).unwrap_or_else(|| DEFAULT_ENDPOINT.to_string()),
         api_key,
         model,
-        options: ChatOptions {
+        options: ModelOptions {
             reasoning: reasoning(),
             max_tokens: max_tokens(),
         },
