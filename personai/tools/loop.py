@@ -196,7 +196,14 @@ def build_tools_hint(registry: ToolRegistry) -> str:
             "直接告诉用户当前会话没有固定工作区，需要在新建会话时选择工作区，"
             "然后继续回答其余问题。"
         )
-    if 'save_document' in names:
+    if 'edit_file' in names or 'write_file' in names:
+        lines.append(
+            '你可以直接改这个项目的文件：edit_file 按原文替换一处（局部修改优先用它），'
+            'write_file 新建文件或整体覆盖。改已有文件前必须先用 read_file 读过它，'
+            '读过之后被别人改过也要重读；old_string 要逐字照抄 read_file 显示的原文（不含行号）。'
+            '用户要求实现或修改功能时直接改，改完简要说明改了哪些文件；需要补测试就一并写上。'
+        )
+    elif 'save_document' in names:
         lines.append(
             'save_document 仅能在会话工作区 deliverables/ 新建 .md/.txt，不能编辑现有文件、'
             '写其他目录或修改 .py 等源码。若本轮没有另一个明确支持编辑的工具，'

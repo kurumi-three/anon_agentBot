@@ -193,6 +193,9 @@ def tool_read_file(args: dict[str, Any], *, config: Optional[ToolsConfig] = None
         text = file_path.read_text("utf-8", errors="replace")
     except OSError as exc:
         return _err(f"read failed: {exc}")
+    # 0019: edit_file / write_file change only files this session has read.
+    from .file_edit import observe
+    observe(file_path)
 
     # Mask before slicing so partial reads cannot expose multiline credentials.
     from personai.agent.tool_evidence import redact_text

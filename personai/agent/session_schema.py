@@ -6,7 +6,7 @@ from pathlib import PureWindowsPath
 # PRAGMA user_version marks one-off data migrations that must run once only.
 _PRESUMED_BLOCKS_RELEASED = 1
 _FILE_TOOLS = ("read_file", "list_files", "search_workspace", "search_study", "import_study_material",
-               "save_document")
+               "save_document", "write_file", "edit_file")
 
 
 def _outside_root(arguments_json: str, root: str) -> bool:

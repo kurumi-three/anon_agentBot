@@ -329,6 +329,51 @@ def owner_shell_source(session_id: str) -> tuple[bool, str]:
     return False, '会话来源不明'
 
 
+def editing_source(session_id: str) -> tuple[bool, str]:
+    """Which sessions may change project files with write_file / edit_file
+    (decision 0019, ruling 4). Same footing as ``owner_shell_source``: the
+    host's records only, root sessions only.
+
+    Allowed: a pet-space conversation (``conversation.channel`` ``desktop``,
+    whose workspace the owner chose) and a task the owner created in the pet
+    space (``taskOrigin`` ``manual``). Refused: the pet chat (its workspace is
+    the app itself), QQ, scheduled and desk-note tasks, tasks from the local
+    API, child sessions and anything unknown.
+    """
+    from personai.agent import sessions
+
+    sid = str(session_id or '').strip()
+    session = sessions.get_session(sid) if sid else None
+    if not session:
+        return False, '会话不存在'
+    if str(session.get('parent_session_id') or '').strip():
+        return False, '子会话不能改项目文件'
+    if str(session.get('workspace_id') or '').startswith('qq:'):
+        return False, 'QQ 会话不能改项目文件'
+    spec = sessions.get_harness_spec(sid)
+    if not isinstance(spec, dict):
+        return False, '会话来源不明'
+    kind = str(session.get('kind') or '')
+    if kind == 'chat':
+        conversation = spec.get('conversation')
+        channel = str(conversation.get('channel') or '') if isinstance(conversation, dict) else ''
+        if channel == 'desktop':
+            return True, 'desktop'
+        if channel == 'pet':
+            return False, '桌宠聊天不能改项目文件；请在桌宠空间里选好项目目录再说'
+        return False, '这个渠道不能改项目文件'
+    if kind == 'task':
+        origin = spec.get('taskOrigin')
+        if origin != 'manual':
+            return False, {
+                'scheduler': '定时任务不能改项目文件',
+                'desk': '便签任务不能改项目文件',
+                'agent_api': '通过本机接口创建的任务不能改项目文件',
+            }.get(str(origin or ''), '任务来源不明，不能改项目文件')
+        return True, 'manual-task'
+    return False, '会话来源不明'
+
+
 _BACKEND: ExecutionBackend = ApplicationBackend()
 
 

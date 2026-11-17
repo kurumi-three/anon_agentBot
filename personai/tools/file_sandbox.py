@@ -30,6 +30,18 @@ def current_policy():
     return policy
 
 
+def current_session_id():
+    """The session of the running tool call (raises when there is none)."""
+    from personai.agent.tool_context import current
+    return current()[0]
+
+
+def receipt_for_written_file(path, *, config=None):
+    """A delivery receipt for a file a tool has just written (0019)."""
+    from personai.agent.artifacts import receipt_for_written_file as receipt
+    return receipt(path, config=config)
+
+
 def apply(config):
     policy = current_policy()
     if policy is None:
