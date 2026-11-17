@@ -259,6 +259,7 @@ anon_harness/                 harness 模块（Rust workspace，独立构建）
   harness-api/           契约层：跨 dylib 边界类型、插件契约、服务与启动代理 API（零第三方依赖）
   harness-core/          宿主：服务表 + 启动代理表、插件上下文与管理器、插件加载器、数据目录与入口
     src/proxy/tui/       内置全屏 TUI 代理（两栏布局：对话 + 输入 / 信息栏）
+  harness-local/         本地进程内模型（candle）：bge 向量 / laya 判别 / qwen3 生成，不经 llama-server
   harness-example-plugin/  示例插件（cdylib，测试用；也可注册同名服务接替宿主默认件）
 ```
 

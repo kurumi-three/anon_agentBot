@@ -3,13 +3,14 @@
 # 分层：
 #   harness-api             契约层 + 可复用文本后端基座（chat 模块依赖 serde/ureq）
 #   harness-core            宿主（服务注册表 + HostApi 能力表 + 插件加载器 + 内置后端）
+#   harness-local           本地进程内模型（candle 推理，三类能力的 Provider）
 #   harness-example-plugin  示例插件（cdylib，演示注册服务 / 接替服务）
 #
 # 服务接口包（api crate）由服务的提供方发布，供宿主与插件共同依赖。
 [workspace]
 members = [
     "harness-api",
-    "harness-core", "harness-example-plugin",
+    "harness-core", "harness-local", "harness-example-plugin",
 ]
 resolver = "3"
 
