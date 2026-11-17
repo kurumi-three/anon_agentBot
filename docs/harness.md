@@ -67,7 +67,7 @@ anon_harness/
     src/chat/transport.rs HTTP 传输：请求 / 探活双超时、流式读取、错误正文截断
     src/chat/wire.rs      OpenAI 兼容 wire 形状（工具定义 / 工具调用 / 流式块）
     src/chat/dialect.rs   方言钩子：路径 / 鉴权 / 附加字段 / 解码 / 探活（标准 OpenAI 实现）
-    src/chat/deepseek.rs  DeepSeek 方言（thinking 字段）+ 预设常量
+    src/chat/deepseek.rs  DeepSeek 方言（thinking + reasoning_effort）+ 预设常量
     src/chat/presets.rs   服务商预设：一行一个 kind（插件也能复用）
     src/agent/mod.rs      对话数据契约：TurnId / StepId / Usage / StepOutcome / TurnEndReason 等
     src/sandbox/mod.rs    沙箱策略：SandboxMode / SandboxPolicy / Enforcement / writable_roots
@@ -109,9 +109,10 @@ anon_harness/
           table.rs           表格列宽 / 对齐 / 截断
     src/tool/               工具容器与内置工具
       mod.rs                DefaultToolService：名字校验 + 登记 + 排序清单
-      builtin/mod.rs        内置工具登记：read_file / write_file / use_pack / page_render / run_command / read_image
+      builtin/mod.rs        内置工具登记：read_file / write_file / edit_file / use_pack / page_render / run_command / read_image
       builtin/read_file.rs  读 UTF-8 文本（行号窗口，默认 2000 行 / 50 KiB）
       builtin/write_file.rs 整体覆盖写（父目录按需创建，回确认信封）
+      builtin/edit_file.rs  局部替换（命中必须唯一，或显式 replace_all）
       builtin/use_pack.rs   按 (kind, name) 激活 character / skill，正文进上下文（agent kind 被拒）
       builtin/page_render.rs 离屏渲染本地 HTML / SVG 成 PNG（exec 起 chromium，产物落 renders/）
       builtin/run_command.rs 在沙箱里执行一次程序（exec 直通，输出 / 退出状态回给模型）
@@ -504,11 +505,15 @@ harness-core/src/proxy/tui/    内置实现（界面见「内置 TUI 代理」�
 | `Ctrl+↑` `Ctrl+↓` / `PgUp` `PgDn` | 对话区逐行 / 逐页回看，回到底部自动恢复跟随 |
 | `Ctrl+End` | 回到对话底部并恢复跟随 |
 | **鼠标左键** | 点击输入框 → 光标移到点击处（点击别处不动） |
-| **滚轮** | 滚动对话区（自动解除跟随） |
+| **滚轮** | 滚动对话区（自动解除跟随），一次刻度固定 3 行 |
 | **粘贴** | `Ctrl+Shift+V` 粘贴整段文本（含中文、多行） |
 
 与 [对话循环与 TUI 代理](harness-agent-loop.md) 6.4 的原始键位表有两点差异，都是为了编辑手感：
 `Home` / `End` 归输入框，滚动回底改用 `Ctrl+End`；逐行回看改用 `Ctrl+↑` / `Ctrl+↓`。
+
+滚轮一次固定滚 3 行（`proxy/tui/app.rs` 的 `WHEEL_LINES`），各平台一致：只有 Windows 有「每次滚动的行数」
+这个系统设置，Linux / macOS 没有等价项，跟着读会让同一份界面的手感分成两套。叠层里的滚轮仍是
+逐项选择，不受这个步长影响。
 
 > **为什么必须显式开 bracketed paste**：终端基本**不支持输入法直接往 TUI 送中文**
 > （GNOME Terminal / Konsole 都是如此，kitty / WezTerm 才支持 IME）。粘贴因此是中文进 TUI 的
@@ -558,7 +563,7 @@ harness-core/src/proxy/tui/    内置实现（界面见「内置 TUI 代理」�
 - **模型 / 后端选择**：列出 `ProviderService::kinds()`（已排序），`Enter` 用**空参数**装载选中的
   提供商（预设读环境变量与默认值，插件用自己参数的默认值），成功后 `Agent::set_model` 切到下一步
   生效，并把模型登记回 `harness:llm`。需要目录或密钥的后端会失败，原因写进对话记录，界面不崩。
-- **工具授权**：模型请求执行有副作用的工具（内置 `write_file` / `run_command`）时，对话线程在
+- **工具授权**：模型请求执行有副作用的工具（内置 `write_file` / `edit_file` / `run_command`）时，对话线程在
   `ToolCallRequested` 之后阻塞，等界面回决定；`允许一次` / `本次会话总是允许` / `拒绝`，
   `Esc` 等同拒绝，`y` / `a` / `n` 是快捷键。拒绝不终止轮，原因作为失败结果回到模型。
 
@@ -796,7 +801,7 @@ impl Provider for MyProvider {
         "managed": false,
         "endpoint": "http://127.0.0.1:8080",
         "ctx": 8192,
-        "thinking": false
+        "reasoning": "high"
       }
     }
   }
@@ -808,6 +813,10 @@ impl Provider for MyProvider {
 - 键是**能力槽位**（`llm` / `decision` / `embedding`）；值是 `kind`（提供商名）+ `dir`（权重后端需要）+ `params`（各提供商自己解释）。
 - `dir` **可省**：远端后端没有权重目录；需要它的后端会在装载时报"缺 dir"，而不是让所有后端都被迫填一个无意义的路径。
 - **密钥走环境变量**（`DEEPSEEK_API_KEY` / `HARNESS_API_KEY`），配置文件里不必写（它可能进版本库）。
+- **推理档位**：`params.reasoning` 取 `off` / `low` / `high` / `max`（也认 `true` / `false`，缺省 `high`）；
+  环境变量回退用 `HARNESS_REASONING`。DeepSeek 映射成 `thinking.type` + `reasoning_effort`，
+  llama.cpp 只有开关（`chat_template_kwargs.enable_thinking`，非 `off` 即开）。
+- **输出上限**：`params.maxTokens`（环境回退 `HARNESS_MAX_TOKENS`）；不写就交给服务端默认值。
 - **收不收图片**：预设按模型规则给默认值（`deepseek-flash` 收图，`deepseek-v4-pro` 与其它预设默认不收），
   `params.images` 可显式覆盖（`true` / `false`）；环境变量回退路径用 `HARNESS_IMAGES=1/0` 覆盖。
   不收图时工具不读图、请求里也不会出现图片部件。
@@ -1138,12 +1147,13 @@ summary: …           summary: …             summary: …
 ## 工具：`harness:tool` 与内置工具
 
 模型可调用的动作按名字登记在 `harness:tool`，容器只维护表与转发；插件登记同名工具即可接替。
-宿主内置六个：
+宿主内置七个：
 
 | 工具 | 做什么 | 走哪个服务 |
 | --- | --- | --- |
 | `read_file` | 读 UTF-8 文本，一次一个带行号的窗口 | `harness:fs` |
 | `write_file` | 整体覆盖写，父目录按需创建 | `harness:fs` |
+| `edit_file` | 局部替换一段文本（命中必须唯一，或显式 `replace_all`） | `harness:fs` |
 | `use_pack` | 按 `(kind, name)` 激活 character / skill | 只读包目录 |
 | `page_render` | 把本地 HTML / SVG 离屏渲染成 PNG，默认用系统默认程序打开 | `harness:fs` + `harness:exec` |
 | `run_command` | 在沙箱里执行一次程序，回 stdout / stderr / 退出状态 | `harness:exec` |
@@ -1245,10 +1255,10 @@ summary: …           summary: …             summary: …
 | 事件（`EventId` 派生自类型全路径、取消位、监听器、`harness:event` 服务） | **已完成**：事件本身就是一个服务，宿主提供默认实现；内置 9 个 agent 对话事件；监听器累积、按优先级与注册序派发 |
 | 模型层（能力契约 / 提供商 / 目录） | **已完成**：`LlmModel`（生成）+ `DecisionModel`（判别）+ `Embedding`（向量）三层契约；提供商 `deepseek` 等六个预设（共用 `chat` 基座）、`llama`（本地，托管/外部两形态）、`bge` / `laya` / `qwen3-local`（本地进程内，candle）；目录 `harness:model` 挂 `harness:llm` / `harness:decision` / `harness:embedding` 三个 canonical key；配置见 `~/.harness/config.json` |
 | 提供商契约与容器（插件可自带后端） | **已完成**：契约在 `harness-api/src/provider/`，容器是服务 `harness:provider`（key = `kind`，同名覆盖、带注册来源）；统一入口 `load(kind, spec)`；内置件由宿主经服务表登记（预设 + llama），装配器不再直连静态容器。示例插件注册了 `hello:plugin-llm` 并实测装配到 |
-| 文本后端基座（`chat`：传输 / wire / 方言 / 预设 / 流式） | **已完成**：`Chat` 给出 `encode(消息, 工具) → post → decode` 与 SSE `stream` 唯一骨架；六个 OpenAI 兼容服务商只加预设常量；DeepSeek 的 `thinking` 走方言钩子；新增服务商只加预设/方言，不动 ABI |
+| 文本后端基座（`chat`：传输 / wire / 方言 / 预设 / 流式） | **已完成**：`Chat` 给出 `encode(消息, 工具) → post → decode` 与 SSE `stream` 唯一骨架；六个 OpenAI 兼容服务商只加预设常量；推理档位（`Reasoning`）与 `max_tokens` 走通用选项、DeepSeek 的 `thinking` + `reasoning_effort` 在方言里；新增服务商只加预设/方言，不动 ABI |
 | 本地 llama.cpp 后端（GGUF + llama-server） | **已完成**：外部常驻（探活 `/health`）与托管（挑空闲端口、异步 `prewarm`、显式 `shutdown_all`）两种形态；`chat_template_kwargs` 关思考；真实 0.6B 权重实测拉起/就绪/调用/回收 |
 | 生成后端接入（OpenAI 兼容，含 DeepSeek） | **已完成**：上下文快照进、回复出；**SSE 流式增量**（正文 / 推理内容）与**工具调用**（分片归并）可用；`finish_reason` 当数据处理；无后端时走降级件并报出原因。自动重试**未做** |
-| 工具服务（`harness:tool`：契约 / 容器 / 内置工具） | **已完成**：`Tool`（name / description / parameters / execute）+ `ToolService`（登记 / 取用 / 排序清单）；宿主登记 `read_file` / `write_file` / `use_pack` / `page_render` / `run_command` / `read_image`，文件访问一律走 `harness:fs`，`page_render` / `run_command` 另经 `harness:exec`；模型请求随 `tools` 下发。`write_file` / `run_command` 执行前走 TUI 授权（`tool::requires_approval`） |
+| 工具服务（`harness:tool`：契约 / 容器 / 内置工具） | **已完成**：`Tool`（name / description / parameters / execute）+ `ToolService`（登记 / 取用 / 排序清单）；宿主登记 `read_file` / `write_file` / `edit_file` / `use_pack` / `page_render` / `run_command` / `read_image`，文件访问一律走 `harness:fs`，`page_render` / `run_command` 另经 `harness:exec`；模型请求随 `tools` 下发。`write_file` / `edit_file` / `run_command` 执行前走 TUI 授权（`tool::requires_approval`） |
 | 多模态（图片进请求） | **已完成**：`Message.images` + `ImagePart`、`ToolOutcome` 带图、`ToolContext.accepts_images`、`LlmModel::accepts_images()`；OpenAI 兼容 wire 用内容数组 + `image_url` data URL，工具结果图片在整批结果之后补 `user` 消息；路线不收图时降级成文本占位；由 `params.images` 声明路线能力。附件库 / 缩放转码 / 持久化**未做** |
 | 包服务（`harness:pack`：character / skill / agent） | **已完成**：契约 `PackKind` / `Pack` / `PackService`，身份 `(kind, name)`、来源独立；`~/.harness/{agents,characters,skills}/*.md` 启动加载，front matter（`summary` / `applies`）可选；会话 system 带 character / skill catalog，`use_pack` 按 `(kind, name)` 激活并注入正文；agent kind 不进 catalog、`use_pack` 拒绝，只留给用户/配置选择 |
 | 系统提示服务（`harness:prompt`：槽位 / 段 / agent 选择） | **已完成**：契约 `PromptSlot`（agent / rules / catalog / extra）+ `PromptSection` + `PromptService`；**宿主代码不含提示词文本**，agent 规则 / 表达风格 / 任务流程分别来自 `~/.harness/{agents,characters,skills}/`；`agent`/`catalog` 为保留名；拼接顺序、块分隔、标题渲染归宿主；`prompt.agent` → `HARNESS_AGENT` → 缺省 `default`；`HARNESS_LOG=debug` 落 system 全文 |
@@ -1496,6 +1506,44 @@ summary: …           summary: …             summary: …
 - **已知限制**：只走 `Device::Cpu`；`qwen3-local` 不渲染工具清单（0.6B 无 function calling），
   但 `Message` 里真出现工具调用字段时仍报 `Fatal::Unsupported`；超上下文直接报错、不静默截断；
   candle 给 workspace 加了约 70 个包，首次编译变慢。
+
+### 2026-11-18：滚轮固定 3 行
+
+- **起因**：滚轮一次只滚一行，回看长对话要搓很多下。
+- **做法**：`Action::ScrollUp` / `ScrollDown` 从"一行"变成"一个刻度"，一次 3 行
+  （`proxy/tui/app.rs` 的 `WHEEL_LINES`）；叠层里的滚轮仍是逐项选择。
+- **不做系统设置**：Windows 有「每次滚动的行数」（`WheelScrollLines`），Linux / macOS 没有等价项；
+  只在一家读会让同一份界面的手感分成两套，所以三平台统一 3 行。
+- **验证**：`build` / `clippy`（0 警告）/ `fmt --check` 通过；pty 里启动 TUI 送滚轮事件不崩、
+  `Ctrl+C` 正常退出。
+
+### 2026-11-18：推理档位与输出上限可配
+
+- **起因**：此前只有一个 `thinking: bool`（默认关），而 DeepSeek 服务端默认是**开思考、effort=high**；
+  关着思考画图 / 写长文件，模型没有"先算构图再落笔"的空间。
+- **形状**：`ChatOptions.thinking: bool` → `reasoning: Reasoning`（`off` / `low` / `high` / `max`，缺省 `high`）
+  + `max_tokens: Option<u32>`；`params.reasoning`（也认 `true` / `false`）与 `params.maxTokens` 落到配置上。
+- **映射**：DeepSeek 方言发 `thinking.type` + `reasoning_effort`（`off` 时只发前者）；
+  llama.cpp 只有开关，`chat_template_kwargs.enable_thinking` 取 `reasoning.enabled()`。
+  `max_tokens` 不出现时由服务端按模型与档位自己决定。
+- **环境回退**：`HARNESS_REASONING` / `HARNESS_MAX_TOKENS`（原 `HARNESS_THINKING` 移除）。
+- **验证**：`build` / `clippy` / `fmt` 通过；本地假服务实收请求体三种形态 ——
+  缺省 `{"thinking":{"type":"enabled"},"reasoning_effort":"high"}`、
+  `max` + `maxTokens` 时多出 `"max_tokens":4096` 与 `"reasoning_effort":"max"`、
+  `off` 时只剩 `{"thinking":{"type":"disabled"}}`；配置解析实跑覆盖 `off/low/HIGH/max/minimal/ultra/true/false`
+  与非法值（`banana` 报错）。
+
+### 2026-11-18：`edit_file` 局部替换工具
+
+- **起因**：只有 `write_file`（整体覆盖），改一笔要重吐整个文件 —— 既费 token，也容易把别处改坏，
+  于是模型倾向"一次画完不再动"。
+- **形状**：`edit_file`（对齐 dsh 的 `edit`）：`path` + `old_string` + `new_string` + `replace_all`；
+  命中必须唯一，多处命中报出次数并拒绝，空 `old_string` / `old == new` 直接拒绝；
+  替换规则收在 `builtin/splice.rs`（纯文本、不碰文件系统），工具只负责读写与结果信封。
+- **结果**：回 `<path>` + 替换处数 + 替换后那一行（截断 200 字符），不回显整个文件。
+- **审批**：`tool::requires_approval` 扩到 `write_file` / `edit_file` / `run_command`。
+- **验证**：`build` / `clippy` / `fmt` 通过；`splice` 单独实跑覆盖唯一命中 / 多处拒绝 /
+  `replace_all` / 未命中 / 空 old / old==new / 多行 / 删成空串八种输入，结果与预期一致。
 
 ## 命名区分
 
