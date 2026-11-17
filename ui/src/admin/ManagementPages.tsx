@@ -138,7 +138,6 @@ export function ConfigPage({ client, section, title, description = '调整配置
     {resource.data?.applyHint && <p className="settings-note">{resource.data.applyHint}</p>}
     <ActionStatus action={operation} />{toast && <Notice error={failed}>{toast}</Notice>}
     {resource.data && <form id={formId} className="panel config-fields" onSubmit={event => { event.preventDefault(); void save(); }}>
-      {!resource.data.fields.length && <p className="muted">这一页没有需要设置的项。</p>}
       {resource.data.fields.filter(field => !field.advanced).map(renderField)}
       {resource.data.fields.some(field => field.advanced && !(section === 'recall' && field.key.startsWith('summary'))) && <details className="memory-advanced">
         <summary>高级设置与诊断</summary>
