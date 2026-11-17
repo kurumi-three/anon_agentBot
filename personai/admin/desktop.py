@@ -17,10 +17,12 @@ from personai.common import event_bus
 
 PAGES = {'overview': 'settings', 'coding': 'projects', 'models': 'settings', 'settings': 'settings', 'memory': 'memories', 'memories': 'memories',
          'pet': 'appearance', 'workspace': 'projects', 'system': 'diagnostics',
-         'workspaces': 'projects', 'projects': 'projects', 'capabilities': 'permissions',
+         'workspaces': 'projects', 'projects': 'projects',
+         # 0020: the "工具权限" page is gone; its old links open the system section.
+         'capabilities': 'diagnostics', 'permissions': 'diagnostics',
          **{key: key for key in ('logs', 'usage', 'vision', 'speech', 'appearance',
              'recall', 'packs', 'plugins', 'data', 'diagnostics', 'deliveries',
-             'permissions', 'behavior', 'privacy', 'execution')}}
+             'behavior', 'privacy', 'execution')}}
 _preview_lock = threading.RLock()
 _previews = {}
 _desktop_count = 0

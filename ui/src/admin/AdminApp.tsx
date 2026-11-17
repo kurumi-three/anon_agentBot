@@ -21,7 +21,6 @@ const configPages: Record<string, { title: string; description: string }> = {
   privacy: { title: '隐私与免打扰', description: '设置全屏时的桌宠显示和截图排除应用。' },
   behavior: { title: '行为与通知', description: '调整桌宠巡检和系统通知。' },
   execution: { title: '执行设置', description: '管理定时任务、自动验收和会话保留时间。任务过程在 Harness 中查看。' },
-  permissions: { title: '工具权限', description: '联网、自学技能、定时任务等工具始终可用，由会话权限与逐次确认管控；这里只放需要单独开启的能力。' },
 };
 
 export function AdminApp({ token, logout }: { token: string; logout: () => void }) {

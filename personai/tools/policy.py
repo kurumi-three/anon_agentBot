@@ -438,7 +438,7 @@ def is_tools_enabled_for_target(target: Optional[dict], config: Optional[ToolsCo
 
 UI_AUTOMATION_ALLOWLIST_REQUIRED = (
     "UI 自动化未配置进程白名单；请先在设置里填写允许操作的进程名"
-    "（系统 → 工具权限；tools.uiAutomation.allowedProcesses）。"
+    "（系统 → Gal 陪玩；tools.uiAutomation.allowedProcesses）。"
 )
 
 

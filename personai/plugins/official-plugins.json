@@ -68,7 +68,7 @@
         "gal_commentary_agent.py": "85a6f895feba377fc6006a4eb9fab80bb6be4d907350276dfa2516417d7270da",
         "galgame_detector.py": "83d0e848ba7c2741ea0d80de9feb9417cb0f968405cc614466401f754fbc687b",
         "input_sender.py": "2853991ba75893cb5ca1cf22f3fc694fd4cb99c91e8d8750270a1b8c474ba549",
-        "package.py": "24ceac1612b76f4dcffbb7a1e723c2fadeeb50d0fc0aef3e5185a13a0ca93bb5",
+        "package.py": "4de8f61371de1e129deb702bbcf04e68decd2e83f5874827a58509d583ac1225",
         "player.py": "59e1f72e0c2b1b4059e3cc42fc9809ca047f9eabced1d9e29b6baa4bd5ac2b31",
         "plugin.py": "1aa1bf569c953b3cb1484c5153de9f53cdd57c8eeec3bbe1448852dea8ca70c1",
         "safety_guard.py": "9745abbbaedadfe01b955b74310d8cc981bc776909ea11a9a5af469338fb3418",
@@ -78,7 +78,7 @@
         "window_control.py": "ae75a1552c0f7547f20364278b1f0fc756df0347757332d62db5dbfdeeda1a91"
       },
       "archive": "personai-plugin-gal-0.3.0.zip",
-      "sha256": "b4ba7a5e6c2bf8da36de0dd30f2193faaba816da44b7dc54fe35cdda77a1de23"
+      "sha256": "8d26de805ae91aa417f04d446c38287c8b3e09dbdcddecc7fd65c80b6e7e9c30"
     }
   ]
 }

@@ -15,10 +15,8 @@ def field(key, label, default, *, kind=None, choices=None, minimum=None, maximum
 
 
 FIELDS = {
-    # 0020: the switches for web access, self-adjusted permissions, learning
-    # skills, managing scheduled tasks and the local model are gone. The page
-    # keeps plugin fields (Gal's UI automation, decision 0017).
-    'permissions': [],
+    # 0020: the "工具权限" page is gone with the switches it held; Gal's three
+    # fields moved to the Gal plugin's own page.
     'behavior': [
         field('deskNotes.enabled', '书桌笺巡检', True),
         field('notifications.enabled', '系统通知', True),
@@ -126,7 +124,6 @@ FIELDS = {
 }
 
 APPLY_HINTS = {
-    'permissions': '后续工具调用使用新权限；已经执行的操作不会撤销。',
     'behavior': '通知和巡检在下次触发时读取新配置。',
     'privacy': '保存后约 2 秒内应用免打扰状态，截图前也会重新检查。可从托盘关闭后台屏幕感知或手动显示、隐藏桌宠；已发出的模型请求无法撤回。',
     'execution': '验收在下次触发时读取；会话保留天数在下次启动清理时生效；工具工作区根目录与外部 Runner 设置在新任务启动时生效。',
@@ -319,7 +316,7 @@ def save(section, expected, values):
             for key, value in values.items():
                 _set(cfg, key, value)
             settings_store.save_app_config(cfg)
-            if section in ('permissions', 'execution'):
+            if section == 'execution':
                 # 内置工具的 handler 在注册时捕获一份 ToolsConfig（含 workspaceRoot /
                 # allowedPaths），不重建的话改完工作区根目录这一轮仍然按旧根判断。
                 from personai.tools.registry import invalidate_default_registry
