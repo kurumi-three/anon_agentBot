@@ -5,6 +5,9 @@ edition = "2024"
 
 [dependencies]
 harness-api = { path = "../harness-api" }
+# 本地进程内模型（bge / laya / qwen3）：只有进程内推理，不经过 llama-server。
+# 与远端基座并列 —— 提供商容器按 `kind` 决定装哪一个。
+harness-local = { path = "../harness-local" }
 libloading = "0.9.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

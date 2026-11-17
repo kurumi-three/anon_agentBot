@@ -23,7 +23,7 @@ use harness_api::model::{KEY_LLM, ModelRef, ModelService};
 use harness_api::pack::PackService;
 use harness_api::plugin::PluginContext;
 use harness_api::prompt::PromptService;
-use harness_api::provider::ProviderService;
+use harness_api::provider::{Provider, ProviderService};
 use harness_api::proxy::{Proxy, ProxyService};
 use harness_api::sandbox::exec::SandboxRunner;
 use harness_api::sandbox::fs::FileSystem;
@@ -172,6 +172,17 @@ fn register_builtins(config: &Config) -> Startup {
 
     if !providers.register(&provider::llama::PROVIDER, HOST_NAMESPACE) {
         log::warn!(target: "host", "内置提供商登记被拒：llama");
+    }
+
+    // 本地进程内模型：三类能力各一个提供商（权重目录由 config.json 的 models 段给出）
+    for (provider, kind) in [
+        (&harness_local::BGE_PROVIDER as &'static dyn Provider, "bge"),
+        (&harness_local::LAYA_PROVIDER, "laya"),
+        (&harness_local::QWEN3_PROVIDER, "qwen3-local"),
+    ] {
+        if !providers.register(provider, HOST_NAMESPACE) {
+            log::warn!(target: "host", "内置提供商登记被拒：{kind}");
+        }
     }
 
     log::info!(target: "host", "内置提供商：{}", providers.kinds().join("、"));

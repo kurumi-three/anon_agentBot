@@ -19,11 +19,12 @@
 > （2026-11-16 起：项目未发布版本，开发阶段不递增；破环变更改为宿主与全部插件**同批重建**，
 > 历史递增沿革只留在 `lib.rs` 注释里作记录）。
 > TUI 叠层已可用：`Ctrl+P` 命令面板、运行时切换生成后端、写工具执行前的授权确认。
-> 判别与向量能力目前只有降级件（`DecisionModel` / `Embedding` 契约保留，暂无真实后端）。
+> 三类能力都有真实后端：生成（预设 / llama / 本地 qwen3）、判别（本地 laya）、向量（本地 bge）。
+> 本地后端在 `harness-local` 里进程内推理（candle），**不经 llama-server、不经 HTTP**，
+> 见下文「本地进程内模型」。
 >
-> 本地决策模型（Laya）的可行性已验证，接入形态与参数见
-> [本地决策模型（Laya）](/laya-decision-model)：单次前向、固定选项、8192 上限，
-> 走 llama-server 的 `/v1/systemone`。
+> 本地决策模型（Laya）走 llama-server 的可行性验证记录见
+> [本地决策模型（Laya）](/laya-decision-model)；本模块的 `laya` 提供商走进程内，用同一套权重。
 
 ## 目录结构
 
@@ -151,6 +152,18 @@ anon_harness/
         process.rs          spawn / stdin / 输出截断 / 超时杀进程组 / 回收
         probe.rs            后端探测（一次，缓存）
         settings.rs         从 sandbox.exec 派生的执行限额
+  harness-local/        本地进程内模型（candle 推理；三类能力各一个提供商，插件也能依赖它）
+    src/lib.rs            三个 Provider 常量（BGE / LAYA / QWEN3）+ 模块说明
+    src/state.rs          异步加载槽位：Pending → Loading → Ready / Failed
+    src/weights.rs        模型目录文件校验（缺文件在装配期就报）
+    src/bge.rs            BGE 句向量（Embedding）：BERT + [CLS] 池化 + L2 归一化
+    src/laya/             Laya 决策模型（Decision）：ModernBERT + 决策头
+      bundle.rs           bundle 配置解析（encoder_config / rl_agent_config / 特殊 token）
+      encode.rs           序列拼装：[CLS] 题型 题面 [SEP] [MASK] 选项… [SEP] state [SEP]
+      head.rs             决策头：type_emb + 2 层 encoder + scorer
+    src/qwen3/            Qwen3-0.6B（Llm）：GGUF 量化 + 本地采样
+      template.rs         ChatML 渲染与思考段拆分
+      sampler.rs          重复惩罚 → 温度 → top-k → top-p → 多项式采样
   harness-example-plugin/  示例插件（cdylib，测试用；也可接替宿主服务）
   target/               统一构建产物（已忽略，不提交）
 ```
@@ -161,6 +174,7 @@ anon_harness/
 | --- | --- | --- |
 | `harness-api` | `serde` 1（derive）、`serde_json` 1、`ureq` 3 | 契约层 + 可复用基座。契约模块（`abi` / `plugin` / `service` / `proxy` / `tool` / `event` / `context` / `agent` / `model` / `provider` / `sandbox`）零第三方依赖；`config` 只用标准库；`chat` 基座用 serde（wire / 参数解析）与 ureq（阻塞 HTTP，含 SSE 读取） |
 | `harness-core` | `harness-api`、`libloading` 0.9.0、`serde` 1（derive）、`serde_json` 1、`log` 0.4、`crossterm` 0.28、`ratatui` 0.29、`unicode-width` 0.2、`pulldown-cmark` 0.13（`default-features = false`）；Linux 另加 `libc` 0.2（Landlock / 信号） | 宿主。`dlopen` 与 C ABI 交互、数据目录与 JSON 落盘、模型装配与调用、内置 TUI 与 Markdown 排版都在这一侧。crossterm 0.28 与 ratatui 0.29 是配套版本，不要单独升；Markdown 只取解析器（关掉 html 导出与 getopts）。HTTP 走 `harness-api` 的 `chat` 基座，宿主不直接依赖 HTTP 客户端 |
+| `harness-local` | `harness-api`、`candle-core` / `candle-nn` / `candle-transformers` 0.11、`tokenizers` 0.23（`onig`）、`serde` 1（derive）、`serde_json` 1、`log` 0.4 | 本地进程内推理（BERT / ModernBERT 决策头 / Qwen3 GGUF + 采样）。只依赖契约层；宿主按 `kind` 调用它的三个 Provider。 |
 | `harness-example-plugin` | `harness-api`、`serde` 1（derive）、`serde_json` 1（`crate-type = ["cdylib"]`） | 示例插件。插件自带提供商时自己解析 `LoadSpec::params`，宿主不为它背依赖 |
 
 约定：**子目录名与包名保持一致**（`harness-api/` ↔ `harness-api`），包名用小写 kebab-case。
@@ -584,7 +598,7 @@ panic hook 走同一条幂等 `restore_screen()`，因此正常退出、`?` 提�
 | 层 | 回答的问题 | 住哪 | 例子 |
 | --- | --- | --- | --- |
 | **能力契约** | 怎么调用 | `harness-api/src/model/`：`Model`（公共身份）/ `LlmModel` / `DecisionModel` / `Embedding` | `complete(上下文) -> Reply`、`decide(state, 问题)` |
-| **提供商** | 怎么装出来 | 契约在 `harness-api/src/provider/`（`Provider::kind` + `load(LoadSpec) -> ModelRef` + `ProviderService`（容器，服务身份 `harness:provider`，统一 `load(kind, spec)`）），实现在 `harness-core/src/provider/` | `deepseek` / `qwen` / `moonshot` / `zhipu` / `openrouter` / `ollama`（预设，共用基座）、`llama`（本地 llama.cpp 托管/外部），以及**插件自带的**（示例插件注册了 `hello:plugin-llm`）。判别 / 向量暂无内置提供商，槽位走降级件 |
+| **提供商** | 怎么装出来 | 契约在 `harness-api/src/provider/`（`Provider::kind` + `load(LoadSpec) -> ModelRef` + `ProviderService`（容器，服务身份 `harness:provider`，统一 `load(kind, spec)`）），实现在 `harness-core/src/provider/` 与 `harness-local/` | `deepseek` / `qwen` / `moonshot` / `zhipu` / `openrouter` / `ollama`（预设，共用基座）、`llama`（本地 llama.cpp 托管/外部）、`bge` / `laya` / `qwen3-local`（本地进程内推理），以及**插件自带的**（示例插件注册了 `hello:plugin-llm`） |
 | **目录** | 现在谁在位 | 契约在 `harness-api`、默认实现在 `harness-core/src/model/`，服务身份 `harness:model` | `harness:llm`、`harness:decision`、`harness:embedding` |
 
 ### 文本后端的四层（基座 / 方言 / 预设，都在 `harness-api`）
@@ -637,6 +651,43 @@ Qwen3-0.6B 是 GGUF 量化权重，推理在 llama.cpp（C++ SIMD）里，harnes
   与判别 / 向量平级 —— 加一个模型 = 加一个 `Provider` impl + 配置里写一行。
 - `ModelRef` 是**统一句柄**（枚举），因为光有 `&dyn Model` 取不回能力方法，而 `Any` 向下转型跨 dylib 不可靠。
   它的变体变动属于 ABI 变更（见上文）。
+
+### 本地进程内模型（`harness-local`）
+
+不经 llama-server、不经 HTTP：candle 在本进程里跑权重。三类能力各一个提供商：
+
+| `kind` | 模型 | 能力 | 权重目录 |
+| --- | --- | --- | --- |
+| `bge` | bge-small-zh-v1.5 | `Embedding` | `config.json` / `tokenizer.json` / `model.safetensors` |
+| `laya` | Laya | `DecisionModel` | `encoder_config.json`（或 `encoder/config.json`）/ `rl_agent_config.json` / `tokenizer.json` / `model.safetensors` |
+| `qwen3-local` | Qwen3-0.6B | `LlmModel` | `tokenizer.json` + 目录里的 `.gguf`（唯一那个，或由 `params.model` 指定） |
+
+配置与远端后端同形，只是 `kind` 换成这三个：
+
+```json
+"models": {
+  "embedding": { "kind": "bge", "dir": "~/Models/bge-small-zh-v1.5" },
+  "decision":  { "kind": "laya", "dir": "~/models/laya-bundle", "params": { "maxLen": 2048 } },
+  "llm":       { "kind": "qwen3-local", "dir": "~/models/Qwen3-0.6B-GGUF", "params": { "maxTokens": 512, "thinking": false } }
+}
+```
+
+两个设计点：
+
+- **加载是异步的**（`harness-local/src/state.rs` 的 `Slot`）：`Provider::load` 只校验目录并返回空壳，
+  权重在 `Model::prewarm` 的后台线程里读。启动不会被 600 MB 级的权重卡住；`ready()` 表达
+  "配置就绪、未被证伪"，加载失败才转 `false`，`label()` 里带失败原因。
+- **未就绪降级**：`embed` / `decide` 返回 `None`（契约语义：调用方走规则层），生成返回错误。
+
+各后端的取舍：
+
+- `laya` 的 `params.maxLen` 是一次前向的 token 上限（缺省取 bundle 的 `max_len`，且不超过主干位置编码表），
+  `params.truncate` 是 `tail`（默认）或 `head`。
+- `qwen3-local` 的工具清单**不参与渲染**：本地 0.6B 没有 function calling。工具清单不是上下文消息，
+  忽略不会损坏对话；但 `Message` 里真出现 `tool_calls` / `tool_call_id` 时仍然 `Fatal::Unsupported`。
+  采样默认值见 `qwen3` 模块常量（温度 0.7 / top-p 0.9 / top-k 40 / 重复惩罚 1.1），
+  都可用 `params` 覆盖，`params.seed` 可钉死随机种子。
+- 三类都只依赖 `harness-api` 契约，不知道宿主存在；加一种本地模型 = 一个架构模块 + 一个静态 Provider。
 
 ### 插件怎么加后端
 
@@ -1192,7 +1243,7 @@ summary: …           summary: …             summary: …
 | 插件加载器（`dlopen`、版本校验、逐插件容错） | **已完成**（按固定列表加载示例插件；目录扫描与依赖编排未做） |
 | 服务（类型擦除句柄、接口即 key、`NamespacedKey` 身份） | **已完成**（宿主提供九个默认件：`harness:event`、`harness:model`、`harness:provider`、`harness:fs`、`harness:exec`、`harness:tool`、`harness:proxy`、`harness:pack`、`harness:prompt`；都可被插件接替） |
 | 事件（`EventId` 派生自类型全路径、取消位、监听器、`harness:event` 服务） | **已完成**：事件本身就是一个服务，宿主提供默认实现；内置 9 个 agent 对话事件；监听器累积、按优先级与注册序派发 |
-| 模型层（能力契约 / 提供商 / 目录） | **已完成**：`LlmModel`（生成）+ `DecisionModel`（判别）+ `Embedding`（向量）三层契约；提供商 `deepseek` 等六个预设（共用 `chat` 基座）、`llama`（本地，托管/外部两形态）；目录 `harness:model` 挂 `harness:llm` / `harness:decision` / `harness:embedding` 三个 canonical key，判别 / 向量只有降级件；配置见 `~/.harness/config.json` |
+| 模型层（能力契约 / 提供商 / 目录） | **已完成**：`LlmModel`（生成）+ `DecisionModel`（判别）+ `Embedding`（向量）三层契约；提供商 `deepseek` 等六个预设（共用 `chat` 基座）、`llama`（本地，托管/外部两形态）、`bge` / `laya` / `qwen3-local`（本地进程内，candle）；目录 `harness:model` 挂 `harness:llm` / `harness:decision` / `harness:embedding` 三个 canonical key；配置见 `~/.harness/config.json` |
 | 提供商契约与容器（插件可自带后端） | **已完成**：契约在 `harness-api/src/provider/`，容器是服务 `harness:provider`（key = `kind`，同名覆盖、带注册来源）；统一入口 `load(kind, spec)`；内置件由宿主经服务表登记（预设 + llama），装配器不再直连静态容器。示例插件注册了 `hello:plugin-llm` 并实测装配到 |
 | 文本后端基座（`chat`：传输 / wire / 方言 / 预设 / 流式） | **已完成**：`Chat` 给出 `encode(消息, 工具) → post → decode` 与 SSE `stream` 唯一骨架；六个 OpenAI 兼容服务商只加预设常量；DeepSeek 的 `thinking` 走方言钩子；新增服务商只加预设/方言，不动 ABI |
 | 本地 llama.cpp 后端（GGUF + llama-server） | **已完成**：外部常驻（探活 `/health`）与托管（挑空闲端口、异步 `prewarm`、显式 `shutdown_all`）两种形态；`chat_template_kwargs` 关思考；真实 0.6B 权重实测拉起/就绪/调用/回收 |
@@ -1218,7 +1269,7 @@ summary: …           summary: …             summary: …
 | 沙箱：程序执行 `harness:exec` | **已完成（Linux）**：bwrap → Landlock 后端链、真实探测、超时杀进程组、输出截断、无后端 fail-closed；Windows 仅 fail-closed 骨架 |
 | 对话循环（turn / step 骨架、多步、工具、取消） | **已完成**：`Agent` 按步调模型，步内执行工具（先过 `ToolCallRequested` 门禁、`catch_unwind` 兜 panic），跨步累计用量；轮结束由"没有工具调用"判定。**没有固定步数上限**（对齐 dsh）：刹车是用户取消（`Esc`，步边界生效）与重复调用保护（同一工具 + 相同参数连续 5 次先提醒、10 次结束本轮） |
 | 会话日志（append-only 事实源，与分发事件是两套东西） | **未开始** |
-| embedding 后端（向量能力的真实实现） | **未开始**（契约与降级件已就位） |
+| embedding 后端（向量能力的真实实现） | **已完成**：`harness-local` 的 `bge` 提供商（BERT + `[CLS]` 池化 + L2 归一化，进程内），权重目录见「本地进程内模型」 |
 
 > 以下按时间倒序记录的里程碑**按当时状态保留**：其中出现的 `ABI 7 → 8`、`8 → 9`、`ABI_VERSION` 仍为 9
 > 都是当日事实；2026-11-16 起按上文「开发阶段固定 1」的约定，版本号已收敛为 `1`，不再随变更递增。
@@ -1424,6 +1475,27 @@ summary: …           summary: …             summary: …
   界面运行器暂时仍叫 `Session`，改名与接线等下一步安排。
 - **验证**：`build` / `clippy` / `fmt` 通过；本地临时冒烟（验证后已删除）确认两个 `Session`
   身份不同、消息互不串台、`Display` 形如 `session-N`。
+
+### 2026-11-18：本地进程内模型（`harness-local`）
+
+- **起因**：判别（laya）与向量（bge）只有降级件，生成只能经 llama-server 或远端 HTTP；
+  三条能力都需要一个"在本进程里直接跑权重"的实现，不起外部服务、不占端口。
+- **形状**：新增 crate `harness-local`，只依赖 `harness-api` 契约与 candle / tokenizers；
+  三类能力各一个静态 `Provider`（`bge` / `laya` / `qwen3-local`），由宿主在 `register_builtins`
+  里登记，装配路径与远端预设完全相同（`kind` + `dir` + `params`）。契约零改动：
+  `Embedding` / `DecisionModel` / `LlmModel` 三个 trait 原样实现。
+- **异步加载**：`Provider::load` 只校验目录并返回空壳，权重在 `prewarm` 的后台线程里读
+  （`Slot`：Pending → Loading → Ready / Failed）；未就绪时 `embed` / `decide` 返回 `None`、
+  生成返回错误 —— 启动不会被 600 MB 级权重卡住。
+- **后端**：`bge` = BERT + `[CLS]` 池化 + L2 归一化；`laya` = ModernBERT 主干 + 决策头
+  （题型 / 选项 / state 拼装，softmax 出概率，熵归一化成置信度）；`qwen3-local` = GGUF Q8_0
+  量化 + ChatML + 本地采样（重复惩罚 → 温度 → top-k → top-p，自带 xorshift 采样器，不引 rand）。
+- **验证**：`build` / `clippy`（0 警告）/ `fmt --check` 通过；真实权重实跑三类调用 ——
+  bge 相似度区分正确、laya 单选与评分题判别正确、qwen3 生成与用量统计正确；
+  宿主启动日志显示三个提供商已登记，装配链按配置接替了在位降级件。
+- **已知限制**：只走 `Device::Cpu`；`qwen3-local` 不渲染工具清单（0.6B 无 function calling），
+  但 `Message` 里真出现工具调用字段时仍报 `Fatal::Unsupported`；超上下文直接报错、不静默截断；
+  candle 给 workspace 加了约 70 个包，首次编译变慢。
 
 ## 命名区分
 
