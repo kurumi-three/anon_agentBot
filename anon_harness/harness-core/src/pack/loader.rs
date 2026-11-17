@@ -1,25 +1,34 @@
-//! 从数据目录加载包：`agents/`、`characters/`、`skills/` 下的 `*.md`。
+//! 从数据目录加载包：`agents/`、`characters/`、`skills/` 下的包目录。
 //!
-//! 文件格式（front matter 可选）：
+//! 格式参照 opencode / dsh 的 skill 规范：**一个包 = 一个目录**，目录名就是包名，
+//! 正文在同名主文件里（[`PackKind::main_file`]：`AGENT.md` / `CHARACTER.md` / `SKILL.md`），
+//! 目录里的其它文件由模型用 `read_file` 按需读。
+//!
+//! ```text
+//! ~/.harness/skills/coding/SKILL.md
+//! ~/.harness/skills/coding/checklist.md
+//! ```
+//!
+//! 主文件的 front matter（全部可选）：
 //!
 //! ```text
 //! ---
-//! summary: Rust 惯用风格
-//! applies: *.rs, *.toml
+//! name: coding                 # 缺省取目录名；写了就以它为准
+//! description: 编码规范与审查    # catalog 里给模型看的那句话（旧名 summary 仍认）
+//! applies: *.rs, *.toml        # 只作 catalog 提示，不做强制
 //! ---
 //! 正文……
 //! ```
 //!
-//! - `summary` 缺省时取正文第一行（去掉 `#`）；
-//! - `applies` 只是 catalog 里的提示，不做强制；
-//! - 文件名（去扩展名）就是包名，同目录内唯一；
-//! - front matter 未闭合时按正文处理并告警。
+//! - 主文件名大小写不敏感（`SKILL.md` / `skill.md` 都认）；
+//! - 一个目录里没有主文件、正文为空、`name` 非法都会被跳过并告警；
+//! - 目录下的扁平 `<name>.md`（旧格式）不再支持，发现即告警并跳过。
 //!
 //! 加载发生在启动期一次，读到的文本泄漏成 `'static`（与模型、插件句柄同一生命周期），
 //! 因此 `Pack` 的字段可以保持 `&'static str`，不引入 drop glue。
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use harness_api::config::FileManager;
 use harness_api::pack::{Pack, PackKind, PackService};
@@ -30,8 +39,8 @@ use crate::pack::MAX_NAME_LEN;
 /// 文件加载的来源标记。
 const SOURCE: &str = "local";
 
-/// summary 的字符上限（CJK 按字符算）。
-const MAX_SUMMARY_CHARS: usize = 120;
+/// description 的字符上限（CJK 按字符算）。
+const MAX_DESCRIPTION_CHARS: usize = 120;
 
 /// 一次加载的结果。
 #[derive(Debug, Clone, Copy, Default)]
@@ -86,11 +95,30 @@ fn load_kind(
     for entry in entries.flatten() {
         let path = entry.path();
 
-        if path.extension().and_then(|ext| ext.to_str()) != Some("md") {
+        // 旧格式：扁平 <name>.md。已经在目录格式上，不再为它留兼容分支
+        if path.is_file() {
+            if path.extension().and_then(|ext| ext.to_str()) == Some("md") {
+                log::warn!(
+                    target: "pack",
+                    "跳过旧格式包（{}）：现在一个包是一个目录，正文放进 <目录>/{}",
+                    path.display(),
+                    kind.main_file(),
+                );
+            }
+
             continue;
         }
 
-        match load_file(kind, &path) {
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+
+        // 目录（含符号链接指向的目录）才算包
+        if !path.is_dir() && !(metadata.file_type().is_symlink() && path.is_dir()) {
+            continue;
+        }
+
+        match load_dir(kind, &path) {
             Ok(pack) => {
                 if packs.register(pack) {
                     report.loaded += 1;
@@ -99,7 +127,7 @@ fn load_kind(
                         "包：{}/{} — {}",
                         pack.kind.as_str(),
                         pack.name,
-                        pack.summary,
+                        pack.description,
                     );
                 } else {
                     report.failed += 1;
@@ -113,20 +141,17 @@ fn load_kind(
     }
 }
 
-/// 读一个文件并解析成包。
-fn load_file(kind: PackKind, path: &Path) -> Result<&'static Pack, String> {
-    let name = path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .ok_or_else(|| "文件名不是合法 UTF-8".to_string())?;
+/// 读一个包目录并解析成包。
+fn load_dir(kind: PackKind, dir: &Path) -> Result<&'static Pack, String> {
+    let dir_name = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "目录名不是合法 UTF-8".to_string())?;
 
-    if !crate::pack::valid_name(name) {
-        return Err(format!(
-            "包名「{name}」非法：只允许 ASCII 字母、数字、下划线与连字符，且不超过 {MAX_NAME_LEN} 字节"
-        ));
-    }
+    let main = find_main(dir, kind.main_file())
+        .ok_or_else(|| format!("目录里没有主文件 {}", kind.main_file()))?;
 
-    let text = fs::read_to_string(path).map_err(|error| format!("读取失败：{error}"))?;
+    let text = fs::read_to_string(&main).map_err(|error| format!("读取失败：{error}"))?;
 
     let (meta, body, closed) = parse(&text);
 
@@ -140,10 +165,26 @@ fn load_file(kind: PackKind, path: &Path) -> Result<&'static Pack, String> {
         return Err("正文为空".to_string());
     }
 
-    let summary = meta
-        .summary
-        .filter(|summary| !summary.trim().is_empty())
-        .unwrap_or_else(|| first_line_summary(&body));
+    // 名字以 front matter 为准：目录名只是缺省值
+    let name = meta
+        .name
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| dir_name.to_string());
+    let name = name.trim();
+
+    if !crate::pack::valid_name(name) {
+        return Err(format!(
+            "包名「{name}」非法：只允许 ASCII 字母、数字、下划线与连字符，且不超过 {MAX_NAME_LEN} 字节"
+        ));
+    }
+
+    let description: String = meta
+        .description
+        .filter(|description| !description.trim().is_empty())
+        .unwrap_or_else(|| first_line_description(&body))
+        .chars()
+        .take(MAX_DESCRIPTION_CHARS)
+        .collect();
 
     let applies: Vec<&'static str> = meta.applies.into_iter().map(leak).collect();
     let applies: &'static [&'static str] = Box::leak(applies.into_boxed_slice());
@@ -151,19 +192,40 @@ fn load_file(kind: PackKind, path: &Path) -> Result<&'static Pack, String> {
     let pack: &'static Pack = Box::leak(Box::new(Pack {
         kind,
         name: leak(name.to_string()),
-        summary: leak(summary),
+        description: leak(description),
         applies,
         body: leak(body),
+        dir: leak(dir.display().to_string()),
         source: SOURCE,
     }));
 
     Ok(pack)
 }
 
+/// 在包目录里找主文件：名字大小写不敏感，符号链接也算。
+fn find_main(dir: &Path, main_file: &str) -> Option<PathBuf> {
+    let entries = fs::read_dir(dir).ok()?;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let matches = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case(main_file));
+
+        if matches && path.is_file() {
+            return Some(path);
+        }
+    }
+
+    None
+}
+
 /// front matter 的解析结果。
 #[derive(Default)]
 struct Meta {
-    summary: Option<String>,
+    name: Option<String>,
+    description: Option<String>,
     applies: Vec<String>,
 }
 
@@ -193,7 +255,9 @@ fn parse(text: &str) -> (Meta, String, bool) {
             };
 
             match key.trim().to_ascii_lowercase().as_str() {
-                "summary" => meta.summary = Some(value.trim().to_string()),
+                "name" => meta.name = Some(unquote(value)),
+                // `summary` 是旧字段名，规范叫 description
+                "description" | "summary" => meta.description = Some(unquote(value)),
                 "applies" | "applies-to" => meta.applies = split_list(value),
                 _ => {}
             }
@@ -212,46 +276,43 @@ fn parse(text: &str) -> (Meta, String, bool) {
     (meta, body_lines.join("\n"), true)
 }
 
-/// `*.rs, *.c` → `["*.rs", "*.c"]`。
+/// 去掉值两端的引号（YAML 里写成 `"多词描述"` 也认）。
+fn unquote(value: &str) -> String {
+    let value = value.trim();
+
+    for quote in ['"', '\''] {
+        if let Some(inner) = value
+            .strip_prefix(quote)
+            .and_then(|rest| rest.strip_suffix(quote))
+        {
+            return inner.trim().to_string();
+        }
+    }
+
+    value.to_string()
+}
+
+/// `*.rs, *.c` → `["*.rs", "*.c"]`（逐项去引号：YAML 里写成 `"*.rs"` 也认）。
 fn split_list(value: &str) -> Vec<String> {
     value
         .split(',')
-        .map(str::trim)
+        .map(unquote)
         .filter(|item| !item.is_empty())
-        .map(str::to_string)
         .collect()
 }
 
-/// 没有 summary 时，取正文第一行当摘要。
-fn first_line_summary(body: &str) -> String {
-    let line = body
-        .lines()
-        .find(|line| {
-            let line = line.trim();
-
-            !line.is_empty() && line != "---"
-        })
-        .unwrap_or("")
-        .trim()
+/// 正文第一行（去掉 `#`）当 description。
+fn first_line_description(body: &str) -> String {
+    body.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
         .trim_start_matches('#')
-        .trim();
-
-    truncate(line, MAX_SUMMARY_CHARS)
+        .trim()
+        .to_string()
 }
 
-/// 按字符截断（不按字节，避免切坏 CJK）。
-fn truncate(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-
-    let mut truncated: String = text.chars().take(max).collect();
-    truncated.push('…');
-
-    truncated
-}
-
-/// 启动期一次性泄漏：与模型、插件句柄同一生命周期。
+/// 泄漏成 `'static`：包与模型、插件句柄同一生命周期。
 fn leak(text: String) -> &'static str {
     Box::leak(text.into_boxed_str())
 }

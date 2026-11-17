@@ -58,7 +58,7 @@ pub fn catalog(packs: &dyn PackService) -> String {
                 "- [{}] {} — {}{}",
                 pack.kind.as_str(),
                 pack.name,
-                pack.summary,
+                pack.description,
                 applies,
             ));
         }
