@@ -3,12 +3,12 @@ from __future__ import annotations
 from personai.tools.capabilities import ToolCapabilities, path_read, study_read, study_import
 
 import json
-import os
 import re
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Optional
 
 from personai.perception import context_provider
+from personai.platform_adapter import files as fsio
 from personai.memory import decision_cards
 from personai.prompts import knowledge_loader
 from personai.common.log import get_logger
@@ -25,43 +25,9 @@ from .types import ToolResult, ToolSpec
 
 _log = get_logger("tools.builtin")
 
-_SKIP_DIR_NAMES = {
-    ".git",
-    "node_modules",
-    "venv",
-    ".venv",
-    "__pycache__",
-    "dist",
-    ".personai",
-    "cdp-shots",
-    "cdp-art-shots",
-}
-
-# 搜索遍历时不进入的目录：上面这些名字，加上任何 Python 虚拟环境（目录里有
-# pyvenv.cfg，例如 venv-mineru 这类不叫 venv 的环境，几万个库文件）。
-_BINARY_SUFFIXES = {
-    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".exe", ".dll",
-    ".pyd", ".so", ".dylib", ".bin", ".vrm", ".obj", ".mtl", ".fbx", ".wasm",
-}
-
-
-def _skip_dir(path: Path) -> bool:
-    return path.name in _SKIP_DIR_NAMES or (path / "pyvenv.cfg").is_file()
-
-
-def _search_files(root: Path, should_stop: Callable[[], bool]) -> Iterator[Path]:
-    """Text files under ``root`` for search_workspace. Skipped directories are
-    pruned, never entered; the walk stops as soon as the turn is cancelled.
-    Same entries as rglob otherwise (junctions are followed as before)."""
-    for current, dirs, files in os.walk(root):
-        if should_stop():
-            return
-        base = Path(current)
-        dirs[:] = sorted(name for name in dirs if not _skip_dir(base / name))
-        for name in sorted(files):
-            item = base / name
-            if item.suffix.lower() not in _BINARY_SUFFIXES:
-                yield item
+# Walks skip dependency trees, caches and virtual environments; the list lives
+# with the file adapter (0022). Kept as a name here for list_files' filter.
+_SKIP_DIR_NAMES = fsio.SKIP_DIR_NAMES
 
 _SEARCH_PER_FILE_DEFAULT = 3
 _STUDY_DIR_NAME = "study"
@@ -123,20 +89,13 @@ def tool_list_files(args: dict[str, Any], *, config: Optional[ToolsConfig] = Non
         root = resolve_in_workspace(path, cfg, must_exist=True)
     except PathSandboxError as exc:
         return _err(sandbox_error_text(exc))
-    if not root.is_dir():
+    if not fsio.is_dir(root):
         return _err(f"not a directory: {path}")
 
     entries: list[str] = []
     try:
-        # Non-recursive by default; support ** for recursive.
-        if "**" in glob_pat:
-            pattern = glob_pat
-            # pathlib rglob wants pattern relative to root without **/
-            leaf = glob_pat.split("**/")[-1] or "*"
-            iterator = root.rglob(leaf)
-        else:
-            iterator = root.glob(glob_pat)
-        for item in sorted(iterator, key=lambda p: p.as_posix()):
+        # Non-recursive by default; ** makes it recursive.
+        for item in sorted(fsio.glob(root, glob_pat), key=lambda p: p.as_posix()):
             # skip heavy trees
             parts = set(item.parts)
             if parts & _SKIP_DIR_NAMES:
@@ -148,7 +107,7 @@ def tool_list_files(args: dict[str, Any], *, config: Optional[ToolsConfig] = Non
                 continue
             matched_root, rel, resolved_item = matched
             display = rel if matched_root == cfg.workspace_root.resolve() else resolved_item.as_posix()
-            kind = "dir" if item.is_dir() else "file"
+            kind = "dir" if fsio.is_dir(item) else "file"
             entries.append(f"{kind}\t{display}")
             if len(entries) >= cfg.max_list_entries:
                 entries.append(f"… truncated at {cfg.max_list_entries}")
@@ -175,11 +134,11 @@ def tool_read_file(args: dict[str, Any], *, config: Optional[ToolsConfig] = None
         file_path = resolve_in_workspace(path, cfg, must_exist=True)
     except PathSandboxError as exc:
         return _err(sandbox_error_text(exc))
-    if not file_path.is_file():
+    if not fsio.is_file(file_path):
         return _err(f"not a file: {path}")
 
     try:
-        size = file_path.stat().st_size
+        size = fsio.info(file_path).size
     except OSError as exc:
         return _err(f"stat failed: {exc}")
     if size > cfg.max_file_bytes:
@@ -189,8 +148,7 @@ def tool_read_file(args: dict[str, Any], *, config: Optional[ToolsConfig] = None
         )
 
     try:
-        # utf-8 with replacement — tools are for code/text, not binaries
-        text = file_path.read_text("utf-8", errors="replace")
+        text = fsio.read_text(file_path)
     except OSError as exc:
         return _err(f"read failed: {exc}")
     # 0019: edit_file / write_file change only files this session has read.
@@ -230,11 +188,11 @@ def tool_search_workspace(
         root = resolve_in_workspace(path, cfg, must_exist=True)
     except PathSandboxError as exc:
         return _err(sandbox_error_text(exc))
-    if root.is_file():
+    if fsio.is_file(root):
         roots = [root]
     else:
         try:
-            roots = list(_search_files(root, should_stop))
+            roots = list(fsio.walk_text_files(root, should_stop))
         except OSError as exc:
             return _err(f"walk failed: {exc}")
     if should_stop():
@@ -262,11 +220,8 @@ def tool_search_workspace(
         matched_root, rel, resolved_file = matched
         # 额外目录用绝对路径回报，保证返回的路径能原样交给 read_file。
         display = rel if matched_root == primary_root else resolved_file.as_posix()
-        try:
-            if file_path.stat().st_size > cfg.max_file_bytes:
-                continue
-            text = file_path.read_text("utf-8", errors="replace")
-        except OSError:
+        text = fsio.read_limited(file_path, cfg.max_file_bytes)
+        if text is None:
             continue
         from personai.agent.tool_evidence import redact_text
         text = redact_text(text, limit=None, preserve_lines=True)

@@ -3,8 +3,9 @@ from __future__ import annotations
 from personai.tools.capabilities import ToolCapabilities, document_write
 
 import hashlib
-import os
 import re
+
+from personai.platform_adapter import files as fsio
 
 from .policy import load_tools_config
 from .types import ToolResult, ToolSpec
@@ -39,15 +40,12 @@ def save_document(args: dict, *, config=None) -> ToolResult:
     relative = 'deliverables/' + name
     try:
         target = safe_local_path(cfg.workspace_root, relative, cfg)
-        target.parent.mkdir(parents=True, exist_ok=True)
+        fsio.make_parents(target)
         target = safe_local_path(cfg.workspace_root, relative, cfg)
         # Exclusive creation prevents overwriting existing data, including symlinks.
-        with target.open('xb') as stream:
-            stream.write(data)
-            stream.flush()
-            info = os.fstat(stream.fileno())
+        info = fsio.create_exclusive(target, data)
         receipt = dict(workspaceRoot=str(cfg.workspace_root.resolve()), path=relative,
-                       sha256=hashlib.sha256(data).hexdigest(), sizeBytes=len(data), mtimeNs=info.st_mtime_ns)
+                       sha256=hashlib.sha256(data).hexdigest(), sizeBytes=len(data), mtimeNs=info.mtime_ns)
         return ToolResult(True, f'已新建 {relative}（{len(data)} 字节）；文件存在不代表内容已验收。', artifacts=[receipt])
     except FileExistsError:
         return ToolResult(False, '', '文件已存在，未覆盖；请使用新文件名')

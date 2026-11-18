@@ -124,22 +124,17 @@ def install_skill(
     root: Optional[Path] = None,
 ) -> Path:
     """把审查过的内容落盘到 knowledge/learned/。返回写入路径。"""
+    from personai.platform_adapter import files as fsio
     target_root = root or _learned_root()
-    target_root.mkdir(parents=True, exist_ok=True)
     slug = sanitize_skill_name(name) or "unnamed-skill"
-    target = target_root / f"{slug}.md"
-    counter = 1
-    while target.exists():
-        target = target_root / f"{slug}-{counter}.md"
-        counter += 1
     header = (
         f"# {name}\n\n"
         f"> 学习时间：{datetime.now().strftime('%Y-%m-%d %H:%M')}"
         + (f" · 来源：{source}" if source else "")
         + " · 已通过安全审查\n\n"
     )
-    target.write_text(header + content.strip() + "\n", "utf-8")
-    return target
+    # A new name if taken (slug-1, slug-2 ...); never overwrites (0022: via the file adapter).
+    return fsio.write_new_text(target_root, slug, ".md", header + content.strip() + "\n")
 
 
 def tool_learn_skill(args: dict[str, Any]) -> ToolResult:
