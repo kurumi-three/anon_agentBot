@@ -63,10 +63,11 @@ def get(session_id):
         raise ValueError('会话文件权限状态无效，文件工具已关闭')
     result['preset'] = next((name for name, pair in PRESETS.items()
         if pair == (result['mode'], result['approval'])), 'custom')
-    result.update(readScope='anywhere' if result['mode'] == 'danger-full-access' else 'workspace',
+    # 0022: reads are not confined to the workspace at any level (as in DSH).
+    result.update(readScope='anywhere',
         networkTools='blocked' if result['network_blocked'] else 'configured',
         enforcement='partial', enforcementKind='application',
-        limitation='工具能力与路径的软件层校验，没有操作系统隔离。普通文件读取限于会话工作区；专用记忆、学习记录单独控制。联网限制只约束工具，不包括模型请求和聊天回复。',
+        limitation='工具能力与路径的软件层校验，没有操作系统隔离。普通文件读取不限于会话工作区（凭据文件与 PersonAI 自己的数据除外），写入限于会话工作区；专用记忆、学习记录单独控制。联网限制只约束工具，不包括模型请求和聊天回复。',
         fullAccessAvailable=full_access_enabled())
     return result
 

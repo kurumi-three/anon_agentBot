@@ -33,6 +33,26 @@ def sensitive_path(path) -> bool:
     return False
 
 
+def inside_app_data(path) -> bool:
+    """True for PersonAI's own data directory (chats, memory, keys) and what is
+    in it. The source tree keeps it in ``.personai``, which the names above
+    catch; the packaged app uses ``%LOCALAPPDATA%\\PersonAI``, which they do
+    not. Decision 0022: reads outside the session's workspace are allowed, so
+    the resolver refuses the data directory there by its real location."""
+    try:
+        from personai.config import get_personai_dir
+        data = get_personai_dir()
+    except Exception:  # noqa: BLE001 - unknown location: the name checks above still apply
+        return False
+    import os
+    try:
+        target = os.path.normcase(os.path.realpath(str(path)))
+        root = os.path.normcase(os.path.realpath(str(data)))
+    except (OSError, ValueError):
+        return False
+    return target == root or target.startswith(root.rstrip('\\/') + os.sep)
+
+
 def excluded_path(path) -> bool:
     return bool({p.casefold() for p in PurePosixPath(str(path).replace('\\', '/')).parts} & EXCLUDED_DIRECTORIES)
 

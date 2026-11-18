@@ -220,6 +220,7 @@ class PolicyEngine:
             for path, access in targets:
                 if access not in ('read', 'write') or (caps.filesystem != 'read-write' and caps.filesystem != access):
                     raise ValueError('文件访问类型与工具声明不符')
+                # 0022: reads go anywhere; a write target stays in the workspace.
                 target_cfg = replace(cfg, read_scope='workspace', extra_roots=()) if access == 'write' and not cfg.danger_full_access else cfg
                 _, _, resolved = locate_workspace_path(path, target_cfg)
                 resources.append(ResourceAccess(str(resolved), access))
