@@ -82,6 +82,8 @@ def main() -> int:
     print("== official plugin catalog", flush=True)
     ok = run("official-plugins", [sys.executable, str(ROOT / "tools" / "official_plugins.py"), "--check"]) and ok
     ok = run("model-prices", [sys.executable, str(ROOT / "tools" / "model_prices.py"), "--check"]) and ok
+    # Decision 0022: tools and plugins reach the system only through the adapters.
+    ok = run("system access", [sys.executable, str(ROOT / "tools" / "system_access.py")]) and ok
     print("== import cycle", flush=True)
     cycle = largest_cycle()
     print(f"largest cycle: {len(cycle)} modules (ceiling {MAX_CYCLE_MODULES})")

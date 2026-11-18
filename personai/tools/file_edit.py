@@ -26,11 +26,11 @@ without asking, a ``read-only`` one asks for a one-off escalation. No switch
 from __future__ import annotations
 
 import os
-import stat
-import tempfile
 import threading
 from pathlib import Path
 from typing import Any
+
+from personai.platform_adapter import files as fsio
 
 from .capabilities import ToolCapabilities
 from .types import ToolResult, ToolSpec
@@ -38,7 +38,6 @@ from .types import ToolResult, ToolSpec
 WRITE = "write_file"
 EDIT = "edit_file"
 MAX_FILE_BYTES = 1_000_000
-_BINARY_SAMPLE = 8192
 
 # session id -> {resolved path: (size, mtime_ns)} as read_file last saw it.
 _observed: dict[str, dict[str, tuple[int, int]]] = {}
@@ -56,25 +55,25 @@ def observe(path: Path) -> None:
     """Record that this session has just read ``path`` (called by read_file)."""
     try:
         sid = _session_id()
-        info = path.stat()
+        info = fsio.info(path)
     except (OSError, ValueError):
         return
     with _lock:
-        _observed.setdefault(sid, {})[str(path)] = (info.st_size, info.st_mtime_ns)
+        _observed.setdefault(sid, {})[str(path)] = (info.size, info.mtime_ns)
 
 
 def _remember_written(sid: str, path: Path) -> None:
-    info = path.stat()
+    info = fsio.info(path)
     with _lock:
-        _observed.setdefault(sid, {})[str(path)] = (info.st_size, info.st_mtime_ns)
+        _observed.setdefault(sid, {})[str(path)] = (info.size, info.mtime_ns)
 
 
-def _unchanged_since_read(sid: str, path: Path, info: os.stat_result) -> str:
+def _unchanged_since_read(sid: str, path: Path, info: fsio.FileInfo) -> str:
     with _lock:
         seen = _observed.get(sid, {}).get(str(path))
     if seen is None:
         return "这个文件本会话还没有读过；先用 read_file 读一遍再改。"
-    if seen != (info.st_size, info.st_mtime_ns):
+    if seen != (info.size, info.mtime_ns):
         return "这个文件在你读过之后被改过（可能是用户在编辑器里改的）；先用 read_file 重新读一遍再改。"
     return ""
 
@@ -116,21 +115,16 @@ def _check_target(path: Path) -> None:
         raise PathSandboxError("path is denied: sensitive or non-local path")
     if excluded_path(path):
         raise PathSandboxError("path is denied: .git or dependency directory")
-    for item in [path, *path.parents]:
-        try:
-            info = item.lstat()
-        except FileNotFoundError:
-            continue
-        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
-            raise PathSandboxError("path is denied: symlink or reparse point")
+    if fsio.link_in_path(path) is not None:
+        raise PathSandboxError("path is denied: symlink or reparse point")
 
 
 def _read_text(path: Path) -> tuple[str, bool, str]:
     """(text with LF endings, had BOM, newline of the file)."""
-    data = path.read_bytes()
+    data = fsio.read_bytes(path)
     if len(data) > MAX_FILE_BYTES:
         raise ValueError(f"文件超过 {MAX_FILE_BYTES} 字节，不能用这个工具改")
-    if b"\0" in data[:_BINARY_SAMPLE]:
+    if fsio.looks_binary(data):
         raise ValueError("这是二进制文件，不能用这个工具改")
     bom = data.startswith(b"\xef\xbb\xbf")
     try:
@@ -152,27 +146,11 @@ def _encode(text: str, *, bom: bool, newline: str) -> bytes:
 
 
 def _replace_atomically(path: Path, data: bytes, *, create: bool) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     if create:
         # Exclusive creation: never clobber a file that appeared meanwhile.
-        with path.open("xb") as stream:
-            stream.write(data)
+        fsio.create_exclusive(path, data)
         return
-    mode = stat.S_IMODE(path.stat().st_mode)
-    handle, temporary = tempfile.mkstemp(prefix=".personai-edit-", dir=str(path.parent))
-    try:
-        with os.fdopen(handle, "wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.chmod(temporary, mode)
-        os.replace(temporary, path)
-    except BaseException:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
-        raise
+    fsio.replace_atomically(path, data)
 
 
 def _diff(rel: str, before: str | None, after: str, limit: int = 4000) -> str:
@@ -224,9 +202,9 @@ def tool_write_file(args: dict[str, Any]) -> ToolResult:
     sid = _session_id()
     rel = _relative(path, cfg)
     try:
-        if path.exists():
-            info = path.stat()
-            if not stat.S_ISREG(info.st_mode):
+        if fsio.exists(path):
+            info = fsio.info(path)
+            if not info.regular:
                 return _refused(f"{rel} 不是普通文件；没有写入。")
             stale = _unchanged_since_read(sid, path, info)
             if stale:
@@ -270,12 +248,12 @@ def tool_edit_file(args: dict[str, Any]) -> ToolResult:
     sid = _session_id()
     rel = _relative(path, cfg)
     try:
-        info = path.stat()
+        info = fsio.info(path)
     except FileNotFoundError:
         return _refused(f"{rel} 不存在；新建文件请用 write_file。")
     except OSError as exc:
         return _refused(f"读取失败：{exc}")
-    if not stat.S_ISREG(info.st_mode):
+    if not info.regular:
         return _refused(f"{rel} 不是普通文件；没有改动。")
     stale = _unchanged_since_read(sid, path, info)
     if stale:
