@@ -105,8 +105,17 @@ def _owner_full(session_id: str) -> bool:
         full = importlib.import_module("personai.channels.plugin_channels").owner_full(session_id)
     except Exception:  # noqa: BLE001
         return False
-    from personai.security.execution import spec_confirms_owner
     return bool(full) and spec_confirms_owner(session_id)
+
+
+def spec_confirms_owner(session_id: str) -> bool:
+    """The saved conversation of a QQ session names the qq channel with no
+    sender and no group: the owner's own private chat as stored at creation."""
+    from personai.agent import sessions
+    spec = sessions.get_harness_spec(session_id)
+    conversation = spec.get("conversation") if isinstance(spec, dict) else None
+    return (isinstance(conversation, dict) and conversation.get("channel") == "qq"
+            and not conversation.get("senderId") and not conversation.get("groupId"))
 
 
 def allowed(capability: str, session_id: str) -> tuple[bool, str]:

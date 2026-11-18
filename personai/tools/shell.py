@@ -177,6 +177,7 @@ def confirmation_message(args: dict) -> str:
 
 
 def run_shell(args: dict, should_stop: Callable[[], bool]) -> ToolResult:
+    from personai.platform_adapter.processes import run_unconfined
     from personai.security import job_process as jp
 
     command = str(args.get("command") or "")
@@ -185,9 +186,9 @@ def run_shell(args: dict, should_stop: Callable[[], bool]) -> ToolResult:
         return ToolResult(False, "", problem)
     nonce = secrets.token_hex(8)
     try:
-        outcome = jp.run(command_line(command, nonce), cwd=resolve_working_directory(args),
-                         env=jp.environment_from(ENVIRONMENT), timeout=TIMEOUT_SECONDS,
-                         should_stop=should_stop, max_chars=OUTPUT_CHARS)
+        outcome = run_unconfined(command_line(command, nonce), cwd=resolve_working_directory(args),
+                                 env=jp.environment_from(ENVIRONMENT), timeout=TIMEOUT_SECONDS,
+                                 should_stop=should_stop, max_chars=OUTPUT_CHARS)
     except jp.JobProcessError as exc:
         return ToolResult(False, "", f"命令没有执行：{exc}")
     if outcome.reason == "timeout":

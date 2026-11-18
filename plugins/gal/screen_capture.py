@@ -13,169 +13,48 @@
 """
 from __future__ import annotations
 
-import ctypes
 from typing import Optional
 
 from personai.common.log import get_logger
 from personai.perception.desktop_privacy import CaptureExcludedError, check_window_capture
+from personai.platform_adapter import desktop
 from .types import WindowHandle
 
 _log = get_logger("automation.screen_capture")
-
-PW_RENDERFULLCONTENT = 0x00000002
 
 # 让本进程 DPI aware：GetWindowRect / mss / ScreenToClient 统一在物理像素空间。
 # 否则 DPI unaware 下 GetWindowRect 返回逻辑像素、mss 截到物理像素，坐标对不上，
 # 点击会越界（物理 y=1203 > 逻辑 height=1152 → PostMessage 越界）。
 # 尽早调用（模块加载时）；已设置过的进程调用会失败，忽略即可。
-try:
-    ctypes.windll.shcore.SetProcessDpiAwareness(2)  # PER_MONITOR_AWARE
-except (AttributeError, OSError):
-    pass
+desktop.make_dpi_aware()
 
 
 def _bring_to_front(hwnd: int) -> None:
-    """把窗口切到前台，绕过 SetForegroundWindow 的权限限制。
+    """把窗口切到前台（桌面适配层用 AttachThreadInput 绕过 SetForegroundWindow 的限制）。
 
-    SetForegroundWindow 只允许前台进程的调用方设置前台；AttachThreadInput
-    把当前线程的输入队列和目标窗口线程关联，即可绕过。galgame 自动游玩
-    需要 mss 截屏幕区域，游戏必须在前台才能截到真实画面。
+    galgame 自动游玩需要 mss 截屏幕区域，游戏必须在前台才能截到真实画面。
     """
     try:
-        import win32gui
-        import win32process
-        import win32api
-    except ImportError:
-        return
-
-    try:
-        if win32gui.IsIconic(hwnd):
-            win32gui.ShowWindow(hwnd, 9)  # SW_RESTORE
-        fg = win32gui.GetForegroundWindow()
-        if fg == hwnd:
-            return
-        cur_tid = win32api.GetCurrentThreadId()
-        tgt_tid, _ = win32process.GetWindowThreadProcessId(hwnd)
-        if cur_tid != tgt_tid:
-            win32process.AttachThreadInput(cur_tid, tgt_tid, True)
-        try:
-            win32gui.SetForegroundWindow(hwnd)
-            win32gui.BringWindowToTop(hwnd)
-        finally:
-            if cur_tid != tgt_tid:
-                win32process.AttachThreadInput(cur_tid, tgt_tid, False)
+        desktop.bring_to_front(hwnd)
     except Exception as exc:  # noqa: BLE001
         _log.debug("切前台失败: %s", exc)
 
 
 def _capture_via_printwindow(window: WindowHandle):
-    """用 PrintWindow 从窗口缓冲抓图。窗口被盖住也能截到。
+    """用 PrintWindow 从窗口缓冲抓图。窗口被盖住也能截到；DirectX 画面可能是黑的。
 
     GetWindowRect 在高 DPI 下可能返回逻辑像素，PrintWindow 输出的 bitmap
     尺寸与其一致；后续 scale_targets_to_window 会处理坐标到窗口空间的映射。
     """
     try:
-        import win32gui
-        import win32ui
-        from PIL import Image
-    except ImportError as exc:
-        _log.debug("PrintWindow 路径依赖缺失: %s", exc)
-        return None
-
-    hwnd = window.hwnd
-    try:
-        if not win32gui.IsWindow(hwnd) or not win32gui.IsWindowVisible(hwnd):
-            return None
-    except Exception:  # noqa: BLE001
-        return None
-
-    try:
-        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
-        width, height = right - left, bottom - top
-    except Exception as exc:  # noqa: BLE001
-        _log.debug("GetWindowRect 失败: %s", exc)
-        return None
-
-    if width <= 0 or height <= 0:
-        return None
-
-    hdc = None
-    mfc_dc = None
-    save_dc = None
-    bitmap = None
-    try:
-        hdc = win32gui.GetWindowDC(hwnd)
-        if not hdc:
-            return None
-        mfc_dc = win32ui.CreateDCFromHandle(hdc)
-        save_dc = mfc_dc.CreateCompatibleDC()
-        bitmap = win32ui.CreateBitmap()
-        bitmap.CreateCompatibleBitmap(mfc_dc, width, height)
-        save_dc.SelectObject(bitmap)
-
-        # PW_RENDERFULLCONTENT：渲染完整内容（包括子窗口 / WebEngine 等）
-        result = ctypes.windll.user32.PrintWindow(
-            hwnd, save_dc.GetSafeHdc(), PW_RENDERFULLCONTENT
-        )
-        if result != 1:
-            # 退回无 flag 的 PrintWindow（更老的游戏可能需要）
-            result = ctypes.windll.user32.PrintWindow(
-                hwnd, save_dc.GetSafeHdc(), 0
-            )
-        if result != 1:
-            _log.debug("PrintWindow 返回 %s（窗口可能不支持）", result)
-            return None
-
-        bmpinfo = bitmap.GetInfo()
-        bmpstr = bitmap.GetBitmapBits(True)
-        img = Image.frombuffer(
-            "RGB",
-            (bmpinfo["bmWidth"], bmpinfo["bmHeight"]),
-            bmpstr,
-            "raw",
-            "BGRX",
-            0,
-            1,
-        )
-        return img
+        return desktop.capture_window_buffer(window.hwnd)
     except Exception as exc:  # noqa: BLE001
         _log.debug("PrintWindow 抓图失败: %s", exc)
         return None
-    finally:
-        # 必须释放，否则 GDI 句柄泄漏
-        try:
-            if bitmap is not None:
-                bitmap.DeleteObject()
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            if save_dc is not None:
-                save_dc.DeleteDC()
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            if mfc_dc is not None:
-                mfc_dc.DeleteDC()
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            if hdc is not None and hwnd:
-                import win32gui
-
-                win32gui.ReleaseDC(hwnd, hdc)
-        except Exception:  # noqa: BLE001
-            pass
 
 
 def _capture_via_mss(window: WindowHandle, region: Optional[dict]):
-    """mss 屏幕区域抓取（后备）。被盖住会截到盖的窗口。"""
-    try:
-        import mss
-        from PIL import Image
-    except ImportError as exc:
-        _log.warning("截图依赖缺失（需要 mss + pillow）: %s", exc)
-        return None
-
+    """mss 屏幕区域抓取。被盖住会截到盖的窗口。"""
     if window.width <= 0 or window.height <= 0:
         return None
 
@@ -193,19 +72,14 @@ def _capture_via_mss(window: WindowHandle, region: Optional[dict]):
         if width <= 0 or height <= 0:
             return None
 
-    box = {
-        "left": window.x + off_x,
-        "top": window.y + off_y,
-        "width": width,
-        "height": height,
-    }
     try:
-        with mss.mss() as sct:
-            shot = sct.grab(box)
-            return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+        image = desktop.capture_screen_box(window.x + off_x, window.y + off_y, width, height)
     except Exception as exc:  # noqa: BLE001
         _log.warning("mss 截取失败: %s", exc)
         return None
+    if image is None:
+        _log.warning("截图依赖缺失（需要 mss + pillow）")
+    return image
 
 
 class CaptureNeedsForegroundError(RuntimeError):

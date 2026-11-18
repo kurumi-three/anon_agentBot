@@ -2,10 +2,10 @@
 from __future__ import annotations
 from .approval import bind_environment
 
-import httpx
 
 from personai.providers.provider_protocols import ProviderHTTPError
 from personai.providers.provider_transport import RequestCancelled, RequestDeadlineExceeded
+from personai.platform_adapter import network
 
 import json
 from copy import deepcopy
@@ -859,7 +859,7 @@ def run_tool_loop(
         except ToolEvidenceError:
             raise
         except Exception as exc:  # noqa: BLE001
-            if isinstance(exc, (RequestCancelled, RequestDeadlineExceeded, httpx.TransportError)):
+            if isinstance(exc, (RequestCancelled, RequestDeadlineExceeded)) or network.is_transport_error(exc):
                 raise
             # A plain request cannot repair an unavailable/auth-failing/rate-limited endpoint.
             # Keep the compatibility fallback for tool-schema rejection (400/422) only.

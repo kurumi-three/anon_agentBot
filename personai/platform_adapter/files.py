@@ -121,6 +121,11 @@ def make_parents(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
 
 
+def remove_file(path: Path) -> None:
+    """Delete ``path`` if it is there; a missing file is not an error."""
+    path.unlink(missing_ok=True)
+
+
 def create_exclusive(path: Path, data: bytes) -> FileInfo:
     """Create ``path`` with ``data``; fail with FileExistsError if anything is
     already there, a link included. Returns the new file's info."""

@@ -2,10 +2,10 @@
 ``personai.platform_adapter``.
 
 Scans ``personai/tools`` and ``plugins`` for direct system access: imports of
-process, native, desktop and network modules, and file-writing calls. Each
-finding must be listed in ``FROZEN`` below; anything else fails the check. The
-list is existing debt from before the adapter layer: remove an entry when its
-module moves behind an adapter, never add one for new code.
+process, native, desktop and network modules, and file-writing calls. Any
+finding fails the check. ``FROZEN`` held the debt from before the adapter
+layer; the migration emptied it (2026-11-18), and it must stay empty: new
+system access belongs in an adapter, not in a tool or plugin.
 
     python tools/system_access.py          # check
     python tools/system_access.py --list   # print every finding
@@ -31,26 +31,7 @@ OS_CALLS = frozenset({"walk", "scandir", "listdir", "replace", "remove", "unlink
 PATH_WRITES = frozenset({"write_text", "write_bytes", "unlink", "rmdir", "mkdir", "touch"})
 
 # module (posix path from the repo root) -> findings allowed for now.
-FROZEN: dict[str, frozenset[str]] = {
-    # Step 3 (processes): the sandboxed command parses commands with PowerShell.
-    "personai/tools/command.py": frozenset({"import subprocess"}),
-    # Step 2/4 (network): provider errors and the web tools.
-    "personai/tools/loop.py": frozenset({"import httpx"}),
-    "personai/tools/web.py": frozenset({"import httpx", "import socket", "import urllib.request"}),
-    # Step 4: system status reads psutil.
-    "personai/tools/builtin.py": frozenset({"import psutil"}),
-    # Step 5 (desktop): the Gal plugin's window, input and capture code.
-    "plugins/gal/input_sender.py": frozenset({"import win32gui"}),
-    "plugins/gal/plugin.py": frozenset({"import win32ui"}),
-    "plugins/gal/safety_guard.py": frozenset({"import win32gui"}),
-    "plugins/gal/screen_capture.py": frozenset({"import ctypes", "import mss", "import win32api", "import win32gui",
-                                                "import win32process", "import win32ui"}),
-    "plugins/gal/window_control.py": frozenset({"import psutil", "import win32gui", "import win32process"}),
-    # The QQ plugin: its own network client and emoji store.
-    "plugins/qq/channel.py": frozenset({"import httpx", ".mkdir()"}),
-    "plugins/qq/emoji.py": frozenset({".mkdir()", ".unlink()"}),
-    "plugins/qq/emoji_sync.py": frozenset({"import httpx"}),
-}
+FROZEN: dict[str, frozenset[str]] = {}
 
 
 def findings(path: Path) -> set[str]:

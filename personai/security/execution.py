@@ -256,13 +256,9 @@ class ApplicationBackend:
 
 
 def spec_confirms_owner(session_id: str) -> bool:
-    """The saved conversation of a QQ session names the qq channel with no
-    sender and no group: the owner's own private chat as stored at creation."""
-    from personai.agent import sessions
-    spec = sessions.get_harness_spec(session_id)
-    conversation = spec.get('conversation') if isinstance(spec, dict) else None
-    return (isinstance(conversation, dict) and conversation.get('channel') == 'qq'
-            and not conversation.get('senderId') and not conversation.get('groupId'))
+    """Moved to ``capability_rules`` (0022); kept as a name for callers."""
+    import importlib
+    return importlib.import_module('personai.security.capability_rules').spec_confirms_owner(session_id)
 
 
 def owner_shell_source(session_id: str) -> tuple[bool, str]:
@@ -283,7 +279,8 @@ def owner_shell_source(session_id: str) -> tuple[bool, str]:
 
     Decision 0022: answered by the one rule table in ``capability_rules``.
     """
-    from personai.security.capability_rules import allowed
+    import importlib
+    allowed = importlib.import_module("personai.security.capability_rules").allowed
     return allowed('owner_shell', session_id)
 
 
@@ -300,7 +297,8 @@ def editing_source(session_id: str) -> tuple[bool, str]:
 
     Decision 0022: answered by the one rule table in ``capability_rules``.
     """
-    from personai.security.capability_rules import allowed
+    import importlib
+    allowed = importlib.import_module("personai.security.capability_rules").allowed
     return allowed('edit_project', session_id)
 
 

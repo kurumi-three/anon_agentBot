@@ -29,6 +29,7 @@ from personai.common.log import get_logger
 from personai.config import atomic_write_json, get_personai_dir, load_json_guarded
 from personai.common.secret_store import SecretStoreError, protect_secret, unprotect_secret
 from personai.common.storage import json_transaction
+from personai.platform_adapter import files as fsio
 
 
 _log = get_logger("qq_channel")
@@ -393,7 +394,7 @@ class QQStore:
     """Fail closed on duplicate ingress; never replay an ambiguous tool run/send."""
     def __init__(self, path: Path | None = None):
         self.path = path or get_personai_dir() / "qq-channel.db"
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fsio.make_parents(self.path)
         self._lock = threading.RLock()
         with self.connect() as conn:
             conn.executescript("""
@@ -605,39 +606,37 @@ def _fetch_image(url: str, *, group: bool = False) -> bytes | None:
     但下载结果仍要走附件库的先验后存（admit 解码+尺寸校验+重编码），
     恶意构造的图片文件在入库层被拦。
     """
+    from personai.platform_adapter import network
+
+    class _Refused(Exception):
+        pass
+
+    def check(current: str) -> None:
+        if not group:
+            return
+        parsed = urlsplit(current)
+        host = (parsed.hostname or '').lower()
+        if (parsed.scheme not in {'http', 'https'} or parsed.username or parsed.password
+                or parsed.port not in {None, 80, 443}
+                or not any(host == domain or host.endswith('.' + domain)
+                           for domain in ('qq.com', 'qq.com.cn', 'qpic.cn', 'gtimg.cn'))):
+            # 域名/形式不符必须留日志：这里静默丢图时用户只能看到
+            # 「看不到图」，排查无从下手（实测踩过：白名单外域名
+            # 被吞，无任何 WARNING）。.com.cn 变体与主域一致对待。
+            _log.warning('QQ 群图片 URL 不在允许域名内，已丢弃：host=%s', host or '(空)')
+            raise _Refused()
+
+    # 同步下载：这里运行在 router.handle 的工作线程里，不是事件循环。连接由网络适配层做（0022）。
     try:
-        import httpx
-        # 同步客户端：这里运行在 router.handle 的工作线程里，不是事件循环。
-        # NapCat 的图片 URL 多为 multimedia.nt.qq.com，走系统代理是合理的。
-        with httpx.Client(timeout=20.0, follow_redirects=False) as client:
-            for _ in range(5):
-                if group:
-                    parsed = urlsplit(url)
-                    host = (parsed.hostname or '').lower()
-                    if (parsed.scheme not in {'http', 'https'} or parsed.username or parsed.password
-                            or parsed.port not in {None, 80, 443}
-                            or not any(host == domain or host.endswith('.' + domain)
-                                       for domain in ('qq.com', 'qq.com.cn', 'qpic.cn', 'gtimg.cn'))):
-                        # 域名/形式不符必须留日志：这里静默丢图时用户只能看到
-                        # 「看不到图」，排查无从下手（实测踩过：白名单外域名
-                        # 被吞，无任何 WARNING）。.com.cn 变体与主域一致对待。
-                        _log.warning('QQ 群图片 URL 不在允许域名内，已丢弃：host=%s', host or '(空)')
-                        return None
-                with client.stream('GET', url) as response:
-                    if response.is_redirect:
-                        from urllib.parse import urljoin
-                        url = urljoin(url, response.headers.get('location', ''))
-                        continue
-                    if response.status_code != 200:
-                        _log.warning('QQ 图片下载失败 HTTP %s', response.status_code)
-                        return None
-                    data = bytearray()
-                    for chunk in response.iter_bytes():
-                        data.extend(chunk)
-                        if len(data) > LIMITS['maxImageBytes']:
-                            _log.warning('QQ 图片超过下载大小限制')
-                            return None
-                    return bytes(data) or None
+        return network.download(url, check=check, max_bytes=LIMITS['maxImageBytes'], max_redirects=4,
+                                timeout=20.0) or None
+    except _Refused:
+        return None
+    except network.DownloadTooLarge:
+        _log.warning('QQ 图片超过下载大小限制')
+        return None
+    except network.DownloadFailed as exc:
+        _log.warning('QQ 图片下载失败 %s', exc)
         return None
     except Exception as exc:
         _log.warning('QQ 图片下载异常: %s', type(exc).__name__)

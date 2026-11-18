@@ -16,28 +16,17 @@
 """
 from __future__ import annotations
 
-import time
 from typing import Optional
 
 from personai.common.log import get_logger
+from personai.platform_adapter import desktop
 from .safety_guard import SafetyError, get_safety_guard
 from .types import WindowHandle
 from . import window_control
 
 _log = get_logger("automation.input_sender")
 
-# win32 消息常量（避免强依赖 win32con 的完整导入路径）
-_WM_LBUTTONDOWN = 0x0201
-_WM_LBUTTONUP = 0x0202
-_WM_RBUTTONDOWN = 0x0204
-_WM_RBUTTONUP = 0x0205
-_WM_KEYDOWN = 0x0100
-_WM_KEYUP = 0x0101
-_WM_CHAR = 0x0102
-_MK_LBUTTON = 0x0001
-_MK_RBUTTON = 0x0002
-
-# 常用虚拟键
+# 常用虚拟键（消息常量与投递都在桌面适配层，决策 0022）
 VK_CODES: dict[str, int] = {
     "space": 0x20,
     " ": 0x20,
@@ -61,19 +50,9 @@ VK_CODES: dict[str, int] = {
 }
 
 
-def _makelparam(x: int, y: int) -> int:
-    """把客户区坐标打包成 lParam（低 16 位 x，高 16 位 y）。"""
-    return (int(y) & 0xFFFF) << 16 | (int(x) & 0xFFFF)
-
-
-def _to_client(window: WindowHandle, rel_x: int, rel_y: int) -> tuple[int, int]:
-    """窗口外接矩形相对坐标 → 客户区坐标。"""
-    import win32gui
-
-    screen_x = window.x + int(rel_x)
-    screen_y = window.y + int(rel_y)
-    # ScreenToClient 接受 (hwnd, (x,y))，返回客户区坐标
-    return win32gui.ScreenToClient(window.hwnd, (screen_x, screen_y))
+def _adapter_window(window: WindowHandle) -> desktop.Window:
+    return desktop.Window(window.hwnd, window.title, window.process, window.x, window.y,
+                          window.width, window.height)
 
 
 def click_window(
@@ -101,26 +80,8 @@ def click_window(
         raise SafetyError(reason)
 
     try:
-        import win32gui
-
-        cx, cy = _to_client(window, x, y)
-        # 客户区也可能因边框换算后略越界；再夹一次到客户区
-        left, top, right, bottom = win32gui.GetClientRect(window.hwnd)
-        cw, ch = right - left, bottom - top
-        if cw > 0 and ch > 0:
-            cx = max(0, min(cx, cw - 1))
-            cy = max(0, min(cy, ch - 1))
-
-        lparam = _makelparam(cx, cy)
-        if button == "right":
-            down, up, mk = _WM_RBUTTONDOWN, _WM_RBUTTONUP, _MK_RBUTTON
-        else:
-            down, up, mk = _WM_LBUTTONDOWN, _WM_LBUTTONUP, _MK_LBUTTON
-
-        # PostMessage 异步入队，不阻塞；比 SendMessage 更不易卡死调用方
-        win32gui.PostMessage(window.hwnd, down, mk, lparam)
-        time.sleep(0.03)
-        win32gui.PostMessage(window.hwnd, up, 0, lparam)
+        # 外接矩形坐标 → 客户区坐标、夹进客户区、投递按下/抬起，都在桌面适配层（0022）。
+        cx, cy = desktop.post_click(_adapter_window(window), x, y, button=button)
         g.record_success()
         _log.info(
             "click %s on hwnd=%s title=%r at rel=(%s,%s) client=(%s,%s)",
@@ -164,12 +125,7 @@ def send_key(
         raise ValueError(f"无法识别按键: {key!r}")
 
     try:
-        import win32gui
-
-        # lParam 的扫描码等细节对多数游戏不关键；0 即可
-        win32gui.PostMessage(window.hwnd, _WM_KEYDOWN, vk, 0)
-        time.sleep(0.02)
-        win32gui.PostMessage(window.hwnd, _WM_KEYUP, vk, 0xC0000001)
+        desktop.post_key(_adapter_window(window), vk)
         g.record_success()
         _log.info("key %r vk=0x%02x on hwnd=%s title=%r", key, vk, window.hwnd, window.title[:40])
     except Exception as exc:  # noqa: BLE001
