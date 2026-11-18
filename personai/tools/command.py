@@ -129,10 +129,12 @@ def argument_error(args: dict) -> str:
     blocked = _blocked_directories(missing_toolchain(args))
     if blocked:
         # Refused before any card: approving could not make it work.
+        from personai.security.command_sandbox import admin_grant_command
         names = "、".join(str(d) for d in blocked)
+        steps = "\n".join(admin_grant_command(d) for d in blocked)
         return (f"沙箱读不到 {names}，当前用户也不能修改这个目录的权限（需要管理员），命令没有执行。"
                 "PersonAI 不会自动提权。可以改用 run_shell（每次确认、不隔离），"
-                "或请用户用管理员身份给这个目录授权一次。")
+                f"或请用户用管理员身份运行一次下面的命令，之后沙箱就能用这个目录：\n{steps}")
     return ""
 
 

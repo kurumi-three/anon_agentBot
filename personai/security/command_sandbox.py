@@ -173,8 +173,37 @@ def needed_directories(programs: list[str], project: Path) -> list[Path]:
             continue
         if open_to_app_packages(directory):
             continue
+        if _toolchain_granted(directory):
+            # Granted outside PersonAI (an administrator ran icacls): remember it.
+            _remember_toolchain(directory)
+            continue
         out.append(directory)
     return out
+
+
+def _toolchain_granted(directory: Path) -> bool:
+    from personai.security.sandbox_windows import CapabilitySid
+    try:
+        sid = CapabilitySid.derive(TOOLCHAIN_CAPABILITY).sid_string
+    except Exception:  # noqa: BLE001 - unknown means not granted
+        return False
+    return _has_grant(directory, sid, _READ_RIGHTS)
+
+
+def _remember_toolchain(directory: Path) -> None:
+    with _lock:
+        state = _load_state()
+        if _key(directory) not in {_key(p) for p in state["toolchain"]}:
+            state["toolchain"].append(str(directory))
+            _save_state(state)
+
+
+def admin_grant_command(directory: Path) -> str:
+    """What the user can run once as an administrator to let the sandbox read
+    ``directory``; PersonAI never runs it itself."""
+    from personai.security.sandbox_windows import CapabilitySid
+    sid = CapabilitySid.derive(TOOLCHAIN_CAPABILITY).sid_string
+    return f'icacls "{directory}" /grant "*{sid}:{_READ_RIGHTS}" /T'
 
 
 # "ALL APPLICATION PACKAGES": a directory granted to it is readable from any
