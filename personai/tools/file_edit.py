@@ -98,9 +98,10 @@ def _target(path_text: str):
     (as ``agent.artifacts.safe_local_path`` does for save_document): the
     resolver follows a junction and only then checks the final location.
     """
-    from .file_sandbox import apply
+    from .file_sandbox import for_writing
     from .policy import load_tools_config, resolve_in_workspace
-    cfg = apply(load_tools_config())
+    # Reads may go anywhere (0022); writes stay in the session's project.
+    cfg = for_writing(load_tools_config())
     written = Path(path_text)
     if not written.is_absolute():
         written = cfg.workspace_root / written

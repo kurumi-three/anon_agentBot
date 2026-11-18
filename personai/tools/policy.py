@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from ..config import get_app_root, load_app_config
-from personai.security.paths import sensitive_path, excluded_path, unsafe_local_path, SYSTEM_DIRECTORIES, EXCLUDED_DIRECTORIES
+from personai.security.paths import (sensitive_path, excluded_path, unsafe_local_path, inside_app_data,
+                                     SYSTEM_DIRECTORIES, EXCLUDED_DIRECTORIES)
 from personai.common.log import get_logger
 
 _log = get_logger("tools.policy")
@@ -45,6 +46,9 @@ class ToolsConfig:
     # 不受 allowed_paths 前缀限制，但 denied_paths 与硬 denylist 照常生效。
     extra_roots: tuple[Path, ...] = ()
     danger_full_access: bool = False
+    # Set once file_sandbox.apply has bound this config to the running session,
+    # so a later apply keeps a write narrowing (decision 0022).
+    session_bound: bool = False
     allowed_paths: list[str] = field(default_factory=lambda: list(_DEFAULT_ALLOWED))
     denied_paths: list[str] = field(default_factory=lambda: list(_DEFAULT_DENIED))
     max_file_bytes: int = 100_000
@@ -300,6 +304,10 @@ def _locate_workspace_path(
         # 任意本地路径模式：不要求落在某个根内，用绝对路径参与 denylist 匹配。
         # deniedPaths 里的 **/node_modules/** 之类照样能命中绝对路径。
         root, rel = Path(resolved.anchor), resolved.as_posix()
+        # 0022：工作区外放开读取后，PersonAI 自己的数据目录按真实位置拒绝
+        # （打包版在 %LOCALAPPDATA%\PersonAI，名字名单拦不住）。
+        if inside_app_data(candidate) or inside_app_data(resolved):
+            raise PathSandboxError(f"path is denied: {rel}")
     else:
         raise PathSandboxError("path escapes workspace root")
 
@@ -311,7 +319,9 @@ def _locate_workspace_path(
         raise PathSandboxError(f"path is denied: {rel}")
 
     # If allowed_paths is non-empty, require a match (except root listing of allowed trees).
-    if (not anywhere and root == primary and config.allowed_paths
+    # It narrows the primary workspace itself, so it holds for paths inside it
+    # even when reads may go anywhere else (decision 0022); full access lifts it.
+    if (not config.danger_full_access and root == primary and config.allowed_paths
             and not _match_any(rel, config.allowed_paths)):
         # allow the workspace root itself only for list of allowed dirs, not for reads of random files
         if rel not in ("", "."):

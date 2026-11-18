@@ -54,10 +54,26 @@ def apply(config):
     if policy is None:
         return config
     root = Path(policy['root'])
+    # A config already bound to this session and narrowed to the workspace (a
+    # write target, 0022) keeps that narrowing: applying again must not widen it.
+    narrowed = config.workspace_root.resolve() == root and config.read_scope == 'workspace' and getattr(
+        config, 'session_bound', False)
     return replace(config, workspace_root=root,
         allowed_paths=config.allowed_paths if config.workspace_root.resolve() == root else [], extra_roots=(),
-        read_scope='anywhere' if policy['mode'] == 'danger-full-access' else 'workspace',
-        danger_full_access=policy['mode'] == 'danger-full-access')
+        read_scope='workspace' if narrowed else SESSION_READ_SCOPE,
+        danger_full_access=policy['mode'] == 'danger-full-access', session_bound=True)
+
+
+def for_writing(config):
+    """The session's config narrowed to its workspace: write targets (0022)."""
+    return replace(apply(config), read_scope='workspace', extra_roots=())
+
+
+# Decision 0022: as in DeepSeek Harness, a session reads anywhere on this
+# computer at every permission level; writes stay inside its project (the
+# policy engine narrows write targets to the workspace). Credentials, device
+# paths and PersonAI's own data stay refused for reads too.
+SESSION_READ_SCOPE = 'anywhere'
 
 
 def fingerprint(call):
@@ -195,10 +211,11 @@ def runtime_snapshot():
     return {'role': 'user', 'content': '[PersonAI 文件权限快照] ' + json.dumps({
         'root': policy['root'], 'mode': policy['mode'], 'approval': policy['approval'],
         'approvalAvailability': attended,
-        'revision': policy['revision'], 'readScope': 'anywhere' if policy['mode'] == 'danger-full-access' else 'workspace',
+        'revision': policy['revision'], 'readScope': SESSION_READ_SCOPE,
         'networkTools': 'blocked' if policy['network_blocked'] else 'configured', 'enforcement': 'partial/application',
         'escalationModes': escalation_modes}, ensure_ascii=False) +
-        '\n普通文件读取、列目录、搜索限于本会话工作区与 allowedPaths；不能读取整台电脑。'
+        '\n读文件、列目录、搜索可以用绝对路径访问这台电脑上的其他目录，不用申请权限；'
+        '凭据文件（密钥、.ssh、.env 等）与 PersonAI 自己的数据目录不能读。相对路径从本会话工作区算起。'
         '文件写入取决于 mode；专用记忆和学习记录仍走独立的范围及确认规则。'
         '完全文件访问不会放开凭据文件，且会关闭本会话联网工具；这不控制模型请求或聊天回复。'
         '工具未声明能力或插件缺少运行隔离时不可执行。'
