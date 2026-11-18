@@ -23,13 +23,13 @@ from __future__ import annotations
 from personai.tools.capabilities import ToolCapabilities
 
 import ipaddress
-import socket
 import threading
 from contextvars import ContextVar
 from typing import Any, Optional
 from urllib.parse import urlparse, urlunparse
 
 from personai.common.log import get_logger
+from personai.platform_adapter import network
 from .policy import WebAccessConfig, load_webaccess_config
 from .types import ToolResult, ToolSpec
 
@@ -121,12 +121,11 @@ def _is_private_address(host: str) -> tuple[bool, str]:
         pass  # 不是 IP 字面量，走 DNS
 
     try:
-        infos = socket.getaddrinfo(h, None)
+        addresses = network.resolve_addresses(h)
     except OSError as exc:
         return True, f"域名解析失败（{exc.__class__.__name__}）"
 
-    for info in infos:
-        raw = info[4][0]
+    for raw in addresses:
         try:
             ip = ipaddress.ip_address(raw)
         except ValueError:
@@ -232,66 +231,14 @@ def _crude_strip_tags(html: str) -> str:
 def _fetch_once(url: str, cfg: WebAccessConfig) -> tuple[str, str, str, bool]:
     """拉一个 URL，逐跳校验重定向。返回 (最终URL, content_type, 正文, 是否截断)。
 
-    不用 httpx 的 follow_redirects=True：那样中间跳到内网我们无从拦截。
-    自己跟跳，每跳都过一次 check_url。正文按 max_page_bytes 流式读取,
-    到上限立即断开连接——不整页下载,防超大文件/慢速滴流把内存吃穿。
+    不让客户端自动跟跳：那样中间跳到内网我们无从拦截。每跳都过一次 check_url。
+    正文按 max_page_bytes 流式读取，到上限立即断开。连接本身由网络适配层做（0022）。
     """
-    import httpx
-
-    current = url
-    with httpx.Client(
-        follow_redirects=False,
-        timeout=cfg.timeout_seconds,
-        headers={"User-Agent": _UA, "Accept": "text/html,text/plain,*/*"},
-    ) as client:
-        for hop in range(_MAX_REDIRECTS + 1):
-            ok, why = check_url(current, cfg)
-            if not ok:
-                raise PermissionError(f"第 {hop + 1} 跳被拒绝：{why}")
-
-            with client.stream("GET", current) as resp:
-                if resp.is_redirect:
-                    location = resp.headers.get("location") or ""
-                    if not location:
-                        raise RuntimeError(
-                            f"{resp.status_code} 重定向但没有 Location 头"
-                        )
-                    # 相对跳转补全成绝对
-                    current = str(httpx.URL(current).join(location))
-                    continue
-
-                if resp.status_code >= 400:
-                    raise RuntimeError(f"HTTP {resp.status_code}")
-
-                content_type = (
-                    (resp.headers.get("content-type") or "").split(";")[0].strip()
-                )
-
-                limit = max(1, int(cfg.max_page_bytes))
-                chunks: list[bytes] = []
-                got = 0
-                truncated = False
-                for chunk in resp.iter_bytes():
-                    if not chunk:
-                        continue
-                    if got >= limit:
-                        truncated = True  # 上限已满、数据还在来 → 确认截断
-                        break
-                    take = min(len(chunk), limit - got)
-                    chunks.append(chunk[:take])
-                    got += take
-                    if take < len(chunk):
-                        truncated = True
-                        break
-                body = b"".join(chunks)
-                encoding = resp.encoding or "utf-8"
-                try:
-                    text = body.decode(encoding, errors="replace")
-                except (LookupError, UnicodeDecodeError):
-                    text = body.decode("utf-8", errors="replace")
-                return current, content_type, text, truncated
-
-    raise RuntimeError(f"重定向超过 {_MAX_REDIRECTS} 跳")
+    try:
+        return network.fetch(url, check=lambda current: check_url(current, cfg), timeout=cfg.timeout_seconds,
+                             max_bytes=cfg.max_page_bytes, max_redirects=_MAX_REDIRECTS, user_agent=_UA)
+    except network.FetchRefused as exc:
+        raise PermissionError(str(exc)) from exc
 
 
 _GUARD = (
@@ -384,9 +331,7 @@ def tool_web_fetch(args: dict[str, Any]) -> ToolResult:
     if not ok:
         return _err(why)
 
-    try:
-        import httpx  # noqa: F401
-    except ImportError:
+    if not network.client_available():
         return _err("缺少 httpx，无法联网")
 
     rules_on = bool(getattr(cfg, "site_rules_enabled", True))
@@ -518,20 +463,8 @@ def _search_failed(message: str, *, ok: bool = False) -> ToolResult:
 
 
 def _system_proxy() -> Optional[str]:
-    """系统或环境里配置的 HTTPS 代理（Windows 的“使用代理服务器”、HTTPS_PROXY 等）。
-
-    与 httpx 读到的是同一份（urllib.request.getproxies）。没有配置时返回 None，
-    直连。NO_PROXY / 绕过列表不处理：搜索只访问公网搜索引擎。
-    """
-    import urllib.request
-
-    proxies = urllib.request.getproxies()
-    proxy = proxies.get("https") or proxies.get("http") or ""
-    if not proxy:
-        return None
-    if "://" not in proxy:
-        proxy = "http://" + proxy
-    return proxy
+    """系统或环境里配置的 HTTPS 代理；没有时直连（网络适配层读取，0022）。"""
+    return network.system_proxy()
 
 
 

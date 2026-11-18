@@ -48,10 +48,9 @@ class GalPlugin:
     def self_check(self) -> list[dict]:
         """Optional environment problems the admin page shows as warnings.
         Each is {"code", "message"}; none of them stops the plugin."""
+        from personai.platform_adapter import desktop
         warnings = []
-        try:
-            import win32ui  # noqa: F401
-        except Exception:  # noqa: BLE001 - ImportError or a DLL load failure
+        if not desktop.printwindow_available():
             warnings.append({
                 "code": "printwindow_unavailable",
                 "message": "缺少 Microsoft Visual C++ 运行库（MFC），后台窗口截图不可用。"

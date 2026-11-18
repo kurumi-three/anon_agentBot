@@ -11,6 +11,7 @@ from pathlib import Path
 
 from personai.common.storage import json_transaction, atomic_write_bytes
 from personai.config import atomic_write_json, get_personai_dir
+from personai.platform_adapter import files as fsio
 
 EMOTIONS = {'happy': '开心', 'agree': '赞同', 'confused': '疑惑', 'sad': '难过',
             'comfort': '安慰', 'thanks': '感谢', 'surprised': '惊讶', 'neutral': '日常'}
@@ -136,7 +137,7 @@ def import_image(payload: bytes, name: str = '') -> dict:
                 'width': width, 'height': height, 'frames': frames, 'emotions': ['neutral'],
                 'tags': [], 'enabled': True, 'description': '', 'labelSource': 'unclassified'}
         path = _asset_path(item)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        fsio.make_parents(path)
         # Serialised immutable writes: readers use this same catalog lock.
         atomic_write_bytes(path, data)
         items.append(item)
@@ -174,7 +175,7 @@ def remove(asset_id: str, expected: str) -> dict:
             raise ValueError('表情已移除。')
         path = _asset_path(item)
         result = _save([other for other in items if other['id'] != asset_id])
-        path.unlink(missing_ok=True)
+        fsio.remove_file(path)
         return result
 
 

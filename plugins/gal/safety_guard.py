@@ -92,15 +92,9 @@ class SafetyGuard:
                 if not ok:
                     return False, err
             else:
-                try:
-                    import win32gui
-
-                    if not win32gui.IsWindow(window.hwnd):
-                        return False, "窗口句柄已失效"
-                    if not win32gui.IsWindowVisible(window.hwnd):
-                        return False, "窗口不可见"
-                except Exception as exc:  # noqa: BLE001
-                    return False, f"窗口状态检查失败: {exc}"
+                error = window_control.window_state_error(window)
+                if error:
+                    return False, error
 
             # 可选：要求目标窗口在前台（更安全，但 galgame 后台推进会受影响；默认关）
             if self.config.require_foreground:

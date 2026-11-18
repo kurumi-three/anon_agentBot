@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import os
 import secrets
-import subprocess
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -74,29 +73,13 @@ def resolve_working_directory(args: dict, project: Optional[Path] = None) -> Pat
 
 # --- which programs does the command name? --------------------------------
 
-_TOKENIZER = (
-    "$e=$null; $t=[Management.Automation.PSParser]::Tokenize([Console]::In.ReadToEnd(), [ref]$e); "
-    "$t | Where-Object { $_.Type -eq 'Command' } | ForEach-Object { $_.Content }"
-)
-
-
 def named_programs(command: str) -> list[str]:
     """Command names in ``command``, from PowerShell's own tokenizer (run on
     the host, as a parser only). Cmdlets, aliases and paths are dropped later
     because they do not resolve to a program on PATH."""
+    from personai.platform_adapter.processes import tokenize_powershell
     from personai.security.command_sandbox import powershell_path
-    try:
-        result = subprocess.run([str(powershell_path()), "-NoProfile", "-NonInteractive", "-Command", _TOKENIZER],
-                                input=command, capture_output=True, encoding="utf-8", errors="replace",
-                                timeout=15, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.SubprocessError):
-        return []
-    names = []
-    for line in (result.stdout or "").splitlines():
-        name = line.strip()
-        if name and name not in names:
-            names.append(name)
-    return names
+    return tokenize_powershell(powershell_path(), command)
 
 
 def missing_toolchain(args: dict) -> list[Path]:
@@ -174,9 +157,10 @@ def tool_run_command(args: dict, should_stop: Callable[[], bool]) -> ToolResult:
     project = project_root()
     cwd = resolve_working_directory(args, project)
     nonce = secrets.token_hex(8)
+    from personai.platform_adapter.processes import run_confined
     try:
-        outcome = cs.run(str(args["command"]), project=project, cwd=cwd, timeout=TIMEOUT_SECONDS,
-                         should_stop=should_stop, max_chars=OUTPUT_CHARS, nonce=nonce)
+        outcome = run_confined(str(args["command"]), project=project, cwd=cwd, timeout=TIMEOUT_SECONDS,
+                               should_stop=should_stop, max_chars=OUTPUT_CHARS, nonce=nonce)
     except cs.CommandSandboxError as exc:
         return ToolResult(False, "", f"沙箱没有启动，命令没有执行（不会改用不隔离的方式）：{exc}")
     return _result(outcome, nonce)

@@ -442,41 +442,27 @@ def tool_get_system_status(_args: dict[str, Any]) -> ToolResult:
         f"（UTC{now.strftime('%z')}）",
         f"系统：{platform.system()} {platform.release()}",
     ]
-    try:
-        import psutil
-    except ImportError:
+    from personai.platform_adapter import system_info
+    if not system_info.available():
         lines.append("（psutil 未安装：CPU/内存/电量等动态指标不可用）")
         return _ok("\n".join(lines))
 
-    try:
-        boot = datetime.fromtimestamp(psutil.boot_time()).astimezone()
+    # 每项单独读取，失败只是少一行（系统读数在适配层，0022）。
+    boot = system_info.boot_time()
+    if boot is not None:
         total_min = max(0, int((now - boot).total_seconds()) // 60)
         lines.append(f"开机时长：{total_min // 60} 小时 {total_min % 60} 分钟")
-    except Exception:  # noqa: BLE001 — 单项失败只是少一行
-        pass
-    try:
-        # interval=None 取上次采样以来的均值,不阻塞工具环
-        lines.append(f"CPU 占用：{psutil.cpu_percent(interval=None):.0f}%")
-        mem = psutil.virtual_memory()
-        lines.append(
-            f"内存：已用 {mem.percent:.0f}%（共 {mem.total / 1024**3:.1f} GB）"
-        )
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        disk = psutil.disk_usage(str(Path.home().anchor or "/"))
-        lines.append(
-            f"系统盘：已用 {disk.percent:.0f}%（剩余 {disk.free / 1024**3:.1f} GB）"
-        )
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        batt = psutil.sensors_battery()
-        if batt is not None:
-            state = "充电中" if batt.power_plugged else "使用电池"
-            lines.append(f"电量：{batt.percent:.0f}%（{state}）")
-    except Exception:  # noqa: BLE001
-        pass
+    cpu, mem = system_info.cpu_percent(), system_info.memory()
+    if cpu is not None and mem is not None:
+        lines.append(f"CPU 占用：{cpu:.0f}%")
+        lines.append(f"内存：已用 {mem[0]:.0f}%（共 {mem[1] / 1024**3:.1f} GB）")
+    disk = system_info.system_disk()
+    if disk is not None:
+        lines.append(f"系统盘：已用 {disk[0]:.0f}%（剩余 {disk[1] / 1024**3:.1f} GB）")
+    batt = system_info.battery()
+    if batt is not None:
+        state = "充电中" if batt.plugged else "使用电池"
+        lines.append(f"电量：{batt.percent:.0f}%（{state}）")
     return _ok("\n".join(lines))
 
 

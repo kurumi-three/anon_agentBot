@@ -6,7 +6,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import contextmanager
 import threading
 import time
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from . import emoji as qq_emoji
 from .channel import load_qq_settings
@@ -136,43 +136,39 @@ def _safe_url(url: str) -> str:
         raise ValueError('收藏图片地址不受支持。') from None
 
 
-def _download(client, url: str, check, budget: list[int]) -> bytes:
+def _download(url: str, check, budget: list[int]) -> bytes:
+    """One favourite image. The connection is the network adapter's (0022);
+    the rules are here: approved QQ hosts over https at every hop, a 20 s
+    deadline, an 8 MB image and the shared 64 MB budget."""
+    from personai.platform_adapter import network
     deadline = time.monotonic() + 20
-    for _ in range(4):
+
+    def hop(current: str) -> str:
         check()
-        url = _safe_url(url)
-        with client.stream('GET', url) as response:
-            if response.is_redirect:
-                location = response.headers.get('location', '')
-                if not location:
-                    raise ValueError('收藏图片跳转无效。')
-                url = urljoin(url, location)
-                continue
-            if response.status_code != 200:
-                raise ValueError('收藏图片暂时无法下载。')
-            length = response.headers.get('content-length', '')
-            if length.isdigit() and int(length) > qq_emoji.MAX_IMPORT_BYTES:
-                raise ValueError('收藏图片超过 8 MB。')
-            data = bytearray()
-            for chunk in response.iter_bytes(chunk_size=65536):
-                check()
-                if time.monotonic() > deadline:
-                    raise ValueError('收藏图片下载超时。')
-                budget[0] -= len(chunk)
-                if budget[0] < 0:
-                    raise _Stopped('已达到本次 64 MB 下载上限。')
-                data.extend(chunk)
-                if len(data) > qq_emoji.MAX_IMPORT_BYTES:
-                    raise ValueError('收藏图片超过 8 MB。')
-            if not data:
-                raise ValueError('收藏图片内容为空。')
-            return bytes(data)
-    raise ValueError('收藏图片跳转次数过多。')
+        return _safe_url(current)
+
+    def chunk(size: int) -> None:
+        check()
+        if time.monotonic() > deadline:
+            raise ValueError('收藏图片下载超时。')
+        budget[0] -= size
+        if budget[0] < 0:
+            raise _Stopped('已达到本次 64 MB 下载上限。')
+
+    try:
+        data = network.download(url, check=hop, max_bytes=qq_emoji.MAX_IMPORT_BYTES, max_redirects=3,
+                                timeout=5, connect_timeout=4, on_chunk=chunk)
+    except network.DownloadTooLarge:
+        raise ValueError('收藏图片超过 8 MB。') from None
+    except network.DownloadFailed as exc:
+        raise ValueError('收藏图片跳转次数过多。' if 'redirects' in str(exc) else '收藏图片暂时无法下载。') from None
+    if not data:
+        raise ValueError('收藏图片内容为空。')
+    return data
 
 
 def sync_favorites(source: FavoriteEmojiSource, should_stop=lambda: False) -> dict:
     """Bounded, cancellable worker; no URLs or credentials enter results/catalog."""
-    import httpx
     if not source.gate.acquire(blocking=False):
         raise ValueError('收藏表情正在同步，请等待当前操作结束。')
     result = {'total': 0, 'processed': 0, 'imported': 0, 'duplicates': 0, 'failed': 0,
@@ -194,19 +190,23 @@ def sync_favorites(source: FavoriteEmojiSource, should_stop=lambda: False) -> di
         urls = source.fetch(should_stop)
         result['total'] = len(urls)
         check()
-        with httpx.Client(timeout=httpx.Timeout(5, connect=4), follow_redirects=False) as client:
-            for index, url in enumerate(urls):
+        from personai.platform_adapter import network
+        for index, url in enumerate(urls):
+            check()
+            try:
+                payload = _download(url, check, budget)
                 check()
-                try:
-                    payload = _download(client, url, check, budget)
-                    check()
-                    saved = qq_emoji.import_image(payload, f'QQ 收藏 {index + 1}')
-                    result['duplicates' if saved['duplicate'] else 'imported'] += 1
-                except (ValueError, OSError, httpx.HTTPError):
-                    result['failed'] += 1
-                    if len(result['errors']) < 3:
-                        result['errors'].append(f'第 {index + 1} 张未导入：下载失败、图片不受支持或表情库已满。')
-                result['processed'] += 1
+                saved = qq_emoji.import_image(payload, f'QQ 收藏 {index + 1}')
+                result['duplicates' if saved['duplicate'] else 'imported'] += 1
+            except _Stopped:
+                raise
+            except Exception as exc:  # noqa: BLE001 - narrowed below: one bad image fails alone
+                if not isinstance(exc, (ValueError, OSError)) and not network.is_http_error(exc):
+                    raise
+                result['failed'] += 1
+                if len(result['errors']) < 3:
+                    result['errors'].append(f'第 {index + 1} 张未导入：下载失败、图片不受支持或表情库已满。')
+            result['processed'] += 1
         if not urls:
             result['note'] = '当前机器人账号没有返回收藏表情；可先在 QQ 中打开收藏列表后重试。'
     except _Stopped as exc:
