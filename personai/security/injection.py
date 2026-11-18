@@ -66,6 +66,7 @@ UNTRUSTED_TOOLS: frozenset[str] = frozenset({
 SENSITIVE_TOOLS: frozenset[str] = frozenset({
     "write_file",
     "edit_file",
+    "run_command",  # 0021: sandboxed, but it can still change the project and reach the internet
     "web_fetch",
     "web_search",
     "read_file",

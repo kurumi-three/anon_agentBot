@@ -130,7 +130,7 @@ class PolicyEngine:
             tainted = should_escalate(call.name)
             needs_approval = not is_escalated() and (
                 ((spec.requires_confirmation or spec.strong_confirmation) and not standing_file_permission)
-                or tainted)
+                or decision.code == 'command-toolchain' or tainted)
             if not needs_approval:
                 return decision
             decision = replace(decision, strong_confirm=bool(spec.strong_confirmation or tainted),
@@ -158,7 +158,28 @@ class PolicyEngine:
         caps = spec.capabilities
         if caps.process:
             owner_tool = owner_process_tool(spec)
-            if owner_tool is not None:
+            sandboxed = sandboxed_process_tool(spec)
+            if sandboxed is not None:
+                # Decision 0021: the process runs inside an AppContainer, so the
+                # unisolated-process refusal does not apply; the tool's own
+                # source rule does. A toolchain directory to approve is an ASK.
+                from personai.agent.tool_context import optional_current
+                current = optional_current()
+                allowed, label = sandboxed.source(current[0]) if current else (False, '没有会话')
+                if not allowed:
+                    return replace(decision, outcome=PermissionOutcome.DENY, code='command-source',
+                                   message=f'{label}；命令没有执行')
+                try:
+                    toolchain = sandboxed.toolchain(call.arguments)
+                    if toolchain:
+                        # The directories to grant join the approval: a
+                        # different set at execution voids it.
+                        decision = replace(decision, code='command-toolchain', resources=tuple(
+                            ResourceAccess(str(path), 'toolchain') for path in toolchain))
+                except (OSError, ValueError) as exc:
+                    return replace(decision, outcome=PermissionOutcome.DENY,
+                                   code='command-arguments', message=str(exc))
+            elif owner_tool is not None:
                 # Decision 0009: a registered owner tool (the owner shell)
                 # replaces the process refusal with its own checks, for that
                 # exact spec object only.
@@ -288,6 +309,45 @@ def owner_process_tool(spec) -> OwnerProcessTool | None:
     """The registration for exactly this spec object, or None."""
     tool = _owner_process_tools.get(id(spec))
     return tool if tool is not None and tool.spec is spec else None
+
+
+@dataclass(frozen=True)
+class SandboxedProcessTool:
+    """A built-in tool whose process runs inside an OS sandbox (decision 0021).
+    Registered by its own module for that exact spec object."""
+    spec: ToolSpec
+    # (allowed, reason) for a session, from the host's records.
+    source: Callable[[str], tuple]
+    # Directories this call needs granted first; non-empty means confirm.
+    toolchain: Callable[[dict], list]
+
+
+_sandboxed_process_tools: dict[int, SandboxedProcessTool] = {}
+
+
+def register_sandboxed_process_tool(tool: SandboxedProcessTool) -> None:
+    _sandboxed_process_tools[id(tool.spec)] = tool
+
+
+def sandboxed_process_tool(spec) -> SandboxedProcessTool | None:
+    tool = _sandboxed_process_tools.get(id(spec))
+    return tool if tool is not None and tool.spec is spec else None
+
+
+def refused_sandboxed_tools(registry, session_id: str) -> dict[str, str]:
+    """Sandboxed process tools in this table that the session may not use."""
+    refused = {}
+    for spec in registry.list_specs():
+        tool = sandboxed_process_tool(spec)
+        if tool is None:
+            continue
+        try:
+            allowed, label = tool.source(session_id)
+        except Exception:  # noqa: BLE001 - leave the tool out rather than fail the turn
+            allowed, label = False, '会话来源读取失败'
+        if not allowed:
+            refused[spec.name] = label
+    return refused
 
 
 def refused_owner_tools(registry, session_id: str) -> dict[str, str]:

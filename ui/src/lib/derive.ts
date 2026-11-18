@@ -332,6 +332,7 @@ const TOOL_LABELS: Record<string, string> = {
   list_files: '列出文件',
   search_knowledge: '查本地知识',
   run_shell: '运行命令',
+  run_command: '沙箱命令',
   write_file: '写入文件',
   edit_file: '修改文件',
 };

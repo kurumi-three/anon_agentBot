@@ -354,6 +354,10 @@ def get_default_registry() -> ToolRegistry:
         except Exception:  # noqa: BLE001
             _log.warning("命令工具注册失败", exc_info=True)
         try:
+            importlib.import_module("personai.tools.command").maybe_register_command_tool(reg)
+        except Exception:  # noqa: BLE001
+            _log.warning("沙箱命令工具注册失败", exc_info=True)
+        try:
             from .web import maybe_register_web_tools
 
             maybe_register_web_tools(reg)
