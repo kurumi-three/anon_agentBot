@@ -229,12 +229,13 @@ def _source_refusal() -> str:
 
 
 def command_source(session_id: str) -> tuple[bool, str]:
-    """0021: the 0019 sessions, at workspace-write only, and not network-blocked."""
-    from personai.security.execution import editing_source
+    """0021: the 0019 sessions, at workspace-write only, and not network-blocked.
+    The session rule is the one table in ``capability_rules`` (0022)."""
+    from personai.security.capability_rules import allowed as rule
     import importlib
-    allowed, label = editing_source(session_id)
+    allowed, label = rule("confined_command", session_id)
     if not allowed:
-        return False, label.replace("改项目文件", "运行沙箱命令")
+        return False, label
     try:
         policy = importlib.import_module("personai.tools.file_sandbox").session_policy(session_id)
     except (OSError, ValueError):
