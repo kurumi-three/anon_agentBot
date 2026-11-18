@@ -280,53 +280,11 @@ def owner_shell_source(session_id: str) -> tuple[bool, str]:
     refused: other QQ sessions (friends, groups, the owner in the limited
     tier), scheduled tasks, desk-note tasks, tasks created through the local
     API, child sessions, sessions without a spec, and any other kind or channel.
-    """
-    from personai.agent import sessions
 
-    sid = str(session_id or '').strip()
-    session = sessions.get_session(sid) if sid else None
-    if not session:
-        return False, '会话不存在'
-    if str(session.get('parent_session_id') or '').strip():
-        return False, '子会话不能执行命令'
-    if str(session.get('workspace_id') or '').startswith('qq:'):
-        # Decision 0012: the one exception is the owner's private QQ chat, as a
-        # root session, while the owner access tier is full. The core finds the
-        # candidate from its records (plugin_channels.owner_candidate); the QQ
-        # plugin, when running, may only narrow (0013). Friends, groups, the
-        # owner in the limited tier and an absent plugin stay refused.
-        import importlib
-        try:
-            full = importlib.import_module('personai.channels.plugin_channels').owner_full(sid)
-        except Exception:  # noqa: BLE001 - a rule that cannot load refuses
-            full = False
-        if full and spec_confirms_owner(sid):
-            return True, 'qq-owner'
-        return False, 'QQ 会话不能执行命令'
-    spec = sessions.get_harness_spec(sid)
-    if not isinstance(spec, dict):
-        return False, '会话来源不明'
-    kind = str(session.get('kind') or '')
-    if kind == 'chat':
-        conversation = spec.get('conversation')
-        channel = str(conversation.get('channel') or '') if isinstance(conversation, dict) else ''
-        if channel in ('pet', 'desktop'):
-            return True, channel
-        if channel == 'qq':
-            return False, 'QQ 会话不能执行命令'
-        return False, '会话来源不明'
-    if kind == 'task':
-        origin = spec.get('taskOrigin')
-        if origin != 'manual':
-            return False, {
-                'scheduler': '定时任务不能执行命令',
-                'desk': '便签任务不能执行命令',
-                'agent_api': '通过本机接口创建的任务不能执行命令',
-            }.get(str(origin or ''), '任务来源不明，不能执行命令')
-        if spec.get('approvalAvailable') is not True:
-            return False, '这个任务不能接收确认'
-        return True, 'manual-task'
-    return False, '会话来源不明'
+    Decision 0022: answered by the one rule table in ``capability_rules``.
+    """
+    from personai.security.capability_rules import allowed
+    return allowed('owner_shell', session_id)
 
 
 def editing_source(session_id: str) -> tuple[bool, str]:
@@ -339,39 +297,11 @@ def editing_source(session_id: str) -> tuple[bool, str]:
     space (``taskOrigin`` ``manual``). Refused: the pet chat (its workspace is
     the app itself), QQ, scheduled and desk-note tasks, tasks from the local
     API, child sessions and anything unknown.
-    """
-    from personai.agent import sessions
 
-    sid = str(session_id or '').strip()
-    session = sessions.get_session(sid) if sid else None
-    if not session:
-        return False, '会话不存在'
-    if str(session.get('parent_session_id') or '').strip():
-        return False, '子会话不能改项目文件'
-    if str(session.get('workspace_id') or '').startswith('qq:'):
-        return False, 'QQ 会话不能改项目文件'
-    spec = sessions.get_harness_spec(sid)
-    if not isinstance(spec, dict):
-        return False, '会话来源不明'
-    kind = str(session.get('kind') or '')
-    if kind == 'chat':
-        conversation = spec.get('conversation')
-        channel = str(conversation.get('channel') or '') if isinstance(conversation, dict) else ''
-        if channel == 'desktop':
-            return True, 'desktop'
-        if channel == 'pet':
-            return False, '桌宠聊天不能改项目文件；请在桌宠空间里选好项目目录再说'
-        return False, '这个渠道不能改项目文件'
-    if kind == 'task':
-        origin = spec.get('taskOrigin')
-        if origin != 'manual':
-            return False, {
-                'scheduler': '定时任务不能改项目文件',
-                'desk': '便签任务不能改项目文件',
-                'agent_api': '通过本机接口创建的任务不能改项目文件',
-            }.get(str(origin or ''), '任务来源不明，不能改项目文件')
-        return True, 'manual-task'
-    return False, '会话来源不明'
+    Decision 0022: answered by the one rule table in ``capability_rules``.
+    """
+    from personai.security.capability_rules import allowed
+    return allowed('edit_project', session_id)
 
 
 _BACKEND: ExecutionBackend = ApplicationBackend()
