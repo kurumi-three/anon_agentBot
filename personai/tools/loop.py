@@ -205,6 +205,11 @@ def build_tools_hint(registry: ToolRegistry) -> str:
             '沿用项目现有的测试框架和写法；项目没有测试就不要自己搭测试框架。'
             '改完简要说明改了哪些文件、补了哪些测试；没有运行过的测试写明“未运行”。'
         )
+    if 'run_command' in names:
+        lines.append(
+            '改完代码后用 run_command 在沙箱里运行项目的测试或检查命令，看结果再回答；不用先问用户。'
+            '沙箱拦下的操作（git commit、改项目外的文件等）不要绕路重试，告诉用户或改用 run_shell。'
+        )
     elif 'save_document' in names:
         lines.append(
             'save_document 仅能在会话工作区 deliverables/ 新建 .md/.txt，不能编辑现有文件、'

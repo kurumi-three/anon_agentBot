@@ -261,6 +261,7 @@ class _Win:
                                  w.LPCWSTR, w.LPCWSTR, w.LPCWSTR, v, w.DWORD, p(v))
         self.DeriveSid = sig(ue, "DeriveAppContainerSidFromAppContainerName", ctypes.c_long, w.LPCWSTR, p(v))
         self.DeleteProfile = sig(ue, "DeleteAppContainerProfile", ctypes.c_long, w.LPCWSTR)
+        self.ConvertStrToSid = sig(adv, "ConvertStringSidToSidW", w.BOOL, w.LPCWSTR, p(v))
 
 
 def _win() -> _Win:
@@ -446,6 +447,19 @@ class CapabilitySid:
                     b.LocalFree(array.value)
         return cls(name=name, sid_string=sid_string, raw=raw)
 
+    @classmethod
+    def well_known(cls, name: str, sid_string: str) -> "CapabilitySid":
+        """A system capability by its SID string, such as internetClient."""
+        b = _win()
+        sid = ctypes.c_void_p()
+        if not b.ConvertStrToSid(sid_string, ctypes.byref(sid)):
+            raise SandboxError("capability", f"无效的能力 SID：{sid_string}", winerror=_last_error())
+        try:
+            raw = ctypes.string_at(sid, b.GetLengthSid(sid))
+        finally:
+            b.LocalFree(sid)
+        return cls(name=name, sid_string=sid_string, raw=raw)
+
 
 @contextmanager
 def _named_mutex(name: str, timeout_ms: int = 30_000):
@@ -540,7 +554,13 @@ class SandboxedProcess:
     """
 
     def __init__(self, command_line: str, profile: SandboxProfile, *, cwd: Path | str,
-                 env: dict[str, str] | None = None, capabilities: tuple[CapabilitySid, ...] = ()) -> None:
+                 env: dict[str, str] | None = None, capabilities: tuple[CapabilitySid, ...] = (),
+                 exact_env: bool = False, merge_stderr: bool = False,
+                 active_processes: int = 8, process_memory: int = 512 * 1024 * 1024) -> None:
+        """``exact_env`` passes ``env`` as the whole environment block (it must
+        hold ``LOCALAPPDATA``) instead of adding it to the minimal one.
+        ``merge_stderr`` sends stderr into the stdout pipe. The Job limits
+        default to the 0008 plugin values."""
         b = _win()
         self._win = b
         self._profile = profile
@@ -558,14 +578,15 @@ class SandboxedProcess:
         in_rd, in_wr = ctypes.c_void_p(), ctypes.c_void_p()
         out_rd, out_wr = ctypes.c_void_p(), ctypes.c_void_p()
         err_rd, err_wr = ctypes.c_void_p(), ctypes.c_void_p()
-        for rd, wr in ((in_rd, in_wr), (out_rd, out_wr), (err_rd, err_wr)):
+        pairs = ((in_rd, in_wr), (out_rd, out_wr)) + (() if merge_stderr else ((err_rd, err_wr),))
+        for rd, wr in pairs:
             if not b.CreatePipe(ctypes.byref(rd), ctypes.byref(wr), ctypes.addressof(sa), 0):
                 err = _last_error()
                 self._close_raw(in_rd, in_wr, out_rd, out_wr, err_rd, err_wr)
                 raise SandboxError(STAGE_PIPE, "无法创建管道。", winerror=err)
         # The host keeps the stdin write end and the stdout/stderr read ends; the
         # child must not inherit them.
-        for handle in (in_wr, out_rd, err_rd):
+        for handle in (in_wr, out_rd) + (() if merge_stderr else (err_rd,)):
             b.SetHandleInformation(handle.value, _HANDLE_FLAG_INHERIT, 0)
 
         # The SID buffers must outlive CreateProcessW, which reads them.
@@ -577,7 +598,8 @@ class SandboxedProcess:
         size = ctypes.c_size_t(0)
         b.InitAttrList(None, 2, 0, ctypes.byref(size))
         attrs = ctypes.create_string_buffer(size.value)
-        handles = (ctypes.c_void_p * 3)(in_rd.value, out_wr.value, err_wr.value)
+        child_ends = (in_rd.value, out_wr.value) + (() if merge_stderr else (err_wr.value,))
+        handles = (ctypes.c_void_p * len(child_ends))(*child_ends)
         ok = (b.InitAttrList(ctypes.addressof(attrs), 2, 0, ctypes.byref(size))
               and b.UpdateAttr(ctypes.addressof(attrs), 0, _PROC_SECURITY_CAPS,
                                ctypes.addressof(caps), ctypes.sizeof(caps), None, None)
@@ -591,11 +613,16 @@ class SandboxedProcess:
         si = _STARTUPINFOEXW()
         si.cb = ctypes.sizeof(si)
         si.dwFlags = _STARTF_USESTDHANDLES
-        si.hStdInput, si.hStdOutput, si.hStdError = in_rd.value, out_wr.value, err_wr.value
+        si.hStdInput, si.hStdOutput = in_rd.value, out_wr.value
+        si.hStdError = out_wr.value if merge_stderr else err_wr.value
         si.lpAttributeList = ctypes.addressof(attrs)
         pi = _PROCESS_INFORMATION()
         cmd_buf = ctypes.create_unicode_buffer(command_line)
-        env_buf = _env_buffer(minimal_environment(env) if env is not None else minimal_environment())
+        if exact_env:
+            block = dict(env or {})
+        else:
+            block = minimal_environment(env) if env is not None else minimal_environment()
+        env_buf = _env_buffer(block)
         flags = (_EXTENDED_STARTUPINFO_PRESENT | _CREATE_SUSPENDED | _CREATE_NO_WINDOW
                  | _CREATE_UNICODE_ENVIRONMENT)
         created = b.CreateProcessW(None, cmd_buf, None, None, True, flags,
@@ -603,7 +630,7 @@ class SandboxedProcess:
         err = _last_error()
         b.DeleteAttrList(ctypes.addressof(attrs))
         # The child's ends belong to it now; the host drops them either way.
-        for handle in (in_rd, out_wr, err_wr):
+        for handle in (in_rd, out_wr) + (() if merge_stderr else (err_wr,)):
             b.CloseHandle(handle.value)
         if not created:
             self._close_raw(in_wr, out_rd, err_rd)
@@ -612,8 +639,8 @@ class SandboxedProcess:
         job = b.CreateJobObjectW(None, None)
         info = _EXT_LIMIT()
         info.BasicLimitInformation.LimitFlags = _JOB_LIMIT_KILL | _JOB_LIMIT_ACTIVE | _JOB_LIMIT_PROC_MEM
-        info.BasicLimitInformation.ActiveProcessLimit = 8
-        info.ProcessMemoryLimit = 512 * 1024 * 1024
+        info.BasicLimitInformation.ActiveProcessLimit = active_processes
+        info.ProcessMemoryLimit = process_memory
         assigned = (job and b.SetInfoJob(job, _JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
                                          ctypes.addressof(info), ctypes.sizeof(info))
                     and b.AssignJob(job, pi.hProcess))
@@ -643,8 +670,9 @@ class SandboxedProcess:
         import msvcrt  # local: Windows-only, keeps the module importable elsewhere
         self.stdin = os.fdopen(msvcrt.open_osfhandle(in_wr.value, 0), "wb", buffering=0)
         self.stdout = os.fdopen(msvcrt.open_osfhandle(out_rd.value, os.O_RDONLY), "rb")
-        self._stderr_fd = msvcrt.open_osfhandle(err_rd.value, os.O_RDONLY)
-        threading.Thread(target=self._drain_stderr, daemon=True).start()
+        if not merge_stderr:
+            self._stderr_fd = msvcrt.open_osfhandle(err_rd.value, os.O_RDONLY)
+            threading.Thread(target=self._drain_stderr, daemon=True).start()
 
     @staticmethod
     def _close_raw(*handles: ctypes.c_void_p) -> None:
@@ -700,6 +728,16 @@ class SandboxedProcess:
         import struct
         _, count = struct.unpack_from("<II", buf.raw, 0)
         return list(struct.unpack_from("<%dQ" % min(count, cap), buf.raw, 8))
+
+    def kill(self) -> None:
+        """End every process in the Job and wait for them, keeping the handles
+        and streams open so the caller can finish reading output first."""
+        with self._lock:
+            if self._closed or self._job is None:
+                return
+            self._win.TerminateJob(self._job, 1)
+            if self._proc is not None:
+                self._win.WaitForSingle(self._proc, 5000)
 
     def terminate(self) -> None:
         """Kill the whole Job tree and release every handle. Idempotent."""

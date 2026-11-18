@@ -207,7 +207,8 @@ def _refused_editing_tools(registry, session_id: str) -> dict[str, str]:
 
 def _without_refused_owner_tools(result: TurnAssembly, session_id: str) -> TurnAssembly:
     """Whatever the assembler, leave out owner process tools (the owner shell,
-    0009) and the project-editing tools (0019) that this session may not use,
+    0009), the project-editing tools (0019) and the sandboxed command (0021)
+    that this session may not use,
     so the model never sees them. The tools still refuse on their own; this
     only trims the table."""
     from dataclasses import replace
@@ -216,10 +217,11 @@ def _without_refused_owner_tools(result: TurnAssembly, session_id: str) -> TurnA
 
     def tool_loop(tools_config: "ToolsConfig") -> ToolLoopPlan:
         plan = inner(tools_config)
-        from personai.tools.policy_engine import refused_owner_tools
+        from personai.tools.policy_engine import refused_owner_tools, refused_sandboxed_tools
 
         refused = refused_owner_tools(plan.registry, session_id)
         refused.update(_refused_editing_tools(plan.registry, session_id))
+        refused.update(refused_sandboxed_tools(plan.registry, session_id))
         if not refused:
             return plan
         for name, why in refused.items():

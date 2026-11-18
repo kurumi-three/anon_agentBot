@@ -30,6 +30,8 @@ export function registerBuiltinToolDisplays(): void {
   registerToolDisplay({ name: 'get_screen_summary', label: '查看屏幕' });
   registerToolDisplay({ name: 'external_command', label: '运行命令', kind: 'command' });
   registerToolDisplay({ name: 'run_shell', label: 'PowerShell 命令', kind: 'command' });
+  // 0021: the sandboxed command of the pet space.
+  registerToolDisplay({ name: 'run_command', label: '沙箱命令', kind: 'command' });
   registerToolDisplay({
     name: 'external_file_change',
     label: '修改项目文件',

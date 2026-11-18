@@ -36,6 +36,13 @@ def current_session_id():
     return current()[0]
 
 
+def session_policy(session_id):
+    """A session's saved file policy by id, or None (0021: turn assembly asks
+    before any tool context is bound)."""
+    from personai.agent.file_permissions import get
+    return get(session_id)
+
+
 def receipt_for_written_file(path, *, config=None):
     """A delivery receipt for a file a tool has just written (0019)."""
     from personai.agent.artifacts import receipt_for_written_file as receipt
