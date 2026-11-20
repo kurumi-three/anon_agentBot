@@ -236,6 +236,44 @@ def open_to_app_packages(directory: Path) -> bool:
     return open_
 
 
+def _cache_readable(directories: list[Path]) -> None:
+    """Answer ``open_to_app_packages`` for many directories in one PowerShell.
+
+    One process per directory made the first sandboxed command of a session
+    take tens of seconds on a long PATH (measured on this machine: 47 PATH
+    entries x ~0.6s = 28s). The script prints one ``yes``/``no`` per directory
+    in the order given, so paths are never parsed back. A short answer leaves
+    the cache untouched and the per-directory path above still decides.
+    """
+    todo = [d for d in directories if _key(d) not in _readable_cache]
+    if not todo:
+        return
+    listed = ",\n".join("'" + str(d).replace("'", "''") + "'" for d in todo)
+    script = (
+        "$sid = New-Object Security.Principal.SecurityIdentifier 'S-1-15-2-1'; "
+        "$want = [Security.AccessControl.FileSystemRights]::ReadAndExecute; "
+        "foreach ($d in @(" + listed + ")) { "
+        "try { $a = Get-Acl -LiteralPath $d -ErrorAction Stop } catch { Write-Output 'no'; continue }; "
+        "$ok = $a.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { "
+        "$_.IdentityReference -eq $sid -and $_.AccessControlType -eq 'Allow' -and "
+        "($_.FileSystemRights -band $want) -eq $want }; "
+        "if ($ok) { Write-Output 'yes' } else { Write-Output 'no' } }"
+    )
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    try:
+        result = subprocess.run(
+            [str(powershell_path()), "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=60, check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        answers = (result.stdout or "").split()
+    except (OSError, subprocess.SubprocessError):
+        return
+    if len(answers) != len(todo):
+        return
+    for directory, answer in zip(todo, answers):
+        _readable_cache[_key(directory)] = answer.strip().lower() == "yes"
+
+
 # --- granting -----------------------------------------------------------------
 
 def _icacls(*args: str) -> subprocess.CompletedProcess:
@@ -398,8 +436,12 @@ def environment(project: Path) -> dict[str, str]:
     from personai.security.job_process import environment_from
     env = environment_from(_ENVIRONMENT)
     readable = [*system_directories(), *approved_toolchain()]
+    host = _host_path_entries()
+    # One batched ACL query for the PATH entries the other checks cannot settle
+    # cheaply; the comprehension below then answers from the cache.
+    _cache_readable([d for d in host if not _inside(d, readable) and not _inside(d, [project])])
     # Keep the user's own PATH order for the directories the sandbox can use.
-    ordered = [d for d in _host_path_entries()
+    ordered = [d for d in host
                if _inside(d, readable) or _inside(d, [project]) or open_to_app_packages(d)]
     for directory in readable:
         if not any(_key(directory) == _key(d) for d in ordered):
@@ -431,7 +473,7 @@ def run(command: str, *, project: Path, cwd: Path, timeout: float, should_stop: 
     if os.name != "nt":
         raise CommandSandboxError("unavailable", "当前平台不支持沙箱命令。")
     from personai.security import sandbox_windows as sw
-    from personai.security.job_process import _Collector, oem_codepage
+    from personai.security.job_process import _Collector
     try:
         project_cap = ensure_project_grant(project)
         caps = (project_cap, sw.CapabilitySid.derive(TOOLCHAIN_CAPABILITY),
@@ -481,6 +523,6 @@ def run(command: str, *, project: Path, cwd: Path, timeout: float, should_stop: 
         reader.join(5)
         proc.terminate()
         profile.close()
-    output, _ = collector.text(oem_codepage())
+    output, _ = collector.text(None)
     return CommandOutcome(reason=reason, exit_code=exit_code, output=output,
                           seconds=round(time.monotonic() - started, 3))

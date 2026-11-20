@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from personai.agent import turn_journal
 from personai.common import event_bus
 from personai.config import get_personai_dir
 
@@ -523,6 +524,7 @@ def start_turn(
                 now,
             ),
         )
+        turn_journal.append(conn, turn_id, "turn/start", now)
         conn.execute(
             "UPDATE agent_sessions SET status = 'running', updated_at = ? WHERE id = ?",
             (now, session_id),
@@ -626,7 +628,20 @@ def get_turn_by_client_submit_id(
     return _row(row)
 
 
-def finish_turn(turn_id: str, status: str = "completed") -> bool:
+def record_step_start(turn_id: str) -> None:
+    """Record the next model step for a live turn."""
+    with _write_lock, _connect() as conn:
+        turn_journal.start_step(conn, turn_id, _now_iso())
+
+
+def list_turn_events(turn_id: str, *, after: int = 0, limit: int = 100) -> list[dict]:
+    """Return up to 200 lifecycle records after the cursor, in append order."""
+    with _connect() as conn:
+        return turn_journal.read(conn, turn_id, after=after, limit=limit)
+
+
+def finish_turn(turn_id: str, status: str = "completed", *, reason: str = "") -> bool:
+    """Settle once. Optional reason is an internal code, never an error message."""
     status = str(status or "completed").strip()
     now = _now_iso()
     with _write_lock, _connect() as conn:
@@ -636,10 +651,13 @@ def finish_turn(turn_id: str, status: str = "completed") -> bool:
         ).fetchone()
         if row is None:
             return False
-        conn.execute(
-            "UPDATE agent_turns SET status = ?, completed_at = ? WHERE id = ?",
+        result = conn.execute(
+            "UPDATE agent_turns SET status = ?, completed_at = ? WHERE id = ? AND completed_at IS NULL",
             (status, now, turn_id),
         )
+        if not result.rowcount:
+            return True
+        turn_journal.append(conn, turn_id, "turn/end", now, data={"status": status, "reason": reason or status})
         conn.execute(
             "UPDATE agent_sessions SET updated_at = ? WHERE id = ?",
             (now, row["session_id"]),

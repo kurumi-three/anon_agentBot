@@ -182,6 +182,9 @@ class ToolRegistry:
             result = (spec.cancellable_handler(args, should_stop or (lambda: False))
                       if spec.cancellable_handler else spec.handler(args))
         except Exception as exc:  # noqa: BLE001
+            from .ask_user import QuestionTimedOut
+            if isinstance(exc, QuestionTimedOut):
+                raise
             if isinstance(exc, PathSandboxError):
                 # 沙箱拒绝是预期结果，不是工具坏了：不打 warning 刷日志，
                 # 但要给模型可执行的下一步，否则它只会向用户复述错误。

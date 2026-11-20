@@ -6,7 +6,7 @@ from itertools import chain
 from typing import Optional
 import httpx
 from personai.common.log import get_logger
-from .model_config import ModelConfig
+from .model_config import ModelConfig, context_window_value
 from .adapters import ProviderAdapter, _chunk_usage, _chunk_delta
 from . import provider_protocols
 from .provider_protocols import ProviderResponseError, ProviderHTTPError
@@ -453,12 +453,25 @@ def stream_chat(
     raise AssertionError("unreachable")
 
 
-def list_models(config: ModelConfig, adapter: ProviderAdapter, *, timeout: float, should_stop=None) -> list[str]:
+def list_model_catalog(config: ModelConfig, adapter: ProviderAdapter, *, timeout: float,
+                       should_stop=None) -> dict[str, int | None]:
     payload = _get_bytes(config.base_url.rstrip('/') + '/models', headers=adapter.headers(config),
                          timeout=timeout, should_stop=should_stop, max_bytes=1_000_000)
     data = json.loads(payload)
     rows = data.get('data') if isinstance(data, dict) else None
     if not isinstance(rows, list):
         raise ValueError('服务未返回兼容的模型列表，请手动填写模型名。')
-    return sorted({row['id'] for row in rows if isinstance(row, dict)
-                   and isinstance(row.get('id'), str) and 0 < len(row['id']) <= 200})[:1000]
+    candidates: dict[str, set[int]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        model = row.get('id')
+        if not isinstance(model, str) or not 0 < len(model) <= 200:
+            continue
+        windows = candidates.setdefault(model, set())
+        # Total context only. Max input/output tokens are different limits.
+        for field in ('context_length', 'context_window', 'max_model_len'):
+            if (window := context_window_value(row.get(field))) is not None:
+                windows.add(window)
+    return dict(sorted((model, next(iter(windows)) if len(windows) == 1 else None)
+                       for model, windows in candidates.items())[:1000])

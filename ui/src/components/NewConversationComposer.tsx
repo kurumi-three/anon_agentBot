@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { ComposerForm, type SlashCommandLookup } from './ComposerForm';
 import type { FilePolicy } from '../types';
 import type { PendingImage } from '../lib/image-paste';
 import { ImageChips } from './ImageChips';
@@ -16,42 +16,23 @@ export function NewConversationComposer(props: {
   onPreset: (preset: string) => void;
   onChooseWorkspace: () => void;
   onCreateTask: () => void;
+  slashCommands?: SlashCommandLookup;
   images?: PendingImage[];
   imageError?: string;
   onPasteImage?: (event: { clipboardData: DataTransfer | null }) => boolean;
   onRemoveImage?: (attachmentId: string) => void;
 }) {
-  const input = useRef<HTMLTextAreaElement>(null);
-  const { bridgeReady, busy, focusKey } = props;
-  useEffect(() => {
-    if (focusKey > 0 && bridgeReady && !busy) input.current?.focus();
-  }, [focusKey, bridgeReady, busy]);
-  const disabled = !bridgeReady || busy;
+  const disabled = !props.bridgeReady || props.busy;
   const policy = props.permission;
   const showWarning = policy?.mode === 'danger-full-access' || policy?.mode === 'workspace-write';
-  const send = () => {
-    if (disabled) return;
-    if (!props.draft.trim() && !props.images?.length) return;
-    props.onSend();
-  };
   return <footer className="composer new-chat-composer" aria-label="新对话输入区">
     {props.error && <p className="composer-error" role="alert">{props.error}</p>}
     {props.imageError && <p className="composer-error" role="alert">{props.imageError}</p>}
     <ImageChips images={props.images || []} onRemove={id => props.onRemoveImage?.(id)} disabled={disabled} />
-    <form className="composer-form" onSubmit={event => { event.preventDefault(); send(); }}>
-      <textarea ref={input} aria-label="新对话内容" placeholder="输入消息，或粘贴图片…"
-        value={props.draft} onChange={event => props.onDraft(event.target.value)} disabled={disabled}
-        onPaste={event => { if (props.onPasteImage?.(event)) event.preventDefault(); }}
-        onKeyDown={event => {
-          if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
-            event.preventDefault(); send();
-          }
-        }} />
-      <button className="toolbar-btn primary send-btn" type="submit"
-        disabled={disabled || (!props.draft.trim() && !props.images?.length)}>
-        {busy ? '发送中…' : '发送'}
-      </button>
-    </form>
+    <ComposerForm value={props.draft} onChange={props.onDraft} onSend={props.onSend} disabled={disabled}
+      inputLabel="新对话内容" placeholder="输入消息，或粘贴图片…" focusKey={props.focusKey}
+      sendLabel={props.busy ? '发送中…' : '发送'} hasImages={Boolean(props.images?.length)}
+      onPasteImage={props.onPasteImage} slashCommands={props.slashCommands} status="当前还没有会话。" />
     <div className="new-chat-toolbar">
       <div className="new-chat-actions">
         {props.workspace && <button type="button" className="composer-workspace" disabled={disabled}

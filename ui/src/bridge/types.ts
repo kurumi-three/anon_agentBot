@@ -49,6 +49,12 @@ export type ChatModelsReply = { ok: boolean; selection?: ChatModelSelection; err
 
 export type SettingsReply = { ok: boolean; url?: string; reason?: string };
 
+export type SlashCommandsReply =
+  | { kind: 'catalog'; directory: string; names: string[] }
+  | { kind: 'template'; body: string }
+  | { kind: 'unknown' }
+  | { kind: 'error'; error: string };
+
 export type NativeCallback = (payload: string) => void;
 export type NativeSignal = {
   connect(callback: NativeCallback): void;
@@ -88,6 +94,7 @@ export type NativeBridge = {
   uploadImage?(dataUrl: string, callback: NativeCallback): void;
   sessionPermissions?(sessionId: string, callback: NativeCallback): void;
   setSessionPermissions?(sessionId: string, preset: string, approval: string, revision: number, callback: NativeCallback): void;
+  slashCommands?(name: string, callback: NativeCallback): void;
   workspaceInfo?(callback: NativeCallback): void;
   chooseWorkspace?(callback: NativeCallback): void;
   createConfirmedTask(title: string, desc: string, contractJson: string, runtimeKind?: string, workspaceRoot?: string, filePreset?: string, callback?: NativeCallback): void;
@@ -257,6 +264,7 @@ export type TaskBridgeClient = {
   ): Promise<DiscussionControlResponse>;
   createTask(title: string, desc: string): Promise<Snapshot>;
   sendChat(text: string): Promise<ConfirmedTaskResponse>;
+  slashCommands(name: string): Promise<SlashCommandsReply>;
   workspaceInfo(): Promise<WorkspaceInfo>;
   chooseWorkspace(): Promise<WorkspaceInfo>;
   startChat(text: string, root: string, preset: string, attachments?: AttachmentRefJson[]): Promise<ConfirmedTaskResponse>;

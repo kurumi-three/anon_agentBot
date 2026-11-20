@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
 from personai.agent import sessions as agent_sessions
 from personai.common import event_bus
 from personai.agent.runtime import (
+    INTERACTION_DECISIONS,
+    QUESTION_ANSWER_MAX_LENGTH,
     AgentTargetDisabled,
     AgentTargetNotFound,
     RuntimeAdapterRegistry,
@@ -23,11 +25,13 @@ from personai.agent.runtime import (
     RuntimeEvents,
     RuntimeLaunchError,
     RuntimeRequest,
+    interaction_reply_error,
 )
 from personai.agent.targets import AgentTargetCatalog, get_agent_target_catalog
 
 if TYPE_CHECKING:
     from personai.agent.context_service import ContextService
+    from personai.tools.hooks import BeforeToolCallHooks
 
 CancelCallback = Callable[[], None]
 SendInputCallback = Callable[[str], Any]
@@ -94,7 +98,7 @@ class AgentHost:
         self._submit_lock = threading.RLock()
         self._runtimes: dict[str, RuntimeBinding] = {}
         self._pending_interactions: dict[tuple[str, str], dict[str, Any]] = {}
-        self._interaction_responses: dict[tuple[str, str], dict[str, Any]] = {}
+        self._interaction_responses: dict[tuple[str, str, str], dict[str, Any]] = {}
 
     @property
     def memory_service(self):
@@ -415,7 +419,8 @@ class AgentHost:
         root_session_id: str,
     ) -> dict[str, Any]:
         payload = dict(interaction or {})
-        if str(payload.get("type") or "") != "confirmation":
+        kind = str(payload.get("type") or "")
+        if kind not in {"confirmation", "question"}:
             return payload
         status = str(payload.get("status") or "").strip().lower()
         interaction_id = str(payload.get("interactionId") or "").strip()
@@ -433,7 +438,7 @@ class AgentHost:
                 "targetId": target_id,
                 "parentSessionId": parent_session_id,
                 "rootSessionId": root_session_id or session_id,
-                "type": "confirmation",
+                "type": kind,
                 "status": "waiting",
                 "title": str(payload.get("title") or "需要你的确认"),
                 "message": str(payload.get("message") or "当前操作需要确认后才能继续。"),
@@ -448,6 +453,8 @@ class AgentHost:
                 "createdAt": str(payload.get("createdAt") or "")
                 or datetime.now(timezone.utc).isoformat(),
             }
+            if kind == "question":
+                pending["maxLength"] = QUESTION_ANSWER_MAX_LENGTH
             with self._interaction_lock:
                 self._pending_interactions[key] = pending
         else:
@@ -498,11 +505,12 @@ class AgentHost:
         normalized_interaction = str(interaction_id or "").strip()
         normalized_decision = str(decision or "").strip().lower()
         submit_id = str(client_submit_id or "").strip()
-        if normalized_decision not in {"approve", "reject", "revise"}:
+        note = str(content or "").strip()
+        if normalized_decision not in INTERACTION_DECISIONS:
             return {"ok": False, "reason": "invalid_decision", "sessionId": normalized_session}
         if not normalized_session or not normalized_interaction or not submit_id:
             return {"ok": False, "reason": "invalid_request", "sessionId": normalized_session}
-        response_key = (normalized_session, submit_id)
+        response_key = (normalized_session, normalized_interaction, submit_id)
         interaction_key = (normalized_session, normalized_interaction)
         with self._interaction_lock:
             duplicate = self._interaction_responses.get(response_key)
@@ -521,6 +529,9 @@ class AgentHost:
                     "reason": "interaction_stale",
                     "sessionId": normalized_session,
                 }
+            error = interaction_reply_error(pending["type"], normalized_decision, note)
+            if error:
+                return {"ok": False, "reason": error, "sessionId": normalized_session}
             binding = self._runtime_binding(normalized_session)
             if binding is None or binding.respond_interaction is None:
                 return {
@@ -533,7 +544,7 @@ class AgentHost:
             outcome = binding.respond_interaction(
                 normalized_interaction,
                 normalized_decision,
-                str(content or "").strip(),
+                note,
             )
         except Exception as exc:  # noqa: BLE001
             outcome = {"ok": False, "reason": "response_failed", "error": str(exc)}
@@ -549,24 +560,24 @@ class AgentHost:
                 else "response_failed",
                 "sessionId": normalized_session,
             }
-        response_text = {
-            "approve": "已允许 Agent 执行该操作。",
-            "reject": "已拒绝 Agent 执行该操作。",
-            "revise": "已要求 Agent 修改方案后重新确认。",
-        }[normalized_decision]
-        note = str(content or "").strip()
-        if note:
-            response_text += f"\n补充要求：{note}"
-        try:
-            self.append_message(
-                str(pending.get("rootSessionId") or normalized_session),
-                role="user",
-                kind="interaction_response",
-                content=response_text,
-                agent_id=str(pending.get("targetId") or ""),
-            )
-        except Exception:
-            pass
+        if normalized_decision != "answer":
+            response_text = {
+                "approve": "已允许 Agent 执行该操作。",
+                "reject": "已拒绝 Agent 执行该操作。",
+                "revise": "已要求 Agent 修改方案后重新确认。",
+            }[normalized_decision]
+            if note:
+                response_text += f"\n补充要求：{note}"
+            try:
+                self.append_message(
+                    str(pending.get("rootSessionId") or normalized_session),
+                    role="user",
+                    kind="interaction_response",
+                    content=response_text,
+                    agent_id=str(pending.get("targetId") or ""),
+                )
+            except Exception:
+                pass
         result = {
             "ok": True,
             "reason": "accepted",
@@ -1216,10 +1227,20 @@ class AgentHost:
             approval_available = approval_available and (spec_reader(parent_session_id) or {}).get('approvalAvailable', True) is True
         from personai.agent.session_identity import SessionIdentity
         identity = SessionIdentity.from_session(session, profile, workspace_root=(file_policy or {}).get('root') or '')
+        desktop_chat = identity.channel == 'desktop' and (profile or {}).get('channel') == 'desktop'
+        manual_task = (identity.channel == 'task' and session.get('kind') == 'task'
+                       and launch_spec.get('taskOrigin') == 'manual')
+        context_compaction = (
+            desktop_chat and not parent_session_id and session.get('kind') == 'chat'
+            and session.get('runtime_kind') == 'chat_api' and not turn.get('retry_of_turn_id')
+            and operation != 'resume' and self._store is agent_sessions
+        )
         return RuntimeRequest(
             identity=identity,
+            context_compaction=context_compaction,
             context_builder=self._context_service.prepare,
             approval_available=approval_available,
+            question_available=not parent_session_id and (desktop_chat or manual_task),
             pause_on_tool_budget=(
                 launch_spec.get("pauseOnToolBudget") is True
                 or not profile and not parent_session_id
@@ -1392,7 +1413,7 @@ def get_agent_host() -> AgentHost:
     return _default_host
 
 
-def assemble_agent_host(models: Callable[[], Any]) -> AgentHost:
+def assemble_agent_host(models: Callable[[], Any], *, tool_hooks: BeforeToolCallHooks | None = None) -> AgentHost:
     """Composition-root wiring: give the default Host's chat runtime its model resolver.
 
     Called once by each application entry point before any turn can start.
@@ -1404,5 +1425,5 @@ def assemble_agent_host(models: Callable[[], Any]) -> AgentHost:
     from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
 
     _default_host._models = models
-    _default_host.register_runtime_adapter(ChatApiRuntimeAdapter(models=models), replace=True)
+    _default_host.register_runtime_adapter(ChatApiRuntimeAdapter(models=models, tool_hooks=tool_hooks), replace=True)
     return _default_host

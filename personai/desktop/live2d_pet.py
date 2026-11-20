@@ -28,16 +28,9 @@ from personai.common.log import get_logger
 
 _log = get_logger("live2d_pet")
 
-# 事件名 → Live2D motion 组名的默认映射。不同模型组名各异，命中不到就安全 no-op；
-# 框架阶段先给 Cubism 样板模型常见的组名，真机可按所用模型再调。
-_DEFAULT_MOTION_MAP: dict[str, str] = {
-    "idle": "Idle",
-    "thinking": "Idle",
-    "cheerful": "TapBody",
-    "waving": "TapBody",
-    "serious": "Idle",
-    "shy": "TapBody",
-}
+# 事件名 → Live2D motion 组名的映射由模型档案按自带组名推导（live2d_profile.
+# resolve_motion_map），换模型不改代码。这里不再写死 Idle / TapBody：组名五花八门
+# （idle_01 / 待机 / tap_body / m01），写死的表在多数模型上等于什么都不播。
 
 # 立绘默认宽高比（无模型 canvas 信息时用）：全身 Live2D 模型通常 2:1 竖向。
 _DEFAULT_ASPECT = 2.0
@@ -147,15 +140,11 @@ class Live2DPet(QWidget):
         self._last_cursor = None
         self._liveness: dict = {}
         self._animation_name = ""
-        # 只保留模型真实存在的动作组,其余映射剔除(避免每帧 MotionGroup not found 刷屏)
-        groups = set(self._profile.motion_groups)
-        self._motion_map = {
-            k: v for k, v in _DEFAULT_MOTION_MAP.items() if v in groups
-        }
-        # 模型有 Idle 但没有 TapBody 之类时,把落空的事件退回 Idle,至少有动作可播
-        if "Idle" in groups:
-            for k in _DEFAULT_MOTION_MAP:
-                self._motion_map.setdefault(k, "Idle")
+        # 动作映射来自模型自己的组名。模型没有任何动作组时两张表都是空的，
+        # set_animation 就退化成纯参数手势（面捕模型本来就没有 motion 文件）。
+        self._motion_map = dict(self._profile.motion_map)
+        if self._profile.motion_groups and not self._motion_map:
+            _log.warning("模型动作组无法映射到任何意图：%s", list(self._profile.motion_groups))
 
         # 宽高比：优先用模型 canvas，否则默认竖向。
         self._aspect = _DEFAULT_ASPECT

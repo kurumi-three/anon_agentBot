@@ -56,8 +56,9 @@ def check_provider(body):
         started = time.monotonic()
         try:
             if body.operation == 'models':
-                models = get_model_service().list_models(config, timeout=10)
-                return {'ok': True, 'models': models, 'message': f'已读取 {len(models)} 个模型；列表不代表所有模型都支持聊天。'}
+                catalog = get_model_service().list_model_catalog(config, timeout=10)
+                return {'ok': True, 'models': list(catalog), 'contextWindows': catalog,
+                        'message': f'已读取 {len(catalog)} 个模型；列表不代表所有模型都支持聊天。'}
             if not config.model:
                 raise ValueError('请先填写或选择要测试的模型。')
             if uses_local_model(config):

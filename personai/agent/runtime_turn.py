@@ -101,6 +101,7 @@ class RuntimeTurn:
             on_message=self.on_message,
             on_interaction=self.on_interaction,
             on_tool_evidence=self.on_tool_evidence,
+            on_step_start=self.on_step_start,
             on_error=self.on_error,
             on_finished=self.finalize,
             on_provider_session_id=self.on_provider_session_id,
@@ -151,19 +152,43 @@ class RuntimeTurn:
     def on_interaction(self, interaction: dict[str, Any]) -> None:
         if not self.is_current():
             return
+        event = dict(interaction or {})
+        answer = event.pop("answer", "") if event.get("type") == "question" else ""
         payload = self._host._track_runtime_interaction(
-            dict(interaction or {}),
+            event,
             session_id=self.session_id,
             turn_id=self.turn_id,
             target_id=self.target_id,
             parent_session_id=self.parent_session_id,
             root_session_id=self.root_session_id,
         )
+        if payload.get("type") == "question" and payload.get("status") in {"answered", "timed_out"}:
+            try:
+                self._host.append_message(
+                    self.session_id, role="assistant", kind="clarification_question",
+                    content=payload["message"],
+                    agent_id=self.agent_id, turn_id=self.turn_id,
+                )
+                if answer:
+                    self._host.append_message(
+                        self.session_id, role="user", kind="clarification_answer", content=answer,
+                        agent_id=self.agent_id, turn_id=self.turn_id,
+                    )
+            except Exception:
+                pass
         self._publish("agent.runtime.interaction", interaction=payload)
         # Channels answer confirmations by session; a new conversation is bound
         # only after submit returns, so say which session and turn asked.
         _safe_callback(self.downstream.on_interaction,
                        {**payload, "sessionId": self.session_id, "turnId": self.turn_id})
+
+    def on_step_start(self) -> None:
+        with self._lock:
+            if self._closed or not self.is_current():
+                return
+            if self._host._store is agent_sessions:
+                agent_sessions.record_step_start(self.turn_id)
+        _safe_callback(self.downstream.on_step_start)
 
     def on_tool_evidence(self, evidence: dict[str, Any]) -> None:
         # Serialize with settlement so a late callback cannot insert a new
@@ -229,7 +254,10 @@ class RuntimeTurn:
             except Exception as exc:  # Evidence cleanup must not strand the session.
                 persistence_error = str(exc)
         try:
-            store.finish_turn(self.turn_id, normalized)
+            if missing_message and store is agent_sessions:
+                store.finish_turn(self.turn_id, normalized, reason="missing_final_message")
+            else:
+                store.finish_turn(self.turn_id, normalized)
             # Keep the binding installed until both writes finish. A new turn
             # therefore cannot start between old-turn and session settlement
             # and be overwritten by this generation.
@@ -251,7 +279,10 @@ class RuntimeTurn:
         self._append_error(value)
         store = self._host._store
         try:
-            store.finish_turn(self.turn_id, "failed")
+            if store is agent_sessions:
+                store.finish_turn(self.turn_id, "failed", reason="launch_failed")
+            else:
+                store.finish_turn(self.turn_id, "failed")
         except Exception:
             pass
         try:

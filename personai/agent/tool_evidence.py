@@ -8,8 +8,9 @@ from datetime import datetime, timezone
 from itertools import islice
 from typing import Any
 
-from personai.agent import sessions as agent_sessions
+from personai.agent import sessions as agent_sessions, turn_journal
 from personai.common import event_bus
+from personai.tools.hooks import sanitize_hook_records
 
 _ACTIVE = {"pending", "waiting", "running"}
 _TERMINAL = {"completed", "failed", "rejected", "skipped", "cancelled", "interrupted"}
@@ -100,6 +101,7 @@ def sanitize_event(event: dict, *, secrets: tuple[str, ...] = ()) -> dict:
         "durationMs": max(0, int(duration)) if isinstance(duration, (int, float)) and math.isfinite(duration) else None,
         "executed": event.get("executed") if isinstance(event.get("executed"), bool) else None,
         "artifacts": normalize_outputs(event.get("artifacts"), secrets=secrets),
+        **({"hookDecisions": hooks} if (hooks := sanitize_hook_records(event.get("hookDecisions"))) else {}),
     }
 
 
@@ -143,6 +145,8 @@ def record(session_id: str, turn_id: str, event: dict) -> dict:
               data["resultSummary"], data["error"], data["executed"], data["durationMs"],
               now, now, now if status in _TERMINAL else None))
         row = conn.execute("SELECT * FROM agent_tool_executions WHERE id=?", (data["executionId"],)).fetchone()
+        turn_journal.record_tool(conn, row, first=existing is None, terminal=status in _TERMINAL,
+                                 hooks=data.get("hookDecisions"))
         from personai.agent.artifacts import record_outputs
         outputs = record_outputs(conn, _item(row), data['artifacts'])
     result = _item(row)

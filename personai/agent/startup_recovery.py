@@ -61,12 +61,15 @@ def recover_stale_sessions(
             continue
         turns = store.list_active_turns(session_id)
         turn_ids = [str(turn.get("id") or "") for turn in turns if str(turn.get("id") or "")]
-        for turn_id in turn_ids:
-            store.finish_turn(turn_id, "interrupted")
-        store.finish_session(session_id, terminal_status)
         if store is agent_sessions:
             from personai.agent import tool_evidence
             tool_evidence.settle(session_id, reason="runtime_lost")
+        for turn_id in turn_ids:
+            if store is agent_sessions:
+                store.finish_turn(turn_id, "interrupted", reason="runtime_lost")
+            else:
+                store.finish_turn(turn_id, "interrupted")
+        store.finish_session(session_id, terminal_status)
         if terminal_status == "interrupted":
             store.append_message(
                 session_id, role="system", kind="lifecycle",

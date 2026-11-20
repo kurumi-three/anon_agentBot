@@ -192,7 +192,7 @@ def logs(query, level, offset, limit, sanitize):
 
 def settings_snapshot():
     from personai.common.settings_store import load_provider_settings
-    from personai.providers.model_config import context_window_value
+    from personai.providers.model_config import context_window_value, detected_context_window
     from personai.metrics.usage_values import normalize_pricing, price_rate_value
     settings = load_provider_settings()
     cfg = settings.app_config
@@ -201,6 +201,7 @@ def settings_snapshot():
                    ('temperature', 0.7), ('enabled', True), ('protocol', 'openai'), ('thinkingMode', 'default'), ('supportsImages', False))} |
                  {'hasCredential': bool(p.get('apiKey') or p.get('apiKeyStored')),
                   'contextWindow': context_window_value(p.get('contextWindow')),
+                  'detectedContextWindow': detected_context_window(p),
                   'priceRate': price_rate_value(p.get('priceRate')),
                   'pricing': normalize_pricing(p.get('pricing')),
                   'hasBalanceToken': bool(p.get('balanceToken')),
@@ -316,6 +317,7 @@ def lift_fallback_rest(provider_id: str):
 
 def save_provider(body):
     from personai.common import settings_store as store
+    from personai.providers.model_config import context_window_scope
     with store._settings_lock:
         settings = store.load_provider_settings()
         check_revision([settings.app_config, settings.providers], body.revision)
@@ -326,6 +328,8 @@ def save_provider(body):
         else:
             provider = {'id': store.new_provider_id()}
             settings.providers.append(provider)
+        prior_scope = context_window_scope(provider)
+        credential_changed = body.credential is not None and body.credential != provider.get('apiKey', '')
         provider.update(name=body.name, baseUrl=store.normalize_base_url(body.baseUrl),
                         model=body.model, temperature=body.temperature, enabled=body.enabled, protocol=body.protocol, thinkingMode=body.thinkingMode)
         # Older clients omit capabilities; keep an existing declaration on edit.
@@ -337,6 +341,14 @@ def save_provider(body):
                 provider.pop('contextWindow', None)
             else:
                 provider['contextWindow'] = body.contextWindow
+        scope = context_window_scope(provider)
+        if 'detectedContextWindow' in body.model_fields_set:
+            if body.detectedContextWindow is None:
+                provider.pop('detectedContextWindow', None)
+            else:
+                provider['detectedContextWindow'] = {**scope, 'tokens': body.detectedContextWindow}
+        elif scope != prior_scope or credential_changed:
+            provider.pop('detectedContextWindow', None)
         # Same rule for prices: an older client leaves them as they are.
         if 'priceRate' in body.model_fields_set:
             if body.priceRate is None or body.priceRate == 1:

@@ -11,7 +11,7 @@ import type {
   FilePolicyReply,
 } from '../types';
 
-import type {NativeBridge, NativeCallback, TaskBridgeClient, UploadImageReply, MessageImageReply, SettingsReply, ChatModelsReply} from './types';
+import type {NativeBridge, NativeCallback, TaskBridgeClient, UploadImageReply, MessageImageReply, SettingsReply, ChatModelsReply, SlashCommandsReply} from './types';
 import {parseSnapshot, parseJson, parseSessionDetail} from './parse';
 
 export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBridgeClient {
@@ -367,6 +367,20 @@ export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBri
     sendChat: (text) => callJson<ConfirmedTaskResponse>('sendChat',
       { result: { ok: false, error: '发送结果未确认，请查看会话列表，避免重复发送。' }, snapshot: parseSnapshot('{}') },
       text),
+    slashCommands: name => new Promise<SlashCommandsReply>(resolve => {
+      const fn = nativeBridge.slashCommands;
+      if (!fn) { resolve({ kind: 'error', error: '当前桌面端不支持读取命令模板。' }); return; }
+      const timer = window.setTimeout(() => resolve({ kind: 'error', error: '命令模板读取超时，请重试。' }), 8000);
+      try {
+        fn(name, payload => {
+          window.clearTimeout(timer);
+          resolve(parseJson<SlashCommandsReply>(payload, { kind: 'error', error: '无法读取命令模板。' }));
+        });
+      } catch {
+        window.clearTimeout(timer);
+        resolve({ kind: 'error', error: '无法读取命令模板。' });
+      }
+    }),
     // 旧桌面端可能没有这两个 slot，缺失时要给出可读降级而不是抛异常炸掉左栏。
     workspaceInfo: () => new Promise<WorkspaceInfo>((resolve) => {
       const fn = nativeBridge.workspaceInfo;

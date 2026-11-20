@@ -208,7 +208,7 @@ export type AgentSessionCard = AgentSessionRecord & {
   /** Saved chat channel ("desktop", "qq", …); empty for tasks and discussions. */
   channel?: string;
   error?: string;
-  errorReason?: 'provider_error' | 'network_error' | 'agent_error' | 'execution_error' | 'tool_budget' | 'tool_protocol' | null;
+  errorReason?: 'provider_error' | 'network_error' | 'agent_error' | 'execution_error' | 'tool_budget' | 'tool_protocol' | 'question_timeout' | null;
   participants: AgentSessionParticipant[];
   participantCount: number;
   messageCount: number;
@@ -281,7 +281,7 @@ export type AgentPendingInteraction = {
   targetId: string;
   parentSessionId: string;
   rootSessionId: string;
-  type: 'confirmation' | string;
+  type: 'confirmation' | 'question';
   status: string;
   title: string;
   message: string;
@@ -289,6 +289,7 @@ export type AgentPendingInteraction = {
   action: Record<string, unknown>;
   // Source, detection and destination notes; already appended to message.
   notes?: string[];
+  maxLength?: number;
   createdAt: string;
 };
 
@@ -471,7 +472,7 @@ export type SessionInputResponse = {
   snapshot: Snapshot;
 };
 
-export type InteractionDecision = 'approve' | 'reject' | 'revise';
+export type InteractionDecision = 'approve' | 'reject' | 'revise' | 'answer';
 
 export type InteractionResponseResult = {
   ok: boolean;

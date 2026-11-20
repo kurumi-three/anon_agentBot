@@ -1,4 +1,6 @@
-import type { AgentSessionCard, FilePolicy } from '../types';
+import type { AgentPendingInteraction, AgentSessionCard, FilePolicy } from '../types';
+import { sessionStatusLabel } from '../lib/derive';
+import { ComposerForm, type SlashCommandLookup } from './ComposerForm';
 import type { PendingImage } from '../lib/image-paste';
 import { ImageChips } from './ImageChips';
 
@@ -19,6 +21,8 @@ export function Composer(props: {
   continueDraft: string;
   onContinueDraft: (value: string) => void;
   onContinue: () => void;
+  slashCommands?: SlashCommandLookup;
+  waitingFor?: AgentPendingInteraction['type'];
   continueBusy: boolean;
   bridgeReady?: boolean;
   error?: string;
@@ -44,7 +48,9 @@ export function Composer(props: {
   const send = live ? onSendInstruction : onContinue;
   const images = props.images || [];
   const canSend = Boolean(value.trim()) || images.length > 0;
-  const submit = () => { if (!busy && canSend) send(); };
+  const sessionStatus = sessionStatusLabel(card.status, card.kind);
+  const waiting = props.waitingFor === 'question' ? '等待回答' : props.waitingFor === 'confirmation' ? '等待审批' : '';
+  const status = `当前会话：${waiting ? (paused ? `${sessionStatus}，${waiting}` : waiting) : sessionStatus}。`;
   // A running chat reply: with nothing typed, the send button is ■ and stops
   // the reply (like the pet chat). Typed text still sends as an added request.
   // Tasks and multi-helper sessions keep the separate pause control instead.
@@ -81,22 +87,14 @@ export function Composer(props: {
     {props.error && <p className="composer-error" role="alert">{props.error}</p>}
     {props.imageError && <p className="composer-error" role="alert">{props.imageError}</p>}
     <ImageChips images={images} onRemove={id => props.onRemoveImage?.(id)} disabled={busy} />
-    <form className="composer-form" onSubmit={event => { event.preventDefault(); submit(); }}>
-      <textarea value={value} onChange={event => change(event.target.value)} disabled={busy}
-        aria-label={card.kind === 'chat' ? '消息' : live ? '补充任务要求' : '继续补充要求'}
-        placeholder={mode === 'archived' ? '基于这份记录，接下来需要做什么？' : paused ? '先补充要求，继续执行后处理…' : '继续补充要求，或粘贴图片…'}
-        onPaste={event => { if (props.onPasteImage?.(event)) event.preventDefault(); }}
-        onKeyDown={event => {
-          if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229 && !event.shiftKey) {
-            event.preventDefault(); submit();
-          }
-        }} />
-      {stopMode
-        ? <button className="toolbar-btn danger send-btn stop-btn" type="button" aria-label="停止本次回复" title="停止本次回复"
-            onClick={() => props.onStop?.()} disabled={props.bridgeReady === false || Boolean(props.stopBusy)}>
-            {props.stopBusy ? '停止中…' : '■'}</button>
-        : <button className="toolbar-btn primary send-btn" type="submit" disabled={busy || !canSend}>{busy ? '处理中…' : mode === 'archived' ? '继续处理' : '发送'}</button>}
-    </form>
+    <ComposerForm key={`${card.id}:${mode}`} value={value} onChange={change} onSend={send} disabled={busy}
+      inputLabel={card.kind === 'chat' ? '消息' : live ? '补充任务要求' : '继续补充要求'}
+      placeholder={mode === 'archived' ? '基于这份记录，接下来需要做什么？' : paused ? '先补充要求，继续执行后处理…' : '继续补充要求，或粘贴图片…'}
+      sendLabel={busy ? '处理中…' : mode === 'archived' ? '继续处理' : '发送'} hasImages={images.length > 0}
+      onPasteImage={props.onPasteImage} slashCommands={props.slashCommands} status={status}
+      stopButton={stopMode && <button className="toolbar-btn danger send-btn stop-btn" type="button" aria-label="停止本次回复" title="停止本次回复"
+        onClick={() => props.onStop?.()} disabled={props.bridgeReady === false || Boolean(props.stopBusy)}>
+        {props.stopBusy ? '停止中…' : '■'}</button>} />
     <div className="composer-shortcut">Enter 发送 · Shift + Enter 换行 · 可直接粘贴图片</div>
   </footer>;
 }

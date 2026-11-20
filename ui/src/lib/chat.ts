@@ -410,7 +410,7 @@ export function buildChatItems(args: {
     .map((m) => [m.turn_id as string, m.created_at]));
   for (const [memberId, run] of streams) {
     const text = run.status === 'running' ? assistantMessageText(run.text, true) : '';
-    const activity = run.status === 'waiting' ? '等待你确认'
+    const activity = run.status === 'waiting' ? (run.interaction?.type === 'question' ? '等待你回答' : '等待你确认')
       : run.toolText ? run.toolText
       : run.fallbackTo ? `默认模型不可用，由 ${run.fallbackTo} 代答`
       : !text ? '思考中' : '';

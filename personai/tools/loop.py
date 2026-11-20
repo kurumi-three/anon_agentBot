@@ -17,6 +17,8 @@ from contextvars import ContextVar, copy_context
 from typing import Any, Callable, Optional
 
 from personai.common.log import get_logger
+from .ask_user import ASK_USER_TOOL, QuestionTimedOut
+from .hooks import BeforeToolCallHooks, run_before_tool_call
 from .registry import ToolRegistry
 from .types import ChatCompletionResult, ToolCall, ToolResult
 
@@ -370,6 +372,7 @@ def run_tool_loop_with_fallback(
     pause_on_budget: bool = False,
     parallel_searches: bool = False,
     approval_available: Optional[bool] = None,
+    tool_hooks: BeforeToolCallHooks | None = None,
     model_location: str = "unknown",
 ) -> str:
     """工具环 + 统一兜底:chat_panel 与 chat_api runtime 共用的编排入口。
@@ -397,6 +400,7 @@ def run_tool_loop_with_fallback(
             pause_on_budget=pause_on_budget,
             parallel_searches=parallel_searches,
             approval_available=approval_available,
+            tool_hooks=tool_hooks,
             model_location=model_location,
         )
     except ToolLoopError as exc:
@@ -508,8 +512,8 @@ def _confirmation_payload(call: ToolCall, spec: Any, round_idx: int) -> dict[str
 
 
 def _tool_attempt(call, registry, round_idx, deferred, checkpoint, stopped,
-                  emit_tool, request_approval, on_tool_evidence, *, executor=None):
-    from .file_sandbox import prepare_escalation, one_call, failure, current_policy
+                  emit_tool, request_approval, on_tool_evidence, *, executor=None, skip_reason="", hooks=()):
+    from .file_sandbox import RESERVED, prepare_escalation, one_call, failure, current_policy
     from .approval import request as request_file_approval, ApprovalTarget
     identity = {"executionId": f"tool-{uuid.uuid4().hex}", "callId": call.id,
                 "name": call.name, "round": round_idx, "arguments": call.arguments}
@@ -529,19 +533,51 @@ def _tool_attempt(call, registry, round_idx, deferred, checkpoint, stopped,
                    'callId': call.id, 'round': round_idx, 'ok': False})
         return result
 
-    evidence('pending', executed=False)
+    if skip_reason:
+        evidence('pending', executed=False)
+        return denied(failure(call, skip_reason, 'skipped'), 'skipped')
     spec = registry.get(call.name)
     if spec is None:
+        evidence('pending', executed=False)
         return denied(failure(call, 'unknown tool: ' + call.name, 'unknown-tool'), 'failed')
     invalid = registry.validate_arguments(call)
     if invalid is not None:
+        evidence('pending', executed=False)
         return denied(invalid, 'skipped')
+    hook_notes = ()
+    if hooks and not deferred:
+        plan = run_before_tool_call(hooks, spec.name, call.arguments, protected=RESERVED, stopped=stopped)
+        if stopped():
+            return None
+        if plan.records:
+            identity['hookDecisions'] = [{'plugin_id': row.plugin_id, 'action': row.action} for row in plan.records]
+        if plan.arguments is not call.arguments:
+            call = ToolCall(call.id, call.name, plan.arguments)
+            identity['arguments'] = call.arguments
+            invalid = registry.validate_arguments(call)
+        hook_notes = plan.notes
+        deferred.extend(checkpoint())
+        if stopped():
+            return None
+        evidence('pending', executed=False)
+        if deferred:
+            return denied(failure(call, '插件处理期间有新要求到达；请重新规划', 'cancelled'), 'skipped')
+        if plan.error:
+            result = failure(call, plan.error, 'before-tool-call')
+            evidence('rejected', executed=False, error=result.error + (f' {plan.detail}' if plan.detail else ''))
+            emit_tool({'type': 'tool_call', 'status': 'error', 'name': call.name,
+                       'callId': call.id, 'round': round_idx, 'ok': False})
+            return result
+        if invalid is not None:
+            return denied(invalid, 'skipped')
+    else:
+        evidence('pending', executed=False)
     invalid, escalation = prepare_escalation(call, spec)
     if invalid is not None:
         return denied(invalid)
     if escalation is None:
         return _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped,
-            emit_tool, request_approval, evidence, executor=executor)
+            emit_tool, request_approval, evidence, executor=executor, hook_notes=hook_notes)
     deferred.extend(checkpoint())
     if stopped():
         evidence('cancelled', executed=False, error='Cancelled before approval')
@@ -556,6 +592,7 @@ def _tool_attempt(call, registry, round_idx, deferred, checkpoint, stopped,
         f"请求范围：{scope}\n工作区：{escalation['root']}\n"
         "仅批准这一次完全相同的操作，不改变会话权限。软件层校验，不是操作系统沙箱。"),
         filePolicy=deepcopy(escalation), strongConfirm=True)
+    _with_notes(interaction, list(hook_notes))
     approval_target = ApprovalTarget.capture(call, spec)
     evidence('waiting', executed=False)
     # The runtime registers the interaction before publishing its waiting event.
@@ -583,9 +620,10 @@ def _tool_attempt(call, registry, round_idx, deferred, checkpoint, stopped,
 
 
 def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped,
-                  emit_tool, request_approval, evidence, *, executor=None):
+                  emit_tool, request_approval, evidence, *, executor=None, hook_notes=()):
     spec = registry.get(call.name)
     validation = registry.validate_arguments(call) if spec is not None else None
+    is_question = spec is not None and spec.name == ASK_USER_TOOL
     from .policy_engine import get_policy_engine, PermissionOutcome
     from .approval import request as request_tool_approval, ApprovalTarget
     permission = get_policy_engine().evaluate(call, spec) if validation is None else None
@@ -608,11 +646,11 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
         return denial
     decision, response_content, interaction_id = "approve", "", ""
     approval_target = None
-    if not deferred and permission is not None and permission.outcome == PermissionOutcome.ASK:
+    if not deferred and permission is not None and (permission.outcome == PermissionOutcome.ASK or hook_notes):
         interaction = _confirmation_payload(call, spec, round_idx)
         interaction['strongConfirm'] = permission.strong_confirm
+        approval_target = ApprovalTarget.capture(call, spec)
         if permission.required_mode:
-            approval_target = ApprovalTarget.capture(call, spec)
             scope = ('在本会话工作区写入' if permission.required_mode == 'workspace-write'
                      else '访问工作区外的文件')
             reason = ('当前工作区文件只读，本次操作需要写入权限。'
@@ -643,7 +681,7 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
         if permission.tainted:
             # The escalation reason above already reports the injection hit.
             notes = [note for note in notes if not note.startswith("检测：")]
-        _with_notes(interaction, notes)
+        _with_notes(interaction, [*hook_notes, *notes])
         interaction_id = str(interaction['interactionId'])
         evidence('waiting', executed=False)
         approval = request_tool_approval(interaction, request_approval,
@@ -660,7 +698,8 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
 
     def finish(result, duration, executed, status):
         evidence(status, executed=executed, durationMs=duration,
-                 resultSummary=result.content, error=result.error,
+                 resultSummary="用户已回答" if is_question and result.ok else result.content,
+                 error=result.error,
                  artifacts=result.artifacts if result.ok and executed else [])
         emit_tool({"type": "tool_call", "status": "done" if result.ok else "error",
                    "name": call.name, "callId": call.id, "interactionId": interaction_id,
@@ -682,25 +721,24 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
         result = ToolResult(ok=False, content="", name=call.name, call_id=call.id,
                             error="操作未获授权，未执行：" + (response_content or "用户未批准") +
                             " 不得声称已成功，也不要反复尝试。")
+    elif approval_target is not None and not approval_target.matches(call, registry.get(call.name)):
+        status = 'rejected'
+        result = ToolResult(False, '', '审批期间操作或工具已变化，操作未执行', name=call.name, call_id=call.id)
     elif permission is not None and permission.required_mode:
         # B1: resume the original call; never ask the model to repeat it with
         # permission fields. The pre-approval fingerprint prevents a mutated
         # call from being treated as a fresh operation under the override.
         from .file_sandbox import current_policy, failure, one_call
-        if approval_target is None or not approval_target.matches(call, registry.get(call.name)):
-            status = "rejected"
-            result = failure(call, '审批期间操作或工具已变化，操作未执行', 'rejected')
+        try:
+            policy = current_policy()
+            if policy['revision'] != permission.policy_revision:
+                raise ValueError('审批期间会话权限已变化，操作未执行')
+        except (ValueError, OSError) as exc:
+            status, result = "rejected", failure(call, str(exc), 'rejected')
         else:
-            try:
-                policy = current_policy()
-                if policy['revision'] != permission.policy_revision:
-                    raise ValueError('审批期间会话权限已变化，操作未执行')
-            except (ValueError, OSError) as exc:
-                status, result = "rejected", failure(call, str(exc), 'rejected')
-            else:
-                with one_call(permission.required_mode):
-                    return _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint,
-                        stopped, emit_tool, request_approval, evidence, executor=executor)
+            with one_call(permission.required_mode):
+                return _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint,
+                    stopped, emit_tool, request_approval, evidence, executor=executor)
     else:
         evidence("running", executed=None)
         if stopped():
@@ -715,8 +753,12 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
             from personai.security.injection import turn_tainted
             started = time.perf_counter()
             from .approval import authorized_call
-            with authorized_call(spec, permission):
-                result = registry.execute(call, should_stop=stopped)
+            try:
+                with authorized_call(spec, permission):
+                    result = registry.execute(call, should_stop=stopped)
+            except QuestionTimedOut as exc:
+                evidence("failed", executed=True, error=str(exc))
+                raise
             return result, int((time.perf_counter() - started) * 1000), turn_tainted()
 
         if executor is not None:
@@ -724,6 +766,8 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
         result, duration, _tainted = execute()
         executed = result.handler_executed
         status = "completed" if result.ok else "failed"
+        if is_question and stopped():
+            status = "cancelled"
     return finish(result, duration, executed, status)
 
 
@@ -783,13 +827,15 @@ def run_tool_loop(
     pause_on_budget: bool = False,
     parallel_searches: bool = False,
     approval_available: Optional[bool] = None,
+    tool_hooks: BeforeToolCallHooks | None = None,
     model_location: str = "unknown",
 ) -> str:
     """Run tool rounds then return final assistant text.
 
     - Tool rounds use non-stream `complete_fn` (must accept tools=...).
-    - All max_rounds rounds may execute tools. A persistent runtime can pause
-      on exhaustion; other callers finalize once without tools.
+    - All max_rounds rounds may execute tools. An answer in the final round
+      earns one additional model round without another question. On exhaustion,
+      a persistent runtime can pause; other callers finalize once without tools.
     - Mutates a shallow copy of messages; caller keeps original list intact.
     - Optional group search pairs overlap only handlers, never approvals/events.
     """
@@ -814,7 +860,6 @@ def run_tool_loop(
         # Copy first: the caller's registry is not ours to change.
         registry = registry.copy()
         registry.register(activate_tool_spec(lambda: registry))
-    schemas, _ = registry.split_for_activation(activated)
     ckw = dict(complete_kwargs or {})
     skw = dict(stream_kwargs or {})
 
@@ -834,9 +879,15 @@ def run_tool_loop(
     from .file_sandbox import runtime_snapshot, runtime_capability_snapshot
     from .capabilities import file_tool
     has_file_tools = any(file_tool(spec) for spec in registry.list_specs())
+    can_ask = registry.get(ASK_USER_TOOL) is not None
+    continue_after_answer = False
     last_policy_snapshot = None
     reason = "已达到本次工具请求轮数上限，但已经拿到的工具结果仍然有效。"
-    for round_idx in range(max_rounds):
+    for round_idx in range(max_rounds + int(can_ask)):
+        after_budget = round_idx == max_rounds
+        if after_budget and not continue_after_answer:
+            break
+        round_registry = registry.without({ASK_USER_TOOL}) if after_budget else registry
         incoming = checkpoint()
         if incoming:
             working = _without_legacy_advice(working)
@@ -848,7 +899,7 @@ def run_tool_loop(
         if snapshot is not None and snapshot != last_policy_snapshot:
             working.append(snapshot)
             last_policy_snapshot = snapshot
-        schemas, _ = registry.split_for_activation(activated)
+        schemas, _ = round_registry.split_for_activation(activated)
         try:
             result = complete_fn(
                 working,
@@ -883,14 +934,18 @@ def run_tool_loop(
         if isinstance(result, ChatCompletionResult) and result.has_tool_calls:
             working.append(_assistant_tool_call_message(result))
             deferred: list[dict[str, Any]] = []
+            question_index = next((index for index, call in enumerate(result.tool_calls)
+                                   if call.name.strip() == ASK_USER_TOOL), None) if can_ask else None
             call_index = 0
             while call_index < len(result.tool_calls):
                 deferred.extend(checkpoint())
                 if stopped():
                     return ""
                 pair = result.tool_calls[call_index:call_index + 2]
-                if (parallel_searches and not deferred and len(pair) == 2
-                        and all(_can_parallel_search(call, registry) for call in pair)):
+                hooks = tool_hooks.for_tool(pair[0].name) if tool_hooks else ()
+                if (question_index is None and parallel_searches and not deferred and not hooks and len(pair) == 2
+                        and all(_can_parallel_search(call, registry) for call in pair)
+                        and not (tool_hooks and tool_hooks.for_tool(pair[1].name))):
                     batch = _parallel_search_pair(pair, registry, round_idx, deferred, checkpoint,
                         stopped, emit_tool, request_approval, on_tool_evidence)
                     for tool_result in batch:
@@ -900,12 +955,20 @@ def run_tool_loop(
                     call_index += 2
                     continue
                 call = result.tool_calls[call_index]
+                skip_reason = ""
+                if question_index is not None:
+                    if after_budget:
+                        skip_reason = "回答后的最后一次工具请求不能再次提问；本批未执行。"
+                    elif call_index != question_index:
+                        skip_reason = "本批含有用户提问；此调用未执行，请根据回答重新规划。"
                 tool_result = _tool_attempt(
-                    call, registry, round_idx, deferred, checkpoint, stopped,
-                    emit_tool, request_approval, on_tool_evidence,
+                    call, round_registry, round_idx, deferred, checkpoint, stopped,
+                    emit_tool, request_approval, on_tool_evidence, skip_reason=skip_reason, hooks=hooks,
                 )
                 if tool_result is None:
                     return ""
+                if call_index == question_index and tool_result.ok:
+                    continue_after_answer = round_idx == max_rounds - 1
                 if call.name == ACTIVATE_TOOL and tool_result.ok:
                     # Sent in full from the next request on, not this one.
                     requested = str((call.arguments or {}).get("name") or "").strip()
