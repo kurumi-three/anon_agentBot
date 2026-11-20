@@ -12,6 +12,7 @@
 //! `page_render` 回 `<Rendered ...>` 摘要与逐张产物路径，`run_command` 回输出体与状态标记；
 //! `read_image` 回图片本身。它们都受 `SandboxPolicy` 约束。
 
+pub mod ask_user;
 pub mod edit_file;
 pub mod page_render;
 pub mod read_file;

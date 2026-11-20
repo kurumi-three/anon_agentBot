@@ -15,7 +15,7 @@ use crossterm::event::{
 };
 use harness_api::context::ToolCall;
 use harness_api::context::event::{AssistantMessage, ToolResult, UserMessage};
-use harness_api::event::agent::{ToolCallRequested, TurnEnd, TurnStart};
+use harness_api::event::agent::{QuestionRequested, ToolCallRequested, TurnEnd, TurnStart};
 use harness_api::event::{Event as BusEvent, EventId, EventListener, EventService};
 use harness_api::model::{Delta, KEY_LLM, ModelOptions, ModelRef, ModelService};
 use harness_api::priority::Priority;
@@ -92,6 +92,18 @@ impl Session {
         ] {
             events.register(id, Priority::Normal, listener);
         }
+
+        // 提问监听器：把事件投到界面通道，并在 `on_event` 里等用户作答 ——
+        // 派发方（工具）的 `emit` 因此同步等待，对话线程停在这里，界面线程照常绘制。
+        let questions: &'static QuestionListener = Box::leak(Box::new(QuestionListener {
+            sender: stream_sender.clone(),
+        }));
+
+        events.register(
+            EventId::of::<QuestionRequested>(),
+            Priority::Normal,
+            questions,
+        );
 
         let agent = Agent::new(model, events, tools, prompts);
         let always_allow = Arc::new(AtomicBool::new(false));
@@ -353,6 +365,51 @@ impl EventListener for UiListener {
         if let Some(message) = translate(event) {
             let _ = self.sender.send(message);
         }
+    }
+}
+
+/// 提问监听器：把事件投到界面通道，**在 `on_event` 里等用户作答**。
+///
+/// 这就是"提问阻塞"的全部：派发方（工具）的 `emit` 同步等待这里返回。
+/// 事件总线派发时不持表锁（见 `DefaultEventService::emit`），所以阻塞期间
+/// 其他线程的事件派发照常进行。
+struct QuestionListener {
+    sender: Sender<UiEvent>,
+}
+
+impl EventListener for QuestionListener {
+    fn on_event(&self, event: &mut dyn BusEvent) {
+        let Some(question) = event.as_any_mut().downcast_mut::<QuestionRequested>() else {
+            return;
+        };
+
+        // 已经有监听器应答过了：先填者生效，别抢
+        if question.is_answered() {
+            return;
+        }
+
+        let (reply, answer) = channel();
+
+        let request = UiEvent::Question {
+            source: question.source,
+            header: question.header.clone(),
+            text: question.text.clone(),
+            options: question.options.clone(),
+            multi: question.multi,
+            reply,
+        };
+
+        // 界面已经退出：不填答案，派发方按"没有界面应答"降级，不悬挂
+        if self.sender.send(request).is_err() {
+            return;
+        }
+
+        // 界面把发送端丢了（叠层被丢弃且没回答案）：同样按无应答处理
+        let Ok(answer) = answer.recv() else {
+            return;
+        };
+
+        question.fill(answer);
     }
 }
 

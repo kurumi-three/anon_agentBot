@@ -9,12 +9,13 @@ use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
 
 use harness_api::agent::{TurnEndReason, TurnId, Usage};
+use harness_api::event::agent::{Answer, QuestionOption};
 use harness_api::model::{Delta, ModelOptions};
 use ratatui::layout::{Position, Rect};
 
 use super::editor::Editor;
 use super::overlay::{
-    Approval, CommandId, Decision, Overlay, OverlayOutcome, Palette, Params, Picker,
+    Approval, CommandId, Decision, Overlay, OverlayOutcome, Palette, Params, Picker, Question,
 };
 
 /// reducer 需要外部执行的效果（界面循环负责落地）。
@@ -67,6 +68,21 @@ pub enum UiEvent {
         arguments: String,
         /// 决定送回被阻塞的对话线程。
         reply: Sender<Decision>,
+    },
+    /// 模型通过提问工具向用户要一个答案；监听器在等，回答后它继续这一轮。
+    Question {
+        /// 发问方（工具名）。
+        source: &'static str,
+        /// 短标题。
+        header: Option<String>,
+        /// 问题正文。
+        text: String,
+        /// 候选答案。
+        options: Vec<QuestionOption>,
+        /// 是否多选。
+        multi: bool,
+        /// 答案送回被阻塞的对话线程。
+        reply: Sender<Answer>,
     },
 }
 
@@ -325,6 +341,15 @@ impl App {
                 let _ = approval.reply.send(decision);
                 None
             }
+            OverlayOutcome::Answer(answer) => {
+                let Some(Overlay::Question(question)) = self.overlays.pop() else {
+                    return None;
+                };
+
+                // 对话线程正阻塞等这个答案；发送失败说明它已经不在了
+                let _ = question.reply.send(answer);
+                None
+            }
         }
     }
 
@@ -365,12 +390,13 @@ impl App {
         }
     }
 
-    /// 只丢弃授权叠层：对话线程已经结束（或消失）时，挂起的授权不会再有人接收。
-    fn dismiss_approvals(&mut self) {
+    /// 只丢弃交互叠层（授权 / 提问）：对话线程已经结束（或消失）时，
+    /// 挂起的请求不会再有人接收，必须回一个答复，否则派发方一直挂着。
+    fn dismiss_interactions(&mut self) {
         let mut kept = Vec::with_capacity(self.overlays.len());
 
         for overlay in self.overlays.drain(..) {
-            if matches!(overlay, Overlay::Approval(_)) {
+            if matches!(overlay, Overlay::Approval(_) | Overlay::Question(_)) {
                 overlay.dismiss();
             } else {
                 kept.push(overlay);
@@ -454,12 +480,32 @@ impl App {
                 self.overlays
                     .push(Overlay::Approval(Approval::new(tool, arguments, reply)));
             }
+            UiEvent::Question {
+                source,
+                header,
+                text,
+                options,
+                multi,
+                reply,
+            } => {
+                let title = header
+                    .clone()
+                    .filter(|title| !title.is_empty())
+                    .unwrap_or_else(|| "提问".to_string());
+
+                self.status = format!("等待回答：{title}");
+                self.overlays.push(Overlay::Question(Question::new(
+                    source, header, text, options, multi, reply,
+                )));
+            }
             UiEvent::TurnFinished { reason, error } => {
                 self.live_assistant = None;
                 self.live_reasoning = None;
                 self.pending = false;
                 self.turn = None;
                 self.status = format!("空闲（上一轮：{}）", reason.as_str());
+                // 轮都结束了还挂着的交互叠层不会再有人接收，统一回一个答复
+                self.dismiss_interactions();
 
                 if let Some(error) = error {
                     // 拦截 / 取消不是"失败"：分开措辞，免得把门禁当成故障排查
@@ -535,7 +581,7 @@ impl App {
 
         self.pending = false;
         self.turn = None;
-        self.dismiss_approvals();
+        self.dismiss_interactions();
         self.status = "空闲（上一轮：对话线程意外结束）".to_string();
         self.push(Block::note(
             "本轮失败：对话线程意外结束（模型实现里可能有 panic）",

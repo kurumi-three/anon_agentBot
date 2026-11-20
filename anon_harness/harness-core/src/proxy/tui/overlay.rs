@@ -9,9 +9,11 @@ use std::sync::mpsc::Sender;
 
 use unicode_width::UnicodeWidthChar;
 
+use harness_api::event::agent::{Answer, QuestionOption};
 use harness_api::model::ModelOptions;
 
 use super::app::Action;
+use super::editor::Editor;
 
 /// 用户对一次工具调用的决定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,6 +171,8 @@ pub enum OverlayOutcome {
     Configure(ModelOptions),
     /// 工具授权有了决定。
     Approval(Decision),
+    /// 提问有了答案（空答案 = 用户跳过）。
+    Answer(Answer),
 }
 
 /// 命令面板：过滤 + 选中。
@@ -448,6 +452,258 @@ impl Approval {
     }
 }
 
+/// 提问：模型通过工具向用户要一个答案，用户作答后对话线程继续。
+///
+/// 两种模式：**候选模式**（↑↓ + 数字 + 多选，末尾固定一行「其他…」）与
+/// **自由输入模式**（复用 [`Editor`]）。没有候选时直接进自由输入。
+pub struct Question {
+    /// 发问方（工具名）。
+    pub source: &'static str,
+    /// 短标题；空串表示不显示。
+    pub header: String,
+    /// 问题正文。
+    pub text: String,
+    /// 候选答案。
+    pub options: Vec<QuestionOption>,
+    /// 是否多选。
+    pub multi: bool,
+    /// 选中行；`options.len()` 是「其他…」那一行。
+    pub selected: usize,
+    /// 多选勾选位（与 `options` 等长）。
+    pub marked: Vec<bool>,
+    /// 是否在自由输入模式。
+    pub free: bool,
+    /// 自由输入的编辑缓冲。
+    pub editor: Editor,
+    /// 正文折行宽度：渲染时回填，光标移动与折行共用。
+    pub width: u16,
+    /// 把答案送回被阻塞的对话线程。
+    pub reply: Sender<Answer>,
+}
+
+impl Question {
+    pub fn new(
+        source: &'static str,
+        header: Option<String>,
+        text: String,
+        options: Vec<QuestionOption>,
+        multi: bool,
+        reply: Sender<Answer>,
+    ) -> Self {
+        let free = options.is_empty();
+        let marked = vec![false; options.len()];
+
+        Self {
+            source,
+            header: header.unwrap_or_default(),
+            text,
+            options,
+            multi,
+            selected: 0,
+            marked,
+            free,
+            editor: Editor::new(),
+            width: 60,
+            reply,
+        }
+    }
+
+    /// 可选行数：候选 + 一行「其他…」。
+    pub fn rows(&self) -> usize {
+        self.options.len() + 1
+    }
+
+    pub fn handle(&mut self, action: Action) -> OverlayOutcome {
+        if self.free {
+            return self.handle_free(action);
+        }
+
+        self.handle_options(action)
+    }
+
+    /// 自由输入模式：正文用编辑器那一套（折行、CJK 光标、多行）。
+    fn handle_free(&mut self, action: Action) -> OverlayOutcome {
+        let width = usize::from(self.width);
+
+        match action {
+            Action::Cancel => OverlayOutcome::Answer(Answer::default()),
+            Action::Submit => self.submit_free(),
+            Action::Newline => {
+                self.editor.newline();
+                OverlayOutcome::None
+            }
+            Action::Paste(text) => {
+                self.editor.insert_str(&text.replace("\r\n", "\n"));
+                OverlayOutcome::None
+            }
+            Action::Insert(ch) => {
+                self.editor.insert_char(ch);
+                OverlayOutcome::None
+            }
+            Action::Backspace => {
+                self.editor.backspace();
+                OverlayOutcome::None
+            }
+            Action::Delete => {
+                self.editor.delete();
+                OverlayOutcome::None
+            }
+            Action::MoveLeft => {
+                self.editor.move_left();
+                OverlayOutcome::None
+            }
+            Action::MoveRight => {
+                self.editor.move_right();
+                OverlayOutcome::None
+            }
+            Action::MoveUp | Action::ScrollUp => {
+                self.editor.move_up(width);
+                OverlayOutcome::None
+            }
+            Action::MoveDown | Action::ScrollDown => {
+                self.editor.move_down(width);
+                OverlayOutcome::None
+            }
+            Action::LineStart => {
+                self.editor.move_line_start(width);
+                OverlayOutcome::None
+            }
+            Action::LineEnd => {
+                self.editor.move_line_end(width);
+                OverlayOutcome::None
+            }
+            // Tab / Shift+Tab 回到候选（没有候选时无处可回）
+            Action::Next | Action::Prev if !self.options.is_empty() => {
+                self.free = false;
+                OverlayOutcome::None
+            }
+            _ => OverlayOutcome::None,
+        }
+    }
+
+    /// 自由输入提交：空内容等于跳过（不中断轮，模型改道）。
+    fn submit_free(&mut self) -> OverlayOutcome {
+        let text = self.editor.take().trim().to_string();
+
+        if text.is_empty() {
+            return OverlayOutcome::Answer(Answer::default());
+        }
+
+        OverlayOutcome::Answer(Answer {
+            chosen: Vec::new(),
+            text: Some(text),
+        })
+    }
+
+    /// 候选模式。
+    fn handle_options(&mut self, action: Action) -> OverlayOutcome {
+        match action {
+            Action::Cancel => OverlayOutcome::Answer(Answer::default()),
+            Action::MoveUp | Action::Prev | Action::ScrollUp => {
+                self.select(-1);
+                OverlayOutcome::None
+            }
+            Action::MoveDown | Action::Next | Action::ScrollDown => {
+                self.select(1);
+                OverlayOutcome::None
+            }
+            Action::Submit => self.submit_option(),
+            // 空格勾选（仅多选有意义）
+            Action::Insert(' ') => {
+                if self.multi {
+                    self.toggle();
+                }
+                OverlayOutcome::None
+            }
+            // 数字直选：单选直接提交，多选只勾选
+            Action::Insert(ch) if ch.is_ascii_digit() => self.pick_digit(ch),
+            // 其余可打印字符：直接开始自由输入（等于选中「其他…」）
+            Action::Insert(ch) => {
+                self.free = true;
+                self.editor.insert_char(ch);
+                OverlayOutcome::None
+            }
+            Action::Paste(text) => {
+                self.free = true;
+                self.editor.insert_str(&text.replace("\r\n", "\n"));
+                OverlayOutcome::None
+            }
+            _ => OverlayOutcome::None,
+        }
+    }
+
+    fn submit_option(&mut self) -> OverlayOutcome {
+        // 落在「其他…」这一行：切到自由输入
+        if self.selected >= self.options.len() {
+            self.free = true;
+
+            return OverlayOutcome::None;
+        }
+
+        if self.multi {
+            let chosen: Vec<String> = self
+                .options
+                .iter()
+                .zip(&self.marked)
+                .filter(|(_, marked)| **marked)
+                .map(|(option, _)| option.label.clone())
+                .collect();
+
+            if chosen.is_empty() {
+                // 一个都没勾：Enter 先把当前项勾上，避免"按了没反应"
+                self.marked[self.selected] = true;
+
+                return OverlayOutcome::None;
+            }
+
+            return OverlayOutcome::Answer(Answer { chosen, text: None });
+        }
+
+        let label = self.options[self.selected].label.clone();
+
+        OverlayOutcome::Answer(Answer {
+            chosen: vec![label],
+            text: None,
+        })
+    }
+
+    fn toggle(&mut self) {
+        if let Some(marked) = self.marked.get_mut(self.selected) {
+            *marked = !*marked;
+        }
+    }
+
+    fn pick_digit(&mut self, digit: char) -> OverlayOutcome {
+        let Some(index) = digit
+            .to_digit(10)
+            .filter(|value| *value >= 1)
+            .map(|value| value as usize - 1)
+        else {
+            return OverlayOutcome::None;
+        };
+
+        if index >= self.options.len() {
+            return OverlayOutcome::None;
+        }
+
+        self.selected = index;
+
+        if self.multi {
+            self.marked[index] = true;
+
+            return OverlayOutcome::None;
+        }
+
+        self.submit_option()
+    }
+
+    fn select(&mut self, step: isize) {
+        let rows = self.rows() as isize;
+
+        self.selected = (self.selected as isize + step).rem_euclid(rows) as usize;
+    }
+}
+
 /// 参数面板里的一行：一个可调参数。
 ///
 /// 加一个参数 = 在 [`Params::ROWS`] 的 `match` 里加一个分支、把 `ROWS` +1 ——
@@ -564,6 +820,7 @@ pub enum Overlay {
     Picker(Picker),
     Params(Params),
     Approval(Approval),
+    Question(Question),
 }
 
 impl Overlay {
@@ -573,13 +830,22 @@ impl Overlay {
             Self::Picker(picker) => picker.handle(action),
             Self::Params(params) => params.handle(action),
             Self::Approval(approval) => approval.handle(action),
+            Self::Question(question) => question.handle(action),
         }
     }
 
-    /// 叠层被丢弃时的兜底：授权必须回一个决定，否则对话线程永远等下去。
+    /// 叠层被丢弃时的兜底：交互请求必须回一个答复，否则对话线程永远等下去。
+    ///
+    /// 授权回「拒绝」，提问回「跳过」（空答案）—— 两边都不终止轮，模型会改道。
     pub fn dismiss(&self) {
-        if let Self::Approval(approval) = self {
-            let _ = approval.reply.send(Decision::Deny);
+        match self {
+            Self::Approval(approval) => {
+                let _ = approval.reply.send(Decision::Deny);
+            }
+            Self::Question(question) => {
+                let _ = question.reply.send(Answer::default());
+            }
+            _ => {}
         }
     }
 }

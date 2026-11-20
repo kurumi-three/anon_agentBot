@@ -13,7 +13,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::app::{App, Role};
 use super::markdown::Cache;
-use super::overlay::{Approval, Filter, Overlay, Palette, Params, Picker};
+use super::overlay::{Approval, Filter, Overlay, Palette, Params, Picker, Question};
 
 /// 左栏占整屏的百分比，其余给信息栏。
 const LEFT_COLUMN_PERCENT: u16 = 70;
@@ -80,7 +80,7 @@ fn draw_overlays(frame: &mut Frame, app: &mut App) {
     let top = app.overlays.len().saturating_sub(1);
     let mut layout = None;
 
-    for (index, overlay) in app.overlays.iter().enumerate() {
+    for (index, overlay) in app.overlays.iter_mut().enumerate() {
         let current = draw_overlay(frame, overlay, area);
 
         if index == top {
@@ -100,12 +100,13 @@ fn draw_overlays(frame: &mut Frame, app: &mut App) {
 }
 
 /// 画一个叠层。
-fn draw_overlay(frame: &mut Frame, overlay: &Overlay, area: Rect) -> OverlayLayout {
+fn draw_overlay(frame: &mut Frame, overlay: &mut Overlay, area: Rect) -> OverlayLayout {
     match overlay {
         Overlay::Palette(palette) => draw_palette(frame, palette, area),
         Overlay::Picker(picker) => draw_picker(frame, picker, area),
         Overlay::Params(params) => draw_params(frame, params, area),
         Overlay::Approval(approval) => draw_approval(frame, approval, area),
+        Overlay::Question(question) => draw_question(frame, question, area),
     }
 }
 
@@ -415,7 +416,7 @@ fn body_style(role: Role) -> Style {
 ///
 /// 边距交给 `Block::padding`，`block.inner()` 会把它算进去，内区只有一处算法。
 /// 无边框时连标题一起省掉：ratatui 没有边框也会把标题画在内容区第一行，白占一行。
-fn panel(title: &'static str, borders: Borders) -> Block<'static> {
+fn panel(title: impl Into<Line<'static>>, borders: Borders) -> Block<'static> {
     let block = Block::new()
         .borders(borders)
         .border_type(BorderType::Rounded)
@@ -426,7 +427,7 @@ fn panel(title: &'static str, borders: Borders) -> Block<'static> {
         return block;
     }
 
-    block.title(Line::from(title).style(Style::new().fg(Color::Gray)))
+    block.title(title.into().style(Style::new().fg(Color::Gray)))
 }
 
 fn panel_padding_x(borders: Borders) -> u16 {
@@ -736,6 +737,186 @@ fn draw_approval(frame: &mut Frame, approval: &Approval, area: Rect) -> OverlayL
         area: popup,
         cursor: None,
     }
+}
+
+/// 提问弹窗：标题栏写发问方，正文折行，下面按模式画候选列表或输入框。
+///
+/// 高度按内容估算（正文行数 + 候选行数 + 脚注），终端放不下就缩到可用区域。
+fn draw_question(frame: &mut Frame, question: &mut Question, area: Rect) -> OverlayLayout {
+    let width = 76.min(area.width.saturating_sub(2)).max(24);
+    let inner = inner_width(width);
+    // 正文区还要留一行空行
+    let text_rows = wrapped_rows(&question.text, inner) + 1;
+    let content_rows = if question.free {
+        (question.editor.lines(inner).len() as u16).clamp(1, 5)
+    } else {
+        question.rows() as u16
+    };
+    let height = (text_rows + content_rows + 4)
+        .min(area.height.saturating_sub(2))
+        .max(9);
+
+    let popup = centered(area, width, height);
+    frame.render_widget(Clear, popup);
+
+    let title = if question.header.is_empty() {
+        format!(" 提问 · {} ", question.source)
+    } else {
+        format!(" 提问 · {} · {} ", question.source, question.header)
+    };
+
+    let block = panel(one_line(&title, inner), Borders::ALL);
+    let inner_area = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    // 正文与输入区的折行宽度一致，中文光标才不会跑偏
+    question.width = inner as u16;
+
+    let [text_area, content_area, footer_area] = Layout::vertical([
+        Constraint::Length(text_rows),
+        Constraint::Fill(1),
+        Constraint::Length(2),
+    ])
+    .areas(inner_area);
+
+    frame.render_widget(
+        Paragraph::new(question.text.clone()).wrap(Wrap { trim: false }),
+        text_area,
+    );
+
+    let cursor = if question.free {
+        draw_question_editor(frame, question, content_area)
+    } else {
+        draw_question_options(frame, question, content_area);
+        None
+    };
+
+    let hints = if question.free {
+        "Enter 提交 · Alt+Enter 换行 · Tab 回到候选 · Esc 跳过"
+    } else {
+        "↑↓ 选择 · Enter 确认 · Space 多选 · 数字直选 · 直接打字 = 自由输入 · Esc 跳过"
+    };
+
+    draw_footer(
+        frame,
+        footer_area,
+        "回答会让模型接着这一轮；跳过则模型改道，本轮不中断",
+        hints,
+    );
+
+    OverlayLayout {
+        area: popup,
+        cursor,
+    }
+}
+
+/// 候选列表：多选带勾选位，末尾固定一行「其他…」。
+fn draw_question_options(frame: &mut Frame, question: &Question, area: Rect) {
+    let mut lines: Vec<Line> = Vec::with_capacity(question.rows());
+
+    for (index, option) in question.options.iter().enumerate() {
+        let selected = index == question.selected;
+        let style = item_style(selected);
+        let mark = if question.multi {
+            if question.marked[index] {
+                "[x] "
+            } else {
+                "[ ] "
+            }
+        } else {
+            ""
+        };
+
+        let mut spans = vec![
+            Span::styled(if selected { "▶ " } else { "  " }, style),
+            Span::styled(format!("{mark}{}. {}", index + 1, option.label), style),
+        ];
+
+        if let Some(description) = &option.description {
+            spans.push(Span::styled(
+                format!("  {description}"),
+                if selected {
+                    style
+                } else {
+                    Style::new().fg(Color::DarkGray)
+                },
+            ));
+        }
+
+        lines.push(Line::from(spans));
+    }
+
+    let other = question.options.len();
+    let selected = question.selected == other;
+
+    lines.push(Line::from(vec![
+        Span::styled(if selected { "▶ " } else { "  " }, item_style(selected)),
+        Span::styled("其他…（自己输入）", item_style(selected)),
+    ]));
+
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// 自由输入区：多行编辑 + 真实光标（与命令面板同一套回填方式）。
+fn draw_question_editor(frame: &mut Frame, question: &Question, area: Rect) -> Option<Position> {
+    let width = usize::from(area.width).max(1);
+    let lines = question.editor.lines(width);
+
+    if question.editor.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "（输入你的回答）",
+                Style::new().fg(Color::DarkGray),
+            ))),
+            area,
+        );
+
+        return Some(Position::new(area.x, area.y));
+    }
+
+    let (row, column) = question.editor.cursor_position(&lines);
+    let visible = usize::from(area.height).max(1);
+    let offset = row.saturating_sub(visible - 1);
+
+    let shown: Vec<Line> = lines
+        .iter()
+        .skip(offset)
+        .take(visible)
+        .map(|line| Line::from(line.text.clone()))
+        .collect();
+
+    frame.render_widget(Paragraph::new(shown), area);
+
+    Some(Position::new(
+        area.x + column.min(area.width.saturating_sub(1)),
+        area.y + (row - offset) as u16,
+    ))
+}
+
+/// 按显示宽度估算折行行数（CJK 占两列），用于给弹窗算高度。
+fn wrapped_rows(text: &str, width: usize) -> u16 {
+    let width = width.max(1);
+    let mut rows = 1;
+    let mut used = 0;
+
+    for ch in text.chars() {
+        if ch == '\n' {
+            rows += 1;
+            used = 0;
+            continue;
+        }
+
+        let char_width = ch.width().unwrap_or(0);
+
+        if used + char_width > width {
+            rows += 1;
+            used = 0;
+        }
+
+        used += char_width;
+    }
+
+    rows
 }
 
 /// 蒙版底色：弹窗之外统一压到这一层深灰。

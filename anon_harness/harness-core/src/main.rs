@@ -227,7 +227,7 @@ fn register_builtins(config: &Config) -> Startup {
     require::<dyn ToolService>(&*tool::SERVICE, "工具注册表")?;
 
     let tools = tool::service()?;
-    let builtins: [&'static dyn Tool; 7] = [
+    let builtins: [&'static dyn Tool; 8] = [
         &tool::builtin::read_file::TOOL,
         &tool::builtin::write_file::TOOL,
         &tool::builtin::edit_file::TOOL,
@@ -235,6 +235,7 @@ fn register_builtins(config: &Config) -> Startup {
         &tool::builtin::page_render::TOOL,
         &tool::builtin::run_command::TOOL,
         &tool::builtin::read_image::TOOL,
+        &tool::builtin::ask_user::TOOL,
     ];
 
     for builtin in builtins {
