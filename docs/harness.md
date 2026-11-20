@@ -607,7 +607,7 @@ panic hook 走同一条幂等 `restore_screen()`，因此正常退出、`?` 提�
 | 层 | 回答的问题 | 住哪 | 例子 |
 | --- | --- | --- | --- |
 | **能力契约** | 怎么调用 | `harness-api/src/model/`：`Model`（公共身份）/ `LlmModel` / `DecisionModel` / `Embedding` | `complete(上下文) -> Reply`、`decide(state, 问题)`；`LlmModel` 另有 `options` / `configure` 供界面改运行参数 |
-| **提供商** | 怎么装出来 | 契约在 `harness-api/src/provider/`（`Provider::kind` + `load(LoadSpec) -> ModelRef` + `ProviderService`（容器，服务身份 `harness:provider`，统一 `load(kind, spec)`）），实现在 `harness-core/src/provider/` 与 `harness-local/` | `deepseek` / `qwen` / `moonshot` / `zhipu` / `openrouter` / `ollama`（预设，共用基座）、`llama`（本地 llama.cpp 托管/外部）、`bge` / `laya` / `qwen3-local`（本地进程内推理），以及**插件自带的**（示例插件注册了 `hello:plugin-llm`） |
+| **提供商** | 怎么装出来 | 契约在 `harness-api/src/provider/`（`Provider::kind` + `load(LoadSpec) -> ModelRef` + `ProviderService`（容器，服务身份 `harness:provider`，统一 `load(kind, spec)`）），实现在 `harness-core/src/provider/` 与 `harness-local/` | `deepseek` / `qwen` / `moonshot` / `zhipu` / `openrouter` / `ollama`（预设，共用基座）、`llama`（本地 llama.cpp 托管/外部）、`deepseek-messages`（Anthropic 兼容 Messages 协议族，见下文）、`bge` / `laya` / `qwen3-local`（本地进程内推理），以及**插件自带的**（示例插件注册了 `hello:plugin-llm`） |
 | **目录** | 现在谁在位 | 契约在 `harness-api`、默认实现在 `harness-core/src/model/`，服务身份 `harness:model` | `harness:llm`、`harness:decision`、`harness:embedding` |
 
 ### 文本后端的四层（基座 / 方言 / 预设，都在 `harness-api`）
@@ -626,6 +626,46 @@ OpenAI 兼容的生成后端只有三处会变：端点、模型名、密钥从�
 `Preset` 同时是**数据**与**提供商**：每个预设是一个静态实例，`registry` 直接迭代 `PRESETS` 注册，
 所以加一家服务商只改 `presets.rs` 一处。有方言差异（如 DeepSeek 的 `thinking`）才写一个
 `Dialect` 实现；完全不同的后端（本地推理、私有协议）仍可绕过基座直接 `impl LlmModel`。
+
+### Anthropic 兼容 Messages 协议族（`deepseek-messages`）
+
+OpenAI 兼容族不是唯一的协议形状。第二套后端住在 `harness-api/src/chat/messages.rs`，
+装出 `Messages`（`/v1/messages`），**与 `Chat` 并列**而不是方言扩展 —— 两族的请求顶层形状、
+流式事件、工具调用形状都不同，塞进同一个 `Dialect` 会把它变成万能适配器。共用的是
+`Transport` 与 `chat::images` 的图片预算投影。
+
+| 项 | 值 |
+| --- | --- |
+| 提供商 `kind` | `deepseek-messages`（`harness-core/src/provider/messages.rs`） |
+| 默认端点 | `https://api.deepseek.com/anthropic`（缺 `/v1` 时自动补，再拼 `/messages`） |
+| 鉴权 | `x-api-key` + `anthropic-version: 2023-06-01` |
+| 请求形状 | `system` 顶层字段、`messages[].content` 是 block 数组（`text` / `tool_use` / `tool_result`）；`max_tokens` 必填（缺省 8192） |
+| 流式 | SSE：`message_start` → `content_block_start` / `content_block_delta`（`text_delta` / `thinking_delta` / `input_json_delta`）/ `content_block_stop` → `message_delta` → `message_stop` |
+| 结束原因 | `end_turn` / `stop_sequence` → `stop`，`tool_use` → `tool_calls`，`max_tokens` → `length`（agent 循环按 OpenAI 口径判定） |
+| 配置 | `models.llm.kind = "deepseek-messages"`；`params` 与 OpenAI 兼容预设同形（`apiKey` / `model` / `endpoint` / `reasoning` / `maxTokens`），另有 `images` / `files` / `maxImages` / `maxImageBytes`，密钥可用 `DEEPSEEK_API_KEY` / `HARNESS_API_KEY` |
+| 图片 | 两种 `source`：`base64`（内联）与 `file`（`file_id`，需 `params.files: true`，见下）；`params.images` 缺省 `true`，关掉时按 OpenAI 族同一降级写 `[image omitted: ...]` |
+
+**图片：base64 与 `file_id` 两条路**
+
+- **默认 base64**：`{type:"image", source:{type:"base64", media_type, data}}`，与 OpenAI 族一样受
+  请求级预算约束（`images::project` 先投影，超预算的最老图片换成文本占位）；
+- **`params.files: true`**：先调 Files API 上传（`POST {root}/v1/files`，multipart），
+  消息里写 `{type:"image", source:{type:"file", file_id}}`，请求体不再携带图片字节；
+  额外带 `anthropic-beta: files-api-2025-04-14`。
+  - 上传实现：`anon_harness/harness-api/src/chat/files.rs`，进程内缓存按
+    `(media_type, 内容)` 去重 —— 同一张图只传一次，缓存到期前 1 小时重新上传（文件存活 7 天）；
+  - 上传失败**直接报错**（不回退 base64）：开了这个开关就说明要它工作；不想依赖网络就把它关掉；
+  - `encode`（纯编码、无网络）永远走 base64，只有 `complete` / `stream` 会先上传。
+
+**其余边界**（遇到时明确报错或按注释降级）：
+
+- thinking 签名回放**未做**：请求不发 `thinking`，历史里的 `reasoning_content` 不回放，
+  `params.reasoning` 能写但当前不生效；
+- `tool_addition` / `tool_removal` 等扩展 block 未接入。
+
+**为什么不是给 `Dialect` 加钩子**：`Chat` 的 `wire.rs` 与 `stream.rs` 是 OpenAI 形状
+（`choices[].delta` / `tool_calls` 平铺）；Messages 的 `content_block_delta` 与 `tool_use` block
+是另一套事件模型。两族只在"SSE 分帧"这一层共用（`stream::read_sse`）。
 
 ### 本地 llama.cpp：两种形态
 
@@ -825,6 +865,9 @@ impl Provider for MyProvider {
 - **收不收图片**：预设按模型规则给默认值（`deepseek-flash` 收图，`deepseek-v4-pro` 与其它预设默认不收），
   `params.images` 可显式覆盖（`true` / `false`）；环境变量回退路径用 `HARNESS_IMAGES=1/0` 覆盖。
   不收图时工具不读图、请求里也不会出现图片部件。
+- **图片请求预算**：`params.maxImages`（默认 50）与 `params.maxImageBytes`（默认 20 MiB，base64 后）
+  限制**一次请求**带多少图；超限时最老的图片被换成文本占位（见「多模态：图片进请求」）。
+  写 `0` 表示一张都不带。
 - 首次运行生成模板，**已存在就绝不覆盖**；读不懂时报错，而不是拿模板盖掉用户写的东西。
 - 装配前做**能力校验**：把判别模型写进 `llm` 槽位会被明确拦下，而不是静默到调用期才炸。
 - 生成后端的回退链：**配置的 `llm` 槽位 → 环境变量 → 目录里的降级默认件**（配了密钥就能聊，显式配置仍可覆盖；什么都没配时提交会明确报缺后端）。
@@ -1229,9 +1272,22 @@ summary: …           summary: …             summary: …
   不报错、也不静默丢数据。
 - **路线能力**：预设按模型规则默认（`deepseek-flash` 收图、`deepseek-v4-pro` 不收），
   `params.images` 显式覆盖，环境回退用 `HARNESS_IMAGES=1/0`；不收图时走上面的文本占位降级。
-- **上限**：单图 8 MiB；`page_render` 单次结果最多 4 张、合计 16 MiB。不做解码缩放 / 转码
+- **单图上限**：8 MiB；`page_render` 单次结果最多 4 张、合计 16 MiB。不做解码缩放 / 转码
   （不引图片依赖），大图靠调用方控制视口与 scale。
-- **不做的部分**：附件库 / 持久化、历史回放、TUI 渲染图片、用户粘贴图片、本地 llama 视觉。
+- **请求预算（旧图 offload）**：图片挂在历史上常驻，而每次请求都会把它们重新编码进请求体；
+  没有上限时长会话迟早撞上服务端 / 网关的请求体上限，之后**每一次**请求都失败。
+  所以编码前先按路线预算投影一次（`chat::images`）：保留的图片超限时，**最老的先被挤掉**，
+  在该消息正文末尾追加一行占位
+  `[image omitted to fit the request image budget: "<label>" (<mime>, <size>); call read_image to view it again]`，
+  模型仍知道那里曾有图，需要时用 `read_image` 重读。投影只影响这一次请求，**不改历史**。
+  - 两个上限都是**实发形状**：协议里图片是 `data:` URL，字节记账按 base64 长度算；
+  - 默认 50 张 / 20 MiB（base64 后），配置 `params.maxImages` / `params.maxImageBytes` 覆盖，写 `0` 表示一张都不带；
+  - 移除量按量子向上取整（默认张数 10、字节 1 MiB）：一次溢出顺带清掉同一量子内的其余图片，
+    请求前缀因此不会每加一张图就重写一次。
+- **不做的部分**：附件库 / 持久化、历史回放、TUI 渲染图片、用户粘贴图片、本地 llama 视觉；
+  图片缩放 / 转码（像素级压 token）**未做**。`file_id` 引用已有落点：
+  `deepseek-messages` 后端在 `params.files: true` 时走 Files API（见「Anthropic 兼容 Messages 协议族」）；
+  OpenAI 兼容 `/chat/completions` 的 `image_url` 本身不收 `file_id`。
 
 ## 沙箱（文件围栏与程序执行）
 
@@ -1273,10 +1329,11 @@ summary: …           summary: …             summary: …
 | 模型层（能力契约 / 提供商 / 目录） | **已完成**：`LlmModel`（生成）+ `DecisionModel`（判别）+ `Embedding`（向量）三层契约；提供商 `deepseek` 等六个预设（共用 `chat` 基座）、`llama`（本地，托管/外部两形态）、`bge` / `laya` / `qwen3-local`（本地进程内，candle）；目录 `harness:model` 挂 `harness:llm` / `harness:decision` / `harness:embedding` 三个 canonical key；配置见 `~/.harness/config.json` |
 | 提供商契约与容器（插件可自带后端） | **已完成**：契约在 `harness-api/src/provider/`，容器是服务 `harness:provider`（key = `kind`，同名覆盖、带注册来源）；统一入口 `load(kind, spec)`；内置件由宿主经服务表登记（预设 + llama），装配器不再直连静态容器。示例插件注册了 `hello:plugin-llm` 并实测装配到 |
 | 文本后端基座（`chat`：传输 / wire / 方言 / 预设 / 流式） | **已完成**：`Chat` 给出 `encode(消息, 工具) → post → decode` 与 SSE `stream` 唯一骨架；六个 OpenAI 兼容服务商只加预设常量；推理档位（`Reasoning`）与 `max_tokens` 走通用选项、DeepSeek 的 `thinking` + `reasoning_effort` 在方言里；新增服务商只加预设/方言，不动 ABI |
+| Anthropic 兼容 Messages 协议族（`deepseek-messages`） | **已完成（图片含两种 source）**：`Messages` 后端（`/v1/messages`：`system` 顶层、block 数组、`tool_use` / `tool_result`、SSE `content_block_delta`、`x-api-key` + `anthropic-version`）；`stream::read_sse` 与 OpenAI 族共用分帧；图片支持 `base64` 与 `file_id`（`params.files: true` 时先走 Files API 上传，`chat::files` 带进程内缓存）；`params.images` 默认开。thinking 签名回放**未做** |
 | 本地 llama.cpp 后端（GGUF + llama-server） | **已完成**：外部常驻（探活 `/health`）与托管（挑空闲端口、异步 `prewarm`、显式 `shutdown_all`）两种形态；`chat_template_kwargs` 关思考；真实 0.6B 权重实测拉起/就绪/调用/回收 |
 | 生成后端接入（OpenAI 兼容，含 DeepSeek） | **已完成**：上下文快照进、回复出；**SSE 流式增量**（正文 / 推理内容）与**工具调用**（分片归并）可用；`finish_reason` 当数据处理；无后端时走降级件并报出原因。自动重试**未做** |
 | 工具服务（`harness:tool`：契约 / 容器 / 内置工具） | **已完成**：`Tool`（name / description / parameters / execute）+ `ToolService`（登记 / 取用 / 排序清单）；宿主登记 `read_file` / `write_file` / `edit_file` / `use_pack` / `page_render` / `run_command` / `read_image`，文件访问一律走 `harness:fs`，`page_render` / `run_command` 另经 `harness:exec`；模型请求随 `tools` 下发。`write_file` / `edit_file` / `run_command` 执行前走 TUI 授权（`tool::requires_approval`） |
-| 多模态（图片进请求） | **已完成**：`Message.images` + `ImagePart`、`ToolOutcome` 带图、`ToolContext.accepts_images`、`LlmModel::accepts_images()`；OpenAI 兼容 wire 用内容数组 + `image_url` data URL，工具结果图片在整批结果之后补 `user` 消息；路线不收图时降级成文本占位；由 `params.images` 声明路线能力。附件库 / 缩放转码 / 持久化**未做** |
+| 多模态（图片进请求） | **已完成**：`Message.images` + `ImagePart`、`ToolOutcome` 带图、`ToolContext.accepts_images`、`LlmModel::accepts_images()`；OpenAI 兼容 wire 用内容数组 + `image_url` data URL，工具结果图片在整批结果之后补 `user` 消息；路线不收图时降级成文本占位；由 `params.images` 声明路线能力；**请求级图片预算**（`chat::images`）把超预算的最老图片投影成占位，默认 50 张 / 20 MiB，可按路线配置。附件库 / 缩放转码 / 持久化**未做** |
 | 包服务（`harness:pack`：character / skill / agent） | **已完成**：契约 `PackKind` / `Pack` / `PackService`，身份 `(kind, name)`、来源独立；`~/.harness/{agents,characters,skills}/<name>/<主文件>` 启动加载（一个包一个目录，主文件 `AGENT.md` / `CHARACTER.md` / `SKILL.md`），front matter（`name` / `description` / `applies`）可选；会话 system 带 character / skill catalog，`use_pack` 按 `(kind, name)` 激活并注入正文；agent kind 不进 catalog、`use_pack` 拒绝，只留给用户/配置选择 |
 | 系统提示服务（`harness:prompt`：槽位 / 段 / agent 选择） | **已完成**：契约 `PromptSlot`（agent / rules / catalog / extra）+ `PromptSection` + `PromptService`；**宿主代码不含提示词文本**，agent 规则 / 表达风格 / 任务流程分别来自 `~/.harness/{agents,characters,skills}/`；`agent`/`catalog` 为保留名；拼接顺序、块分隔、标题渲染归宿主；`prompt.agent` → `HARNESS_AGENT` → 缺省 `default`；`HARNESS_LOG=debug` 落 system 全文 |
 | 默认提示词种子（`FileManager::seed` + `harness-core/resources/prompts/`） | **已完成**：目录级一次性种子（目录不存在才建并写默认文件，目录在就什么都不做 —— 删文件即「不用默认」）；三份默认提示词按各自的编写规范写（agent 约束 / skill 流程 / character 风格），`include_str!` 编进二进制 |
@@ -1593,6 +1650,64 @@ summary: …           summary: …             summary: …
 - **审批**：`tool::requires_approval` 扩到 `write_file` / `edit_file` / `run_command`。
 - **验证**：`build` / `clippy` / `fmt` 通过；`splice` 单独实跑覆盖唯一命中 / 多处拒绝 /
   `replace_all` / 未命中 / 空 old / old==new / 多行 / 删成空串八种输入，结果与预期一致。
+
+### 2026-11-20：图片请求预算（旧图 offload）
+
+- **起因**：图片挂在历史上常驻，而每次请求都会把整段历史里的图片重新编码进请求体
+  （`image_url` + `data:` URL）。没有上限时长会话迟早超过服务端 / 网关的请求体上限，
+  之后每一次请求都失败，会话只能新开。
+- **做法**：新增 `chat::images`（`ImageBudget` + `project`），`Chat` 在编码前投影一次：
+  保留图片超预算时**最老优先**移除，并在该消息正文末尾追加一行稳定占位
+  （label / mime / 大小 / `read_image` 重读提示）。投影只影响本次请求，**不改历史**。
+- **预算**：张数与字节双上限（字节按 base64 实发长度算）；默认 50 张 / 20 MiB，
+  配置 `params.maxImages` / `params.maxImageBytes`，写 `0` 表示不带图；移除量按量子
+  向上取整（默认 10 张 / 1 MiB），避免每加一张图就重写请求前缀。
+- **验证**：`check` / `clippy` / `fmt --check` 通过；本地临时用例（验证后已删除）覆盖
+  预算内原样借用、张数溢出按量子移除最老、字节溢出移除、单消息多图按顺序保留；
+  不写内嵌测试（沿用「`cargo test` 跑 0 个」的约定）。
+- **已知限制**：图片缩放 / 转码（像素级压 token）未做 —— 那是编码之外的另一层，
+  需要引入解码库；dsh 的 `Files API`（`file_id` 引用，免去请求体携带字节）属 Anthropic
+  兼容 Messages 协议，落点是同日接入的 `deepseek-messages` 后端（图片尚未接）。
+
+### 2026-11-20：Messages 协议族骨架（`deepseek-messages`）
+
+- **起因**：OpenAI 兼容族不是唯一形状；DeepSeek 的 Anthropic 兼容 `/anthropic` 一直"记录在案但没接"，
+  而它才是图片 `file_id` 引用（Files API）的落点 —— dsh 用的就是这条。
+- **做法**：新增 `chat::messages` 独立基座（不与 `Dialect` 混用）：请求编码（`system` 顶层、
+  `text` / `tool_use` / `tool_result` block）、响应解码（`text` / `thinking` / `tool_use`）、
+  SSE 解析（`message_start` → `content_block_*` → `message_delta` → `message_stop`）、
+  `x-api-key` + `anthropic-version` 鉴权；`stream.rs` 抽出通用 `read_sse`，两族共用分帧。
+- **装配**：`provider::messages::MessagesProvider`（`kind = "deepseek-messages"`，默认端点
+  `https://api.deepseek.com/anthropic`，密钥 `DEEPSEEK_API_KEY` / `HARNESS_API_KEY`），
+  由 `register_builtins` 登记；`params` 与 OpenAI 兼容预设同形。
+- **验证**：`check` / `clippy` / `fmt --check` 通过；本地临时用例（验证后已删除）覆盖地址规整、
+  请求形状（`system` 顶层 + `tool_use` / `tool_result`）、带图明确拒绝、响应解码（正文 +
+  `tool_use` + 用量）、错误信封、SSE 累加（正文 + 工具参数分片）与错误事件；宿主实跑日志列出
+  `deepseek-messages`，配置装配出 `deepseek-messages:deepseek-flash`。
+- **已知限制**：图片（base64 / `file_id`）与 Files API 未接入（下一阶段）；thinking 签名回放未做
+  （因此不发 `thinking`、`reasoning_content` 不回放、推理档位不生效）；扩展 block
+  （`tool_addition` / `tool_removal`）未接入；真实端点需要密钥才能实跑。
+
+### 2026-11-20：Messages 图片（base64 / `file_id`）与 Files API
+
+- **起因**：Messages 后端接入后图片仍是"未接入"；而 `file_id` 引用正是 dsh 的"专业图片接口"——
+  请求体不带图片字节，只带一个 id。
+- **做法**：`Messages` 支持两种 `source`：默认 `{type:"base64"}`（受请求级图片预算约束），
+  `params.files: true` 时先上传再写 `{type:"file", file_id}`，并追加
+  `anthropic-beta: files-api-2025-04-14`。
+- **Files 客户端**（`chat/files.rs`）：`POST {root}/v1/files`（multipart：`expires_after[anchor]`、
+  `expires_after[seconds]`、`file`）→ `{id}`；进程内缓存按 `(media_type, 内容)` 去重，
+  文件存活 7 天、到期前 1 小时重新上传；上传失败**直接报错**（不回退 base64，避免静默降级）。
+  `encode`（纯编码、无网络）永远走 base64，只有 `complete` / `stream` 会先上传。
+- **配套**：`chat::files` 走新增的 `Transport::post_bytes`（任意字节 POST）；`params.images`
+  缺省 `true`（关掉时按 OpenAI 族同一降级写 `[image omitted: ...]`）；`maxImages` /
+  `maxImageBytes` 与 OpenAI 族共用同一份预算投影。
+- **验证**：`check` / `clippy` / `fmt --check` 通过；本地临时用例（验证后已删除）覆盖
+  user 图片 base64 block、tool_result 内嵌图片、`file_id` 切换 source、纯文本路线占位降级、
+  预算 offload（12 张 → 保留 2 张）、multipart 形状、Files 地址规整；
+  宿主实跑：`params.files: true` 的配置装配出 `deepseek-messages:deepseek-flash`。
+- **已知限制**：真实上传与 `file_id` 引用需要密钥实跑（本机没有）；配额回收、过期清理、
+  stale-id 重试未做（dsh 的 P3d 部分）；图片缩放 / 转码（降视觉 token）仍未做。
 
 ## 命名区分
 

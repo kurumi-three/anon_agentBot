@@ -174,6 +174,11 @@ fn register_builtins(config: &Config) -> Startup {
         log::warn!(target: "host", "内置提供商登记被拒：llama");
     }
 
+    // Anthropic 兼容 Messages 协议族：与 OpenAI 兼容预设并列的第二条协议（DeepSeek `/anthropic`）
+    if !providers.register(&provider::messages::PROVIDER, HOST_NAMESPACE) {
+        log::warn!(target: "host", "内置提供商登记被拒：{}", provider::messages::KIND);
+    }
+
     // 本地进程内模型：三类能力各一个提供商（权重目录由 config.json 的 models 段给出）
     for (provider, kind) in [
         (&harness_local::BGE_PROVIDER as &'static dyn Provider, "bge"),
@@ -227,7 +232,7 @@ fn register_builtins(config: &Config) -> Startup {
     require::<dyn ToolService>(&*tool::SERVICE, "工具注册表")?;
 
     let tools = tool::service()?;
-    let builtins: [&'static dyn Tool; 7] = [
+    let builtins: [&'static dyn Tool; 8] = [
         &tool::builtin::read_file::TOOL,
         &tool::builtin::write_file::TOOL,
         &tool::builtin::edit_file::TOOL,
@@ -235,6 +240,7 @@ fn register_builtins(config: &Config) -> Startup {
         &tool::builtin::page_render::TOOL,
         &tool::builtin::run_command::TOOL,
         &tool::builtin::read_image::TOOL,
+        &tool::builtin::ask_user::TOOL,
     ];
 
     for builtin in builtins {

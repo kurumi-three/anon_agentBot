@@ -89,6 +89,43 @@ impl Transport {
         Ok(text)
     }
 
+    /// POST 一段任意字节（multipart 上传等），成功返回响应体原文。
+    ///
+    /// 与 [`post_json`](Self::post_json) 的差别只有 Content-Type 与请求体形态：
+    /// 文件上传不是 JSON。
+    pub fn post_bytes(
+        &self,
+        url: &str,
+        headers: &[(&'static str, String)],
+        content_type: &str,
+        body: &[u8],
+    ) -> Result<String, String> {
+        let mut request = self.http.post(url).header("Content-Type", content_type);
+
+        for (name, value) in headers {
+            request = request.header(*name, value);
+        }
+
+        let mut response = request
+            .send(body)
+            .map_err(|error| format!("请求失败：{error}"))?;
+        let status = response.status();
+        let text = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|error| format!("读取响应失败：{error}"))?;
+
+        if !status.is_success() {
+            return Err(format!(
+                "后端返回 {}：{}",
+                status.as_u16(),
+                truncate(&text, ERROR_LIMIT)
+            ));
+        }
+
+        Ok(text)
+    }
+
     /// POST 一段 JSON，返回**按行读取**的响应体（SSE 等流式响应）。
     ///
     /// 非 2xx 直接变成错误（把响应体前 300 字符带出来）；成功时把 body 包成
