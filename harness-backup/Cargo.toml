@@ -1,4 +1,0 @@
-# harness 模块：Rust 侧独立构建单元
-[workspace]
-members = ["harness-api", "harness-core"]
-resolver = "3"

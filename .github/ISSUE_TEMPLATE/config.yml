@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security Vulnerability / 安全漏洞上报
+    url: https://github.com/advisories
+    about: Please read SECURITY.md before reporting security issues publicly. / 请勿在公开 Issue 中披露安全漏洞，详见 SECURITY.md。

@@ -23,7 +23,7 @@
 Python 主模块与 Rust workspace 各自构建、各自管理依赖，不互相导入源码。
 两者的通信契约尚未定型，详见 [harness 模块](harness.md)。
 `personai/agent/harness.py` 是 Python 任务控制模块，与 Rust `anon_harness/` 不同。
-`harness-backup/` 是历史参考，新功能进入活跃模块。
+早期模型层历史原型已从工作树移除，如需追溯见 Git 提交 `fd9a3c7`；新功能一律进入活跃模块。
 
 ## 选择代码位置
 

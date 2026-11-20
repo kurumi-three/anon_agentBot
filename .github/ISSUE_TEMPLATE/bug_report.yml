@@ -1,0 +1,70 @@
+name: Bug Report / 问题反馈
+description: Report a bug or unexpected behavior in PersonAI Assistant / 反馈程序故障或异常行为
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请确认已移除所有个人 API Key、私人聊天记录、文件路径等敏感信息。
+        Thanks for reporting! Please make sure no API keys, personal chats, or private paths are included.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: 涉及模块 / Component
+      options:
+        - 桌宠窗口与 Live2D / Desktop Pet & Live2D
+        - 桌宠空间与任务执行 / Pet Workspace & Agent Runtime
+        - Web 管理后台 / Web Admin Console
+        - 语音输入与朗读 / Speech (ASR / TTS)
+        - 记忆、知识库与学习 / Memory & Study
+        - 工具权限与沙箱 / Tools, Permissions & Sandbox
+        - 插件（官方 QQ / Gal 或第三方 MCP）/ Plugins
+        - 打包与安装 / Packaging & Setup
+        - Rust Harness (anon_harness)
+        - 其他 / Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: 运行方式 / Installation Method
+      options:
+        - Windows 便携版 / Windows Portable Build
+        - 源码运行 (uv run) / From Source (uv)
+        - Rust workspace (cargo)
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: 运行环境 / Environment
+      placeholder: |
+        - OS: Windows 11 24H2
+        - PersonAI Version / Commit: 0.3.0 / <commit-sha>
+        - Python / Node Version (if from source): Python 3.13, Node 22
+        - Model Provider (optional): OpenAI-compatible / DeepSeek / Ollama ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤 / Description & Steps to Reproduce
+      placeholder: |
+        1. 打开 ...
+        2. 执行 ...
+        3. 实际发生了 ...
+        4. 预期行为是 ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志或截图 / Logs or Screenshots (Sanitized)
+      description: 可附上脱敏后的 `.personai/logs/personai.common.log` 片段或报错栈。
+      render: text

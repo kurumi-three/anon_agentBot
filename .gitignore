@@ -52,6 +52,7 @@ docs/.vitepress/cache/
 
 # 本地设计与代理工作状态
 .superpowers/
+.workbuddy/
 
 # Python / Windows release artifacts
 build/
