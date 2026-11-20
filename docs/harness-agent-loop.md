@@ -402,7 +402,7 @@ step = Completed 且 inbox 空 且 projection.todos 仍有 pending / in_progress
 | **P2** | 恢复与 fork：重放 JSONL 重建界面、崩溃补写 `Interrupted`、`--resume` / fork | 杀掉进程后恢复现场，界面与事实源一致 |
 | **P3** | todo：工具 + projection + 面板 + 收工守卫，默认关闭 | 长任务开启后可见，日常对话不受影响 |
 | **P4** | 压缩：阈值触发 + 换新窗口（不做逐轮滑窗）+ 防抖（防 "auto-compact thrashing"） | 长会话不撞上下文上限，压缩有事件可查 |
-| **P5** | provider 插件化（模型层从 `harness-backup/` 以服务形式回归）+ 与主模块对接 | 主模块可选用 harness 执行对话 |
+| **P5** | provider 插件化（模型层参考 Git 提交 `fd9a3c7` 以服务形式回归）+ 与主模块对接 | 主模块可选用 harness 执行对话 |
 
 ## 10. 调研依据
 

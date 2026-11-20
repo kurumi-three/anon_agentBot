@@ -14,7 +14,7 @@
 - 主模块是 `main.py`、`personai/` 与 `ui/`；感知库位于 `personai/perception/`。
   `anon_harness/` 是独立 Rust workspace；Python 与 Rust 的通信契约尚未定型。
 - `personai/agent/harness.py` 属于 Python 任务系统，不等同于 Rust `anon_harness/`。
-  `harness-backup/` 是历史代码，新增能力放入活跃模块。
+  历史模型层原型仅保留在 Git 历史提交 `fd9a3c7`，新增能力一律放入活跃模块。
 - `personai/` 顶层只保留 `app.py`、`config.py` 和 `__init__.py`；业务代码进入对应职责目录，不在顶层继续堆放模块。
 - 渠道放 `channels/`，模型接入放 `providers/`，语音放 `speech/`，感知放 `perception/`，提示词放 `prompts/`；其余归属见目录文档。
 - 新子包的 `__init__.py` 不聚合导出业务对象；移动模块时同步实际导入、动态路径、资源加载与本地测试，不增加旧路径转发壳。
