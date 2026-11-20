@@ -2,6 +2,9 @@
 //!
 //! 逐行读 `data:` 负载，边解析边回调增量；结束时拼出与普通响应同形的 [`Reply`]。
 //! 工具调用是**分片**到达的：按 `index` 归并、`arguments` 逐片拼接，最后才成为完整调用。
+//!
+//! 分帧（[`read_sse`]）与负载解释（[`Accumulator`]）分开：分帧规则（空行是边界、
+//! 多行 `data:` 拼接、`event:` / 注释行忽略）是 SSE 规范，Messages 协议族也照这一套。
 
 use std::collections::BTreeMap;
 use std::io::BufRead;
@@ -13,13 +16,14 @@ use crate::model::{Delta, Reply};
 use super::dialect::{empty_reply_reason, into_usage};
 use super::wire::StreamChunk;
 
-/// 解析一段 SSE 流：增量交给 `on_delta`，返回最终回复。
-pub(crate) fn decode_stream(
+/// 读一段 SSE 流：每条事件的 `data:` 负载交给 `on_payload`，返回 `true` 表示可以收工。
+///
+/// 只做分帧，不解释内容 —— 两套协议族（OpenAI 兼容 / Anthropic Messages）的事件形状
+/// 完全不同，但分帧规则是同一个。
+pub(crate) fn read_sse(
     reader: Box<dyn BufRead>,
-    backend: &str,
-    on_delta: &mut dyn FnMut(Delta),
-) -> Result<Reply, String> {
-    let mut accumulator = Accumulator::default();
+    on_payload: &mut dyn FnMut(&str) -> Result<bool, String>,
+) -> Result<(), String> {
     // 同一个 SSE 事件的多行 `data:` 要拼起来再解析；空行是事件边界
     let mut payload = String::new();
 
@@ -29,11 +33,11 @@ pub(crate) fn decode_stream(
 
         if line.is_empty() {
             if !payload.is_empty() {
-                let done = accumulator.consume(&payload, backend, on_delta)?;
+                let done = on_payload(&payload)?;
                 payload.clear();
 
                 if done {
-                    break;
+                    return Ok(());
                 }
             }
 
@@ -54,8 +58,23 @@ pub(crate) fn decode_stream(
 
     // 流没有以空行收尾时，最后一段负载也要处理
     if !payload.is_empty() {
-        let _ = accumulator.consume(&payload, backend, on_delta)?;
+        let _ = on_payload(&payload)?;
     }
+
+    Ok(())
+}
+
+/// 解析一段 SSE 流：增量交给 `on_delta`，返回最终回复。
+pub(crate) fn decode_stream(
+    reader: Box<dyn BufRead>,
+    backend: &str,
+    on_delta: &mut dyn FnMut(Delta),
+) -> Result<Reply, String> {
+    let mut accumulator = Accumulator::default();
+
+    read_sse(reader, &mut |payload| {
+        accumulator.consume(payload, backend, on_delta)
+    })?;
 
     accumulator.finish(backend)
 }

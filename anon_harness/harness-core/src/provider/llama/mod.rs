@@ -23,7 +23,7 @@ use harness_api::tool::Tool;
 
 use self::server::{Server, ServerSpec};
 use crate::provider::parse_params;
-use harness_api::chat::{Chat, ChatSpec};
+use harness_api::chat::{Chat, ChatSpec, ImageBudget};
 use harness_api::model::{ModelOptions, Reasoning};
 
 pub use self::dialect::DIALECT;
@@ -304,6 +304,7 @@ fn load_external(params: &LlamaParams, options: ModelOptions) -> Result<ModelRef
         options,
         timeout: LOCAL_TIMEOUT,
         supports_images: false,
+        image_budget: ImageBudget::default(),
     });
     let llama = Llama {
         chat: Arc::new(chat),
@@ -351,6 +352,7 @@ fn load_managed(
         options,
         timeout: LOCAL_TIMEOUT,
         supports_images: false,
+        image_budget: ImageBudget::default(),
     });
 
     let managed = Arc::new(Managed {

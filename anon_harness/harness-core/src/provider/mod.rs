@@ -17,8 +17,9 @@
 mod assemble;
 mod container;
 pub mod llama;
+pub mod messages;
 
-use harness_api::chat::{Chat, ChatSpec, REMOTE_TIMEOUT, read_env};
+use harness_api::chat::{Chat, ChatSpec, ImageBudget, REMOTE_TIMEOUT, read_env};
 use harness_api::model::LlmModel;
 use harness_api::model::{ModelOptions, Reasoning};
 use harness_api::provider::{LoadError, LoadSpec};
@@ -86,6 +87,7 @@ pub fn from_env() -> Option<&'static dyn LlmModel> {
         },
         timeout: REMOTE_TIMEOUT,
         supports_images,
+        image_budget: ImageBudget::default(),
     });
 
     // 与提供商装载同一手法：目录只存 `&'static`，进程期模型故意泄漏

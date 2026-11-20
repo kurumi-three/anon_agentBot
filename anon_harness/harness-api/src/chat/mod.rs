@@ -14,6 +14,9 @@
 
 pub mod deepseek;
 pub mod dialect;
+pub mod files;
+mod images;
+pub mod messages;
 pub mod presets;
 mod stream;
 mod transport;
@@ -31,6 +34,7 @@ use crate::provider::{LoadError, LoadSpec};
 use crate::tool::Tool;
 
 pub use self::dialect::{Dialect, OpenAi};
+pub use self::images::ImageBudget;
 pub use self::presets::{PRESETS, Preset};
 pub use crate::model::{ModelOptions, Reasoning};
 
@@ -71,6 +75,8 @@ pub struct ChatSpec {
     pub timeout: Duration,
     /// 这条路线收不收图片输入（配置 `params.images`）。
     pub supports_images: bool,
+    /// 请求级图片预算：编码前把超预算的最老图片换成文本占位。
+    pub image_budget: ImageBudget,
 }
 
 /// 通用文本后端：协议 + 传输 + 方言组合出的一个 [`LlmModel`]。
@@ -86,6 +92,8 @@ pub struct Chat {
     transport: Transport,
     /// 这条路线收不收图片输入。
     supports_images: bool,
+    /// 请求级图片预算；路线不收图时不用。
+    image_budget: ImageBudget,
     /// 探活缓存：`(采样时刻, 结论)`。
     health: Mutex<Option<(Instant, bool)>>,
 }
@@ -103,6 +111,7 @@ impl Chat {
         let model = spec.model;
         let options = spec.options;
         let supports_images = spec.supports_images;
+        let image_budget = spec.image_budget;
 
         let chat = Self {
             kind,
@@ -113,6 +122,7 @@ impl Chat {
             options: Mutex::new(options),
             transport,
             supports_images,
+            image_budget,
             health: Mutex::new(None),
         };
 
@@ -145,6 +155,16 @@ impl Chat {
         // 思考模式回传规则：请求带工具时历史轮次的 reasoning_content 必须回传，
         // 否则 DeepSeek 直接 400；不带工具时各家会忽略、个别后端会拒收，所以只在需要时带上
         let echo_reasoning = !tools.is_empty() && self.dialect.echo_reasoning();
+
+        // 图片在历史里常驻，每轮都会被重新编码：编码前先按预算把超出的最老图片换成占位，
+        // 否则长会话迟早撞上请求体上限。历史本身不动，占位只是这一次请求的投影。
+        // 路线不收图时不用算（`encode_message` 已经按"整批丢弃"处理并写明原因）。
+        let projected = if self.supports_images {
+            self::images::project(messages, &self.image_budget)
+        } else {
+            std::borrow::Cow::Borrowed(messages)
+        };
+        let messages = projected.as_ref();
 
         let mut wire = Vec::with_capacity(messages.len());
         let mut pending_images: Vec<ImagePart> = Vec::new();
@@ -549,6 +569,10 @@ pub struct ChatParams {
     pub max_tokens: Option<u32>,
     /// 这条路线收不收图片输入；`None` 时按预设的模型规则（如 `deepseek-flash` 收图）。
     pub images: Option<bool>,
+    /// 请求级图片预算：一次请求最多带几张；缺省取 [`ImageBudget::default`]。写 `0` 表示一张都不带。
+    pub max_images: Option<usize>,
+    /// 请求级图片预算：一次请求图片的 base64 总量上限（字节）；缺省取 [`ImageBudget::default`]。
+    pub max_image_bytes: Option<usize>,
 }
 
 /// 配置里既可以写档位名，也可以写旧的开关（`true` = 高强度、`false` = 关闭）。
