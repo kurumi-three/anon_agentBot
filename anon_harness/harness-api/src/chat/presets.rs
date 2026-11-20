@@ -18,7 +18,8 @@ use crate::provider::{LoadError, LoadSpec, Provider};
 use super::deepseek;
 use super::dialect::Dialect;
 use super::{
-    Chat, ChatParams, ChatSpec, ModelOptions, REMOTE_TIMEOUT, parse_chat_params, read_env,
+    Chat, ChatParams, ChatSpec, ImageBudget, ModelOptions, REMOTE_TIMEOUT, parse_chat_params,
+    read_env,
 };
 
 /// 一家 OpenAI 兼容服务商的默认配置。
@@ -67,6 +68,7 @@ impl Provider for Preset {
 
         let model = params.model.unwrap_or_else(|| self.model.to_string());
         let supports_images = params.images.unwrap_or_else(|| (self.images_for)(&model));
+        let default_budget = ImageBudget::default();
 
         let chat = Chat::new(ChatSpec {
             kind: self.kind,
@@ -80,6 +82,11 @@ impl Provider for Preset {
             },
             timeout: REMOTE_TIMEOUT,
             supports_images,
+            image_budget: ImageBudget {
+                max_images: params.max_images.unwrap_or(default_budget.max_images),
+                max_bytes: params.max_image_bytes.unwrap_or(default_budget.max_bytes),
+                ..default_budget
+            },
         });
 
         // 进程期模型：与目录只存 `&'static` 对齐
