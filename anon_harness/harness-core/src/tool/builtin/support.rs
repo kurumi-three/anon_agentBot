@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use harness_api::event::EventService;
 use harness_api::sandbox::SandboxPolicy;
 use harness_api::sandbox::exec::SandboxRunner;
 use harness_api::sandbox::fs::FileSystem;
@@ -13,6 +14,16 @@ pub fn fs() -> Result<&'static dyn FileSystem, String> {
     let fs = unsafe { crate::service::get::<dyn FileSystem>() };
 
     fs.ok_or_else(|| "文件服务不可用（harness:fs）".to_string())
+}
+
+/// 取 `harness:event`。
+///
+/// 与 [`fs`] 同一条纪律：执行时才取。提问工具靠它把 `QuestionRequested` 派发出去，
+/// 有没有界面应答由监听器决定。
+pub fn events() -> Result<&'static dyn EventService, String> {
+    let events = unsafe { crate::service::get::<dyn EventService>() };
+
+    events.ok_or_else(|| "事件服务不可用（harness:event）".to_string())
 }
 
 /// 取 `harness:exec`。
