@@ -107,6 +107,8 @@ export function useSessionView({ detail, focusedCard, agentTargets, liveRuns, sn
       .sort((a, b) => b.revision - a.revision)[0];
     if (live) {
       const notes = live.interaction?.notes;
+      const question = live.interaction?.type === 'question';
+      const maxLength = live.interaction?.maxLength;
       return {
         interactionId: live.interactionId,
         sessionId: live.sessionId,
@@ -114,13 +116,14 @@ export function useSessionView({ detail, focusedCard, agentTargets, liveRuns, sn
         targetId: live.targetId,
         parentSessionId: live.parentSessionId,
         rootSessionId: live.rootSessionId || rootSessionId,
-        type: 'confirmation',
+        type: question ? 'question' : 'confirmation',
         status: 'waiting',
         title: live.interactionTitle || '需要你的确认',
         message: live.interactionText || '当前操作需要确认后才能继续。',
         risk: live.interactionRisk || 'medium',
         action: live.interactionAction,
         ...(Array.isArray(notes) ? { notes: notes.map(String) } : {}),
+        ...(question && typeof maxLength === 'number' ? { maxLength } : {}),
         createdAt: '',
       };
     }

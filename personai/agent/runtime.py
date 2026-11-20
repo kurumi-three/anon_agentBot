@@ -7,6 +7,20 @@ from typing import Any, Callable, Optional, Protocol, runtime_checkable
 from personai.agent.session_identity import SessionIdentity
 
 
+QUESTION_ANSWER_MAX_LENGTH = 2000
+INTERACTION_DECISIONS = frozenset({"approve", "reject", "revise", "answer"})
+
+
+def interaction_reply_error(kind: str, decision: str, content: str) -> str:
+    if kind == "question":
+        if decision != "answer":
+            return "invalid_decision"
+        if not content or len(content) > QUESTION_ANSWER_MAX_LENGTH:
+            return "invalid_answer"
+        return ""
+    return "" if kind == "confirmation" and decision in {"approve", "reject", "revise"} else "invalid_decision"
+
+
 class AgentRuntimeError(RuntimeError):
     """Base class for stable runtime boundary errors."""
 
@@ -51,8 +65,12 @@ class RuntimeRequest:
     conversation: Optional[dict[str, Any]] = None
     pause_on_tool_budget: bool = False
     approval_available: bool = True
+    question_available: bool = False
     identity: Optional[SessionIdentity] = None
     context_builder: Optional[Callable[..., Any]] = field(default=None, repr=False, compare=False)
+
+    context_compaction: bool = False
+    preserve_history: bool = False
 
     def prepare_context(self, messages=None, *, config=None, should_stop=lambda: False):
         builder = self.context_builder
@@ -81,6 +99,8 @@ class RuntimeEvents:
     on_provider_session_id: Optional[Callable[[str], None]] = None
     # Unlike UI observers, evidence failures must stop before tool side effects.
     on_tool_evidence: Optional[Callable[[dict[str, Any]], None]] = None
+    # One logical model call (including any provider failover) in a host turn.
+    on_step_start: Optional[Callable[[], None]] = None
 
 
 @runtime_checkable

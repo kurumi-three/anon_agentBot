@@ -907,6 +907,13 @@ class _TaskCanvasBridge(QObject):
         except Exception as exc:
             return self._json({'ok': False, 'error': str(exc)})
 
+    @Slot(str, result=str)
+    def slashCommands(self, name: str) -> str:
+        from personai.config import get_personai_dir
+        from personai.workspace.slash_commands import slash_commands
+
+        return self._json(slash_commands(get_personai_dir(), name))
+
     @Slot(result=str)
     def workspaceInfo(self) -> str:
         """新会话的默认工作区与部署能力。

@@ -1,6 +1,7 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { AgentPendingInteraction, AgentSessionCard, InteractionDecision } from '../types';
 import { InteractionCard } from './InteractionCard';
+import { QuestionCard } from './QuestionCard';
 import { groupConversationItems, turnSlots, type ChatItem, type ChatMemberItem, type ProcessRecord } from '../lib/chat';
 import type { TurnRecords } from './ToolExecutionPanel';
 import { acceptanceLabel, acceptanceState, acceptanceTone, clockTime, sessionStatusLabel, sessionTone } from '../lib/derive';
@@ -193,9 +194,12 @@ export function ChatView(props: {
         if (item.type === 'member') return <Fragment key={item.id}><AssistantMessage {...item} assistantName={assistantName} /></Fragment>;
         return null;
       })}
-        {props.waitingInteraction && props.onRespondInteraction && <InteractionCard
-          interaction={props.waitingInteraction} busy={props.interactionBusy || null}
-          bridgeReady={bridgeReady} onRespond={props.onRespondInteraction} />}
+        {props.waitingInteraction && props.onRespondInteraction && (props.waitingInteraction.type === 'question'
+          ? <QuestionCard key={props.waitingInteraction.interactionId} interaction={props.waitingInteraction}
+              busy={Boolean(props.interactionBusy)} bridgeReady={bridgeReady}
+              onAnswer={answer => props.onRespondInteraction?.('answer', answer)} />
+          : <InteractionCard interaction={props.waitingInteraction} busy={props.interactionBusy || null}
+              bridgeReady={bridgeReady} onRespond={props.onRespondInteraction} />)}
         {!items.length && <div className="empty-copy chat-empty">{detailLoading ? '正在读取任务记录…' : '还没有消息，执行进度会在这里更新。'}</div>}
         {props.deliveryPanel}
       </div>

@@ -67,6 +67,10 @@ class ModelProfile:
     # Standard channel -> parameter actually written (itself or its physics input).
     channels: dict[str, str] = field(default_factory=dict)
     part_names: dict[str, str] = field(default_factory=dict)
+    # Parameter id -> display name, straight from cdi3; empty when the model has none.
+    param_names: dict[str, str] = field(default_factory=dict)
+    # Intent -> motion group resolved from the model's own group names.
+    motion_map: dict[str, str] = field(default_factory=dict)
     persistent_expressions: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
 
@@ -80,11 +84,33 @@ class ModelProfile:
         """JSON-safe description for diagnostics and the admin page."""
         return {
             "motionGroups": list(self.motion_groups),
+            "motionMap": dict(self.motion_map),
             "expressions": list(self.expressions),
             "emotions": {key: {"kind": kind, "target": target}
                          for key, (kind, target) in self.emotions.items()},
             "channels": dict(self.channels),
             "notes": list(self.notes),
+        }
+
+    def capabilities(self) -> dict:
+        """What the pet can actually do with this model, for the library page.
+
+        Counts rather than lists: the page shows "动作 2 组（覆盖 7 种触发）· 表情 1 个",
+        and only ``summary()`` carries the names when someone asks for details.
+        """
+        return {
+            "motionGroups": len(self.motion_groups),
+            "motions": len(self.motion_map),
+            "expressions": len(self.expressions),
+            "emotions": len(self.emotions),
+            # Intents the pet cannot satisfy with this model. Non-empty means the group
+            # names were unreadable, so the user is the only one who knows the answer.
+            "unadapted": [i for i in MOTION_INTENTS if i not in self.motion_map],
+            "mouth": bool(self.channels.get(MOUTH_CHANNEL)),
+            "gaze": bool(self.channels.get("ParamEyeBallX")),
+            # Without cdi3 the channel names are only Cubism standard guesses, so the
+            # page must not promise lip-sync that the model might silently drop.
+            "verified": bool(self.param_names),
         }
 
 
@@ -108,6 +134,94 @@ def _first(keywords: tuple[str, ...], candidates: list[str], labels: dict[str, s
 def _toggle_name(name: str) -> str:
     """Strip numbering such as "7. 脸红" used by key-style rigs."""
     return re.sub(r"^\s*\d+\s*[.、:：]\s*", "", name or "").strip()
+
+
+# The pet asks for intents; models name their motion groups freely (Idle / idle_01 /
+# 待机 / tap_body / m01 …). Keywords per intent, most specific first, matched against
+# the group name with separators and case folded away. A model that only ships one
+# group still gets that group for every intent; a model with nothing playable gets
+# no mapping at all, which surfaces as "no motion" instead of a missing-group error.
+MOTION_INTENT_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "waving": ("wav", "bye", "hello", "greet", "招呼", "挥手"),
+    "cheerful": ("happy", "joy", "smile", "cheer", "fun", "开心", "高兴", "笑"),
+    "serious": ("serious", "talk", "speak", "speech", "angry", "认真", "生气"),
+    "shy": ("shy", "blush", "embarrass", "害羞", "脸红"),
+    "thinking": ("think", "思考"),
+    "idle": ("idle", "wait", "stand", "loop", "breath", "default", "待机", "呼吸"),
+}
+
+# All intents the pet can ask for. "tap" is the click reaction and has no
+# keyword list of its own: it is claimed from whatever groups the model has left.
+MOTION_INTENTS: tuple[str, ...] = ("idle", "thinking", "waving", "cheerful", "serious", "shy", "tap")
+
+# Order used when narrowing groups down to one: the longer an intent reads as
+# "just standing there", the later it settles. Keeps a decorative group from
+# being claimed as idle.
+_MOTION_FALLBACK_ORDER = ("idle", "thinking", "waving", "cheerful", "serious", "shy")
+
+# Longest-first secondary match. Deliberately loose ("tap", "touch") because a
+# click on the pet is exactly the case where any reaction beats none.
+_SECONDARY_KEYWORDS: tuple[str, ...] = (
+    "tap", "touch", "poke", "headpat", "pat", "click", "触摸", "点击", "摸",
+)
+
+
+def _motion_terms(name: str) -> str:
+    """Separator/case folded group name, so idle_01 and Idle-01 match the same word."""
+    return re.sub(r"[\s_\-.]+", "", name or "").lower()
+
+
+def resolve_motion_map(groups: tuple[str, ...] | list[str]) -> dict[str, str]:
+    """Intent -> group, derived from the model's own group names.
+
+    Pure and side-effect free so it can be unit tested against synthetic models.
+    """
+    names = [str(g) for g in groups or () if str(g or "").strip()]
+    if not names:
+        return {}
+    folded = {g: _motion_terms(g) for g in names}
+
+    claimed: dict[str, str] = {}
+    taken: set[str] = set()
+    for intent in _MOTION_FALLBACK_ORDER:
+        keywords = MOTION_INTENT_KEYWORDS.get(intent, ())
+        best = next((g for keyword in keywords
+                     for g in names
+                     if keyword in folded[g] and g not in taken), None)
+        if best is not None:
+            claimed[intent] = best
+            taken.add(best)
+
+    # A click should do something: use any unclaimed contact-style group, then any
+    # unclaimed group at all (a model often ships just "Idle" + one action).
+    remaining = [g for g in names if g not in taken]
+    if remaining:
+        tap = next((g for keyword in _SECONDARY_KEYWORDS
+                    for g in remaining if keyword in folded[g]), remaining[0])
+        claimed.setdefault("tap", tap)
+        taken.add(tap)
+        for intent in ("cheerful", "waving", "shy"):
+            if intent not in claimed:
+                claimed[intent] = tap
+
+    # Intents the model has nothing distinct for reuse idle, so the pet keeps
+    # moving instead of freezing; strictly read-only w.r.t. the claimed map.
+    _fill_from_idle(claimed)
+    return claimed
+
+
+def _fill_from_idle(motion_map: dict[str, str], *, keep: set[str] = frozenset()) -> None:
+    """Point unclaimed intents at the idle group so the pet never freezes.
+
+    ``keep`` holds intents the user handled himself (set or explicitly nulled) and
+    must be left exactly as he left them.
+    """
+    idle = motion_map.get("idle")
+    if idle is None:
+        return
+    for intent in _MOTION_FALLBACK_ORDER:
+        if intent not in keep:
+            motion_map.setdefault(intent, idle)
 
 
 def _physics_inputs(physics: dict) -> dict[str, str]:
@@ -135,15 +249,24 @@ def _physics_outputs(physics: dict) -> set[str]:
             for s in physics.get("PhysicsSettings") or [] for o in s.get("Output") or []}
 
 
-def build_profile(model_path: str | Path) -> ModelProfile:
+def build_profile(model_path: str | Path, *, model: dict | None = None) -> ModelProfile:
+    """Read one model's own files into a capability profile.
+
+    ``model`` accepts an already-parsed model3.json so callers that had to read
+    it anyway (the library inspector) do not pay for a second read.
+    """
     path = Path(model_path)
-    model = _read_json(path)
+    if model is None:
+        model = _read_json(path)
     refs = model.get("FileReferences") if isinstance(model.get("FileReferences"), dict) else {}
     profile = ModelProfile(path=str(path))
     notes: list[str] = []
 
     motions = refs.get("Motions")
     profile.motion_groups = tuple(motions) if isinstance(motions, dict) else ()
+    profile.motion_map = resolve_motion_map(profile.motion_groups)
+    if profile.motion_groups and not profile.motion_map:
+        notes.append(f"动作组 {list(profile.motion_groups)} 无可用映射")
     expressions = [e.get("Name") for e in refs.get("Expressions") or []
                    if isinstance(e, dict) and isinstance(e.get("Name"), str)]
     profile.expressions = tuple(expressions)
@@ -151,6 +274,7 @@ def build_profile(model_path: str | Path) -> ModelProfile:
 
     display = _read_json(path.parent / refs["DisplayInfo"]) if isinstance(refs.get("DisplayInfo"), str) else {}
     param_names = {p.get("Id"): p.get("Name") or "" for p in display.get("Parameters") or [] if isinstance(p, dict)}
+    profile.param_names = param_names
     profile.part_names = {p.get("Id"): p.get("Name") or "" for p in display.get("Parts") or [] if isinstance(p, dict)}
     physics = _read_json(path.parent / refs["Physics"]) if isinstance(refs.get("Physics"), str) else {}
 
@@ -189,17 +313,37 @@ def build_profile(model_path: str | Path) -> ModelProfile:
         if toggle:
             profile.emotions[emotion] = ("params", {toggle: 1.0})
 
-    _apply_override(profile, path.parent / OVERRIDE_FILE, notes)
+    _fill_from_idle(profile.motion_map, keep=_apply_override(profile, path.parent / OVERRIDE_FILE, notes))
     profile.notes = tuple(notes)
     return profile
 
 
-def _apply_override(profile: ModelProfile, file: Path, notes: list[str]) -> None:
-    """User corrections win over guesses. Unknown targets are dropped, not trusted."""
+def _apply_override(profile: ModelProfile, file: Path, notes: list[str]) -> set[str]:
+    """User corrections win over guesses. Unknown targets are dropped, not trusted.
+
+    Returns the intents the user handled, so the idle fallback does not quietly
+    undo an explicit ``null``.
+    """
+    handled: set[str] = set()
     data = _read_json(file)
+    motions = data.get("motions")
+    if isinstance(motions, dict):
+        known = set(profile.motion_groups)
+        for intent, group in motions.items():
+            if intent not in MOTION_INTENTS:
+                notes.append(f"忽略未知的动作意图：{intent}")
+            elif group is None:
+                profile.motion_map.pop(intent, None)
+                handled.add(intent)
+            elif isinstance(group, str) and group in known:
+                profile.motion_map[intent] = group
+                handled.add(intent)
+            else:
+                notes.append(f"忽略无效的动作映射：{intent} → {group}")
+
     emotions = data.get("emotions")
     if not isinstance(emotions, dict):
-        return
+        return handled
     for emotion, target in emotions.items():
         if emotion not in EMOTION_KEYWORDS:
             continue
@@ -212,3 +356,18 @@ def _apply_override(profile: ModelProfile, file: Path, notes: list[str]) -> None
             profile.emotions[emotion] = ("params", {k: float(v) for k, v in target.items()})
         else:
             notes.append(f"忽略无效的情绪配置：{emotion}")
+    return handled
+
+
+def profile_template(profile: ModelProfile) -> dict:
+    """Editable starting point for a model whose automatic detection is wrong.
+
+    Seeded from what the files already say, so the user only fixes the parts the
+    pet got wrong instead of writing a profile from scratch. Every key is
+    optional: an empty file is the same as no file.
+    """
+    return {
+        "motions": dict(profile.motion_map),
+        "emotions": {name: target if kind == "expression" else dict(target)
+                     for name, (kind, target) in profile.emotions.items()},
+    }

@@ -18,6 +18,7 @@ class PreparedContext:
     dynamic: str = ''
     # Source priorities and original sizes; model-specific token counts are separate.
     contributions: tuple = ()
+    history_range: tuple[int, int] | None = None
 
 
 def usage_source_for_request(request: RuntimeRequest) -> str:
@@ -87,6 +88,7 @@ class ContextService:
         assembled = [dict(m) for m in messages]
         dynamic = ""
         contributions = []
+        history_range = None
         def optional(source, produce):
             if should_stop():
                 return ''
@@ -112,7 +114,8 @@ class ContextService:
                 # base_dynamic 内含时间/长期事实/感知/技能/知识/Pack（已在 8000 字符内收口），
                 # 当总长超 12000 字符时，优先保住召回(0)、摘要(1)和学习进度(2)。
                 dynamic_parts.append((3, parts.dynamic))
-                history = tail_history(history)
+                if not request.preserve_history:
+                    history = tail_history(history)
                 history = [
                     {**m, "content": parse_leading_emotion(m["content"])[1]}
                     if m.get("role") == "assistant"
@@ -145,6 +148,7 @@ class ContextService:
                 {"role": "system", "content": prompt},
                 *history,
             ]
+            history_range = (1, len(assembled))
             contributions = [(priority, len(text)) for priority, text in dynamic_parts]
             dynamic = budget_dynamic_sections(dynamic_parts, max_chars=self.max_dynamic_chars)
             if dynamic:
@@ -165,4 +169,4 @@ class ContextService:
                 }
             else:
                 assembled.insert(0, {"role": "system", "content": contract_text})
-        return PreparedContext(assembled, dynamic, tuple(contributions))
+        return PreparedContext(assembled, dynamic, tuple(contributions), history_range)

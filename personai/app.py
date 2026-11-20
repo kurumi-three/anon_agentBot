@@ -97,11 +97,10 @@ def run() -> int:
     # Only recover after acquiring the data-directory lock and before any
     # windows or background services can create new work.
     from personai.agent.host import assemble_agent_host
-    from personai.services.model_access import get_model_service
+    from personai.services.plugin_host_service import get_application_plugins
 
-    # The Host resolves the ModelService through the plugin supervisor on every
-    # turn; wiring it here keeps the agent package from importing the plugins.
-    host = assemble_agent_host(get_model_service)
+    application_plugins = get_application_plugins()
+    host = assemble_agent_host(application_plugins.model_service, tool_hooks=application_plugins.host.tool_hooks)
     try:
         recovery = host.recover(stale_session_status="interrupted", local_only=True)
         _log.info("会话启动恢复：标记中断 %d 场，保留待核实 %d 场",
@@ -157,8 +156,6 @@ def run() -> int:
     # 可选的本机/局域网 Agent API 与桌宠共用同一个进程内 AgentHost。
     # 默认关闭；启用后由独立 daemon 线程运行 Uvicorn，不占用 Qt 主线程。
     agent_api = get_agent_api_service()
-    from .services.plugin_host_service import get_application_plugins
-    application_plugins = get_application_plugins()
     from .services.local_embedding_service import get_local_embedding_service
     local_embeddings = get_local_embedding_service()
 

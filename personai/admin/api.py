@@ -53,8 +53,10 @@ class ProviderEdit(Revision):
     temperature: float = Field(default=0.7, ge=0, le=2, allow_inf_nan=False)
     enabled: StrictBool = True
     supportsImages: StrictBool = False
-    # 0016: the model's context window in tokens, from the provider's docs. None = unknown.
+    # Manual override. None means use a detected window if available.
     contextWindow: StrictInt | None = Field(default=None, ge=1_000, le=10_000_000)
+    # From the selected model in the catalog; absent keeps a same-scope observation.
+    detectedContextWindow: StrictInt | None = Field(default=None, ge=1_000, le=10_000_000)
     # 2026-11-16: a relay's rate on the makers' list prices ("0.5 倍"). None = 1.
     priceRate: float | None = Field(default=None, ge=0.001, le=100, allow_inf_nan=False)
     # The user's own prices, yuan per million tokens; they beat the list price.

@@ -5,6 +5,7 @@ from pathlib import PureWindowsPath
 
 # PRAGMA user_version marks one-off data migrations that must run once only.
 _PRESUMED_BLOCKS_RELEASED = 1
+_CONTEXT_COMPACTION_ADDED = 3
 _FILE_TOOLS = ("read_file", "list_files", "search_workspace", "search_study", "import_study_material",
                "save_document", "write_file", "edit_file")
 
@@ -72,6 +73,62 @@ def _release_presumed_network_blocks(conn) -> None:
     conn.execute(f"PRAGMA user_version = {_PRESUMED_BLOCKS_RELEASED}")
 
 
+_TURN_EVENTS_SCHEMA = """CREATE TABLE agent_turn_events (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    turn_id TEXT NOT NULL REFERENCES agent_turns(id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL CHECK (event_type IN (
+        'turn/start', 'step/start', 'tool_call', 'tool_result', 'turn/end', 'context/compacted'
+    )),
+    created_at TEXT NOT NULL,
+    step INTEGER,
+    execution_id TEXT,
+    data_json TEXT NOT NULL
+)"""
+
+_TURN_EVENT_INDEXES = (
+    "CREATE INDEX idx_agent_turn_events_turn ON agent_turn_events(turn_id, sequence)",
+    """CREATE UNIQUE INDEX idx_agent_turn_events_execution
+       ON agent_turn_events(turn_id, execution_id, event_type) WHERE execution_id IS NOT NULL""",
+    """CREATE UNIQUE INDEX idx_agent_turn_events_lifecycle ON agent_turn_events(turn_id, event_type)
+       WHERE event_type IN ('turn/start', 'turn/end', 'context/compacted')""",
+)
+
+
+def _add_context_compaction(conn: sqlite3.Connection) -> None:
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= _CONTEXT_COMPACTION_ADDED:
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if conn.execute("PRAGMA user_version").fetchone()[0] < _CONTEXT_COMPACTION_ADDED:
+            existing = conn.execute("SELECT 1 FROM sqlite_master WHERE name='agent_turn_events'").fetchone()
+            if existing:
+                conn.execute("ALTER TABLE agent_turn_events RENAME TO old_turn_events")
+            conn.execute(_TURN_EVENTS_SCHEMA)
+            if existing:
+                conn.execute("INSERT INTO agent_turn_events SELECT * FROM old_turn_events")
+                # Keep cursors monotonic even when all old rows were removed.
+                if conn.execute("SELECT 1 FROM sqlite_sequence WHERE name='agent_turn_events'").fetchone() is None:
+                    conn.execute("INSERT INTO sqlite_sequence(name, seq) VALUES ('agent_turn_events', 0)")
+                conn.execute("""UPDATE sqlite_sequence SET seq=max(seq, coalesce(
+                    (SELECT seq FROM sqlite_sequence WHERE name='old_turn_events'), 0))
+                    WHERE name='agent_turn_events'""")
+                conn.execute("DROP TABLE old_turn_events")
+            for index in _TURN_EVENT_INDEXES:
+                conn.execute(index)
+            conn.execute("""CREATE TABLE IF NOT EXISTS agent_context_checkpoints (
+                event_sequence INTEGER PRIMARY KEY REFERENCES agent_turn_events(sequence) ON DELETE CASCADE,
+                session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+                through_version INTEGER NOT NULL CHECK (through_version > 0),
+                summary TEXT NOT NULL CHECK (length(summary) BETWEEN 1 AND 4000),
+                UNIQUE(session_id, through_version)
+            )""")
+            conn.execute(f"PRAGMA user_version = {_CONTEXT_COMPACTION_ADDED}")
+    except Exception:
+        conn.rollback()
+        raise
+    conn.commit()
+
+
 def initialize(conn):
     conn.executescript(
         """
@@ -93,6 +150,11 @@ def initialize(conn):
             updated_at TEXT NOT NULL,
             completed_at TEXT,
             archived_at TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_context_origins (
+            session_id TEXT PRIMARY KEY REFERENCES agent_sessions(id) ON DELETE CASCADE,
+            through_version INTEGER NOT NULL CHECK (through_version >= 0)
         );
 
         CREATE TABLE IF NOT EXISTS agent_harness_specs (
@@ -383,3 +445,4 @@ def initialize(conn):
     # such as append_message() intentionally begin their own IMMEDIATE
     # transaction, so hand them a clean connection.
     conn.commit()
+    _add_context_compaction(conn)

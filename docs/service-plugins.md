@@ -36,6 +36,8 @@ models = context.require(MODELS)
 
 `ModelService.status()` 提供 `accepting`、`activeRequests` 和已就绪的协议名；不返回地址、凭据或提示词。`accepting` 仅表示生命周期允许请求，不证明某个模型服务地址连通。单个协议的注册租约只取消该协议的请求；过期清理不能删除新注册。模型列表维持禁止重定向、总超时和响应大小限制。
 
+`list_models` 继续返回模型 ID。管理页通过 `list_model_catalog` 在同一次列表请求中拿到模型 ID 及可选的总上下文窗口；没有明确窗口的模型仍出现在列表里。
+
 ## 读取记忆与提交后台工作
 
 `AgentHost.memory_service` 与 `ContextService.memory` 是同一个 `MemoryService`。`builtin.memory` 通过 `host.memory` 取得该实例，并注入共享模型方法、主人资格解析及本次启用的取消信号。构造不读配置、不启动线程、不联网；插件激活也不发起推理，原有自动摘要、自动记忆、习惯学习开关保持有效。
@@ -99,9 +101,42 @@ models = context.require(MODELS)
 
 使用 `context.provide()` 只能登记插件自身命名空间的服务；使用 `context.require()` 必须声明服务需求，访问另一插件的服务还必须声明提供方依赖。不要从插件替换宿主服务或复制会话状态。
 
-`context.subscribe()` 接收现有 EventBus 的短同步观察回调。停止后，即使发布者已复制订阅列表，旧回调也不会再被接纳；已接纳回调处理独立的事件副本。耗时联网、推理和学习应由插件自己的有界任务及清理函数管理。HookManager 尚未接入，这里不是审批或修改上下文的 Hook 管线。
+`context.subscribe()` 接收现有 EventBus 的短同步观察回调。停止后，即使发布者已复制订阅列表，旧回调也不会再被接纳；已接纳回调处理独立的事件副本。耗时联网、推理和学习应由插件自己的有界任务及清理函数管理。订阅只观察事件。
 
 配置沿用所属领域的加载、字段校验、存储及版本冲突检查。资源上下文不会另存一份 QQ 配置，也不会将凭据写入插件状态。
+
+## 工具调用前的规则
+
+[`BeforeToolCall`](decisions/0026-before-tool-call.md) 允许受信任的进程内服务插件在工具派发前加规则。宿主为指定插件授予具体工具名，插件在 `start()` 中登记。以下示例给文档保存加一道确认：
+
+```python
+from personai.plugins.contracts import PluginManifest
+from personai.tools.hooks import BeforeToolCallDecision
+
+
+class DocumentReview:
+    def start(self, context):
+        context.before_tool_call("save_document", self.review)
+
+    def stop(self, context):
+        pass  # 宿主撤回 Hook。
+
+    def review(self, call):
+        if str(call.arguments.get("filename", "")).startswith("draft-"):
+            return BeforeToolCallDecision(confirm="请核对草稿文件名。")
+        return None
+
+
+plugin_host.register(
+    PluginManifest("document-review"), DocumentReview(),
+    hook_tools=frozenset({"save_document"}),
+)
+```
+
+- 返回 `None` 保持原调用；返回 `deny="原因"` 停止调用和后续 Hook；返回 `arguments={...}` 提供最终参数，也可以同时附上 `confirm="原因"`。每个插件对同一工具只能登记一次。同一工具按插件 ID 顺序处理，回调只获得工具名和独立参数副本。
+- 宿主用最终参数重新校验和审批，合并既有审批与追加确认；没有审批入口就拒绝。插件不能改工具名、调用 ID、`sandbox_permissions` 或 `justification`，也不能代替用户批准。`ask_user`、`activate_tool`、市场插件与 MCP 不接入此接口。
+- 整条 Hook 链最多等待 500 毫秒。超时、异常、非法返回或回调仍被占用时拒绝本次工具调用。轮次取消或在途回调被撤回时丢弃迟到结果；停用后的新调用不再经过该插件。Python 线程可能仍在运行，所以回调必须短小，无 I/O、无副作用，确认和否决文字不要包含凭据。
+- 轮次日志的 `tool_call.data.hooks` 保存插件 ID 与动作。最终参数摘要和未执行原因沿用工具证据；插件异常原文不进入该日志。
 
 ## 状态与限制
 
@@ -111,7 +146,7 @@ QQ 现有 `state/error/running` 表示渠道连接状态；附加 `plugin` 字�
 
 服务插件代码属于受信任的进程内代码。Python 线程无法被安全强制终止，宿主不能保证中止忽略取消的任意第三方实现。当前清理保证依赖内置适配器遵守有界停止契约；不提供 OS 沙箱、不开放热替换代码，也不将“清单声明”视作安全隔离。MCP 受管进程限制仍由现有 ExecutionBackend 执行。
 
-后续逐步迁移语音和感知服务的生命周期，再开放稳定 Hook 与受控 Subagent 定义。Embedding、ASR、TTS 和外部 Runtime 的模型调用暂不属于此 LLM 协议服务。持久权限规则及权限 UI 可以独立推进，不是本阶段启用插件生命周期的前置条件。
+后续逐步迁移语音和感知服务的生命周期，再评估其他 Hook 触点与受控 Subagent 定义。Embedding、ASR、TTS 和外部 Runtime 的模型调用暂不属于此 LLM 协议服务。持久权限规则及权限 UI 可以独立推进，不是本阶段启用插件生命周期的前置条件。
 
 A2 的交付范围及下一批 A3 的依赖与验收清单，见 [后续架构实施档案](architecture-next-steps.md)。
 

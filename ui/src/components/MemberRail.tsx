@@ -271,7 +271,9 @@ export function MemberRail(props: {
           <div className="warn-title">
             {waitingInteraction.title || 'Agent 正在等待你的确认'}
           </div>
-          <div className="warn-copy">确认卡在左侧对话的最下方，请在那里查看完整内容并选择允许或拒绝。</div>
+          <div className="warn-copy">{waitingInteraction.type === 'question'
+            ? '问题在左侧对话的最下方。回答后，桌宠会继续本轮。'
+            : '确认卡在左侧对话的最下方，请在那里查看完整内容并选择允许或拒绝。'}</div>
         </section>
       )}
 

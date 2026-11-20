@@ -49,7 +49,12 @@ export function SettingsPage({ client }: { client: AdminClient }) {
   </>;
 }
 
-type Check = { ok: boolean; message: string; models?: string[] };
+type Check = { ok: boolean; message: string; models?: string[]; contextWindows?: Record<string, number | null> };
+
+function providerModelScope(baseUrl: string, protocol: ModelProtocol, model: string) {
+  const url = baseUrl.trim().replace(/\/+$/, '');
+  return JSON.stringify([url.endsWith('/v1') ? url : `${url}/v1`, protocol, model.trim()]);
+}
 /** The typed context window: null when blank, undefined when invalid (decision 0016). */
 export function contextWindowValue(text: string): number | null | undefined {
   const value = text.trim().replace(/[,，_\s]/g, '');
@@ -89,7 +94,10 @@ function ProviderEditor({ client, settings, initial, onClose, onSaved }:{ client
   const temperature = initial?.temperature ?? 0.7;
   const [enabled, setEnabled] = useState(initial?.enabled ?? true);
   const [supportsImages, setSupportsImages] = useState(initial?.supportsImages ?? false);
-  const [contextWindow, setContextWindow] = useState(initial?.contextWindow ? String(initial.contextWindow) : '');
+  const scope = providerModelScope(baseUrl, protocol, model);
+  const sameModel = initial && scope === providerModelScope(initial.baseUrl, initial.protocol ?? 'openai', initial.model);
+  const [windowDraft, setWindowDraft] = useState<{ scope: string; value: string } | null>(null);
+  const contextWindow = windowDraft?.scope === scope ? windowDraft.value : sameModel ? String(initial?.contextWindow ?? '') : '';
   const windowValue = contextWindowValue(contextWindow);
   const [priceRate, setPriceRate] = useState(initial?.priceRate ? String(initial.priceRate) : '');
   const rateValue = priceRateValue(priceRate);
@@ -101,16 +109,24 @@ function ProviderEditor({ client, settings, initial, onClose, onSaved }:{ client
   const [clearBalanceToken, setClearBalanceToken] = useState(false);
   const [balanceUserId, setBalanceUserId] = useState(initial?.balanceUserId || '');
   const [credential, setCredential] = useState('');
-  const [models, setModels] = useState<string[]>([]);
+  const [catalog, setCatalog] = useState<Check | null>(null);
+  const models = catalog?.models ?? [];
+  const listedWindow = catalog?.contextWindows?.[model.trim()];
+  const catalogWindow = models.includes(model.trim()) ? (typeof listedWindow === 'number' ? listedWindow : null) : undefined;
+  const detectedWindow = catalogWindow === undefined
+    ? (sameModel && !credential ? initial?.detectedContextWindow : null) : catalogWindow;
+  const windowLabel = windowValue === undefined ? '填写的窗口值无效。' : windowValue !== null
+    ? `手动填写：${windowValue.toLocaleString()} token。` : detectedWindow != null
+      ? `自动识别：${detectedWindow.toLocaleString()} token。` : '上下文窗口未知。';
   const [result, setResult] = useState<Check | null>(null);
   const [busy, setBusy] = useState('');
   const check = async (operation: 'test' | 'models') => {
     if (busy) return;
     setBusy(operation); setResult(null);
-    if (operation === 'models') setModels([]);
+    if (operation === 'models') setCatalog(null);
     try {
       const value = await client.request<Check>('/providers/check', 'POST', { operation, id: initial?.id || '', revision: settings.revision, baseUrl, model, protocol, thinkingMode: supportsThinking ? thinkingMode : 'default', temperature, credential: credential || null });
-      if (value.ok && value.models) setModels(value.models);
+      if (value.ok && operation === 'models' && value.models) setCatalog(value);
       setResult(value);
     } catch (e) { setResult({ ok: false, message: e instanceof Error ? e.message : '检查失败' }); }
     finally { setBusy(''); }
@@ -123,19 +139,21 @@ function ProviderEditor({ client, settings, initial, onClose, onSaved }:{ client
       if (typedPricing === undefined) { setResult({ ok: false, message: '自填单价须同时填写输入和输出（元 / 百万 token），或全部留空。' }); return; }
       if (!/^\d*$/.test(balanceUserId.trim())) { setResult({ ok: false, message: '用户 ID 只能是数字，或留空。' }); return; }
       setBusy('save'); setResult(null);
-      try { await client.request('/providers', 'PUT', { revision: settings.revision, id: initial?.id || '', name, baseUrl, model, protocol, thinkingMode: supportsThinking ? thinkingMode : 'default', temperature, enabled, supportsImages, contextWindow: windowValue, priceRate: rateValue, pricing: typedPricing, balanceToken: balanceToken.trim() ? balanceToken.trim() : clearBalanceToken ? '' : null, balanceUserId: balanceUserId.trim(), credential: credential || null }); onSaved(); }
+      try { await client.request('/providers', 'PUT', { revision: settings.revision, id: initial?.id || '', name, baseUrl, model, protocol, thinkingMode: supportsThinking ? thinkingMode : 'default', temperature, enabled, supportsImages, contextWindow: windowValue,
+        ...(catalogWindow === undefined ? {} : { detectedContextWindow: catalogWindow }),
+        priceRate: rateValue, pricing: typedPricing, balanceToken: balanceToken.trim() ? balanceToken.trim() : clearBalanceToken ? '' : null, balanceUserId: balanceUserId.trim(), credential: credential || null }); onSaved(); }
       catch (error) { setResult({ ok: false, message: error instanceof Error ? error.message : '保存失败' }); }
       finally { setBusy(''); }
     }}>
       <label>名称<input value={name} onChange={e => setName(e.target.value)} required disabled={!!busy} /></label>
-      <label>模型协议<select value={protocol} onChange={e => { setProtocol(e.target.value as ModelProtocol); setModels([]); setResult(null); }} disabled={!!busy}>
+      <label>模型协议<select value={protocol} onChange={e => { setProtocol(e.target.value as ModelProtocol); setCatalog(null); setResult(null); }} disabled={!!busy}>
         <option value="openai">OpenAI 兼容（Chat Completions）</option>
         <option value="openai-responses">OpenAI Responses</option>
         <option value="anthropic">Anthropic（Messages）</option>
       </select></label>
       <p className="muted">按服务商文档选择协议，并核对对应的 Base URL；不同协议可能需要不同地址。</p>
-      <label>服务地址（Base URL）<input value={baseUrl} onChange={e => { setBaseUrl(e.target.value); setModels([]); setResult(null); }} required disabled={!!busy} /></label>
-      <label>API Key（留空保留原密钥）<input type="password" value={credential} onChange={e => { setCredential(e.target.value); setModels([]); setResult(null); }} autoComplete="new-password" disabled={!!busy} /></label>
+      <label>服务地址（Base URL）<input value={baseUrl} onChange={e => { setBaseUrl(e.target.value); setCatalog(null); setResult(null); }} required disabled={!!busy} /></label>
+      <label>API Key（留空保留原密钥）<input type="password" value={credential} onChange={e => { setCredential(e.target.value); setCatalog(null); setResult(null); }} autoComplete="new-password" disabled={!!busy} /></label>
       <button type="button" disabled={!!busy || !baseUrl.trim()} onClick={() => void check('models')}>{busy === 'models' ? '正在读取…' : '读取模型列表'}</button>
       {!!models.length && <label>从列表选择<select value={models.includes(model) ? model : ''} onChange={e => { if (e.target.value) { setModel(e.target.value); setResult(null); } }} disabled={!!busy}><option value="">选择模型，或在下方手动填写</option>{models.map(id => <option key={id} value={id}>{id}</option>)}</select></label>}
       <label>模型名称<input value={model} onChange={e => { setModel(e.target.value); setResult(null); }} required disabled={!!busy} /></label>
@@ -144,8 +162,8 @@ function ProviderEditor({ client, settings, initial, onClose, onSaved }:{ client
       </select></label><p className="muted">日常聊天建议快速回复；复杂推理可开启深度思考，等待时间通常更长。需要服务商支持此模型的思考模式切换。</p></>}
       <label className="switch"><input type="checkbox" checked={supportsImages} onChange={e => setSupportsImages(e.target.checked)} disabled={!!busy} />支持图片</label>
       <p className="muted">按服务商提供的模型能力设置。勾选后，作为主模型时直接处理图片，不切换到备用视觉模型；连接测试只验证文字请求。</p>
-      <label>上下文窗口（token，可留空）<input inputMode="numeric" value={contextWindow} onChange={e => setContextWindow(e.target.value)} placeholder="例如 128000" disabled={!!busy} /></label>
-      <p className="muted">照服务商文档填写该模型的上下文长度。只用于日志里估算请求是否可能超出窗口，不会拦截或删减聊天内容；留空表示未知，不做判断。</p>
+      <label>上下文窗口（token，可手动覆盖）<input inputMode="numeric" value={contextWindow} onChange={e => setWindowDraft({ scope, value: e.target.value })} placeholder={detectedWindow != null ? String(detectedWindow) : '可留空'} disabled={!!busy} /></label>
+      <p className="muted">{windowLabel} 用于请求预算和桌宠长对话的自动压缩。留空时采用模型列表中可识别的窗口。</p>
       <label>标价倍率（可留空）<input inputMode="decimal" value={priceRate} onChange={e => setPriceRate(e.target.value)} placeholder="1" disabled={!!busy} /></label>
       <p className="muted">用量页按模型原厂公布的价格（每天从 models.dev 更新）估算花费。中转站按倍率收费时填它的倍率，例如 0.5；官方服务留空。</p>
       <details className="provider-pricing" open={!!initial?.pricing}><summary>自己填写单价</summary>

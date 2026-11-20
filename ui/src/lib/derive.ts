@@ -153,6 +153,7 @@ export function friendlySessionError(text?: string | null): string {
   const value = (text || '').trim().toLowerCase();
   if (!value) return '本轮没有正常完成，执行记录已保留，可以在此会话重试。';
   if (value.includes('tool_round_limit:')) return '本轮工具请求已达到上限，已保留读取记录。点击继续执行，处理剩余部分。';
+  if (value.includes('question_timeout:')) return '等待回答超时，本轮已经停止。你可以在原对话补充要求后继续。';
   if (value.includes('工具指令写进了正文') || value.includes('工具调用兼容性')) {
     return '模型未能生成有效答复，执行记录已保留。可以在此会话重试，或检查模型的工具调用兼容性。';
   }
@@ -302,13 +303,13 @@ function eventText(payload: Record<string, unknown>, key: string): string {
   return typeof value === 'string' ? value : '';
 }
 
-function confirmationInteraction(
+function pendingInteraction(
   payload: Record<string, unknown>,
 ): Record<string, unknown> | null {
   const interaction = payload.interaction;
   if (!interaction || typeof interaction !== 'object') return null;
   const record = interaction as Record<string, unknown>;
-  return record.type === 'confirmation' ? record : null;
+  return record.type === 'confirmation' || record.type === 'question' ? record : null;
 }
 
 export function interactionText(payload: Record<string, unknown>): string {
@@ -331,6 +332,7 @@ const TOOL_LABELS: Record<string, string> = {
   read_file: '读取文件',
   list_files: '列出文件',
   search_knowledge: '查本地知识',
+  ask_user: '澄清要求',
   run_shell: '运行命令',
   run_command: '沙箱命令',
   write_file: '写入文件',
@@ -431,22 +433,22 @@ export function runtimeEventReducer(state: LiveRuns, event: AgentEvent): LiveRun
       base.thinking = false;
       base.toolText = tool;
     } else {
-      const confirmation = confirmationInteraction(payload);
-      if (!confirmation) return state;
-      const status = String(confirmation.status || '').toLowerCase();
-      const interactionId = String(confirmation.interactionId || '');
+      const interaction = pendingInteraction(payload);
+      if (!interaction) return state;
+      const status = String(interaction.status || '').toLowerCase();
+      const interactionId = String(interaction.interactionId || '');
       if (status === 'waiting') {
         base.status = 'waiting';
         base.thinking = false;
         base.interactionText = interactionText(payload);
         base.interactionId = interactionId;
-        base.interactionTitle = String(confirmation.title || '需要你的确认');
-        base.interactionRisk = String(confirmation.risk || 'medium');
+        base.interactionTitle = String(interaction.title || (interaction.type === 'question' ? '桌宠有个问题' : '需要你的确认'));
+        base.interactionRisk = String(interaction.risk || 'medium');
         base.interactionAction =
-          confirmation.action && typeof confirmation.action === 'object'
-            ? (confirmation.action as Record<string, unknown>)
+          interaction.action && typeof interaction.action === 'object'
+            ? (interaction.action as Record<string, unknown>)
             : {};
-        base.interaction = { ...confirmation };
+        base.interaction = { ...interaction };
         base.toolText = '';
       } else if (prior?.interactionId === interactionId) {
         base.status = 'running';

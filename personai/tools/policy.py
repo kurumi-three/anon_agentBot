@@ -520,6 +520,9 @@ class WebAccessConfig:
     )
     # ddgs 的后端选择："auto" 让库自己挑（某家限流了换一家）
     search_backend: str = "auto"
+    # ddgs 的检索区域。留空 = 按查询语言推断（中文 cn-zh，其余 us-en）。
+    # 不能一直用 ddgs 的 us-en 默认值：中文查询会大面积为空（见 web.py）。
+    search_region: str = ""
     # 站点取数规则库 + JS 空壳页自救(见 tools/site_rules.py)。
     # 默认开:只在「正常抓取已经失败」之后才动作,且只打同源地址。
     site_rules_enabled: bool = True
@@ -556,6 +559,7 @@ def load_webaccess_config(cfg: Optional[dict[str, Any]] = None) -> WebAccessConf
         denied = list(_DEFAULT_DENIED_DOMAINS)
 
     backend = str(section.get("searchBackend") or "auto").strip() or "auto"
+    region = str(section.get("searchRegion") or "").strip()
 
     site_rules = bool(section.get("siteRules", True))
 
@@ -566,6 +570,7 @@ def load_webaccess_config(cfg: Optional[dict[str, Any]] = None) -> WebAccessConf
         allowed_domains=allowed,
         denied_domains=denied,
         search_backend=backend,
+        search_region=region,
         site_rules_enabled=site_rules,
     )
 

@@ -59,9 +59,13 @@ class ModelService:
             return text
 
     def list_models(self, config: ModelConfig, *, timeout: float = 10.0, should_stop=None) -> list[str]:
+        return list(self.list_model_catalog(config, timeout=timeout, should_stop=should_stop))
+
+    def list_model_catalog(self, config: ModelConfig, *, timeout: float = 10.0,
+                           should_stop=None) -> dict[str, int | None]:
         cfg = self._snapshot(config, 'default')
         with self._providers.request(cfg.protocol, should_stop) as request:
-            result = requests.list_models(cfg, request.adapter, timeout=timeout, should_stop=request.should_stop)
+            result = requests.list_model_catalog(cfg, request.adapter, timeout=timeout, should_stop=request.should_stop)
             request.check_provider()
             return result
 

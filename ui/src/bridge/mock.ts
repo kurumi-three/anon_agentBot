@@ -1230,6 +1230,11 @@ export function createMockBridge(): NativeBridge {
       ];
       callback(snapshotStr());
     },
+    slashCommands(name, callback) {
+      callback(asJson(!name ? { kind: 'catalog', directory: '', names: ['review'] }
+        : name === 'review' ? { kind: 'template', body: '请审查当前工作区的改动。\n\n审查重点：$ARGUMENTS' }
+          : { kind: 'unknown' }));
+    },
     workspaceInfo(callback) {
       callback(asJson({ ok: true, ...mockWorkspaceInfo() }));
     },
@@ -1666,7 +1671,7 @@ export function createMockBridge(): NativeBridge {
           sessionId,
           interactionId,
           decision:
-            decision === 'approve' || decision === 'reject' || decision === 'revise'
+            decision === 'approve' || decision === 'reject' || decision === 'revise' || decision === 'answer'
               ? decision
               : undefined,
         },

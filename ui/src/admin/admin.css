@@ -335,6 +335,8 @@ tbody tr:last-child td { border-bottom: 0; }
 .live2d-copy small, .live2d-copy p { color: var(--muted); font-size: 12px; }
 .live2d-copy p { margin: 4px 0 0; overflow-wrap: anywhere; }
 .live2d-missing { margin-top: 6px; font-size: 12px; }
+/* The adaptation summary is a list, not a filename: let it wrap instead of truncating. */
+.live2d-copy .live2d-caps { margin-top: 4px; white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
 .live2d-missing ul { margin: 6px 0 0; padding-left: 18px; }
 .live2d-status { white-space: nowrap; }
 .live2d-status.ok { color: var(--success); }

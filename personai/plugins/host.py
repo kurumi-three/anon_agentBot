@@ -7,6 +7,7 @@ import threading
 
 from personai.common.event_bus import EventBus
 from personai.common.log import get_logger
+from personai.tools.hooks import BeforeToolCallHooks
 from .context import PluginContext
 from .contracts import PluginManifest, ServicePlugin
 from .services import ServiceRegistry
@@ -19,6 +20,7 @@ class _Entry:
     manifest: PluginManifest
     plugin: ServicePlugin
     enabled: Callable[[], bool]
+    hook_tools: frozenset[str]
     context: PluginContext | None = None
     state: str = 'registered'
     error: str = ''
@@ -33,6 +35,7 @@ class PluginHost:
 
     def __init__(self, services: ServiceRegistry, events: EventBus, *, drain_timeout: float = 2.0):
         self.services = services
+        self.tool_hooks = BeforeToolCallHooks()
         self._events = events
         self._operations = threading.RLock()
         self._lock = threading.RLock()
@@ -42,7 +45,8 @@ class PluginHost:
         self._drain_timeout = drain_timeout
 
     def register(self, manifest: PluginManifest, plugin: ServicePlugin,
-                 *, enabled: Callable[[], bool] = lambda: True) -> None:
+                 *, enabled: Callable[[], bool] = lambda: True,
+                 hook_tools: frozenset[str] = frozenset()) -> None:
         manifest.validate()
         if not callable(getattr(plugin, 'start', None)) or not callable(getattr(plugin, 'stop', None)):
             raise TypeError('插件须实现 start 和 stop 生命周期')
@@ -51,7 +55,7 @@ class PluginHost:
                 raise RuntimeError('插件目录已封闭')
             if manifest.plugin_id in self._entries:
                 raise ValueError('插件重复注册：' + manifest.plugin_id)
-            self._entries[manifest.plugin_id] = _Entry(manifest, plugin, enabled)
+            self._entries[manifest.plugin_id] = _Entry(manifest, plugin, enabled, frozenset(hook_tools))
 
     def _order(self) -> list[str]:
         result, visiting, visited = [], set(), set()
@@ -108,7 +112,8 @@ class PluginHost:
             # A partially initialized plugin also receives stop, but only after
             # owned resources settle. Failed cleanup keeps plugin state alive.
             context = PluginContext(entry.manifest, self.services, self._events,
-                drain_timeout=self._drain_timeout, finalize=lambda: entry.plugin.stop(context))
+                drain_timeout=self._drain_timeout, finalize=lambda: entry.plugin.stop(context),
+                tool_hooks=self.tool_hooks, hook_tools=entry.hook_tools)
             with self._lock:
                 if self._closed.is_set():
                     return False
@@ -121,6 +126,7 @@ class PluginHost:
             if self._closed.is_set():
                 self._stop(plugin_id)
                 return False
+            context.complete_activation()
             self._set(entry, 'running')
             return True
         except Exception as exc:

@@ -21,6 +21,7 @@ Job.
 """
 from __future__ import annotations
 
+import codecs
 import ctypes
 import os
 import threading
@@ -72,11 +73,50 @@ def oem_codepage() -> int:
 
 
 def decode_output(data: bytes, codepage: Optional[int] = None) -> str:
-    page = oem_codepage() if codepage is None else codepage
+    """Decode a command's output.
+
+    An explicit ``codepage`` is used as given. Without one, UTF-8 is tried
+    first and this machine's OEM code page is the fallback, because one pipe
+    carries two kinds of writer:
+
+    - PowerShell itself writes with the console code page (the OEM one).
+    - The tools a command runs often write UTF-8 regardless: python under
+      ``PYTHONIOENCODING=utf-8`` (which the sandbox sets), node, rg.
+
+    Chinese GBK text is not valid UTF-8 in practice, so the two do not
+    collide; ASCII decodes the same either way.
+    """
+    if codepage is None:
+        utf8 = _utf8_text(data)
+        if utf8 is not None:
+            return utf8
+        codepage = oem_codepage()
     try:
-        return data.decode(f"cp{page}", errors="replace")
+        return data.decode(f"cp{codepage}", errors="replace")
     except LookupError:
         return data.decode("utf-8", errors="replace")
+
+
+def _utf8_text(data: bytes) -> Optional[str]:
+    """``data`` as UTF-8, or None when it is not UTF-8 at all.
+
+    The collector keeps the head and the tail of a stream and cuts between
+    them at a byte offset, so an incomplete character can sit at either end.
+    Those edge bytes are replaced instead of failing the whole buffer, which
+    would otherwise push UTF-8 output into the GBK fallback.
+    """
+    start = 0
+    while start < 3 and start < len(data) and 0x80 <= data[start] <= 0xBF:
+        start += 1
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    try:
+        text = decoder.decode(data[start:], final=False)
+    except UnicodeDecodeError:
+        return None
+    pending = decoder.getstate()[0]
+    if pending:
+        text += pending.decode("utf-8", errors="replace")
+    return text
 
 
 def environment_from(names: Iterable[str], source: Optional[Mapping[str, str]] = None) -> dict[str, str]:
@@ -149,7 +189,7 @@ def run(command_line: str, *, cwd: Path | str, env: Mapping[str, str], timeout: 
     from personai.security import sandbox_windows as sw
 
     b = sw._win()
-    page = oem_codepage() if codepage is None else codepage
+    page = codepage
     sa = sw._SA(ctypes.sizeof(sw._SA), None, True)
     in_rd, in_wr = ctypes.c_void_p(), ctypes.c_void_p()
     out_rd, out_wr = ctypes.c_void_p(), ctypes.c_void_p()

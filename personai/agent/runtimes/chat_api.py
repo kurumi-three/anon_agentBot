@@ -2,20 +2,33 @@
 from __future__ import annotations
 
 import threading
+import time
 import uuid
+from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from personai.agent.runtime import (
+    QUESTION_ANSWER_MAX_LENGTH,
     RuntimeBusyError,
     RuntimeEvents,
     RuntimeHandle,
     RuntimeLaunchError,
     RuntimeRequest,
+    interaction_reply_error,
 )
 from personai.common.log import get_logger
 from personai.providers.model_config import resolve_model_config, resolve_model_config_by_id
+from personai.tools.hooks import BeforeToolCallHooks
 
 _log = get_logger(__name__)
+QUESTION_TIMEOUT_SECONDS = 300
+
+
+@dataclass
+class _PendingInteraction:
+    kind: str
+    deadline: float | None
+    response: dict[str, str] | None = None
 
 
 def _safe_emit(callback: Optional[Callable[..., Any]], *args: Any) -> None:
@@ -41,6 +54,7 @@ class ChatApiRuntimeHandle:
         resolve_default: Callable[[str], Any],
         complete_fn: Optional[Callable[..., Any]] = None,
         tools_enabled: Optional[bool] = None,
+        tool_hooks: BeforeToolCallHooks | None = None,
         vision_resolver: Optional[Callable[[], Any]] = None,
     ) -> None:
         self.request = request
@@ -53,13 +67,14 @@ class ChatApiRuntimeHandle:
         self._resolve_by_id = resolve_by_id
         self._resolve_default = resolve_default
         self._complete_fn = complete_fn
+        self._tool_hooks = tool_hooks
         self._tools_enabled_override = tools_enabled
         self._vision_resolver = vision_resolver
         self._messages = list(request.messages)
         self._stop = threading.Event()
         self._lock = threading.RLock()
         self._interaction_condition = threading.Condition(threading.RLock())
-        self._pending_interactions: dict[str, Optional[dict[str, str]]] = {}
+        self._pending_interactions: dict[str, _PendingInteraction] = {}
         self._thread: Optional[threading.Thread] = None
         self._started = False
         self._controls = None
@@ -272,19 +287,75 @@ class ChatApiRuntimeHandle:
     ) -> dict[str, Any]:
         normalized_id = str(interaction_id or "").strip()
         normalized_decision = str(decision or "").strip().lower()
-        if normalized_decision not in {"approve", "reject", "revise"}:
-            return {"ok": False, "reason": "invalid_decision"}
+        answer = str(content or "").strip()
         with self._interaction_condition:
-            if normalized_id not in self._pending_interactions:
+            pending = self._pending_interactions.get(normalized_id)
+            if pending is None:
                 return {"ok": False, "reason": "interaction_not_found"}
-            if self._pending_interactions[normalized_id] is not None:
+            if (pending.response is not None or self._stop.is_set()
+                    or pending.deadline is not None and time.monotonic() >= pending.deadline):
                 return {"ok": False, "reason": "interaction_stale"}
-            self._pending_interactions[normalized_id] = {
+            error = interaction_reply_error(pending.kind, normalized_decision, answer)
+            if error:
+                return {"ok": False, "reason": error}
+            pending.response = {
                 "decision": normalized_decision,
-                "content": str(content or "").strip(),
+                "content": answer,
             }
             self._interaction_condition.notify_all()
         return {"ok": True, "reason": "accepted"}
+
+    def _wait_for_interaction(self, interaction: dict[str, Any], *, deadline: float | None = None) -> dict[str, str]:
+        interaction_id = str(interaction.get("interactionId") or "").strip()
+        if not interaction_id:
+            return {"decision": "reject", "content": "missing interaction id"}
+        with self._interaction_condition:
+            if self._stop.is_set():
+                return {"decision": "cancel", "content": "runtime cancelled"}
+            pending = _PendingInteraction(str(interaction.get("type") or "confirmation"), deadline)
+            self._pending_interactions[interaction_id] = pending
+        try:
+            _safe_emit(self.events.on_interaction, interaction)
+            while not self._stop.is_set():
+                if self._controls:
+                    # A question can settle while paused. The next work checkpoint
+                    # still waits for the user to resume before model or tool work.
+                    self._controls.checkpoint(apply_instructions=False, wait_for_resume=pending.kind != "question")
+                with self._interaction_condition:
+                    if self._stop.is_set():
+                        break
+                    if pending.response is not None:
+                        return pending.response
+                    remaining = None if deadline is None else deadline - time.monotonic()
+                    if remaining is not None and remaining <= 0:
+                        return {"decision": "timeout", "content": ""}
+                    self._interaction_condition.wait(0.25 if remaining is None else min(0.25, remaining))
+            return {"decision": "cancel", "content": "runtime cancelled"}
+        finally:
+            with self._interaction_condition:
+                self._pending_interactions.pop(interaction_id, None)
+
+    def _ask_user(self, question: str) -> str | None:
+        from personai.tools.ask_user import QuestionTimedOut
+
+        interaction = {
+            "type": "question", "status": "waiting", "interactionId": f"question-{uuid.uuid4().hex}",
+            "title": "桌宠有个问题", "message": question, "maxLength": QUESTION_ANSWER_MAX_LENGTH,
+        }
+        settled = {**interaction, "status": "cancelled"}
+        try:
+            response = self._wait_for_interaction(interaction, deadline=time.monotonic() + QUESTION_TIMEOUT_SECONDS)
+            if self._stop.is_set():
+                return None
+            if response["decision"] == "timeout":
+                settled["status"] = "timed_out"
+                raise QuestionTimedOut("question_timeout: 等待回答超时，本轮已停止。你可以在原对话补充要求后继续。")
+            if response["decision"] == "answer":
+                settled.update(status="answered", answer=response["content"])
+                return response["content"]
+            return None
+        finally:
+            _safe_emit(self.events.on_interaction, settled)
 
     def is_alive(self) -> bool:
         with self._lock:
@@ -337,6 +408,8 @@ class ChatApiRuntimeHandle:
             projected, call_config, base = self._project(messages)
             on_turn_model = call_config is base
             index = next((i for i, c in enumerate(self._candidates) if c is base), 0)
+            if not earlier and self.events.on_step_start and not self._stop.is_set():
+                self.events.on_step_start()
             try:
                 result = request(projected, call_config)
             except Exception as exc:
@@ -410,7 +483,12 @@ class ChatApiRuntimeHandle:
 
         try:
             config = self._config()
-            prepared = self.request.prepare_context(self._messages, config=config, should_stop=self._stop.is_set)
+            if self.request.context_compaction:
+                from personai.agent.compaction import prepare_desktop_context
+                prepared = prepare_desktop_context(self.request, self._messages, config=config,
+                                                   complete=self._complete_fn, stopped=self._stop.is_set)
+            else:
+                prepared = self.request.prepare_context(self._messages, config=config, should_stop=self._stop.is_set)
             self._messages = prepared.messages
             assembly = self._assemble()
             use_tools = assembly.use_tools
@@ -451,13 +529,14 @@ class ChatApiRuntimeHandle:
                 raise RuntimeError("provider returned an empty assistant message")
             _safe_emit(self.events.on_message, full)
         except Exception as exc:  # noqa: BLE001
+            from personai.tools.ask_user import QuestionTimedOut
             from personai.tools.loop import ToolBudgetReached
-            budget_reached = isinstance(exc, ToolBudgetReached)
+            interrupted = isinstance(exc, (ToolBudgetReached, QuestionTimedOut))
             if self._controls:
                 try:
-                    self._controls.close("cancelled" if self._stop.is_set() else "interrupted" if budget_reached else "failed")
+                    self._controls.close("cancelled" if self._stop.is_set() else "interrupted" if interrupted else "failed")
                 except Exception as cleanup_error:  # Still settle the runtime on storage failure.
-                    budget_reached = False
+                    interrupted = False
                     exc = RuntimeError(f"{exc}; control cleanup failed: {cleanup_error}")
             if self._stop.is_set():
                 _safe_emit(self.events.on_finished, "cancelled")
@@ -466,11 +545,12 @@ class ChatApiRuntimeHandle:
             # UI 再翻译成「Agent 运行环境不可用」，把真实故障类型说错。
             message = str(exc).strip() or f"{type(exc).__name__}(无错误消息)"
             _safe_emit(self.events.on_error, message)
-            _safe_emit(self.events.on_finished, "interrupted" if budget_reached else "failed")
+            _safe_emit(self.events.on_finished, "interrupted" if interrupted else "failed")
             return
         _safe_emit(self.events.on_finished, "completed")
 
     def _run_with_tools(self, config: Any, on_delta: Callable[[str], None], assembly: Any = None) -> str:
+        from personai.tools.ask_user import ask_user_spec
         from personai.tools.loop import run_tool_loop_with_fallback, without_tool_loop_prompts
         from personai.tools.policy import load_tools_config
         from personai.security.injection import model_location
@@ -478,6 +558,10 @@ class ChatApiRuntimeHandle:
         tools_cfg = load_tools_config()
         plan = (assembly or self._assemble()).tool_loop(tools_cfg)
         registry = plan.registry
+        if (self.request.question_available and plan.approval_available
+                and self.events.on_interaction is not None):
+            registry = registry.copy()
+            registry.register(ask_user_spec(self._ask_user), replace=True)
 
         def complete_fn(messages, **kwargs):
             self._messages = without_tool_loop_prompts(messages, registry)
@@ -528,28 +612,7 @@ class ChatApiRuntimeHandle:
         def request_approval(interaction: dict[str, Any]) -> dict[str, Any]:
             if not plan.approval_available:
                 return {'decision': 'reject', 'content': '本轮不能展示确认，此操作未执行。'}
-            interaction_id = str(interaction.get("interactionId") or "").strip()
-            if not interaction_id:
-                return {"decision": "reject", "content": "missing interaction id"}
-            with self._interaction_condition:
-                self._pending_interactions[interaction_id] = None
-            _safe_emit(self.events.on_interaction, interaction)
-            while not self._stop.is_set():
-                # Pause is also safe while waiting for permission. Input remains
-                # queued until the tool-loop checkpoint can revise the plan.
-                if self._controls:
-                    self._controls.checkpoint(apply_instructions=False)
-                with self._interaction_condition:
-                    if self._pending_interactions.get(interaction_id) is not None:
-                        break
-                    self._interaction_condition.wait(0.25)
-            with self._interaction_condition:
-                response = self._pending_interactions.pop(interaction_id, None)
-            if self._stop.is_set():
-                return {"decision": "cancel", "content": "runtime cancelled"}
-            if not isinstance(response, dict):
-                return {"decision": "reject", "content": "response unavailable"}
-            return response
+            return self._wait_for_interaction(interaction)
 
         return run_tool_loop_with_fallback(
             list(self._messages),
@@ -568,6 +631,7 @@ class ChatApiRuntimeHandle:
             log_tag="chat_api",
             pause_on_budget=self.request.pause_on_tool_budget,
             parallel_searches=plan.parallel_searches,
+            tool_hooks=self._tool_hooks,
             model_location=self._turn_model_location(config, model_location),
         )
 
@@ -620,6 +684,7 @@ class ChatApiRuntimeAdapter:
         resolve_default: Callable[[str], Any] = resolve_model_config,
         complete_fn: Optional[Callable[..., Any]] = None,
         tools_enabled: Optional[bool] = None,
+        tool_hooks: BeforeToolCallHooks | None = None,
     ) -> None:
         """models returns the current ModelService and is called once per turn,
         so a stopped model plugin refuses the turn instead of serving a stale
@@ -630,6 +695,7 @@ class ChatApiRuntimeAdapter:
         self._resolve_by_id = resolve_by_id
         self._resolve_default = resolve_default
         self._complete_fn = complete_fn
+        self._tool_hooks = tool_hooks
         self._tools_enabled = tools_enabled
 
     def _handle(
@@ -658,6 +724,7 @@ class ChatApiRuntimeAdapter:
             resolve_default=self._resolve_default,
             complete_fn=complete_fn,
             tools_enabled=self._tools_enabled,
+            tool_hooks=self._tool_hooks,
         )
 
     def create(

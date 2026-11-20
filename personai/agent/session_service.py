@@ -730,6 +730,8 @@ def _error_reason(error: object) -> str | None:
         return None
     if "tool_round_limit:" in text:
         return "tool_budget"
+    if "question_timeout:" in text:
+        return "question_timeout"
     if "工具指令写进了正文" in text or "工具调用兼容性" in text:
         return "tool_protocol"
     text = re.sub(r"https?://\S+", "", text)

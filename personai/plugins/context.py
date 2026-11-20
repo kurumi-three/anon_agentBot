@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import contextmanager
 from copy import deepcopy
 import threading
 import time
 from typing import TypeVar
 
 from personai.common.event_bus import EventBus
+from personai.tools.hooks import BeforeToolCall, BeforeToolCallHooks, HookUnavailable
 from .contracts import PluginManifest
 from .services import ServiceKey, ServiceRegistry
 
@@ -16,7 +18,8 @@ T = TypeVar('T')
 
 class PluginContext:
     def __init__(self, manifest: PluginManifest, services: ServiceRegistry, events: EventBus,
-                 *, drain_timeout: float = 2.0, finalize: Callable[[], object] | None = None):
+                 *, drain_timeout: float = 2.0, finalize: Callable[[], object] | None = None,
+                 tool_hooks: BeforeToolCallHooks | None = None, hook_tools: frozenset[str] = frozenset()):
         self.manifest = manifest
         self.cancelled = threading.Event()
         self._services, self._events = services, events
@@ -29,6 +32,9 @@ class PluginContext:
         self._resources: list[tuple[str, Callable[[], object]]] = []
         self._drain_timeout = drain_timeout
         self._finalize = finalize
+        self._tool_hooks, self._hook_tools = tool_hooks, hook_tools
+        self._hook_withdrawals: list[Callable[[], None]] = []
+        self._activation_completed = False
 
     def _check_open(self) -> None:
         if self._closing:
@@ -86,20 +92,18 @@ class PluginContext:
             release = register_channel(channel)
             self._resources.append(('channel:' + str(getattr(channel, 'name', '')), release))
 
-    def subscribe(self, callback: Callable[[dict], None], *, event_types: set[str] | None = None) -> None:
-        """Short synchronous observers only. Hook execution is a separate contract."""
-        if not callable(callback):
-            raise TypeError('订阅回调必须可调用')
-        def guarded(event: dict) -> None:
-            ident = threading.get_ident()
-            with self._condition:
-                if self._closing:
-                    return
+    @contextmanager
+    def _callback_scope(self, *, hook: bool = False):
+        ident = threading.get_ident()
+        with self._condition:
+            accepted = not self._closing and (not hook or self._activation_completed)
+            if accepted:
                 self._callbacks += 1
                 self._callback_threads[ident] = self._callback_threads.get(ident, 0) + 1
-            try:
-                callback(deepcopy(event))
-            finally:
+        try:
+            yield accepted
+        finally:
+            if accepted:
                 with self._condition:
                     self._callbacks -= 1
                     count = self._callback_threads[ident] - 1
@@ -108,6 +112,39 @@ class PluginContext:
                     else:
                         del self._callback_threads[ident]
                     self._condition.notify_all()
+
+    def complete_activation(self) -> None:
+        with self._condition:
+            self._check_open()
+            self._activation_completed = True
+
+    def before_tool_call(self, tool: str, callback: BeforeToolCall) -> None:
+        """Register one hook for a tool explicitly granted by the host."""
+        if not callable(callback):
+            raise TypeError('Hook 回调必须可调用')
+
+        def guarded(value):
+            with self._callback_scope(hook=True) as accepted:
+                if not accepted:
+                    raise HookUnavailable()
+                return callback(value)
+
+        with self._condition:
+            self._check_open()
+            if self._tool_hooks is None or tool not in self._hook_tools:
+                raise PermissionError('宿主未授予此工具的 BeforeToolCall')
+            self._hook_withdrawals.append(self._tool_hooks.register(self.manifest.plugin_id, tool, guarded))
+
+    def subscribe(self, callback: Callable[[dict], None], *, event_types: set[str] | None = None) -> None:
+        """Short synchronous observers only. Hook execution is a separate contract."""
+        if not callable(callback):
+            raise TypeError('订阅回调必须可调用')
+
+        def guarded(event: dict) -> None:
+            with self._callback_scope() as accepted:
+                if accepted:
+                    callback(deepcopy(event))
+
         with self._condition:
             self._check_open()
             release = self._events.subscribe(guarded, event_types=event_types)
@@ -124,6 +161,9 @@ class PluginContext:
         with self._condition:
             self._closing = True
             self.cancelled.set()
+            for withdraw in self._hook_withdrawals:
+                withdraw()
+            self._hook_withdrawals.clear()
 
     def close(self) -> tuple[str, ...]:
         # A concurrent close must not report success while another caller owns
@@ -136,7 +176,7 @@ class PluginContext:
             self._cleanup_lock.release()
 
     def _close(self) -> tuple[str, ...]:
-        """Stop admission, detach observers, drain, then release owned resources."""
+        """Stop admission, detach callbacks, drain, then release owned resources."""
         self.begin_close()
         with self._condition:
             subscriptions, self._subscriptions = self._subscriptions, []
@@ -147,8 +187,8 @@ class PluginContext:
             while self._callbacks:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or threading.get_ident() in self._callback_threads:
-                    # Keep services alive while an accepted observer still uses them.
-                    return ('event-subscription:drain_incomplete',)
+                    # Keep services alive while an accepted callback still uses them.
+                    return ('plugin-callback:drain_incomplete',)
                 self._condition.wait(remaining)
             resources, self._resources = self._resources, []
         failed, errors = [], []

@@ -30,7 +30,8 @@ class RuntimeControls:
             return {"ok": True}
 
     def checkpoint(self, *, finish: bool = False,
-                   apply_instructions: bool = True) -> list[dict]:
+                   apply_instructions: bool = True,
+                   wait_for_resume: bool = True) -> list[dict]:
         """Wait while paused; acknowledge input only when handed to model context.
 
         Closing and dispatch share a lock. A late submission is rejected rather
@@ -54,6 +55,8 @@ class RuntimeControls:
                         result={"status": status, "turnId": self._turn_id},
                     )
                 if self._paused:
+                    if not wait_for_resume:
+                        return []
                     # Releases the lock; no busy polling or GUI-thread waiting.
                     self._condition.wait()
                     continue

@@ -413,6 +413,8 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
   const respondInteraction = useCallback(
     async (decision: InteractionDecision, content: string) => {
       if (!bridge || !waitingInteraction || interactionBusy) return;
+      const question = waitingInteraction.type === 'question';
+      const cardLabel = question ? '提问' : '确认';
       setInteractionBusy(decision);
       try {
         const response = await bridge.respondInteraction(
@@ -429,17 +431,18 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
               ? '已允许 Agent 继续执行'
               : decision === 'reject'
                 ? '已拒绝这次操作'
-                : '已要求 Agent 修改方案后重新确认',
-          duplicate: '这项确认已经处理过了',
-          interaction_not_found: '这项确认已经失效或被其他操作处理',
-          interaction_stale: '这项确认已经不是当前等待项',
-          runtime_unavailable: 'Agent 运行环境已断开，无法提交确认',
-          invalid_decision: '确认选项无效，请重新选择',
+                : decision === 'answer' ? '已回答，桌宠将继续本轮' : '已要求 Agent 修改方案后重新确认',
+          duplicate: `这项${cardLabel}已经处理过了`,
+          interaction_not_found: `这项${cardLabel}已失效或已处理`,
+          interaction_stale: `这项${cardLabel}已经不是当前等待项`,
+          runtime_unavailable: `Agent 运行环境已断开，无法提交${question ? '回答' : '确认'}`,
+          invalid_decision: '这张卡不接受这种回复',
+          invalid_answer: '请填写有效长度的回答',
         };
-        setMessage(labels[response.result.reason] || '确认没有成功，请稍后重试');
-        if (response.result.ok) setDetailRevision((value) => value + 1);
+        setMessage(labels[response.result.reason] || `${question ? '回答' : '确认'}未提交，请稍后重试`);
+        setDetailRevision((value) => value + 1);
       } catch {
-        setMessage('确认提交失败，请稍后重试');
+        setMessage(`${question ? '回答' : '确认'}提交失败，请稍后重试`);
       } finally {
         setInteractionBusy(null);
       }
@@ -931,14 +934,14 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
     composer={!focusedCard ? <NewConversationComposer
             draft={chatDraft} onDraft={setChatDraft} onSend={() => void sendChat()}
             busy={chatBusy} error={chatError} bridgeReady={Boolean(bridge)}
-            focusKey={composerFocusKey} workspace={toolWorkspace}
+            focusKey={composerFocusKey} workspace={toolWorkspace} slashCommands={bridge?.slashCommands}
             permission={newFilePolicy} onPreset={changeNewFilePreset}
             onChooseWorkspace={() => void chooseWorkspace()} onCreateTask={openTaskDialog}
             images={imagePaste.images} imageError={imagePaste.error}
             onPasteImage={imagePaste.paste} onRemoveImage={imagePaste.remove}
           /> : <Composer
             mode={composerMode}
-            card={focusedCard}
+            card={focusedCard} slashCommands={bridge?.slashCommands} waitingFor={waitingInteraction?.type}
             discussionDraft={discussionDraft}
             onDiscussionDraft={setDiscussionDraft}
             onSendInstruction={() => void appendDiscussionInstruction()}
@@ -1119,7 +1122,7 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
         )}
         {conversationVisible && focusedCard && <button className={`toolbar-btn details-toggle${detailsOpen ? ' active' : ''}`}
           aria-expanded={detailsOpen} aria-controls="session-inspector" onClick={() => setDetailsOpen(open => !open)}>
-          <SpaceIcon name="panel" size={16} />执行详情{waitingInteraction ? ' · 待确认' : ''}
+          <SpaceIcon name="panel" size={16} />执行详情{waitingInteraction ? (waitingInteraction.type === 'question' ? ' · 待回答' : ' · 待确认') : ''}
         </button>}
       </WorkspaceHeader>
       {currentPageBody}

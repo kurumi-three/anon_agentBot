@@ -468,6 +468,23 @@ def _system_proxy() -> Optional[str]:
 
 
 
+def _looks_chinese(text: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" for ch in text)
+
+
+def search_region(query: str, configured: str = "") -> str:
+    """ddgs 的检索区域；留空时按查询语言推断。
+
+    ddgs 的默认值是 ``us-en``。中文查询在这个区域下多数引擎直接返回空，
+    而 auto 后端又是 FIRST_EXCEPTION 收敛的：任一引擎抛错就整体失败。
+    结果是「等八九秒，结论是没搜到」——比搜不到更糟，因为模型会转去编。
+    显式配置优先，否则中文查询走 cn-zh。
+    """
+    if configured:
+        return configured
+    return "cn-zh" if _looks_chinese(query) else "us-en"
+
+
 def tool_web_search(args: dict[str, Any], *, allow_fetch: bool = True) -> ToolResult:
     """关键词搜索，返回标题 + 链接 + 摘要。"""
     from personai.security.execution import require_network
@@ -504,12 +521,13 @@ def tool_web_search(args: dict[str, Any], *, allow_fetch: bool = True) -> ToolRe
         return _err(SEARCH_UNAVAILABLE)
 
     backend = cfg.search_backend or "auto"
+    region = search_region(query, cfg.search_region)
     try:
         # ddgs 不读系统代理；网页读取用的 httpx 会读。两边走同一个代理，
         # 开着代理的机器上搜索才不会直连失败（见 _system_proxy）。
         with DDGS(proxy=_system_proxy(), timeout=int(cfg.timeout_seconds)) as ddgs:
             raw_results = list(
-                ddgs.text(query, backend=backend, max_results=limit * 2)
+                ddgs.text(query, backend=backend, region=region, max_results=limit * 2)
             )
     except Exception as exc:  # noqa: BLE001
         return _search_failed(f"搜索失败：{type(exc).__name__}: {exc}")

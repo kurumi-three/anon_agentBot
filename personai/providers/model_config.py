@@ -63,7 +63,7 @@ class Provider:
     protocol: str = "openai"
     thinking_mode: str = "default"
     supports_images: bool = False
-    # 0016: typed in by the user from the provider's documentation. None = unknown.
+    # Effective window: manual entry, provider catalog, or unknown.
     context_window: Optional[int] = None
 
     def __repr__(self) -> str:
@@ -105,7 +105,7 @@ def load_providers() -> list[Provider]:
                 protocol=p.get("protocol", "openai"),
                 thinking_mode=p.get("thinkingMode", "default"),
                 supports_images=p.get("supportsImages") is True,
-                context_window=context_window_value(p.get("contextWindow")),
+                context_window=context_window_value(p.get("contextWindow")) or detected_context_window(p),
             )
         )
     return out
@@ -125,6 +125,24 @@ def context_window_value(raw) -> Optional[int]:
     if type(raw) is not int or not MIN_CONTEXT_WINDOW <= raw <= MAX_CONTEXT_WINDOW:
         return None
     return raw
+
+
+def context_window_scope(provider: dict) -> dict:
+    """Bind discovery to the actual configured endpoint and requested model."""
+    return {
+        "baseUrl": provider.get("baseUrl", ""),
+        "protocol": provider.get("protocol", "openai"),
+        "model": provider.get("model", ""),
+    }
+
+
+def detected_context_window(provider: dict) -> int | None:
+    observed = provider.get("detectedContextWindow")
+    if not isinstance(observed, dict):
+        return None
+    if any(observed.get(field) != value for field, value in context_window_scope(provider).items()):
+        return None
+    return context_window_value(observed.get("tokens"))
 
 
 def _get_active_provider(
