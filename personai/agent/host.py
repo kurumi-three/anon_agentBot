@@ -1230,14 +1230,15 @@ class AgentHost:
         desktop_chat = identity.channel == 'desktop' and (profile or {}).get('channel') == 'desktop'
         manual_task = (identity.channel == 'task' and session.get('kind') == 'task'
                        and launch_spec.get('taskOrigin') == 'manual')
-        context_compaction = (
+        tool_output_budget = (
             desktop_chat and not parent_session_id and session.get('kind') == 'chat'
-            and session.get('runtime_kind') == 'chat_api' and not turn.get('retry_of_turn_id')
-            and operation != 'resume' and self._store is agent_sessions
+            and session.get('runtime_kind') == 'chat_api' and self._store is agent_sessions
         )
+        context_compaction = tool_output_budget and not turn.get('retry_of_turn_id') and operation != 'resume'
         return RuntimeRequest(
             identity=identity,
             context_compaction=context_compaction,
+            tool_output_budget=tool_output_budget,
             context_builder=self._context_service.prepare,
             approval_available=approval_available,
             question_available=not parent_session_id and (desktop_chat or manual_task),

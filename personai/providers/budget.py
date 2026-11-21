@@ -15,11 +15,9 @@ from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 
 from personai.metrics.usage_values import estimate_text_tokens
+from personai.providers.provider_protocols import request_output_limit
 
-# Matches DSH's compaction-basic default. The output reserve is the request's own
-# max_tokens, not a fixed share of the window. The headroom is a fixed number of
-# tokens kept free for tool results and the answer's surroundings.
-DEFAULT_HEADROOM_TOKENS = 65_536
+MAX_HEADROOM_TOKENS = 65_536
 
 
 @dataclass(frozen=True)
@@ -29,10 +27,8 @@ class BudgetReport:
     tools_tokens: int
     image_count: int
     context_window: Optional[int]
-    # The request's own output cap, reserved out of the window (DSH: the effective maxTokens).
-    # Zero when the request declares none, and the report says so.
     output_reserve: int = 0
-    headroom_tokens: int = DEFAULT_HEADROOM_TOKENS
+    headroom_tokens: int = 0
 
     @property
     def total_tokens(self) -> int:
@@ -50,8 +46,7 @@ class BudgetReport:
 
     @property
     def misconfigured(self) -> bool:
-        """The window cannot hold the output reserve plus headroom (DSH: no pressure
-        budget). A verdict would then call every request over budget, so none is given."""
+        """There is no room for input after reserving room for output and tools."""
         budget = self.input_budget
         return budget is not None and budget <= 0
 
@@ -101,12 +96,16 @@ def _message_text_tokens(message: Mapping[str, Any]) -> tuple[int, int]:
 
 def measure(messages: list[dict[str, Any]], tools: Optional[list[dict[str, Any]]],
             *, context_window: Optional[int] = None, max_tokens: Optional[int] = None,
-            headroom_tokens: int = DEFAULT_HEADROOM_TOKENS) -> BudgetReport:
-    """Measure one outgoing request. Deterministic for the same inputs.
+            protocol: str = "openai", headroom_tokens: Optional[int] = None) -> BudgetReport:
+    """Estimate input and leave the same room for output and tools as compaction.
 
-    ``max_tokens`` is the request's own output cap, reserved out of the window;
-    ``None`` or 0 means the request declares none, so nothing is reserved.
+    When the request has no output cap, reserve up to 4,096 tokens for planning
+    without adding a cap to the payload. With no known window, give no verdict.
     """
+    window = context_window or 0
+    output_limit = request_output_limit(protocol, max_tokens)
+    output_reserve = min(4096, window // 8) if output_limit is None else output_limit
+    headroom = min(MAX_HEADROOM_TOKENS, window // 10) if headroom_tokens is None else headroom_tokens
     system_tokens = history_tokens = images = 0
     for message in messages or []:
         if not isinstance(message, Mapping):
@@ -124,6 +123,6 @@ def measure(messages: list[dict[str, Any]], tools: Optional[list[dict[str, Any]]
         tools_tokens=tools_tokens,
         image_count=images,
         context_window=context_window,
-        output_reserve=max(0, int(max_tokens or 0)),
-        headroom_tokens=int(headroom_tokens),
+        output_reserve=output_reserve,
+        headroom_tokens=headroom,
     )

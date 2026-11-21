@@ -45,8 +45,10 @@ class ToolLoopError(RuntimeError):
 
 class ToolBudgetReached(RuntimeError):
     """A resumable boundary, not a failed model request."""
-    def __init__(self, rounds: int, messages: list[dict[str, Any]]) -> None:
-        super().__init__(f"tool_round_limit: 本轮已完成 {rounds} 轮工具请求，进度已保存，可继续执行剩余部分。")
+    def __init__(self, rounds: int, messages: list[dict[str, Any]], *, context_limit: bool = False) -> None:
+        text = ("tool_context_limit: 下一次模型请求超过上下文预算，工具执行记录已保存，可继续处理。"
+                if context_limit else f"tool_round_limit: 本轮已完成 {rounds} 轮工具请求，进度已保存，可继续执行剩余部分。")
+        super().__init__(text)
         self.messages = [dict(message) for message in messages]
 
 
@@ -521,11 +523,12 @@ def _tool_attempt(call, registry, round_idx, deferred, checkpoint, stopped,
     def evidence(status, **fields):
         if on_tool_evidence:
             try:
-                on_tool_evidence({**identity, "status": status, **fields})
+                return on_tool_evidence({**identity, "status": status, **fields})
             except Exception as exc:
                 if isinstance(exc, (RequestCancelled, RequestDeadlineExceeded)):
                     raise
                 raise ToolEvidenceError("Unable to persist tool execution evidence") from exc
+        return None
 
     def denied(result, status='rejected'):
         evidence(status, executed=False, error=result.error)
@@ -697,10 +700,12 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
     duration, executed = None, False
 
     def finish(result, duration, executed, status):
-        evidence(status, executed=executed, durationMs=duration,
-                 resultSummary="用户已回答" if is_question and result.ok else result.content,
-                 error=result.error,
-                 artifacts=result.artifacts if result.ok and executed else [])
+        ref = evidence(status, executed=executed, durationMs=duration,
+                       resultSummary="用户已回答" if is_question and result.ok else result.content,
+                       error=result.error,
+                       artifacts=result.artifacts if result.ok and executed else [])
+        if isinstance(ref, str):
+            result.command_output_ref = ref
         emit_tool({"type": "tool_call", "status": "done" if result.ok else "error",
                    "name": call.name, "callId": call.id, "interactionId": interaction_id,
                    "ok": result.ok, "round": round_idx})
@@ -907,7 +912,7 @@ def run_tool_loop(
                 tool_choice="auto",
                 **ckw,
             )
-        except ToolEvidenceError:
+        except (ToolEvidenceError, ToolBudgetReached):
             raise
         except Exception as exc:  # noqa: BLE001
             if isinstance(exc, (RequestCancelled, RequestDeadlineExceeded)) or network.is_transport_error(exc):

@@ -280,6 +280,11 @@ def initialize(conn):
         CREATE INDEX IF NOT EXISTS idx_tool_executions_turn
             ON agent_tool_executions(turn_id, status);
 
+        CREATE TABLE IF NOT EXISTS agent_command_outputs (
+            execution_id TEXT PRIMARY KEY REFERENCES agent_tool_executions(id) ON DELETE CASCADE,
+            output TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS agent_artifacts (
             sequence INTEGER PRIMARY KEY AUTOINCREMENT,
             id TEXT NOT NULL UNIQUE,

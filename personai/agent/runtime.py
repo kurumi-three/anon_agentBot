@@ -70,6 +70,7 @@ class RuntimeRequest:
     context_builder: Optional[Callable[..., Any]] = field(default=None, repr=False, compare=False)
 
     context_compaction: bool = False
+    tool_output_budget: bool = False
     preserve_history: bool = False
 
     def prepare_context(self, messages=None, *, config=None, should_stop=lambda: False):
@@ -98,7 +99,7 @@ class RuntimeEvents:
     # Host persists it so a later turn can use the runner's native resume path.
     on_provider_session_id: Optional[Callable[[str], None]] = None
     # Unlike UI observers, evidence failures must stop before tool side effects.
-    on_tool_evidence: Optional[Callable[[dict[str, Any]], None]] = None
+    on_tool_evidence: Optional[Callable[[dict[str, Any]], Optional[str]]] = None
     # One logical model call (including any provider failover) in a host turn.
     on_step_start: Optional[Callable[[], None]] = None
 

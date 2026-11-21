@@ -23,6 +23,7 @@
 | [0012 主人 QQ 私聊的完整权限档](0012-owner-qq-full-access.md) | 已实现，待真机验证 | 参照 DSH 社区 QQ 插件：电脑上切换只读 / 完整两档，完整档在 QQ 里确认；修订 0009、0010 |
 | [0013 QQ 与 Gal 拆成可选的第一方插件](0013-first-party-optional-plugins.md) | 第一阶段已实现；分发方式由 0014 实现 | 先让核心在插件缺席时照常工作；渠道规则改为按渠道失败即拒绝；分发方式待选 |
 | [0026 可信插件的 BeforeToolCall](0026-before-tool-call.md) | 已实现（仅可信服务插件） | 工具前置否决、参数改写与追加确认 |
+| [0028 工具结果的上下文预算](0028-tool-context-budget.md) | 已实现，自动触发 | 长命令日志可回读，超预算时保留进度 |
 | [0027 桌宠对话的上下文压缩检查点](0027-context-compaction.md) | 已实现，自动触发 | 低频替换旧历史，保留 SQLite 原记录与前缀变化事件 |
 | [0025 SQLite 中的 Agent 执行事件日志](0025-agent-turn-events.md) | 已实现 | 按 turn 保存模型步骤、工具调用与结算，关联已有工具证据 |
 | [0024 桌宠空间的斜杠命令](0024-workspace-slash-commands.md) | 已实现 | `/help`、`/status` 在界面运行；用户 Markdown 模板展开为草稿 |

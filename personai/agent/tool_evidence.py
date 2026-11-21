@@ -112,7 +112,7 @@ def _item(row) -> dict:
     return item
 
 
-def record(session_id: str, turn_id: str, event: dict) -> dict:
+def record(session_id: str, turn_id: str, event: dict, *, command_output: str = "") -> dict:
     data = sanitize_event(event)
     status = data["status"]
     if status not in _ACTIVE | _TERMINAL or not data["executionId"]:
@@ -145,6 +145,9 @@ def record(session_id: str, turn_id: str, event: dict) -> dict:
               data["resultSummary"], data["error"], data["executed"], data["durationMs"],
               now, now, now if status in _TERMINAL else None))
         row = conn.execute("SELECT * FROM agent_tool_executions WHERE id=?", (data["executionId"],)).fetchone()
+        if command_output and status in {"completed", "failed"} and data["executed"] and data["name"] == "run_command":
+            conn.execute("INSERT INTO agent_command_outputs(execution_id, output) VALUES (?, ?)",
+                         (row["id"], command_output))
         turn_journal.record_tool(conn, row, first=existing is None, terminal=status in _TERMINAL,
                                  hooks=data.get("hookDecisions"))
         from personai.agent.artifacts import record_outputs
