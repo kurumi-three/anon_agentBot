@@ -76,40 +76,12 @@ def _get(conn, sid, did, revision=None):
     return _decode(conn, row)
 
 
-def _assessment(aid, sid):
-    from personai.learning import store, assessments
-    with store.connection() as conn:
-        row = conn.execute('SELECT subject_id FROM learning_assessments WHERE id=?', (aid,)).fetchone() if assessments.exists(conn) else None
-        if row is None:
-            raise ValueError('学习评估记录不存在')
-        record = assessments._get(conn, row['subject_id'], aid)
-        if record['status'] != 'graded' or record['grade_source'].get('session_id') != sid:
-            raise ValueError('评估未完成或不是本会话生成的评估结论')
-        return {k: record[k] for k in ('id','subject_id','node_id','question','criteria','answer','results',
-                'verdict','summary','next_step','revision','grade_source','answer_source')}
-
-
-def _owned_record_ids(sid=None):
-    from personai.learning import store, assessments
-    with store.connection() as conn:
-        if not assessments.exists(conn):
-            return []
-        if sid is not None:
-            rows = conn.execute("SELECT id FROM learning_assessments WHERE status='graded' AND json_extract(grade_source_json,'$.session_id')=? ORDER BY rowid DESC LIMIT 100", (sid,))
-            return [r['id'] for r in rows]
-        rows = conn.execute("SELECT DISTINCT json_extract(grade_source_json,'$.session_id') AS sid FROM learning_assessments WHERE status='graded' AND json_extract(grade_source_json,'$.session_id')<>'' LIMIT 100")
-        return [r['sid'] for r in rows]
-
-
 def outputs(sid):
     if not sessions.get_session(sid):
         raise ValueError('会话不存在')
     values = []
     for item in artifacts.page(sid, limit=100)['items']:
         values.append({'kind': 'file', 'id': item['id'], 'label': item['path'], 'size_bytes': item['size_bytes']})
-    for aid in _owned_record_ids(sid):
-        record = _assessment(aid, sid)
-        values.append({'kind': 'assessment', 'id': aid, 'label': '学习评估：' + record['question'][:100]})
     return values
 
 
@@ -122,23 +94,18 @@ def create(sid, title, outputs, *, turn_id=None):
         if not isinstance(value, dict) or set(value) != {'kind', 'id'}:
             raise ValueError('成果只接受 kind 和已登记的 id，不能自报路径、哈希或检查结果')
         kind, oid = value['kind'], _text(value['id'], '成果 ID', 120)
-        if kind not in ('file', 'assessment') or (kind, oid) in seen:
+        if kind != 'file' or (kind, oid) in seen:
             raise ValueError('成果类型无效或重复')
         seen.add((kind, oid))
-        if kind == 'file':
-            receipt = artifacts.get(sid, oid)
-            if receipt is None:
-                raise ValueError('文件成果不存在或不属于当前会话')
-            from personai.agent.tool_evidence import execution
-            origin = execution(sid, receipt['execution_id'])
-            if not origin or origin['status'] != 'completed' or origin['executed'] is not True:
-                raise ValueError('文件缺少已完成的真实工具执行记录')
-            item = {'kind': kind, 'id': oid, 'label': receipt['path'], 'sha256': receipt['sha256'],
-                    'size_bytes': receipt['size_bytes'], 'execution_id': receipt['execution_id']}
-        else:
-            record = _assessment(oid, sid)
-            item = {'kind': kind, 'id': oid, 'label': '学习评估：' + record['question'][:100],
-                    'sha256': _hash(record), 'subject_id': record['subject_id'], 'record_revision': record['revision']}
+        receipt = artifacts.get(sid, oid)
+        if receipt is None:
+            raise ValueError('文件成果不存在或不属于当前会话')
+        from personai.agent.tool_evidence import execution
+        origin = execution(sid, receipt['execution_id'])
+        if not origin or origin['status'] != 'completed' or origin['executed'] is not True:
+            raise ValueError('文件缺少已完成的真实工具执行记录')
+        item = {'kind': kind, 'id': oid, 'label': receipt['path'], 'sha256': receipt['sha256'],
+                'size_bytes': receipt['size_bytes'], 'execution_id': receipt['execution_id']}
         items.append(item)
     stamp, did = _now(), uuid.uuid4().hex
     with sessions._write_lock, sessions._connect() as conn:
@@ -173,10 +140,8 @@ def list_for_session(sid):
 
 
 def overview():
-    record_sessions = _owned_record_ids()
     with sessions._connect() as conn:
         ids = {r[0] for r in conn.execute('SELECT DISTINCT session_id FROM agent_artifacts')}
-        ids.update(record_sessions)
         if _exists(conn):
             ids.update(r[0] for r in conn.execute('SELECT DISTINCT session_id FROM agent_deliveries'))
         if not ids:
@@ -216,15 +181,7 @@ def _check_item(sid, item, *, preview=False):
                 raise ValueError('文件不是有效 UTF-8 文本') from exc
             result.update(ok=True, message='与工具收据一致，文件格式有效；内容质量仍需验收')
         else:
-            from personai.learning.assessments import _check_results
-            record = _assessment(item['id'], sid)
-            if _hash(record) != item['sha256']:
-                raise ValueError('学习评估记录已变化，不再是提交时的版本')
-            _, verdict = _check_results(record['criteria'], record['answer'], record['results'])
-            if verdict != record['verdict']:
-                raise ValueError('评估逐项结果与总体结论不一致')
-            body = json.dumps(record, ensure_ascii=False, indent=2)
-            result.update(ok=True, message='评估来源、版本和引用结构有效；不表示模型判分必然正确')
+            raise ValueError('学习评估模块已移除，无法核验历史评估记录')
         if preview:
             result['content'] = body[:10000]
             result['truncated'] = len(body) > 10000

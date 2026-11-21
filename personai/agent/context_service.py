@@ -34,9 +34,8 @@ def turn_runtime_context(
     *,
     should_stop: Callable[[], bool] = lambda: False,
 ):
-    """在运行工作线程入口统一绑定用量、记忆召回、学习与工具上下文。"""
+    """在运行工作线程入口统一绑定用量、记忆召回与工具上下文。"""
     from personai.agent.tool_context import runtime_context as tool_context
-    from personai.learning.context import runtime_context as learning_context
     from personai.memory.recall import runtime_context as recall_context
     from personai.metrics.usage import usage_source
     from personai.memory.facts import project_scope
@@ -51,12 +50,6 @@ def turn_runtime_context(
         usage_source(usage_source_for_request(request), request.session_id),
         project_scope(identity.fact_scope),
         recall_context(request.session_id, request.conversation, should_stop=should_stop),
-        learning_context(
-            request.session_id,
-            request.turn_id,
-            request.conversation,
-            should_stop=should_stop,
-        ),
         tool_context(request.session_id, request.turn_id, should_stop=should_stop),
     ):
         yield
@@ -135,15 +128,10 @@ class ContextService:
                 parts = self.prompts.build(user_message)
                 prompt = parts.stable
                 dynamic_parts.append((3, parts.dynamic))
-            from personai.learning.context import context_for_turn as learning_context_for_turn
             from personai.prompts.prompt_builder import (
                 budget_dynamic_sections,
             )
 
-            restricted = bool(request.identity and request.identity.restricted) or (request.conversation or {}).get("channel") == "qq" and bool((request.conversation or {}).get("senderId") or (request.conversation or {}).get("groupId"))
-            learning = "" if restricted or should_stop() else optional("learning", lambda: learning_context_for_turn(user_message))
-            if learning:
-                dynamic_parts.append((2, learning))
             assembled = [
                 {"role": "system", "content": prompt},
                 *history,

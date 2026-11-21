@@ -25,8 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Plugins & Admin UI**:
   - Extracted QQ and Gal into first-party optional official plugin packages with catalog verification, install/update/uninstall, and upgrade auto-migration (ADR 0013, 0014).
   - Declarative plugin admin pages, status cards, and settings fields rendered by the core Web console (ADR 0017).
-- **Open-Source Readiness**:
+  - Upgraded MCP plugin manager: one-click standard `mcpServers` JSON import (`personai/plugins/mcp_import.py` & Admin UI), reusable `keepAlive` stdio session pool (`PersistentMCPSession`), remote Streamable HTTP & Legacy SSE MCP client (`personai/plugins/http_client.py`), MCP 2024-11-05/2025-03-26/2025-06-18 negotiation, and resource/media placeholder result handling.
+- **Open-Source Readiness & CI**:
   - Added `LICENSE` (MIT), `CHANGELOG.md`, `SECURITY.md`, GitHub Issue templates, bilingual README (`README.md` / `README_EN.md`), and a Windows portable Release Draft GitHub Actions workflow.
+  - Added unified JSON configuration schema versioning & forward-safe migrations (`personai/common/json_schema.py`) to protect newer `schemaVersion` fields from being wiped by older builds.
+  - Added tracked, sanitized public unit test suites (`tests/ci/` and `ui/src/**/*.test.ts(x)`) and full-stack GitHub Actions CI (`.github/workflows/ci.yml`: cross-platform Python tests, frontend build & Vitest, Rust workspace tests, VitePress docs build).
 
 ### Changed
 - Removed 7 redundant feature toggle switches in favor of permission profiles and explicit confirmations (ADR 0020).
@@ -36,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 - Removed legacy `harness-backup/` directory from the repository tree (historical model-layer reference remains preserved in Git commit `fd9a3c7`).
 - Removed unused multi-agent host handoff paths (`handoff_agent`, `send_agent`, `share_resource`, `list_active_peers`) while preserving read-only access to historical handoff records.
+- Removed the built-in subject/misconception/assessment learning tracker from core (`personai/learning/{store,assessments,assessment_schema,assessment_tools,context,tools,workflow}.py`, `personai/admin/learning*.py`, `ui/src/admin/Learning*.tsx`), keeping shared study indexing/ingestion, growth tracking, and GitHub study utilities intact; moved declarative Knowledge Packs (`packs`) out of Memory into the Plugins/Extensions navigation group.
 
 ## [0.3.0] - 2026-10-17
 
