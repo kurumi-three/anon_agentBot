@@ -152,6 +152,7 @@ export function clockTime(value?: string | null): string {
 export function friendlySessionError(text?: string | null): string {
   const value = (text || '').trim().toLowerCase();
   if (!value) return '本轮没有正常完成，执行记录已保留，可以在此会话重试。';
+  if (value.includes('tool_context_limit:')) return '下一次模型请求超出上下文预算，已保存工具执行记录。点击继续，沿用已有进度。';
   if (value.includes('tool_round_limit:')) return '本轮工具请求已达到上限，已保留读取记录。点击继续执行，处理剩余部分。';
   if (value.includes('question_timeout:')) return '等待回答超时，本轮已经停止。你可以在原对话补充要求后继续。';
   if (value.includes('工具指令写进了正文') || value.includes('工具调用兼容性')) {

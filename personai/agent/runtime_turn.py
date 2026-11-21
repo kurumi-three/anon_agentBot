@@ -190,16 +190,20 @@ class RuntimeTurn:
                 agent_sessions.record_step_start(self.turn_id)
         _safe_callback(self.downstream.on_step_start)
 
-    def on_tool_evidence(self, evidence: dict[str, Any]) -> None:
+    def on_tool_evidence(self, evidence: dict[str, Any]) -> str | None:
         # Serialize with settlement so a late callback cannot insert a new
         # running row after cancellation or a replacement turn.
         with self._lock:
             if self._closed or not self.is_current():
-                return
+                return None
+            output = evidence.get("_commandOutput") or ""
+            public = {key: value for key, value in evidence.items() if key != "_commandOutput"}
             if self._host._store is agent_sessions:
                 from personai.agent import tool_evidence
-                tool_evidence.record(self.session_id, self.turn_id, evidence)
-        _safe_callback(self.downstream.on_tool_evidence, evidence)
+                tool_evidence.record(self.session_id, self.turn_id, public, command_output=output)
+            ref = public["executionId"] if output and self._host._store is agent_sessions else None
+        _safe_callback(self.downstream.on_tool_evidence, public)
+        return ref
 
     def on_error(self, message: str) -> None:
         value = str(message or "runtime failed")

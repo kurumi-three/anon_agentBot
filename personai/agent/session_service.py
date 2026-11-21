@@ -728,7 +728,7 @@ def _error_reason(error: object) -> str | None:
     text = str(error or "").strip().lower()
     if not text:
         return None
-    if "tool_round_limit:" in text:
+    if "tool_round_limit:" in text or "tool_context_limit:" in text:
         return "tool_budget"
     if "question_timeout:" in text:
         return "question_timeout"

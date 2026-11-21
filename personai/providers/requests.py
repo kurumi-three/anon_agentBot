@@ -22,8 +22,8 @@ def _observe_budget(messages, tools, config, max_tokens=None) -> None:
     """
     try:
         from personai.providers.budget import measure
-        report = measure(messages, tools, context_window=getattr(config, 'context_window', None),
-                         max_tokens=max_tokens)
+        report = measure(messages, tools, context_window=config.context_window,
+                         max_tokens=max_tokens, protocol=config.protocol)
         _log.info('%s model=%s', report.as_log_line(), getattr(config, 'model', ''))
     except Exception:  # noqa: BLE001
         _log.debug('request budget measurement failed', exc_info=True)

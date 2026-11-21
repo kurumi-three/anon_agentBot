@@ -187,7 +187,7 @@ export function buildChatItems(args: {
         id: m.id,
         turnId: m.turn_id || '',
         raw: content.slice(0, 1600),
-        budget: content.startsWith('tool_round_limit:'),
+        budget: content.startsWith('tool_round_limit:') || content.startsWith('tool_context_limit:'),
         text: friendlySessionError(content),
         time: m.created_at,
       });

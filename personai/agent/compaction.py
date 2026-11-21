@@ -10,7 +10,7 @@ from personai.agent import compaction_store
 from personai.agent.compaction_store import Checkpoint
 from personai.common.log import get_logger
 from personai.metrics.usage import usage_source
-from personai.providers.budget import DEFAULT_HEADROOM_TOKENS, measure
+from personai.providers.budget import measure
 
 _log = get_logger(__name__)
 _MAX_ROWS = 4000
@@ -56,14 +56,13 @@ def _compact(prepared, rows, previous, request, config, complete, stopped: Calla
     window = getattr(config, "context_window", None)
     if not window or prepared.history_range is None or any(row.get("attachments") for row in rows):
         return prepared
-    # The unfinished side of a turn needs extra room for tools and output.
-    headroom = min(DEFAULT_HEADROOM_TOKENS, window // 10)
-    reserve = request.max_tokens or min(4096, window // 8)
-    trigger = window - headroom - reserve
-    target = trigger * 7 // 10
-    before = _tokens(prepared.messages)
-    if trigger <= 0 or before < trigger:
+    protocol = getattr(config, "protocol", "openai")
+    budget = measure(prepared.messages, None, context_window=window, max_tokens=request.max_tokens, protocol=protocol)
+    trigger = budget.input_budget
+    before = budget.total_tokens
+    if trigger is None or trigger <= 0 or before < trigger:
         return prepared
+    target = trigger * 7 // 10
     count = _old_prefix_length(rows, request.turn_id)
     if not count:
         return prepared
@@ -85,7 +84,8 @@ def _compact(prepared, rows, previous, request, config, complete, stopped: Calla
         for message in prepared.messages[first + bool(previous.summary):split]
     ]}, ensure_ascii=False)
     summary_request = [{"role": "system", "content": _SUMMARY_PROMPT}, {"role": "user", "content": source}]
-    if _tokens(summary_request) + output_cap + headroom > window or stopped():
+    summary_budget = measure(summary_request, None, context_window=window, max_tokens=output_cap, protocol=protocol)
+    if summary_budget.over_budget is not False or stopped():
         return prepared
     with usage_source("compaction", request.session_id):
         result = complete(summary_request, mode=request.mode, config=config, max_tokens=output_cap,

@@ -71,6 +71,7 @@ class ChatApiRuntimeHandle:
         self._tools_enabled_override = tools_enabled
         self._vision_resolver = vision_resolver
         self._messages = list(request.messages)
+        self._shortened_tool_outputs: dict[str, str] = {}
         self._stop = threading.Event()
         self._lock = threading.RLock()
         self._interaction_condition = threading.Condition(threading.RLock())
@@ -391,7 +392,7 @@ class ChatApiRuntimeHandle:
         return self._turn_config
 
     def _routed(self, messages: list[dict[str, Any]],
-                request: Callable[[list[dict[str, Any]], Any], Any]) -> Any:
+                request: Callable[[list[dict[str, Any]], Any], Any], *, tool_schemas=None) -> Any:
         """Shape the messages for this call and send them with request().
 
         While the turn has shown no output and run no tool, a failure that is
@@ -406,6 +407,10 @@ class ChatApiRuntimeHandle:
         earlier: list[str] = []
         while True:
             projected, call_config, base = self._project(messages)
+            if self.request.tool_output_budget:
+                from personai.agent.tool_context_budget import fit
+                projected = fit(projected, tool_schemas, call_config, self.request.max_tokens,
+                                self.request.session_id, self._shortened_tool_outputs)
             on_turn_model = call_config is base
             index = next((i for i, c in enumerate(self._candidates) if c is base), 0)
             if not earlier and self.events.on_step_start and not self._stop.is_set():
@@ -558,6 +563,11 @@ class ChatApiRuntimeHandle:
         tools_cfg = load_tools_config()
         plan = (assembly or self._assemble()).tool_loop(tools_cfg)
         registry = plan.registry
+        if self.request.tool_output_budget:
+            from personai.agent import command_output
+            if registry.get(command_output.COMMAND) or command_output.available(self.request.session_id):
+                registry = registry.copy()
+                registry.register(command_output.spec(self.request.session_id), replace=True)
         if (self.request.question_available and plan.approval_available
                 and self.events.on_interaction is not None):
             registry = registry.copy()
@@ -582,7 +592,7 @@ class ChatApiRuntimeHandle:
                 should_stop=self._stop.is_set,
                 tools=tools,
                 tool_choice=tool_choice,
-            ))
+            ), tool_schemas=tools)
 
         def stream_fn(messages, **kwargs):
             self._messages = without_tool_loop_prompts(messages, registry)
@@ -599,15 +609,19 @@ class ChatApiRuntimeHandle:
         def on_tool_event(event: dict) -> None:
             _safe_emit(self.events.on_interaction, event)
 
-        def on_tool_evidence(event: dict) -> None:
-            if self.events.on_tool_evidence:
-                from personai.agent.tool_evidence import sanitize_event
-                # Active provider credentials are redacted even inside an
-                # otherwise unlabelled result, before persistence or events.
-                # Every provider this turn may use, fallback ones included (0018).
-                safe = sanitize_event(event, secrets=tuple(
-                    str(getattr(item, "api_key", "") or "") for item in (getattr(self, "_candidates", None) or [config])))
-                self.events.on_tool_evidence(safe)
+        def on_tool_evidence(event: dict) -> str | None:
+            if not self.events.on_tool_evidence:
+                return None
+            from personai.agent.tool_evidence import sanitize_event
+            # Include fallback providers (0018) and the vision route, if resolved.
+            candidates = self._candidates or [config]
+            secrets = tuple(str(getattr(item, "api_key", "") or "") for item in (*candidates, self._vision_config))
+            safe = sanitize_event(event, secrets=secrets)
+            if self.request.tool_output_budget:
+                from personai.agent.command_output import retained_output
+                if output := retained_output(event, secrets=secrets):
+                    safe["_commandOutput"] = output
+            return self.events.on_tool_evidence(safe)
 
         def request_approval(interaction: dict[str, Any]) -> dict[str, Any]:
             if not plan.approval_available:

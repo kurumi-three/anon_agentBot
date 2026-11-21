@@ -141,8 +141,16 @@ def supports_deepseek_thinking(config):
     return config.protocol == 'openai' and name.startswith(('deepseek-v4', 'deepseek-flash'))
 
 
+def request_output_limit(protocol: str, max_tokens: int | None) -> int | None:
+    """Output cap sent on the wire, including the required Anthropic default."""
+    if max_tokens is not None and max_tokens > 0:
+        return int(max_tokens)
+    return 4096 if protocol == 'anthropic' else None
+
+
 def build_request(config, messages, *, stream=False, max_tokens=None, tools=None, tool_choice=None):
     protocol = validate_protocol(config.protocol)
+    output_limit = request_output_limit(protocol, max_tokens)
     payload = {'model': config.model, 'stream': stream}
     if protocol == 'openai':
         suffix = '/chat/completions'
@@ -150,8 +158,8 @@ def build_request(config, messages, *, stream=False, max_tokens=None, tools=None
                        temperature=config.temperature)
         if supports_deepseek_thinking(config) and config.thinking_mode != 'default':
             payload['thinking'] = {'type': config.thinking_mode}
-        if max_tokens is not None and max_tokens > 0:
-            payload['max_tokens'] = int(max_tokens)
+        if output_limit is not None:
+            payload['max_tokens'] = output_limit
         if tools:
             payload['tools'] = tools
             if tool_choice is not None:
@@ -159,7 +167,7 @@ def build_request(config, messages, *, stream=False, max_tokens=None, tools=None
     elif protocol == 'anthropic':
         suffix = '/messages'
         system, converted = _anthropic_messages(messages)
-        payload.update(messages=converted, max_tokens=int(max_tokens) if max_tokens and max_tokens > 0 else 4096)
+        payload.update(messages=converted, max_tokens=output_limit)
         if system:
             payload['system'] = system
         if tools:
@@ -173,8 +181,8 @@ def build_request(config, messages, *, stream=False, max_tokens=None, tools=None
     else:
         suffix = '/responses'
         payload.update(input=_responses_input(messages), store=False, include=['reasoning.encrypted_content'])
-        if max_tokens is not None and max_tokens > 0:
-            payload['max_output_tokens'] = int(max_tokens)
+        if output_limit is not None:
+            payload['max_output_tokens'] = output_limit
         if tools:
             payload['tools'] = [{'type': 'function', **t['function'], 'strict': False} for t in tools]
             if isinstance(tool_choice, dict):

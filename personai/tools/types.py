@@ -32,6 +32,7 @@ class ToolResult:
     # Stamped by the registry from ToolSpec.untrusted_output. None when the
     # result did not come through a registry (the name list is used instead).
     untrusted: Optional[bool] = None
+    command_output_ref: str = ""
 
     def as_tool_message(self) -> dict[str, str]:
         """OpenAI-style tool role message."""
@@ -45,6 +46,8 @@ class ToolResult:
             "role": "tool",
             "content": wrap_tool_output(self.name, body, untrusted=self.untrusted),
         }
+        if self.command_output_ref:
+            msg["_command_output_ref"] = self.command_output_ref
         if self.call_id:
             msg["tool_call_id"] = self.call_id
         if self.name:
