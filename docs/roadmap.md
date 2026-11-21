@@ -82,7 +82,7 @@ A0、A1 与 B 线能力契约已于 2026-11-05 提交，范围见档案第 1 节
 - [x] 日志文件句柄可释放：`close_file_handlers()` 供删/切数据目录前调用（Windows 上常开句柄会阻止删目录，测试删临时目录因此撞 WinError 32）；重建只在下次 `get_logger()`，业务代码不主动调
 - [x] 沙箱报错给出可执行下一步：按性质分三类（越界→引导 `request_workspace_access` 或改读取范围；硬拒绝→申请也不会过、别浪费轮次；文件不存在→是输入问题，先 `list_files` 看上级目录）。原本文案只有 `path escapes workspace root`，模型当成「读不了」直接复述给用户（2026-10-21）
 - [x] 工具轮数预算 4→8 且可配（`tools.maxRounds`，设置页可见）：4 步走不完「列目录→读 2-3 个关键文件→汇总」，会走收尾分支并照着「轮数用尽」道歉而不汇总。收尾提示同时要求第一段先给结论（2026-10-21）
-- [ ] 统一 JSON schema 版本号与迁移表（旧版本打开新数据会静默洗掉新字段）
+- [x] 统一 JSON schema 版本号与迁移表：`personai/common/json_schema.py` 维护 `schemaVersion` 注册表与有序迁移，覆盖 `app-config.json` 与 `sidecar-config.json` 写入路径；旧版程序打开并保存更高 `schemaVersion` 文件时保留高版本号与未知嵌套字段，避免静默洗掉新字段（2026-11-20）
 - [x] 提示词前缀缓存：system 只留稳定段（角色 / 渠道语境 / 对话习惯 / 不可信内容声明），时间 / 记忆 / 感知上下文 / knowledge / pack 下沉为历史末尾的独立 `user` 消息且不落库。原方案动态段在 system，导致消息 0 每轮重建、命中率在 2% 与 98% 间横跳；现在前缀逐轮增长。排列本身由 `tests/test_prompt_cache_prefix.py` 锁定，用量页也显示已报告命中率（2026-10-31，见 docs/usage-and-cache.md）
 - [x] 备份上传预检、明确确认、下次启动恢复、恢复前快照与失败/中断回退
 - [x] 模型 HTTP 等待可取消，连接/读取超时分开，并限制含重试的单次调用总时长

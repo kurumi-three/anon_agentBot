@@ -184,11 +184,15 @@ anon_harness/            [Standalone Experiment] Rust native C ABI dynamic plugi
   ```powershell
   uv run --locked --only-group lint tools/check.py
   ```
-- **Frontend Build**: `npm --prefix ui run build`
+- **Public Python Core Unit Tests** (cross-platform, Qt-free, offline; run in `.github/workflows/ci.yml`):
+  ```powershell
+  uv run --locked python -m unittest discover -s tests/ci -v
+  ```
+- **Frontend Build & Vitest**: `npm --prefix ui run build && npm --prefix ui test`
 - **Documentation Site (VitePress)**: `npm --prefix docs ci && npm --prefix docs run dev`
 - **Rust Experiment Tests**: `cargo test --manifest-path anon_harness/Cargo.toml --workspace --locked`
 
-> Note: Full local Python test suites (`tests/`, `tools/run_tests.py`) are currently kept local and excluded via `.gitignore`. See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for contribution guidelines and PR verification expectations.
+> Note: Extended local Python regression suites (`tests/test_*.py`, `tools/run_tests.py`) remain local via `.gitignore`, while sanitized core tests under `tests/ci/` and all `ui/src/**/*.test.ts(x)` Vitest suites are tracked in Git and executed in CI. See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for details.
 
 ---
 

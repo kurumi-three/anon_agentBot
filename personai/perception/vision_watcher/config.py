@@ -59,24 +59,16 @@ def load_config() -> dict[str, Any]:
 
 
 def save_config(config: dict[str, Any]) -> None:
-    """保存配置，保留 sidecar-config.json 中其他模块的配置。"""
+    """保存配置，保留 sidecar-config.json 中其他模块的配置与高版本字段。"""
+    from personai.common.json_schema import update_versioned_json
+
     config_path = get_base_dir() / "sidecar-config.json"
-    config_path.parent.mkdir(parents=True, exist_ok=True)
 
-    merged: dict[str, Any] = {}
-    try:
-        with open(config_path, "r", encoding="utf-8") as f:
-            existing = json.load(f)
-        if isinstance(existing, dict):
-            merged.update(existing)
-    except (FileNotFoundError, json.JSONDecodeError):
-        pass
+    def _merge(merged: dict[str, Any]) -> None:
+        for key, value in config.items():
+            if isinstance(value, dict) and isinstance(merged.get(key), dict):
+                merged[key].update(value)
+            else:
+                merged[key] = value
 
-    for key, value in config.items():
-        if isinstance(value, dict) and isinstance(merged.get(key), dict):
-            merged[key].update(value)
-        else:
-            merged[key] = value
-
-    with open(config_path, "w", encoding="utf-8") as f:
-        json.dump(merged, f, indent=2, ensure_ascii=False)
+    update_versioned_json(config_path, "sidecar-config.json", _merge)

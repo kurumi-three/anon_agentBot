@@ -237,13 +237,17 @@ Web 管理后台 → **系统 → 备份** 支持一键导出/上传 ZIP 备份�
   ```bash
   cargo doc --manifest-path anon_harness/Cargo.toml --no-deps --open
   ```
-- **静态检查与测试**：
+- **静态检查与自动化测试**：
   - Python 静态门禁（Ruff 缺陷、分层契约、最大导入环、官方插件与系统访问检查）：
     ```powershell
     uv run --locked --only-group lint tools/check.py
     ```
-  - 前端构建：`npm --prefix ui run build`
-  - 独立 Python 测试套件与冒烟脚本（本地 `tests/`、`tools/run_tests.py`）目前仅保留在开发者本机，不随 Git 发布；已有本地套件的环境可使用 `uv run --locked --extra full tools/run_tests.py` 分进程隔离运行。
+  - 公开 Python 核心单元测试（跨平台、无 Qt、离线脱敏套件，随 `.github/workflows/ci.yml` 在 CI 运行）：
+    ```powershell
+    uv run --locked python -m unittest discover -s tests/ci -v
+    ```
+  - 前端构建与 Vitest 单元测试：`npm --prefix ui run build && npm --prefix ui test`
+  - 其余本机完整回归套件（`tests/test_*.py`、`tools/run_tests.py`）暂留开发者本机，已有本地套件的环境可使用 `uv run --locked --extra full tools/run_tests.py` 分进程隔离运行。
 - **参与贡献**：请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)、[开发与协作规范](docs/development-standards.md) 与 [代码结构与开发入口](docs/project-structure.md)；AI 编码助手约定见 [AGENTS.md](AGENTS.md)。
 
 ---

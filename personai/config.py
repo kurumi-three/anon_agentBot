@@ -120,7 +120,12 @@ def load_json_guarded(path: Path | str, fallback: Any) -> Any:
 def load_app_config() -> dict:
     """读 app-config.json;缺失返回空 dict,损坏隔离现场后返回空 dict,绝不抛。"""
     cfg = load_json_guarded(get_personai_dir() / "app-config.json", {})
-    return cfg if isinstance(cfg, dict) else {}
+    if not isinstance(cfg, dict) or not cfg:
+        return {}
+    from personai.common.json_schema import migrate_document
+
+    migrated, _report = migrate_document("app-config.json", cfg, stamp_version=False)
+    return migrated
 
 
 def get_companion_live2d_path() -> str | None:

@@ -14,7 +14,8 @@ from personai.common.log import get_logger
 from personai.common.secret_store import ProviderSecretStore, SecretStoreError
 
 _log = get_logger("settings_store")
-from personai.common.storage import APP_CONFIG_LOCK, update_json, read_json
+from personai.common.json_schema import update_versioned_json, write_versioned_json
+from personai.common.storage import APP_CONFIG_LOCK, read_json
 
 _settings_lock = APP_CONFIG_LOCK
 
@@ -254,12 +255,21 @@ def save_provider_settings(settings: ProviderSettings) -> None:
             providers_for_disk.append(item)
 
     _write_json("model-providers.json", providers_for_disk)
-    _write_json("app-config.json", settings.app_config)
+    write_versioned_json(
+        ensure_personai_dir() / "app-config.json",
+        "app-config.json",
+        settings.app_config,
+        allow_removals=("selectedProviderId",),
+    )
 
 
 @_serialized
 def save_app_config(app_config: dict[str, Any]) -> None:
-    _write_json("app-config.json", app_config)
+    write_versioned_json(
+        ensure_personai_dir() / "app-config.json",
+        "app-config.json",
+        app_config,
+    )
 
 
 def load_vision_settings() -> dict[str, Any]:
@@ -279,4 +289,8 @@ def save_vision_settings(vision: dict[str, Any]) -> None:
         merged = dict(existing) if isinstance(existing, dict) else {}
         merged.update(vision)
         cfg["vision_watcher"] = merged
-    update_json(ensure_personai_dir() / "sidecar-config.json", update)
+    update_versioned_json(
+        ensure_personai_dir() / "sidecar-config.json",
+        "sidecar-config.json",
+        update,
+    )
