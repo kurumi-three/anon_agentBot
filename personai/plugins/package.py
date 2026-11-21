@@ -6,6 +6,7 @@ import json
 import os
 import re
 import stat
+from urllib.parse import urlsplit
 import zipfile
 from pathlib import Path, PurePosixPath
 
@@ -38,6 +39,33 @@ def reject_link(path: Path) -> None:
         raise PluginError("插件目录不支持符号链接、联接或重解析点。")
 
 
+_LOCAL_HTTP_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_HTTP_TRANSPORTS = frozenset({"streamable-http", "sse"})
+
+
+def validate_http_url(url: str) -> str:
+    """Validate a remote MCP URL: HTTPS, or explicit loopback HTTP for local dev."""
+    if not isinstance(url, str) or not url.strip() or len(url) > 2000:
+        raise PluginError("远程 MCP 地址为空或过长。")
+    if any(ord(ch) < 32 or ch in "\r\n" for ch in url):
+        raise PluginError("远程 MCP 地址包含非法控制字符。")
+    parsed = urlsplit(url.strip())
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if not host or parsed.username or parsed.password:
+        raise PluginError("远程 MCP 地址无效或包含内嵌凭据。")
+    if scheme == "https":
+        return url.strip()
+    if scheme == "http" and host in _LOCAL_HTTP_HOSTS:
+        return url.strip()
+    raise PluginError("远程 MCP 地址必须使用 HTTPS（仅本机开发地址允许 HTTP）。")
+
+
+def _validate_keep_alive(runtime: dict) -> None:
+    if "keepAlive" in runtime and type(runtime["keepAlive"]) is not bool:
+        raise PluginError("keepAlive 必须是布尔值。")
+
+
 def manifest_from(files: dict[str, bytes]) -> dict:
     try:
         raw = files["plugin.json"]
@@ -62,16 +90,21 @@ def manifest_from(files: dict[str, bytes]) -> dict:
         raise PluginError("runtime 必须是对象。")
     kind = runtime.get("kind")
     if kind == "python-stdio":
-        if set(runtime) != {"kind", "entry"}:
-            raise PluginError("python-stdio 运行时只接受 kind 和 entry 字段。")
+        keys = set(runtime)
+        if not {"kind", "entry"}.issubset(keys) or not keys.issubset({"kind", "entry", "keepAlive"}):
+            raise PluginError("python-stdio 运行时只接受 kind、entry 和可选 keepAlive 字段。")
+        _validate_keep_alive(runtime)
         entry = safe_relative(runtime["entry"])
         if not entry.endswith(".py") or entry not in files:
             raise PluginError("清单指定的 Python 入口不存在。")
     elif kind == "command-stdio":
         # 外部命令型 MCP（npx/uvx/自带 exe）。包里不放可执行文件，
         # 只声明命令与参数；运行时由用户选择信任。
-        if set(runtime) != {"kind", "command", "args", "env"}:
-            raise PluginError("command-stdio 运行时需要 kind/command/args/env 字段。")
+        keys = set(runtime)
+        if (not {"kind", "command", "args", "env"}.issubset(keys)
+                or not keys.issubset({"kind", "command", "args", "env", "keepAlive"})):
+            raise PluginError("command-stdio 运行时需要 kind/command/args/env 及可选 keepAlive 字段。")
+        _validate_keep_alive(runtime)
         command = runtime["command"]
         if (not isinstance(command, str) or not command.strip()
                 or len(command) > 200 or any(c in command for c in "\\/:*?\"<>|")):
@@ -86,8 +119,24 @@ def manifest_from(files: dict[str, bytes]) -> dict:
                 or any(not isinstance(k, str) or not k or len(k) > 64
                        or not isinstance(v, str) or len(v) > 500 for k, v in env.items())):
             raise PluginError("env 应为至多 8 项的字符串环境变量表。")
+    elif kind == "http":
+        keys = set(runtime)
+        if not {"kind", "url"}.issubset(keys) or not keys.issubset({"kind", "url", "headers", "transport"}):
+            raise PluginError("http 运行时需要 kind/url，以及可选 headers/transport 字段。")
+        validate_http_url(runtime["url"])
+        transport = runtime.get("transport", "streamable-http")
+        if not isinstance(transport, str) or transport not in _HTTP_TRANSPORTS:
+            raise PluginError("http 运行时的 transport 仅支持 streamable-http 或 sse。")
+        headers = runtime.get("headers", {})
+        if (not isinstance(headers, dict) or len(headers) > 8
+                or any(not isinstance(k, str) or not k.strip() or len(k) > 64
+                       or any(ch in k for ch in "\r\n:")
+                       or not isinstance(v, str) or len(v) > 2000
+                       or any(ch in v for ch in "\r\n")
+                       for k, v in headers.items())):
+            raise PluginError("headers 应为至多 8 项有效 HTTP 请求头。")
     else:
-        raise PluginError("仅支持 python-stdio 或 command-stdio MCP 插件。")
+        raise PluginError("仅支持 python-stdio、command-stdio 或 http MCP 插件。")
     permissions = manifest["permissions"]
     if (not isinstance(permissions, list) or len(permissions) > 8
             or any(not isinstance(p, str) or not p.strip() or len(p) > 200 for p in permissions)):

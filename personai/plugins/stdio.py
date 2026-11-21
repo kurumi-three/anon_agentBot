@@ -24,6 +24,7 @@ from .package import PluginError
 _log = get_logger("plugins.stdio")
 
 PROTOCOL_VERSION = "2024-11-05"
+SUPPORTED_PROTOCOL_VERSIONS = frozenset({"2024-11-05", "2025-03-26", "2025-06-18"})
 MAX_MESSAGE_BYTES = 256_000
 
 
@@ -178,8 +179,8 @@ class MCPProcess:
                         "protocolVersion": PROTOCOL_VERSION, "capabilities": {},
                         "clientInfo": {"name": "PersonAI", "version": "0.3.0"},
                     })
-                    if initialized.get("protocolVersion") != PROTOCOL_VERSION:
-                        raise PluginError("插件不支持 MCP 2024-11-05 工具协议。")
+                    if initialized.get("protocolVersion") not in SUPPORTED_PROTOCOL_VERSIONS:
+                        raise PluginError("插件不支持兼容的 MCP 工具协议版本。")
                     if not isinstance(initialized.get("capabilities", {}).get("tools"), dict):
                         raise PluginError("插件没有声明 MCP tools 能力。")
                     rpc.notify("notifications/initialized")
@@ -292,8 +293,8 @@ class MCPProcess:
                         "protocolVersion": PROTOCOL_VERSION, "capabilities": {},
                         "clientInfo": {"name": "PersonAI", "version": "0.3.0"},
                     })
-                    if initialized.get("protocolVersion") != PROTOCOL_VERSION:
-                        raise PluginError("插件不支持 MCP 2024-11-05 工具协议。")
+                    if initialized.get("protocolVersion") not in SUPPORTED_PROTOCOL_VERSIONS:
+                        raise PluginError("插件不支持兼容的 MCP 工具协议版本。")
                     if not isinstance(initialized.get("capabilities", {}).get("tools"), dict):
                         raise PluginError("插件没有声明 MCP tools 能力。")
                     rpc.notify("notifications/initialized")
@@ -329,6 +330,188 @@ class MCPProcess:
         finally:
             self._terminate()
             if worker:
+                worker.join(timeout=1)
+
+
+class PersistentMCPSession:
+    """Reusable stdio MCP session for plugins that opt into ``keepAlive``.
+
+    Keeps a single initialized subprocess alive across tool calls to avoid
+    repeated cold-start latency and support stateful MCP servers. Any timeout,
+    cancellation, or transport error immediately terminates the process so a
+    desynchronized stream is never reused.
+    """
+
+    def __init__(
+        self,
+        *,
+        python: str,
+        entry: Path | None,
+        data_dir: Path,
+        command: list[str] | None = None,
+        command_env: dict[str, str] | None = None,
+    ):
+        self._python = python
+        self._entry = entry
+        self._data_dir = data_dir
+        self._command = list(command) if command else None
+        self._command_env = dict(command_env) if command_env else None
+        self._lock = threading.RLock()
+        self._cancelled = threading.Event()
+        self._process = None
+        self._job = None
+        self._rpc: _RPC | None = None
+        self.last_used = time.monotonic()
+
+    def is_alive(self) -> bool:
+        with self._lock:
+            return (
+                not self._cancelled.is_set()
+                and self._process is not None
+                and self._rpc is not None
+                and self._process.poll() is None
+            )
+
+    def is_idle(self, ttl_seconds: float) -> bool:
+        return (time.monotonic() - self.last_used) > ttl_seconds
+
+    def cancel(self) -> None:
+        self._cancelled.set()
+        self.close()
+
+    def close(self) -> None:
+        with self._lock:
+            process = self._process
+            job = self._job
+            self._process = None
+            self._job = None
+            self._rpc = None
+        if job:
+            job.close()
+        if process:
+            if os.name != "nt":
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            elif process.poll() is None:
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+            try:
+                process.wait(timeout=5)
+            except Exception:  # noqa: BLE001
+                pass
+            for pipe in (process.stdin, process.stdout):
+                if pipe:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
+
+    def _start_locked(self) -> _RPC:
+        argv = (
+            self._command
+            if self._command
+            else [self._python, "-I", "-B", "-u", "-X", "utf8", str(self._entry)]
+        )
+        from personai.security.execution import prepare_process
+
+        try:
+            launch = prepare_process(argv, self._data_dir)
+        except (ValueError, PermissionError) as exc:
+            raise PluginError(str(exc)) from exc
+        try:
+            process = subprocess.Popen(
+                launch.argv,
+                cwd=str(launch.cwd),
+                env=child_environment(self._data_dir, self._command_env if self._command else None),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                shell=False,
+                close_fds=True,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                start_new_session=os.name != "nt",
+            )
+        except OSError as exc:
+            if self._command:
+                raise PluginError(f"无法启动插件命令（{type(exc).__name__}）。请确认命令已安装并在 PATH 中。") from exc
+            raise PluginError(f"无法启动插件 Python（{type(exc).__name__}）。") from exc
+        self._process = process
+        if os.name == "nt":
+            self._job = _WindowsJob(process)
+        rpc = _RPC(process)
+        self._rpc = rpc
+        return rpc
+
+    def run(
+        self,
+        action: Callable,
+        *,
+        timeout: float,
+        should_stop: Callable[[], bool] = lambda: False,
+    ):
+        if self._cancelled.is_set() or should_stop():
+            raise PluginError("插件操作已取消，未启动。")
+        deadline = time.monotonic() + timeout
+        output: queue.Queue = queue.Queue(maxsize=1)
+        needs_handshake = False
+        with self._lock:
+            if self._cancelled.is_set() or should_stop():
+                raise PluginError("插件操作已取消，未启动。")
+            if self._process is None or self._rpc is None or self._process.poll() is not None:
+                self.close()
+                rpc = self._start_locked()
+                needs_handshake = True
+            else:
+                rpc = self._rpc
+
+        def io_work():
+            try:
+                if needs_handshake:
+                    initialized = rpc.request("initialize", {
+                        "protocolVersion": PROTOCOL_VERSION,
+                        "capabilities": {},
+                        "clientInfo": {"name": "PersonAI", "version": "0.3.0"},
+                    })
+                    if initialized.get("protocolVersion") not in SUPPORTED_PROTOCOL_VERSIONS:
+                        raise PluginError("插件不支持兼容的 MCP 工具协议版本。")
+                    if not isinstance(initialized.get("capabilities", {}).get("tools"), dict):
+                        raise PluginError("插件没有声明 MCP tools 能力。")
+                    rpc.notify("notifications/initialized")
+                output.put((True, action(rpc)))
+            except Exception as exc:  # noqa: BLE001
+                output.put((False, exc))
+
+        worker = threading.Thread(target=io_work, name="plugin-stdio-keepalive", daemon=True)
+        worker.start()
+        try:
+            while True:
+                if self._cancelled.is_set() or should_stop():
+                    self.close()
+                    raise PluginError("插件操作已取消；已发生的操作不会自动撤销。")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self.close()
+                    raise PluginError("插件响应超时，进程已停止；不会自动重试。")
+                try:
+                    ok, result = output.get(timeout=min(0.05, remaining))
+                except queue.Empty:
+                    continue
+                if self._cancelled.is_set() or should_stop():
+                    self.close()
+                    raise PluginError("插件操作已取消，忽略迟到的响应。")
+                if not ok:
+                    self.close()
+                    if isinstance(result, PluginError):
+                        raise result
+                    raise PluginError(f"插件通信失败（{type(result).__name__}）。")
+                self.last_used = time.monotonic()
+                return result
+        finally:
+            if not self.is_alive():
                 worker.join(timeout=1)
 
 

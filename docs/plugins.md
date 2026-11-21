@@ -18,15 +18,14 @@
 
 开发环境默认使用启动 PersonAI 的 Python。打包版必须选择一个单独安装的 Python 解释器，例如插件专用 venv 中的 Python；不能填写 `PersonAI.exe`。宿主不会运行安装脚本、自动安装 Python 或执行 pip/npm。缺少第三方依赖时，需要用户在所选解释器环境中自行配置；自带文本示例只用标准库。
 
-## 第一版兼容范围
+## 兼容范围与 MCP 能力
 
-- 本地文件夹或 ZIP，根目录必须直接包含 `plugin.json`。ZIP 外层多套一个目录时，请先解压并选择实际插件文件夹。
-- `schemaVersion=1`，运行类型 `python-stdio` 或 `command-stdio`（外部命令型，见 [docs/command-plugins.md](command-plugins.md)），MCP 协商版本 `2024-11-05`。
-- 支持 `initialize`、`notifications/initialized`、`tools/list`（含分页）和 `tools/call`，结果只接收文本。
-- 无远程 HTTP MCP、自动更新、界面注入、常驻订阅、prompts/resources 或 sampling。服务端反向请求宿主功能会收到“不支持”。`command-stdio` 的子进程（如 `npx`）可能自行联网下载依赖。
-- 不能把 AstrBot 插件、任意 GitHub 仓库或未经适配的 MCP 配置直接当作插件安装。Python MCP 服务需要上述清单包装，并满足协议、工具和依赖限制；命令型需把启动命令写进清单。
-
-这是一个可安装的工具插件底座，不声称已兼容所有 MCP 服务。
+- **本地插件包**（文件夹或 ZIP，根目录含 `plugin.json`）：`schemaVersion=1`，支持 `python-stdio`、`command-stdio`（外部命令型，见 [docs/command-plugins.md](command-plugins.md)）和 `http`（远程 Streamable HTTP / SSE）。
+- **标准 `mcpServers` JSON 导入**：在「设置 → 插件 → 导入 MCP JSON」中可直接粘贴 Claude Desktop / Cursor / Cherry Studio / VS Code 通用的 `mcpServers`（或 `servers`）JSON，自动生成校验后的 `plugin.json` 并默认以停用状态安装，用户确认信任后方可启用。
+- **MCP 协议版本**：兼容 `2024-11-05`、`2025-03-26`、`2025-06-18` 工具协议握手，支持 `initialize`、`notifications/initialized`、`tools/list`（含分页）与 `tools/call`。结果支持 `text`、内嵌文本 `resource` 及 `image`/`audio` 安全占位描述。
+- **长连接复用（`keepAlive`）**：可信模式下的 `python-stdio` / `command-stdio` 插件可声明 `"keepAlive": true`（通过 `mcpServers` 导入的命令型服务默认开启），在同一世代内复用已握手的子进程以降低冷启延迟并支持有状态 MCP 服务；超时、取消、停用、卸载、退出或闲置超过 5 分钟时自动终止回收。受限沙箱模式（`sandboxed`）始终保持单次隔离短会话。
+- **远程 HTTP / SSE MCP**：`runtime.kind = "http"` 仅允许 `https://` 或显式本机开发地址（`http://127.0.0.1` / `localhost` / `[::1]`），禁止跨源重定向与 SSE 跨源 endpoint，请求头值在管理后台列表投影中自动脱敏。
+- 不支持服务端反向请求（sampling / roots）、自动更新或前端界面代码注入；每次工具调用仍需宿主显式授权。
 
 ## 市场目录与插件源
 

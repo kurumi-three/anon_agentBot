@@ -29,8 +29,10 @@ from pathlib import Path
 
 from ..config import atomic_write_json, get_personai_dir
 from . import bundled_runtime
+from .http_client import MCPHttpClient
+from .mcp_import import parse_mcp_servers_json
 from .package import ID_RE, PluginError, inspect_package, manifest_from, reject_link, safe_relative
-from .stdio import MCPProcess
+from .stdio import MCPProcess, PersistentMCPSession
 
 MAX_PLUGINS = 16
 MAX_TOOLS = 8
@@ -38,6 +40,7 @@ MAX_ACTIVE_TOOLS = 48
 MAX_CONCURRENT = 2
 DISCOVERY_TIMEOUT = 20.0
 CALL_TIMEOUT = 45.0
+POOL_IDLE_TTL = 300.0
 
 
 def default_python() -> str:
@@ -165,11 +168,44 @@ def _discover(rpc) -> list[dict]:
     raise PluginError("插件工具分页过多。")
 
 
+def _extract_content_text(result: dict) -> str:
+    content = result.get("content", [])
+    if not isinstance(content, list) or len(content) > 32:
+        raise PluginError("插件返回了无效的内容列表。")
+    texts: list[str] = []
+    for item in content:
+        if not isinstance(item, dict):
+            raise PluginError("插件返回了无效的内容项。")
+        item_type = item.get("type")
+        if item_type == "text" and isinstance(item.get("text"), str):
+            texts.append(item["text"])
+        elif item_type == "resource" and isinstance(item.get("resource"), dict):
+            res = item["resource"]
+            if isinstance(res.get("text"), str):
+                uri = str(res.get("uri") or "").strip()
+                prefix = f"[resource {uri}]\n" if uri else ""
+                texts.append(prefix + res["text"])
+            else:
+                mime = str(res.get("mimeType") or "binary")
+                texts.append(f"[非文本资源: {mime}]")
+        elif item_type in ("image", "audio"):
+            mime = str(item.get("mimeType") or item_type)
+            texts.append(f"[{item_type} 结果: {mime}]")
+        else:
+            raise PluginError("不支持的 MCP 结果项类型。")
+    text = "\n".join(texts)
+    if not text.strip() or len(text) > 32_000:
+        raise PluginError("插件结果为空或超过 32000 字符。")
+    return text
+
+
 class PluginManager:
-    def __init__(self, root: Path | None = None):
+    def __init__(self, root: Path | None = None, *, pool_idle_ttl: float = POOL_IDLE_TTL):
         self.root = Path(root or (get_personai_dir() / "plugins")).absolute()
         self._lock = threading.RLock()
-        self._active: dict[str, MCPProcess] = {}
+        self._active: dict[str, MCPProcess | MCPHttpClient | PersistentMCPSession] = {}
+        self._pool: dict[str, tuple[str, PersistentMCPSession]] = {}
+        self._pool_idle_ttl = float(pool_idle_ttl)
         self._closed = False
 
     def _path(self, *parts: str) -> Path:
@@ -208,8 +244,8 @@ class PluginManager:
                 if not isinstance(manifest, dict) or not isinstance(manifest.get("runtime"), dict):
                     raise ValueError("invalid manifest")
                 runtime = manifest["runtime"]
-                if runtime.get("kind") == "command-stdio":
-                    # 外部命令型：重新走完整清单校验（command/args/env）。
+                if runtime.get("kind") in ("command-stdio", "http"):
+                    # 外部命令型与远程 HTTP 型：重新走完整清单校验。
                     manifest_from({"plugin.json": json.dumps(manifest).encode()})
                 else:
                     entry = safe_relative(runtime.get("entry"))
@@ -252,6 +288,8 @@ class PluginManager:
             for key, value in sorted(state["plugins"].items()):
                 row = copy.deepcopy(value)
                 row["busy"] = key in self._active
+                pooled = self._pool.get(key)
+                row["connected"] = bool(pooled and pooled[1].is_alive())
                 rows.append(row)
             return rows
 
@@ -308,16 +346,87 @@ class PluginManager:
         _invalidate()
         return copy.deepcopy(record)
 
-    def _reserve(self, plugin_id):
+    def install_mcp_servers(self, raw_json: str, *, source_label: str = "mcpServers JSON") -> list[dict]:
+        """Import one or more servers from standard ``mcpServers`` JSON (disabled by default)."""
+        manifests = parse_mcp_servers_json(raw_json)
+        installed: list[dict] = []
+        created_dirs: list[Path] = []
+        with self._lock:
+            if self._closed:
+                raise PluginError("程序正在退出。")
+            state = self._read()
+            if len(state["plugins"]) + len(manifests) > MAX_PLUGINS:
+                raise PluginError(f"最多安装 {MAX_PLUGINS} 个插件。")
+            for manifest in manifests:
+                pid = manifest["id"]
+                destination = self._path("packages", pid)
+                if pid in state["plugins"] or destination.exists():
+                    raise PluginError(f"插件 ID「{pid}」已安装；请先停用并卸载旧版或改名后导入。")
+            self._path("packages").mkdir(parents=True, exist_ok=True)
+            try:
+                for manifest in manifests:
+                    pid = manifest["id"]
+                    destination = self._path("packages", pid)
+                    stage = Path(tempfile.mkdtemp(prefix=".install-", dir=self._path("packages")))
+                    moved = False
+                    try:
+                        (stage / "plugin.json").write_bytes(
+                            json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+                        )
+                        verified_manifest, _, digest = inspect_package(stage)
+                        os.replace(stage, destination)
+                        moved = True
+                        created_dirs.append(destination)
+                    except Exception:
+                        if not moved:
+                            self._remove_package(stage)
+                        raise
+                    record = {
+                        "id": pid,
+                        "manifest": verified_manifest,
+                        "digest": digest,
+                        "source": source_label,
+                        "enabled": False,
+                        "tools": [],
+                        "python": "",
+                        "error": "",
+                        "generation": uuid.uuid4().hex,
+                    }
+                    state["plugins"][pid] = record
+                    installed.append(record)
+                self._write(state)
+            except Exception:
+                for path in created_dirs:
+                    if path.exists():
+                        self._remove_package(path)
+                raise
+        _invalidate()
+        return copy.deepcopy(installed)
+
+    def _evict_idle_locked(self) -> list[PersistentMCPSession]:
+        stale: list[PersistentMCPSession] = []
+        for pid, (_gen, session) in list(self._pool.items()):
+            if pid in self._active:
+                continue
+            if not session.is_alive() or session.is_idle(self._pool_idle_ttl):
+                self._pool.pop(pid, None)
+                stale.append(session)
+        return stale
+
+    def _pop_pooled_locked(self, plugin_id: str) -> PersistentMCPSession | None:
+        entry = self._pool.pop(plugin_id, None)
+        return entry[1] if entry else None
+
+    def _reserve(self, plugin_id, runner=None):
         if self._closed:
             raise PluginError("程序正在退出。")
         if plugin_id in self._active:
             raise PluginError("该插件有操作正在执行，请等待完成。")
         if len(self._active) >= MAX_CONCURRENT:
             raise PluginError("插件并发已达上限，请稍后手动重试。")
-        runner = MCPProcess()
-        self._active[plugin_id] = runner
-        return runner
+        active_runner = runner if runner is not None else MCPProcess()
+        self._active[plugin_id] = active_runner
+        return active_runner
 
     def _verified_entry(self, record) -> Path:
         package = self._path("packages", record["id"])
@@ -326,8 +435,8 @@ class PluginManager:
             raise PluginError("插件文件已变化，不能沿用旧授权；请卸载后重新安装。")
         return self._path("packages", record["id"], manifest["runtime"]["entry"])
 
-    def _verify_command_runtime(self, record) -> None:
-        """command 型插件被篡改的防线：包内容变化必须反映在 digest 上。"""
+    def _verify_manifest_package(self, record) -> None:
+        """命令型与远程 HTTP 型插件被篡改的防线：包内容变化必须反映在 digest 上。"""
         package = self._path("packages", record["id"])
         manifest, _, digest = inspect_package(package)
         if digest != record["digest"] or manifest != record["manifest"]:
@@ -336,38 +445,45 @@ class PluginManager:
     def _launch_argv(self, record, python: str) -> tuple[list[str], dict[str, str] | None, Path | None]:
         """按运行时类型返回 (argv, 固定环境变量, python 入口或 None)。"""
         runtime = record["manifest"]["runtime"]
-        if runtime.get("kind") == "command-stdio":
-            self._verify_command_runtime(record)
+        kind = runtime.get("kind")
+        if kind == "command-stdio":
+            self._verify_manifest_package(record)
             argv = [runtime["command"], *runtime.get("args", [])]
             return argv, dict(runtime.get("env") or {}), None
+        if kind == "http":
+            self._verify_manifest_package(record)
+            return [], None, None
         entry = self._verified_entry(record)
         return [], None, entry
 
     def enable(self, plugin_id: str, *, trusted: bool, python: str,
                expected_digest: str) -> dict:
         if trusted is not True:
-            raise PluginError("启用会运行本地程序，必须先由用户确认信任。")
+            raise PluginError("启用会运行本地程序或连接外部服务，必须先由用户确认信任。")
+        stale_session: PersistentMCPSession | None = None
         with self._lock:
             state = self._read()
             record = self._record(state, plugin_id)
             if expected_digest != record["digest"]:
                 raise PluginError("插件版本已变化，请重新查看后确认。")
-            is_command = record["manifest"]["runtime"].get("kind") == "command-stdio"
-            launch = {"mode": "trusted"} if is_command else _launch_mode()
+            kind = record["manifest"]["runtime"].get("kind")
+            is_command = kind == "command-stdio"
+            is_http = kind == "http"
+            launch = {"mode": "trusted"} if (is_command or is_http) else _launch_mode()
             sandboxed = launch.get("interpreter")
             if sandboxed is not None:
                 # The host-configured runtime replaces the user-chosen interpreter.
                 interpreter = sandboxed
-            elif not is_command:
+            elif not is_command and not is_http:
                 interpreter = Path(python)
                 if not python or not interpreter.is_absolute() or not interpreter.is_file():
                     raise PluginError("请选择已安装的 Python 解释器绝对路径；不会自动安装依赖。")
                 if getattr(sys, "frozen", False) and interpreter.resolve() == Path(sys.executable).resolve():
                     raise PluginError("打包版需要独立 Python 解释器，不能使用 PersonAI.exe。")
             else:
-                # command 型的 "python" 字段存命令行字符串，仅作展示与重放校验。
                 interpreter = None
-            runner = self._reserve(plugin_id)
+            runner = self._reserve(plugin_id, MCPHttpClient() if is_http else MCPProcess())
+            stale_session = self._pop_pooled_locked(plugin_id)
             generation = uuid.uuid4().hex
             record.update(enabled=False, generation=generation, tools=[], error="")
             try:
@@ -376,10 +492,21 @@ class PluginManager:
                 self._active.pop(plugin_id, None)
                 raise
             snapshot = copy.deepcopy(record)
+        if stale_session is not None:
+            stale_session.close()
         _invalidate()
         try:
+            runtime = snapshot["manifest"]["runtime"]
             argv, fixed_env, entry = self._launch_argv(snapshot, python)
-            if sandboxed is not None:
+            if runtime.get("kind") == "http":
+                tools = runner.run(
+                    runtime["url"],
+                    _discover,
+                    headers=runtime.get("headers") or {},
+                    transport=runtime.get("transport", "streamable-http"),
+                    timeout=DISCOVERY_TIMEOUT,
+                )
+            elif sandboxed is not None:
                 tools = runner.run_sandboxed(sandboxed, entry, _discover, timeout=DISCOVERY_TIMEOUT)
             elif entry is not None:
                 data = self._path("data", plugin_id)
@@ -399,8 +526,14 @@ class PluginManager:
                             if k != plugin_id and r.get("enabled"))
                 if total + len(tools) > MAX_ACTIVE_TOOLS:
                     raise PluginError("启用工具总数超过 48 项，请先停用不需要的插件。")
+                if runtime.get("kind") == "http":
+                    target_label = runtime["url"]
+                elif interpreter:
+                    target_label = str(interpreter)
+                else:
+                    target_label = " ".join(argv)
                 record.update(enabled=True, tools=tools,
-                              python=(str(interpreter) if interpreter else " ".join(argv)), error="",
+                              python=target_label, error="",
                               isolation=_isolation_record(launch))
                 self._write(state)
                 return copy.deepcopy(record)
@@ -426,22 +559,28 @@ class PluginManager:
             pass  # Do not mask the original failure.
 
     def disable(self, plugin_id: str) -> None:
+        pooled: PersistentMCPSession | None = None
         with self._lock:
             state = self._read()
             record = self._record(state, plugin_id)
             runner = self._active.get(plugin_id)
             if runner:
                 runner.cancel()
+            pooled = self._pop_pooled_locked(plugin_id)
             record.update(enabled=False, generation=uuid.uuid4().hex)
             self._write(state)
+        if pooled is not None:
+            pooled.close()
         _invalidate()
 
     def uninstall(self, plugin_id: str) -> None:
+        pooled: PersistentMCPSession | None = None
         with self._lock:
             state = self._read()
             record = self._record(state, plugin_id)
             if record["enabled"] or plugin_id in self._active:
                 raise PluginError("请先停用插件，并等待在途操作结束后卸载。")
+            pooled = self._pop_pooled_locked(plugin_id)
             # Only disabled packages can be removed. If state saving fails,
             # retry can remove the stale disabled entry. User data is kept.
             package = self._path("packages", plugin_id)
@@ -449,6 +588,8 @@ class PluginManager:
                 self._remove_package(package)
             del state["plugins"][plugin_id]
             self._write(state)
+        if pooled is not None:
+            pooled.close()
         _invalidate()
 
     def call(self, plugin_id, name, arguments, generation, should_stop=lambda: False):
@@ -458,23 +599,46 @@ class PluginManager:
             raise PluginError("工具总开关已关闭。")
         if len(json.dumps(arguments, ensure_ascii=False, allow_nan=False)) > 64_000:
             raise PluginError("插件工具参数过大。")
+        stale_sessions: list[PersistentMCPSession] = []
+        pooled_session: PersistentMCPSession | None = None
         with self._lock:
+            stale_sessions.extend(self._evict_idle_locked())
             state = self._read()
             record = self._record(state, plugin_id)
             if not record["enabled"] or record["generation"] != generation:
                 raise PluginError("插件已停用或授权版本变化，旧调用不会执行。")
             if name not in {tool["name"] for tool in record["tools"]}:
                 raise PluginError("插件工具未获启用。")
-            runner = self._reserve(plugin_id)
+            runtime = record["manifest"]["runtime"]
+            kind = runtime.get("kind")
+            is_http = kind == "http"
+            is_command = kind == "command-stdio"
+            use_keep_alive = bool(runtime.get("keepAlive")) and not is_http
+            if use_keep_alive:
+                existing_pool = self._pool.get(plugin_id)
+                if existing_pool and existing_pool[0] == generation and existing_pool[1].is_alive():
+                    pooled_session = existing_pool[1]
+                elif existing_pool:
+                    self._pool.pop(plugin_id, None)
+                    stale_sessions.append(existing_pool[1])
+            runner = self._reserve(
+                plugin_id,
+                MCPHttpClient() if is_http else (pooled_session if pooled_session is not None else MCPProcess()),
+            )
             snapshot = copy.deepcopy(record)
+        for dead in stale_sessions:
+            dead.close()
         try:
-            is_command = snapshot["manifest"]["runtime"].get("kind") == "command-stdio"
-            launch = {"mode": "trusted"} if is_command else _launch_mode()
+            runtime = snapshot["manifest"]["runtime"]
+            kind = runtime.get("kind")
+            is_command = kind == "command-stdio"
+            is_http = kind == "http"
+            launch = {"mode": "trusted"} if (is_command or is_http) else _launch_mode()
             # Records written before 0008 have no isolation field; they were
             # enabled in trusted mode. A call may only run in the mode and with
             # the runtime its enable recorded; anything else needs a new enable.
             enabled_as = snapshot.get("isolation") or {"mode": "trusted"}
-            if not is_command and enabled_as != _isolation_record(launch):
+            if not is_command and not is_http and enabled_as != _isolation_record(launch):
                 raise PluginError("插件运行方式或受限运行时已变化，旧授权失效；请停用后重新启用。")
             sandboxed = launch.get("interpreter")
             argv, fixed_env, entry = self._launch_argv(snapshot, snapshot.get("python") or "")
@@ -490,9 +654,36 @@ class PluginManager:
                         raise PluginError("插件调用已取消，未发送新操作。")
                 return rpc.request("tools/call", {"name": name, "arguments": arguments})
 
-            if sandboxed is not None:
+            if is_http:
+                result = runner.run(
+                    runtime["url"],
+                    invoke,
+                    headers=runtime.get("headers") or {},
+                    transport=runtime.get("transport", "streamable-http"),
+                    timeout=CALL_TIMEOUT,
+                    should_stop=should_stop,
+                )
+            elif sandboxed is not None:
                 result = runner.run_sandboxed(sandboxed, entry, invoke,
                                               timeout=CALL_TIMEOUT, should_stop=should_stop)
+            elif bool(runtime.get("keepAlive")):
+                data = self._path("data", plugin_id)
+                data.mkdir(parents=True, exist_ok=True)
+                if pooled_session is None:
+                    pooled_session = PersistentMCPSession(
+                        python=snapshot["python"] if entry is not None else "",
+                        entry=entry,
+                        data_dir=data,
+                        command=argv if entry is None else None,
+                        command_env=fixed_env if entry is None else None,
+                    )
+                    with self._lock:
+                        if self._closed:
+                            pooled_session.close()
+                            raise PluginError("程序正在退出。")
+                        self._active[plugin_id] = pooled_session
+                        self._pool[plugin_id] = (generation, pooled_session)
+                result = pooled_session.run(invoke, timeout=CALL_TIMEOUT, should_stop=should_stop)
             else:
                 data = self._path("data", plugin_id)
                 data.mkdir(parents=True, exist_ok=True)
@@ -503,23 +694,17 @@ class PluginManager:
                     result = runner.run("", data / "-", data, invoke,
                                         timeout=CALL_TIMEOUT, should_stop=should_stop,
                                         command=argv, command_env=fixed_env)
-            content = result.get("content", [])
-            if not isinstance(content, list) or len(content) > 32:
-                raise PluginError("插件返回了无效的内容列表。")
-            texts = []
-            for item in content:
-                if not isinstance(item, dict) or item.get("type") != "text" or not isinstance(item.get("text"), str):
-                    raise PluginError("第一版只支持 MCP 文本结果，不自动读取资源、文件或图片。")
-                texts.append(item["text"])
-            text = "\n".join(texts)
-            if not text.strip() or len(text) > 32_000:
-                raise PluginError("插件结果为空或超过 32000 字符。")
+            text = _extract_content_text(result)
             if result.get("isError"):
                 self._save_error(plugin_id, generation, PluginError("插件工具报告执行失败。"))
                 return ToolResult(ok=False, content="", error=text)
             self._save_error(plugin_id, generation, PluginError(""))
             return ToolResult(ok=True, content=text)  # Never trust plugin-supplied artifact paths.
         except Exception as exc:
+            if pooled_session is not None and not pooled_session.is_alive():
+                with self._lock:
+                    if self._pool.get(plugin_id) == (generation, pooled_session):
+                        self._pool.pop(plugin_id, None)
             self._save_error(plugin_id, generation, exc)
             raise
         finally:
@@ -531,25 +716,32 @@ class PluginManager:
         for record in self.list_plugins():
             if not record.get("enabled"):
                 continue
+            is_http = record["manifest"]["runtime"].get("kind") == "http"
+            prefix = "远程 MCP" if is_http else "本地插件"
+            caps = ToolCapabilities(network=True, process=not is_http)
             for tool in record.get("tools", []):
                 def invoke(args, should_stop=lambda: False, pid=record["id"],
                            name=tool["name"], generation=record["generation"]):
                     return self.call(pid, name, args, generation, should_stop)
-                registry.register(ToolSpec(capabilities=ToolCapabilities(network=True, process=True),
+                registry.register(ToolSpec(capabilities=caps,
                     name=_tool_name(record["id"], tool["name"]),
-                    description=f"[本地插件 {record['manifest']['name']}] {tool['description']}",
+                    description=f"[{prefix} {record['manifest']['name']}] {tool['description']}",
                     parameters=tool["inputSchema"], handler=invoke, cancellable_handler=invoke,
                     requires_confirmation=True, risk="high", strong_confirmation=True,
                     untrusted_output=True,
-                    display_name=f"本地插件「{record['manifest']['name']}」的工具 {tool['name']}",
+                    display_name=f"{prefix}「{record['manifest']['name']}」的工具 {tool['name']}",
                 ))
 
     def shutdown(self):
         with self._lock:
             self._closed = True
             runners = list(self._active.values())
+            pooled = [session for _gen, session in self._pool.values()]
+            self._pool.clear()
         for runner in runners:
             runner.cancel()
+        for session in pooled:
+            session.close()
 
 
 _managers: dict[str, PluginManager] = {}
