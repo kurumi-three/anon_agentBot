@@ -272,9 +272,6 @@ def register_admin_routes(app, *, require_auth, success, sanitizer, tasks):
     from personai.admin.backup import register as register_backup
     register_backup(router, success, operation)
 
-    from personai.admin.learning import register as register_learning
-    register_learning(router, success, sanitizer)
-
     from personai.admin.deliveries import register as register_deliveries
     register_deliveries(router, success, sanitizer)
 

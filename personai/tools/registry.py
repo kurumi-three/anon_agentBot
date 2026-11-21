@@ -344,8 +344,6 @@ def get_default_registry() -> ToolRegistry:
         register_document_tool(reg)
         from .file_edit import register_file_edit_tools
         register_file_edit_tools(reg)
-        from personai.learning.tools import register_learning_tools
-        register_learning_tools(reg)
         from personai.tools.delivery import register_delivery_tools
         register_delivery_tools(reg)
         try:
