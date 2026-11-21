@@ -22,7 +22,7 @@ class ConfigEdit(Revision):
 
 class Action(Input):
     action: Literal['project.add', 'project.remove', 'project.activate', 'pack.toggle',
-        'plugin.install', 'plugin.enable', 'plugin.disable', 'plugin.uninstall',
+        'plugin.install', 'plugin.import_mcp', 'plugin.enable', 'plugin.disable', 'plugin.uninstall',
         'market.install', 'market.refresh', 'market.source',
         'official.install', 'official.install_file', 'official.uninstall', 'official.delete_data',
         'recall.import', 'recall.index', 'recall.probe', 'provider.probe', 'speech.probe',
@@ -99,7 +99,12 @@ def resources(kind):
         rows = [asdict(p) for p in list_pack_summaries()]
     elif kind == 'plugins':
         from personai.plugins.manager import get_plugin_manager, default_python, isolation_status
-        return {'items': get_plugin_manager().list_plugins(), 'defaultPython': default_python(),
+        items = get_plugin_manager().list_plugins()
+        for item in items:
+            runtime = (item.get('manifest') or {}).get('runtime')
+            if isinstance(runtime, dict) and runtime.get('kind') == 'http' and isinstance(runtime.get('headers'), dict):
+                runtime['headers'] = {k: '***' for k in runtime['headers']}
+        return {'items': items, 'defaultPython': default_python(),
                 'isolation': isolation_status()}
     elif kind == 'official-plugins':
         from personai.services.plugin_host_service import get_application_plugins
@@ -179,6 +184,10 @@ def perform(body, should_stop=lambda: False):
         manager = get_plugin_manager()
         if action == 'plugin.install':
             return manager.install(Path(body.path))
+        if action == 'plugin.import_mcp':
+            records = manager.install_mcp_servers(body.text)
+            names = '、'.join(r['manifest']['name'] for r in records)
+            return {'message': f'已导入 {len(records)} 个 MCP 服务（默认停用）：{names}', 'items': records}
         if action == 'plugin.enable':
             return manager.enable(body.id, trusted=True, python=body.python, expected_digest=body.digest)
         if action == 'plugin.disable':
