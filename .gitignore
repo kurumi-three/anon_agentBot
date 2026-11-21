@@ -74,7 +74,8 @@ study/*
 # Local knowledge notes (including automatically learned notes)
 /knowledge/
 
-# Local tests, verification scripts and their reports
+# Local tests, verification scripts and their reports.
+# Audited, sanitized public CI suites are explicitly allowlisted below.
 test_*.py
 *_test.py
 *.test.ts
@@ -85,7 +86,11 @@ test_*.py
 *.spec.tsx
 *.spec.js
 *.spec.jsx
-tests/
+tests/*
+!tests/ci/
+!tests/ci/**
+!ui/src/**/*.test.ts
+!ui/src/**/*.test.tsx
 __tests__/
 /tools/run_tests.py
 /tools/smoke_*.py
