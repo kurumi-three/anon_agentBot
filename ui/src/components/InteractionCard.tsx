@@ -30,7 +30,13 @@ export function InteractionCard({ interaction, busy, bridgeReady, onRespond }: {
     </details>}
     <div className="interaction-actions">
       <button className="toolbar-btn tiny primary" onClick={() => onRespond('approve', '')}
-        disabled={Boolean(busy) || !bridgeReady}>{busy === 'approve' ? '允许中…' : '允许'}</button>
+        disabled={Boolean(busy) || !bridgeReady}>{busy === 'approve' ? '允许中…' : interaction.approvalScope ? '仅本次' : '允许'}</button>
+      {interaction.approvalScope && <>
+        <button className="toolbar-btn tiny" onClick={() => onRespond('approve_session', '')}
+          disabled={Boolean(busy) || !bridgeReady}>{busy === 'approve_session' ? '提交中…' : '本会话允许'}</button>
+        <button className="toolbar-btn tiny" onClick={() => onRespond('approve_workspace', '')}
+          disabled={Boolean(busy) || !bridgeReady}>{busy === 'approve_workspace' ? '提交中…' : '保存为工作区规则'}</button>
+      </>}
       <button className="toolbar-btn tiny danger" onClick={() => onRespond('reject', '')}
         disabled={Boolean(busy) || !bridgeReady}>{busy === 'reject' ? '拒绝中…' : '拒绝'}</button>
     </div>

@@ -307,6 +307,18 @@ def initialize(conn):
             session_id TEXT PRIMARY KEY REFERENCES agent_sessions(id) ON DELETE CASCADE,
             root TEXT NOT NULL, mode TEXT NOT NULL, approval TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1
         );
+        CREATE TABLE IF NOT EXISTS agent_approval_rules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT REFERENCES agent_sessions(id) ON DELETE CASCADE,
+            root TEXT NOT NULL,
+            directory TEXT NOT NULL,
+            tool TEXT NOT NULL,
+            effect TEXT NOT NULL CHECK (effect IN ('allow', 'ask', 'deny')),
+            revision INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_approval_rules_scope
+            ON agent_approval_rules(root, directory, tool, COALESCE(session_id, ''));
         CREATE TABLE IF NOT EXISTS agent_permission_events (
             sequence INTEGER PRIMARY KEY AUTOINCREMENT,
             session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,

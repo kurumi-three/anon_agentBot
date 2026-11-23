@@ -321,8 +321,8 @@ def _edit_card(args: dict[str, Any]) -> str:
 def register_file_edit_tools(registry) -> None:
     """Always registered (0020); channel tables and editing_source narrow who may use them."""
     registry.register(ToolSpec(
-        capabilities=ToolCapabilities(filesystem="write"), file_targets=_write_targets,
-        name=WRITE, display_name="写入文件",
+        capabilities=ToolCapabilities(filesystem="write"), file_targets=_write_targets, scoped_write_approval=True,
+        name=WRITE, display_name="写入文件（含覆盖）",
         description=(
             "在会话的项目目录里新建一个 UTF-8 文本文件，或整体覆盖一个已有文件。"
             "覆盖已有文件前必须先用 read_file 读过它；局部修改请用 edit_file。"
@@ -336,7 +336,7 @@ def register_file_edit_tools(registry) -> None:
         handler=tool_write_file, argument_error=_write_preflight,
         confirmation_message=_write_card, requires_confirmation=True, risk="medium"))
     registry.register(ToolSpec(
-        capabilities=ToolCapabilities(filesystem="read-write"), file_targets=_edit_targets,
+        capabilities=ToolCapabilities(filesystem="read-write"), file_targets=_edit_targets, scoped_write_approval=True,
         name=EDIT, display_name="修改文件",
         description=(
             "修改会话项目目录里一个已有的 UTF-8 文本文件：把 old_string 原样替换成 new_string。"

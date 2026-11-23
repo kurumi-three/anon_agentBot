@@ -455,6 +455,8 @@ class AgentHost:
             }
             if kind == "question":
                 pending["maxLength"] = QUESTION_ANSWER_MAX_LENGTH
+            elif isinstance(payload.get("approvalScope"), dict):
+                pending["approvalScope"] = dict(payload["approvalScope"])
             with self._interaction_lock:
                 self._pending_interactions[key] = pending
         else:
@@ -529,7 +531,8 @@ class AgentHost:
                     "reason": "interaction_stale",
                     "sessionId": normalized_session,
                 }
-            error = interaction_reply_error(pending["type"], normalized_decision, note)
+            error = interaction_reply_error(pending["type"], normalized_decision, note,
+                                            scoped_approval=bool(pending.get("approvalScope")))
             if error:
                 return {"ok": False, "reason": error, "sessionId": normalized_session}
             binding = self._runtime_binding(normalized_session)
@@ -563,6 +566,8 @@ class AgentHost:
         if normalized_decision != "answer":
             response_text = {
                 "approve": "已允许 Agent 执行该操作。",
+                "approve_session": "已选择本会话允许此工具写入该目录。",
+                "approve_workspace": "已选择在此工作区记住该目录的写入权限。",
                 "reject": "已拒绝 Agent 执行该操作。",
                 "revise": "已要求 Agent 修改方案后重新确认。",
             }[normalized_decision]

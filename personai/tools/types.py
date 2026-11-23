@@ -91,6 +91,9 @@ class ToolSpec:
     # full definition is sent only after the model activates it. Off by default,
     # so existing tools are unchanged.
     deferred: bool = False
+    scoped_write_approval: bool = False
+    # Host trust for local use does not grant access to remote guests.
+    remote_guest_allowed: bool = True
 
     def summary_line(self) -> str:
         """One line for the deferred-tool catalogue: name and the first sentence."""

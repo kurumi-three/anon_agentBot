@@ -18,6 +18,11 @@ class Revision(Input):
     revision: str = Field(min_length=64, max_length=64)
 
 
+class ApprovalRuleEdit(Input):
+    revision: int = Field(ge=1)
+    effect: Literal['allow', 'ask', 'deny', 'revoke']
+
+
 class MemoryEdit(Revision):
     category: Literal['facts', 'habits', 'conversations']
     locator: dict[str, Any]
@@ -210,6 +215,20 @@ def register_admin_routes(app, *, require_auth, success, sanitizer, tasks):
     def delete_memory(body: MemoryEdit, request: Request):
         edit_memory(body, delete=True)
         return success(request, {'deleted': True})
+
+    @router.get('/approval-rules')
+    def approval_rules(request: Request):
+        from personai.agent.file_permissions import list_approval_rules
+        return success(request, {'items': list_approval_rules()})
+
+    @router.put('/approval-rules/{rule_id}')
+    def change_approval_rule(rule_id: int, body: ApprovalRuleEdit, request: Request):
+        from personai.agent.file_permissions import ApprovalRuleConflict, edit_approval_rule, list_approval_rules
+        try:
+            edit_approval_rule(rule_id, body.revision, body.effect)
+        except ApprovalRuleConflict as exc:
+            raise ApiProblem(409, 'edit_conflict', str(exc)) from None
+        return success(request, {'items': list_approval_rules()})
 
     @router.get('/settings')
     def settings(request: Request):

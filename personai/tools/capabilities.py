@@ -62,6 +62,6 @@ def file_tool(spec):
 def remote_safe(spec):
     """Remote guests may not gain local capabilities through an edited allowlist."""
     caps = spec.capabilities
-    return (caps is not None and not file_tool(spec) and not caps.process and not caps.desktop
+    return (spec.remote_guest_allowed and caps is not None and not file_tool(spec) and not caps.process and not caps.desktop
             and not (set(caps.data) - {'memory.read', 'qq.read', 'qq.send'})
             and not spec.requires_confirmation and not spec.strong_confirmation)

@@ -8,17 +8,22 @@ from personai.agent.session_identity import SessionIdentity
 
 
 QUESTION_ANSWER_MAX_LENGTH = 2000
-INTERACTION_DECISIONS = frozenset({"approve", "reject", "revise", "answer"})
+SCOPED_APPROVAL_DECISIONS = frozenset({"approve_session", "approve_workspace"})
+INTERACTION_DECISIONS = frozenset({"approve", "reject", "revise", "answer"}) | SCOPED_APPROVAL_DECISIONS
 
 
-def interaction_reply_error(kind: str, decision: str, content: str) -> str:
+def interaction_reply_error(kind: str, decision: str, content: str, *, scoped_approval: bool = False) -> str:
     if kind == "question":
         if decision != "answer":
             return "invalid_decision"
         if not content or len(content) > QUESTION_ANSWER_MAX_LENGTH:
             return "invalid_answer"
         return ""
-    return "" if kind == "confirmation" and decision in {"approve", "reject", "revise"} else "invalid_decision"
+    if kind == "confirmation" and (
+            decision in {"approve", "reject", "revise"}
+            or scoped_approval and decision in SCOPED_APPROVAL_DECISIONS):
+        return ""
+    return "invalid_decision"
 
 
 class AgentRuntimeError(RuntimeError):

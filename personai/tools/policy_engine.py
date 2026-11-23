@@ -13,6 +13,7 @@ from typing import Callable
 from enum import Enum
 import hashlib
 import json
+from pathlib import Path
 
 from .capabilities import ToolCapabilities, file_tool
 from .types import ToolCall, ToolResult, ToolSpec
@@ -53,6 +54,8 @@ class PermissionDecision:
     required_mode: str = ''
     strong_confirm: bool = False
     tainted: bool = False
+    rule_directory: str = ''
+    remembered_rule: tuple[int, int, str] | None = None
 
     def rejection(self, call: ToolCall) -> ToolResult:
         """Fail closed outside the host loop; retain the legacy retry credential."""
@@ -69,9 +72,11 @@ class PermissionDecision:
         return failure(call, self.message, self.code)
 
     def authorization_key(self) -> tuple:
-        return (self.call_id, self.fingerprint, self.scope, self.policy_revision,
-                self.policy_root, self.policy_mode, self.approval_policy,
-                self.resources, self.outcome, self.code, self.strong_confirm, self.tainted)
+        return (*self.operation_key(), self.policy_mode, self.approval_policy, self.outcome,
+                self.code, self.strong_confirm, self.tainted)
+
+    def operation_key(self) -> tuple:
+        return (self.call_id, self.fingerprint, self.scope, self.policy_revision, self.policy_root, self.resources)
 
 
 class PolicyEngine:
@@ -80,7 +85,7 @@ class PolicyEngine:
     def evaluate(self, call: ToolCall, spec: ToolSpec | None) -> PermissionDecision:
         from personai.agent.tool_context import optional_current, current
         from .file_sandbox import current_policy, is_escalated
-        from .approval import availability, UNAVAILABLE
+        from .approval import availability, UNAVAILABLE, saved_rule_authorization
         from personai.security.injection import should_escalate, escalation_reason
 
         decision = PermissionDecision(PermissionOutcome.ALLOW, 'allowed', call_id=call.id)
@@ -125,16 +130,30 @@ class PolicyEngine:
             if decision.outcome == PermissionOutcome.DENY:
                 return decision
             caps = spec.capabilities
+            tainted = should_escalate(call.name)
+            decision = self._approval_rule(call, spec, decision, tainted) if not owner else decision
+            bound_rule = saved_rule_authorization()
+            if bound_rule is not None and (
+                not decision.remembered_rule or decision.remembered_rule != bound_rule.remembered_rule
+                or decision.remembered_rule[2] != 'allow' or tainted
+                or decision.operation_key() != bound_rule.operation_key()
+            ):
+                return replace(decision, outcome=PermissionOutcome.DENY, code='approval-rule-changed',
+                               message='授权规则或文件操作已变化，操作没有执行')
+            if decision.outcome == PermissionOutcome.DENY:
+                return decision
             standing_file_permission = policy is not None and file_tool(spec) and not (
                 caps.data or caps.network or caps.desktop or caps.process)
-            tainted = should_escalate(call.name)
+            decision = replace(decision, tainted=tainted)
+            if decision.required_mode:
+                return replace(decision, code='untrusted-content', message=escalation_reason()) if tainted else decision
+            rule_asks = decision.remembered_rule is not None and decision.remembered_rule[2] == 'ask'
             needs_approval = not is_escalated() and (
                 ((spec.requires_confirmation or spec.strong_confirmation) and not standing_file_permission)
-                or decision.code == 'command-toolchain' or tainted)
+                or decision.code == 'command-toolchain' or tainted or rule_asks)
             if not needs_approval:
                 return decision
-            decision = replace(decision, strong_confirm=bool(spec.strong_confirmation or tainted),
-                               tainted=tainted)
+            decision = replace(decision, strong_confirm=bool(spec.strong_confirmation or tainted))
             if decision.approval_policy == 'never':
                 return replace(decision, outcome=PermissionOutcome.DENY, code='approval-disabled',
                                message='本会话策略禁止请求授权；操作没有执行')
@@ -148,6 +167,31 @@ class PolicyEngine:
             message = (str(exc) if file_tool(spec) else
                        '会话执行权限不可用，请在桌面检查会话工作区与配置；操作没有执行。')
             return replace(decision, outcome=PermissionOutcome.DENY, code='runner-failure', message=message)
+
+    @staticmethod
+    def _approval_rule(call, spec, decision, tainted):
+        from .approval import file_rule
+
+        if (not spec.scoped_write_approval or spec.strong_confirmation or spec.risk == 'high'
+                or spec.capabilities not in (ToolCapabilities(filesystem='write'),
+                                             ToolCapabilities(filesystem='read-write'))
+                or not decision.scope or not decision.policy_root
+                or decision.required_mode not in ('', 'workspace-write')
+                or not decision.resources):
+            return decision
+        paths = {Path(resource.path) for resource in decision.resources}
+        if len(paths) != 1 or not any(resource.access == 'write' for resource in decision.resources):
+            return decision
+        path = paths.pop()
+        if not path.is_relative_to(Path(decision.policy_root)):
+            return decision
+        eligible, rule = file_rule(decision.scope[0], decision.policy_root, str(path.parent), call.name)
+        if rule is not None and rule[2] == 'deny':
+            return replace(decision, outcome=PermissionOutcome.DENY, code='approval-rule-denied',
+                           message='权限规则拒绝向此目录写入')
+        # A saved authorization may never satisfy an approval raised by an injection.
+        directory = str(path.parent) if eligible and not tainted and rule is None else ''
+        return replace(decision, rule_directory=directory, remembered_rule=rule)
 
     def _resources(self, call, spec, decision, policy):
         from personai.security import execution

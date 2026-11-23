@@ -7,6 +7,7 @@ from threading import Lock
 
 _environment = ContextVar('tool_approval_environment', default='unknown')
 _authorized = ContextVar('tool_authorized_call', default=None)
+_remembered_write = ContextVar('tool_remembered_write', default=None)
 UNAVAILABLE = '当前运行环境不能接收人工确认，操作没有执行。这是环境限制，修改参数或重复调用无效；请在支持确认的桌面会话操作，或预先配置该任务允许的具体能力。'
 
 
@@ -90,10 +91,36 @@ def consume_authorization(spec, decision):
         return True
 
 
+@contextmanager
+def authorized_rule(permission):
+    """Limit a workspace-write override to the exact rule and operation inspected."""
+    token = _remembered_write.set(permission)
+    try:
+        yield
+    finally:
+        _remembered_write.reset(token)
+
+
+def saved_rule_authorization():
+    return _remembered_write.get()
+
+
+def file_rule(session_id, root, directory, tool):
+    from personai.agent.file_permissions import approval_rule
+    return approval_rule(session_id, root, directory, tool)
+
+
+def remember_write(permission, tool, *, workspace, stopped):
+    from personai.agent.file_permissions import remember_approval
+    remember_approval(permission.scope, permission.policy_root, permission.policy_revision,
+                      permission.rule_directory, tool, workspace=workspace, stopped=stopped)
+
+
 @dataclass(frozen=True)
 class Approval:
     outcome: str
     content: str = ''
+    remember: str = ''
 
     @property
     def decision(self):
@@ -130,6 +157,9 @@ def request(interaction, answerer, *, policy='ask', allow_unbound=False):
             content = str(raw.get('content') or '') if isinstance(raw, dict) else ''
             if value == 'approve':
                 result = Approval('allowed-once', content)
+            elif (scope is not None and interaction.get('approvalScope')
+                  and value in ('approve_session', 'approve_workspace')):
+                result = Approval('allowed-once', content, value)
             elif value in ('reject', 'cancel'):
                 result = Approval('cancelled' if value == 'cancel' else 'rejected', content)
             elif scope is None and value == 'revise':
