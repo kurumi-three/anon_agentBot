@@ -8,7 +8,7 @@ import type { SlashCommandsReply } from '../bridge/types';
 const cleanup: Array<() => void> = [];
 afterEach(() => act(() => { for (const fn of cleanup.splice(0)) fn(); }));
 
-function mount(slashCommands: SlashCommandLookup) {
+function mount(slashCommands: SlashCommandLookup, onCompact?: (focus: string) => Promise<{ ok: boolean; message?: string; error?: string }>) {
   const node = document.body.appendChild(document.createElement('div'));
   const root = createRoot(node);
   const onSend = vi.fn();
@@ -17,11 +17,12 @@ function mount(slashCommands: SlashCommandLookup) {
   return {
     onSend, onChange,
     render: (value: string, key = 'one') => act(() => root.render(<ComposerForm key={key}
-      value={value} onChange={onChange} onSend={onSend} slashCommands={slashCommands}
+      value={value} onChange={onChange} onSend={onSend} slashCommands={slashCommands} onCompact={onCompact}
       disabled={false} hasImages={false} sendLabel="Send" inputLabel="Message" placeholder="" status="Running" />)),
     submit: () => act(() => {
       node.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     }),
+    node,
     value: () => node.querySelector('textarea')!.value,
   };
 }
@@ -47,4 +48,94 @@ it('does not send a late unknown command after the user switches to another comp
   await act(async () => done({ kind: 'unknown' }));
   expect(ui.value()).toBe('other session');
   expect(ui.onSend).not.toHaveBeenCalled();
+});
+
+it('opens interactive command palette from button, supports click selection and status execution', async () => {
+  const ui = mount(async () => ({
+    kind: 'catalog',
+    names: ['review', 'commit'],
+    directory: 'E:/demo/.personai/slash-commands',
+  }));
+  ui.render('');
+  await act(async () => {
+    ui.node.querySelector<HTMLButtonElement>('.slash-help')!.click();
+  });
+  const palette = ui.node.querySelector('.slash-palette');
+  expect(palette).not.toBeNull();
+  expect(palette!.textContent).toContain('/status');
+  expect(palette!.textContent).toContain('/review');
+  expect(palette!.textContent).toContain('/commit');
+  expect(palette!.textContent).toContain('复制模板目录');
+
+  // Clicking template inserts "/review " for typing $ARGUMENTS.
+  const reviewBtn = Array.from(ui.node.querySelectorAll<HTMLButtonElement>('.slash-palette-item'))
+    .find(el => el.textContent?.includes('/review'))!;
+  await act(async () => { reviewBtn.click(); });
+  expect(ui.onChange).toHaveBeenCalledWith('/review ');
+  expect(ui.node.querySelector('.slash-palette')).toBeNull();
+
+  // Re-open and click /status -> displays status feedback immediately without onSend.
+  await act(async () => {
+    ui.node.querySelector<HTMLButtonElement>('.slash-help')!.click();
+  });
+  const statusBtn = Array.from(ui.node.querySelectorAll<HTMLButtonElement>('.slash-palette-item'))
+    .find(el => el.textContent?.includes('/status'))!;
+  await act(async () => { statusBtn.click(); });
+  expect(ui.node.querySelector('.slash-feedback')?.textContent).toContain('Running');
+  expect(ui.onSend).not.toHaveBeenCalled();
+});
+
+it('navigates command palette with keyboard arrows, Tab and Escape', async () => {
+  const ui = mount(async () => ({
+    kind: 'catalog',
+    names: ['review'],
+    directory: 'E:/demo/.personai/slash-commands',
+  }));
+  ui.render('');
+  await act(async () => {
+    ui.node.querySelector<HTMLButtonElement>('.slash-help')!.click();
+  });
+  const textarea = ui.node.querySelector('textarea')!;
+  // Default active is index 0 (/status); ArrowDown twice moves to /review (index 2).
+  await act(async () => {
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+  });
+  const activeOption = ui.node.querySelector('.slash-palette-item.active');
+  expect(activeOption?.textContent).toContain('/review');
+
+  await act(async () => {
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+  });
+  expect(ui.onChange).toHaveBeenCalledWith('/review ');
+  expect(ui.node.querySelector('.slash-palette')).toBeNull();
+
+  // Re-open and close with Escape.
+  await act(async () => {
+    ui.node.querySelector<HTMLButtonElement>('.slash-help')!.click();
+  });
+  expect(ui.node.querySelector('.slash-palette')).not.toBeNull();
+  await act(async () => {
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  });
+  expect(ui.node.querySelector('.slash-palette')).toBeNull();
+});
+
+it('exposes /compact in palette and runs manual compaction with optional focus', async () => {
+  const onCompact = vi.fn().mockResolvedValue({
+    ok: true,
+    message: '已压缩较早的 4 条消息（估算上下文 3200 → 900 tokens），完整记录仍保留。',
+  });
+  const ui = mount(async () => ({ kind: 'catalog', names: ['review'], directory: '' }), onCompact);
+  ui.render('');
+  await act(async () => {
+    ui.node.querySelector<HTMLButtonElement>('.slash-help')!.click();
+  });
+  expect(ui.node.querySelector('.slash-palette')?.textContent).toContain('/compact');
+
+  ui.render('/compact 保留接口改动');
+  await act(async () => { ui.submit(); });
+  expect(onCompact).toHaveBeenCalledWith('保留接口改动');
+  expect(ui.onSend).not.toHaveBeenCalled();
+  expect(ui.node.querySelector('.slash-feedback')?.textContent).toContain('已压缩较早的 4 条消息');
 });

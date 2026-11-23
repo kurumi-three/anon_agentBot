@@ -9,7 +9,7 @@ from typing import Any
 
 
 _NAME = re.compile(r"[a-z][a-z0-9-]{0,47}")
-_RESERVED = {"help", "status"}
+_RESERVED = {"help", "status", "compact"}
 _MAX_BYTES = 16 * 1024
 _REVIEW = (
     "请审查当前工作区里的改动，列出问题、相关文件位置和建议。"

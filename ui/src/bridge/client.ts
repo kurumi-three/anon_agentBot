@@ -8,6 +8,8 @@ import type {
   ArtifactContent,
   ConfirmedTaskResponse,
   WorkspaceInfo,
+  WorkspaceParentReply,
+  CompactSessionReply,
   FilePolicyReply,
 } from '../types';
 
@@ -381,6 +383,39 @@ export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBri
         resolve({ kind: 'error', error: '无法读取命令模板。' });
       }
     }),
+    compactSession: (sessionId, focus = '') => new Promise<CompactSessionReply>(resolve => {
+      const fn = nativeBridge.compactSession;
+      const signal = nativeBridge.compactionFinished;
+      if (!fn || !signal) { resolve({ ok: false, error: '当前桌面端不支持手动压缩上下文，请重启程序。' }); return; }
+      const requestId = `compact-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      let settled = false;
+      const done = (reply: CompactSessionReply) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        signal.disconnect?.(handler);
+        resolve(reply);
+      };
+      const handler: NativeCallback = payload => {
+        const value = parseJson<CompactSessionReply & { requestId?: string }>(payload, { ok: false, error: '压缩结果无效。' });
+        if (value.requestId === requestId) done(value);
+      };
+      const timer = window.setTimeout(() => done({ ok: false, error: '上下文压缩超时，请稍后重试。' }), 35000);
+      signal.connect(handler);
+      try {
+        fn(sessionId, focus, requestId, payload => {
+          const ack = parseJson<{ ok?: boolean; error?: string }>(payload, { ok: false, error: '无法启动压缩。' });
+          if (!ack.ok) done({ ok: false, error: ack.error || '无法启动上下文压缩。' });
+        });
+      } catch {
+        done({ ok: false, error: '无法连接压缩服务，请重试。' });
+      }
+    }),
+    setDefaultPermissionPreset: (preset) => new Promise<WorkspaceInfo>((resolve) => {
+      const fn = nativeBridge.setDefaultPermissionPreset;
+      if (!fn) { resolve({ ok: false, error: '当前桌面端不支持保存默认权限，请重启程序。' }); return; }
+      fn(preset, payload => resolve(parseJson<WorkspaceInfo>(payload, { ok: false })));
+    }),
     // 旧桌面端可能没有这两个 slot，缺失时要给出可读降级而不是抛异常炸掉左栏。
     workspaceInfo: () => new Promise<WorkspaceInfo>((resolve) => {
       const fn = nativeBridge.workspaceInfo;
@@ -391,6 +426,21 @@ export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBri
       const fn = nativeBridge.chooseWorkspace;
       if (!fn) { resolve({ ok: false, error: '当前桌面端不支持选择工作区' }); return; }
       fn((payload) => resolve(parseJson<WorkspaceInfo>(payload, { ok: false })));
+    }),
+    selectWorkspace: (path) => new Promise<WorkspaceInfo>((resolve) => {
+      const fn = nativeBridge.selectWorkspace;
+      if (!fn) { resolve({ ok: false, error: '当前桌面端不支持快速切换工作空间，请重启程序' }); return; }
+      fn(path, (payload) => resolve(parseJson<WorkspaceInfo>(payload, { ok: false })));
+    }),
+    createWorkspace: (name, parentDir = '') => new Promise<WorkspaceInfo>((resolve) => {
+      const fn = nativeBridge.createWorkspace;
+      if (!fn) { resolve({ ok: false, error: '当前桌面端不支持新建工作空间，请重启程序' }); return; }
+      fn(name, parentDir, (payload) => resolve(parseJson<WorkspaceInfo>(payload, { ok: false })));
+    }),
+    pickWorkspaceParent: () => new Promise<WorkspaceParentReply>((resolve) => {
+      const fn = nativeBridge.pickWorkspaceParent;
+      if (!fn) { resolve({ ok: false, error: '当前桌面端不支持选择存放目录，请重启程序' }); return; }
+      fn((payload) => resolve(parseJson<WorkspaceParentReply>(payload, { ok: false })));
     }),
     startChat: (text, root, preset, attachments) => {
       // Image sends require the attachment-aware slot.
@@ -420,6 +470,11 @@ export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBri
       const fn = nativeBridge.setSessionPermissions;
       if (!fn) { resolve({ok:false,error:'当前桌面端不支持会话权限'}); return; }
       fn(sessionId,preset,approval,revision,payload => resolve(parseJson<FilePolicyReply>(payload,{ok:false})));
+    }),
+    setSessionWorkspace: (sessionId, path, revision) => new Promise<FilePolicyReply>((resolve) => {
+      const fn = nativeBridge.setSessionWorkspace;
+      if (!fn) { resolve({ ok: false, error: '当前桌面端不支持在已有会话中切换工作空间，请重启程序' }); return; }
+      fn(sessionId, path, revision, payload => resolve(parseJson<FilePolicyReply>(payload, { ok: false })));
     }),
     createPlannedTask: (title, desc, contract, runtimeKind = 'chat_api', workspaceRoot = '', filePreset = 'read-only') => callJson<ConfirmedTaskResponse>('createPlannedTask',
       { result: { ok: false, error: '创建结果未确认，请查看委托箱，避免重复创建。' }, snapshot: parseSnapshot('{}') },

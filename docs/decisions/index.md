@@ -13,7 +13,7 @@
 | [0002 审批与执行隔离分别验收](0002-approval-and-isolation.md) | B1 已接入，B4 待实施 | `f820de0` 与当前 ApplicationBackend |
 | [0003 Live2D 模型档案与帧驱动边界](0003-live2d-driver.md) | 历史补记，已实现 | `fc71ebf`，不包含未提交的模型库扩展 |
 | [0004 工具上下文保留使用点校验](0004-tool-context-validation.md) | 本次裁定，暂不迁移 | 保留现有 Host 所有权，冻结新增依赖 |
-| [0005 会话内文件写入授权](0005-session-scoped-approval.md) | 暂缓，待使用证据 | B2；未实现，重新启动条件见记录 |
+| [0005 会话内文件写入授权](0005-session-scoped-approval.md) | 已实现 | B2/B3，支持会话与工作区文件写入授权 |
 | [0006 后台采集服务的单实例与停止归属](0006-background-capture-single-instance.md) | 已实现 | A3 第一步；本批提交 |
 | [0007 桌宠聊天的按钮确认、会话删除与消息可见时长](0007-pet-chat-buttons-delete-visibility.md) | 已实现，待真机验证 | 用户实测反馈；本批提交 |
 | [0008 Windows 受限进程执行后端（B4 候选）](0008-windows-sandboxed-plugin-execution.md) | 提议，Windows 接线已完成，便携包内置运行时，开放执行未开始 | 公共接口加各平台原生后端；接线完成与开放执行分开判断 |
@@ -23,10 +23,12 @@
 | [0012 主人 QQ 私聊的完整权限档](0012-owner-qq-full-access.md) | 已实现，待真机验证 | 参照 DSH 社区 QQ 插件：电脑上切换只读 / 完整两档，完整档在 QQ 里确认；修订 0009、0010 |
 | [0013 QQ 与 Gal 拆成可选的第一方插件](0013-first-party-optional-plugins.md) | 第一阶段已实现；分发方式由 0014 实现 | 先让核心在插件缺席时照常工作；渠道规则改为按渠道失败即拒绝；分发方式待选 |
 | [0026 可信插件的 BeforeToolCall](0026-before-tool-call.md) | 已实现（仅可信服务插件） | 工具前置否决、参数改写与追加确认 |
+| [0030 Python 宿主的依赖、受管插件准入与 Rust 进程边界](0030-host-managed-plugin-and-rust-boundaries.md) | 提议，未实施 | 源码副本复算最大循环组从 15 降到 10，受管插件待隔离验收，Rust 待具体调用方 |
+| [0029 面向自动化的第三方插件体系升级](0029-plugin-automation-and-ecosystem.md) | M1–M4 已实现，待真机验收 | 分级信任与 MCP 标注（M1）、声明式 `configSchema` 加密凭据注入（M2）、原地更新与插件内嵌 `SKILL.md`（M3）、开发模式链接/重载与轻量 Creator Mode（M4） |
 | [0028 工具结果的上下文预算](0028-tool-context-budget.md) | 已实现，自动触发 | 长命令日志可回读，超预算时保留进度 |
-| [0027 桌宠对话的上下文压缩检查点](0027-context-compaction.md) | 已实现，自动触发 | 低频替换旧历史，保留 SQLite 原记录与前缀变化事件 |
+| [0027 桌宠对话的上下文压缩检查点](0027-context-compaction.md) | 已实现，自动 + `/compact` 手动触发 | 低频替换旧历史，支持空闲会话手动 `/compact`，保留 SQLite 原记录与前缀变化事件 |
 | [0025 SQLite 中的 Agent 执行事件日志](0025-agent-turn-events.md) | 已实现 | 按 turn 保存模型步骤、工具调用与结算，关联已有工具证据 |
-| [0024 桌宠空间的斜杠命令](0024-workspace-slash-commands.md) | 已实现 | `/help`、`/status` 在界面运行；用户 Markdown 模板展开为草稿 |
+| [0024 桌宠空间的斜杠命令](0024-workspace-slash-commands.md) | 已实现 | 交互式 `/` 命令浮层；`/help`、`/status`、`/compact` 内置执行，用户 Markdown 模板展开为草稿 |
 | [0023 桌宠空间在执行中向用户提问](0023-ask-user.md) | 已实现，待真实模型验收 | `ask_user` 在原 turn 等待回答；同批其他工具不执行，提问回复与权限审批分开 |
 | [0022 工具只经能力接口访问系统；读文件不再限于工作区](0022-capability-interface.md) | 已实现（两部分），待真机验证 | 用户 2026-11-18 给出五层结构与“Agent 只能调用 Capability 接口”原则；读范围照 DSH 放开（凭据与 PersonAI 数据除外），写仍限工作区；确认卡去掉输入框；文件、进程、网络、桌面、系统读数都经 `personai/platform_adapter/`，`tools/system_access.py` 例外清零（`efd3d50`、`d5834f8`、`334875e`） |
 | [0021 桌宠空间里在沙箱中运行命令](0021-sandboxed-workspace-shell.md) | 已实现，待真机验证 | 复用 0008 的 AppContainer：项目可写、外网可用、回环与其他目录拒绝；工具链目录首次确认；可写会话不确认，沙箱外仍走 `run_shell` |

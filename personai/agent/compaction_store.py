@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import uuid
 
 
 @dataclass(frozen=True)
@@ -102,6 +103,124 @@ def commit(session_id: str, turn_id: str, previous: int, checkpoint: Checkpoint,
             return False
         conn.execute("INSERT INTO agent_context_checkpoints VALUES (?, ?, ?, ?)",
                      (sequence, session_id, checkpoint.through_version, checkpoint.summary))
+        if stopped():
+            conn.rollback()
+            return False
+        return True
+
+
+def snapshot_idle(session_id: str, *, limit: int) -> tuple[Checkpoint, list[dict]]:
+    """Read completed messages after the latest checkpoint for manual /compact on an idle chat."""
+    from personai.agent import sessions
+
+    with sessions.read_snapshot(), sessions._connect() as conn:
+        session = conn.execute(
+            "SELECT kind, parent_session_id FROM agent_sessions WHERE id=?",
+            (session_id,),
+        ).fetchone()
+        if session is None:
+            raise ValueError("当前会话不存在。")
+        if session["kind"] != "chat" or session["parent_session_id"]:
+            raise ValueError("/compact 仅支持普通对话会话。")
+        active = conn.execute(
+            "SELECT 1 FROM agent_turns WHERE session_id=? AND status IN ('submitted', 'running', 'waiting', 'settling') LIMIT 1",
+            (session_id,),
+        ).fetchone()
+        if active is not None:
+            raise ValueError("当前会话正在回复中，请等本轮结束后再执行 /compact。")
+        checkpoint = _latest(conn, session_id)
+        origin_missing = checkpoint is None
+        effective = checkpoint if checkpoint is not None else Checkpoint(0, "")
+        records = conn.execute(
+            """SELECT m.*, t.status AS turn_status FROM agent_messages m
+               LEFT JOIN agent_turns t ON t.id=m.turn_id
+               WHERE m.session_id=? AND m.version>? AND m.role IN ('user', 'assistant')
+                 AND m.kind NOT IN ('error', 'interaction_response')
+                 AND (t.status='completed' OR t.id IS NULL)
+               ORDER BY m.version LIMIT ?""",
+            (session_id, effective.through_version, limit + 1),
+        ).fetchall()
+        if len(records) > limit:
+            raise ValueError("历史消息过多，无法一次性手动压缩。")
+        rows = sessions._with_attachments([dict(row) for row in records])
+
+    if origin_missing:
+        with sessions._write_lock, sessions._connect() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO agent_context_origins (session_id, through_version) VALUES (?, 0)",
+                (session_id,),
+            )
+    return effective, rows
+
+
+def commit_manual(
+    session_id: str,
+    previous: int,
+    checkpoint: Checkpoint,
+    *,
+    before_tokens: int,
+    after_tokens: int,
+    stopped=lambda: False,
+) -> bool:
+    """Atomically record a manual /compact checkpoint via a silent maintenance turn."""
+    from personai.agent import sessions, turn_journal
+
+    if stopped() or checkpoint.through_version <= previous:
+        return False
+    now = sessions._now_iso()
+    maintenance_turn_id = f"agent-turn-compact-{uuid.uuid4().hex[:12]}"
+    with sessions._write_lock, sessions._connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        active = conn.execute(
+            "SELECT 1 FROM agent_turns WHERE session_id=? AND status IN ('submitted', 'running', 'waiting', 'settling') LIMIT 1",
+            (session_id,),
+        ).fetchone()
+        if stopped() or active is not None:
+            return False
+        current = _latest(conn, session_id)
+        if current is None:
+            conn.execute(
+                "INSERT OR IGNORE INTO agent_context_origins (session_id, through_version) VALUES (?, 0)",
+                (session_id,),
+            )
+            current = Checkpoint(0, "")
+        if current.through_version != previous:
+            return False
+        eligible = conn.execute(
+            """SELECT 1 FROM agent_messages m
+               JOIN agent_turns source ON source.id=m.turn_id AND source.session_id=m.session_id
+               WHERE m.session_id=? AND m.role='assistant' AND m.version=? AND source.status='completed'""",
+            (session_id, checkpoint.through_version),
+        ).fetchone()
+        if eligible is None or stopped():
+            return False
+        conn.execute(
+            """INSERT INTO agent_turns (id, session_id, agent_id, client_submit_id, retry_of_turn_id, status, started_at, completed_at)
+               VALUES (?, ?, 'compaction', '', '', 'completed', ?, ?)""",
+            (maintenance_turn_id, session_id, now, now),
+        )
+        turn_journal.append(conn, maintenance_turn_id, "turn/start", now, data={"manualCompaction": True})
+        sequence = turn_journal.append(
+            conn,
+            maintenance_turn_id,
+            "context/compacted",
+            now,
+            data={
+                "manual": True,
+                "previous_through_version": previous,
+                "through_version": checkpoint.through_version,
+                "before_tokens_estimate": before_tokens,
+                "after_tokens_estimate": after_tokens,
+            },
+        )
+        if sequence is None:
+            conn.rollback()
+            return False
+        conn.execute(
+            "INSERT INTO agent_context_checkpoints VALUES (?, ?, ?, ?)",
+            (sequence, session_id, checkpoint.through_version, checkpoint.summary),
+        )
+        turn_journal.append(conn, maintenance_turn_id, "turn/end", now, data={"status": "completed"})
         if stopped():
             conn.rollback()
             return False

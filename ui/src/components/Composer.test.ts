@@ -96,4 +96,27 @@ describe('legacy task input', () => {
     expect(html).toContain('<textarea'); expect(html).not.toContain('<select');
     expect(html).not.toContain('重新整理交付');
   });
+
+  it('renders interactive workspace selector beside permissions for idle sessions', () => {
+    const noop = () => {};
+    const html = renderToStaticMarkup(createElement(Composer, {
+      mode: 'continue',
+      card: { id: 's1', kind: 'chat', status: 'completed', participants: [] } as unknown as AgentSessionCard,
+      discussionDraft: '', onDiscussionDraft: noop, onSendInstruction: noop, onTogglePause: noop,
+      controlBusy: null, pendingControlCount: 0,
+      continueDraft: '', onContinueDraft: noop, onContinue: noop, continueBusy: false,
+      filePolicy: {
+        root: 'E:/demo/my-project', mode: 'workspace-write', approval: 'ask', preset: 'workspace-write',
+        revision: 1, enforcement: 'partial', enforcementKind: 'application', limitation: '软件层校验',
+        fullAccessAvailable: false,
+      },
+      onFilePreset: noop,
+      onSelectWorkspace: noop,
+      onChooseWorkspace: noop,
+    }));
+    expect(html).toContain('composer-workspace');
+    expect(html).toContain('my-project');
+    expect(html).toContain('默认权限');
+    expect(html).not.toContain('<select');
+  });
 });

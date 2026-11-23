@@ -24,7 +24,7 @@ export function TaskComposerDialog(props: {
   const [planFirst, setPlanFirst] = useState(false);
   const [runtimeKind, setRuntimeKind] = useState('chat_api');
   const [workspaceRoot, setWorkspaceRoot] = useState(props.workspaceRoot || '');
-  const [filePreset, setFilePreset] = useState('read-only');
+  const [filePreset, setFilePreset] = useState('workspace-write');
   const previousOpenRef = useRef(false);
   useEffect(() => {
     if (open && !previousOpenRef.current) {
@@ -32,7 +32,7 @@ export function TaskComposerDialog(props: {
       setPlanFirst(false);
       setRuntimeKind('chat_api');
       setWorkspaceRoot(props.workspaceRoot || '');
-      setFilePreset('read-only');
+      setFilePreset('workspace-write');
       setDesc('');
       setScope(''); setConstraints(''); setCriteria(''); setExpanded(false);
     }

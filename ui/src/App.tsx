@@ -14,6 +14,8 @@ import type {
   InteractionDecision,
   Selection,
   FilePolicy,
+  WorkspaceInfo,
+  WorkspaceItem,
 } from './types';
 import {
   clientSubmitId,
@@ -111,9 +113,14 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
   const [chatBusy, setChatBusy] = useState(false);
   const [chatError, setChatError] = useState('');
   const [composerFocusKey, setComposerFocusKey] = useState(0);
-  const [newFilePreset, setNewFilePreset] = useState('read-only');
+  const [newFilePreset, setNewFilePreset] = useState('workspace-write');
+  const [defaultFilePreset, setDefaultFilePreset] = useState<FilePolicy['mode']>('workspace-write');
   const [newFilePolicy, setNewFilePolicy] = useState<FilePolicy | null>(null);
   const [toolWorkspace, setToolWorkspace] = useState<{ name: string; root: string; readScope?: string; fullAccessAvailable?: boolean } | null>(null);
+  const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
+  const [defaultWorkspaceParent, setDefaultWorkspaceParent] = useState('');
+  const [sessionWorkspaceBusy, setSessionWorkspaceBusy] = useState(false);
+  const [sessionWorkspaceError, setSessionWorkspaceError] = useState<{ sessionId: string; message: string } | null>(null);
   const assistant = snapshot.assistant || {
     id: 'pet', name: '桌宠', tint: '#d9a94b',
   };
@@ -427,11 +434,14 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
         applySnapshot(response.snapshot);
         const labels: Record<string, string> = {
           accepted:
-            decision === 'approve'
-              ? '已允许 Agent 继续执行'
-              : decision === 'reject'
-                ? '已拒绝这次操作'
-                : decision === 'answer' ? '已回答，桌宠将继续本轮' : '已要求 Agent 修改方案后重新确认',
+            ({
+              approve: '已允许 Agent 继续执行',
+              approve_session: '已提交本会话授权',
+              approve_workspace: '已提交工作区授权',
+              reject: '已拒绝这次操作',
+              answer: '已回答，桌宠将继续本轮',
+              revise: '已要求 Agent 修改方案后重新确认',
+            })[decision],
           duplicate: `这项${cardLabel}已经处理过了`,
           interaction_not_found: `这项${cardLabel}已失效或已处理`,
           interaction_stale: `这项${cardLabel}已经不是当前等待项`,
@@ -805,12 +815,51 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
     await sessionPermission.save(sessionId, preset, focusedDetail?.filePolicy);
   }, [focusedCard?.id, focusedDetail?.filePolicy, sessionPermission]);
 
+  const buildDraftPolicy = useCallback((root: string, preset: string, fullAccessAvailable?: boolean): FilePolicy => {
+    const mode: FilePolicy['mode'] = preset === 'danger-full-access' && fullAccessAvailable
+      ? 'danger-full-access'
+      : preset === 'read-only' ? 'read-only' : 'workspace-write';
+    return {
+      root,
+      mode,
+      approval: mode === 'danger-full-access' ? 'never' : 'ask',
+      preset: mode,
+      revision: 1,
+      enforcement: 'partial',
+      enforcementKind: 'application',
+      limitation: '仅注册文件工具的软件层校验；没有操作系统隔离，不控制网络或进程可见性。',
+      fullAccessAvailable: Boolean(fullAccessAvailable),
+    };
+  }, []);
+
+  const applyWorkspaceInfo = useCallback((info: WorkspaceInfo, preset?: string) => {
+    if (!info.ok || !info.root) return;
+    setToolWorkspace({
+      name: info.name || info.root,
+      root: info.root,
+      readScope: info.readScope,
+      fullAccessAvailable: info.fullAccessAvailable,
+    });
+    if (Array.isArray(info.workspaces)) setWorkspaces(info.workspaces);
+    if (typeof info.defaultParent === 'string') setDefaultWorkspaceParent(info.defaultParent);
+    if (info.defaultPreset === 'read-only' || info.defaultPreset === 'workspace-write' || info.defaultPreset === 'danger-full-access') {
+      setDefaultFilePreset(info.defaultPreset);
+    }
+    const chosenPreset = preset || info.defaultPreset || 'workspace-write';
+    const nextPolicy = buildDraftPolicy(info.root, chosenPreset, info.fullAccessAvailable);
+    setNewFilePreset(nextPolicy.mode);
+    setNewFilePolicy(nextPolicy);
+  }, [buildDraftPolicy]);
+
   // 新对话是独立的草稿视图；首次发送才创建持久会话。
   const focusComposer = useCallback(() => {
     chatNavigationRevision.current += 1;
     setNewConversation(true);
-    setNewFilePreset('read-only');
-    setNewFilePolicy(toolWorkspace ? {root:toolWorkspace.root,mode:'read-only',approval:'ask',preset:'read-only',revision:1,enforcement:'partial',enforcementKind:'application',limitation:'仅注册文件工具的软件层校验；没有操作系统隔离，不控制网络或进程可见性。',fullAccessAvailable:Boolean(toolWorkspace.fullAccessAvailable)} : null);
+    const nextPolicy = toolWorkspace
+      ? buildDraftPolicy(toolWorkspace.root, defaultFilePreset, toolWorkspace.fullAccessAvailable)
+      : null;
+    setNewFilePreset(nextPolicy?.mode || defaultFilePreset);
+    setNewFilePolicy(nextPolicy);
     setFollowLatest(false);
     setPinnedSessionId(null);
     setSelectedSessionId(null);
@@ -821,7 +870,7 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
     if (window.innerWidth < 800) setNavCollapsed(true);
     setChatError('');
     setComposerFocusKey(key => key + 1);
-  }, [setDetailsOpen, toolWorkspace]);
+  }, [buildDraftPolicy, defaultFilePreset, setDetailsOpen, toolWorkspace]);
 
   const sendChat = useCallback(async () => {
     const text = chatDraft.trim();
@@ -860,14 +909,24 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
   }, [applySnapshot, bridge, chatDraft, imagePaste, newFilePolicy?.root, newFilePreset, toolWorkspace?.root]);
 
   // 工作区（工具读文件的边界）：进会话前就该看得见，否则用户会把越界报错理解成「文件不存在」。
-  useEffect(() => {
-    let alive = true;
-    if (!bridge) return () => { alive = false; };
+  const newFilePresetRef = useRef(newFilePreset);
+  newFilePresetRef.current = newFilePreset;
+  const refreshWorkspaceInfo = useCallback((useServerDefault = false) => {
+    if (!bridge) return;
     bridge.workspaceInfo()
-      .then((info) => { if (alive && info.ok && info.root) { setToolWorkspace({ name: info.name || info.root, root: info.root, readScope: info.readScope, fullAccessAvailable: info.fullAccessAvailable }); setNewFilePolicy({root:info.root,mode:'read-only',approval:'ask',preset:'read-only',revision:1,enforcement:'partial',enforcementKind:'application',limitation:'仅注册文件工具的软件层校验；没有操作系统隔离，不控制网络或进程可见性。',fullAccessAvailable:Boolean(info.fullAccessAvailable)}); } })
+      .then((info) => applyWorkspaceInfo(info, useServerDefault ? undefined : newFilePresetRef.current))
       .catch(() => undefined);
-    return () => { alive = false; };
-  }, [bridge]);
+  }, [applyWorkspaceInfo, bridge]);
+
+  useEffect(() => {
+    refreshWorkspaceInfo(true);
+  }, [refreshWorkspaceInfo]);
+
+  const prevSettingsUrlRef = useRef(settingsUrl);
+  useEffect(() => {
+    if (prevSettingsUrlRef.current && !settingsUrl) refreshWorkspaceInfo(true);
+    prevSettingsUrlRef.current = settingsUrl;
+  }, [refreshWorkspaceInfo, settingsUrl]);
 
   const chooseWorkspace = useCallback(async () => {
     if (!bridge) return;
@@ -879,13 +938,147 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
         return;
       }
       setChatError('');
-      setToolWorkspace({ name: info.name || info.root, root: info.root, readScope: info.readScope, fullAccessAvailable: info.fullAccessAvailable });
-      setNewFilePolicy({root:info.root,mode:newFilePreset === 'danger-full-access' ? 'danger-full-access' : newFilePreset === 'workspace-write' ? 'workspace-write' : 'read-only',approval:newFilePreset === 'danger-full-access' ? 'never' : 'ask',preset:newFilePreset,revision:1,enforcement:'partial',enforcementKind:'application',limitation:'仅注册文件工具的软件层校验；没有操作系统隔离，不控制网络或进程可见性。',fullAccessAvailable:Boolean(info.fullAccessAvailable)});
+      applyWorkspaceInfo(info, newFilePreset === 'read-only' ? 'workspace-write' : newFilePreset);
       return info.root;
     } catch {
       setChatError('更换工作区失败，请重试');
     }
-  }, [bridge, newFilePreset]);
+  }, [applyWorkspaceInfo, bridge, newFilePreset]);
+
+  const selectWorkspacePath = useCallback(async (path: string) => {
+    if (!bridge) return;
+    try {
+      const info = await bridge.selectWorkspace(path);
+      if (!info.ok || !info.root) {
+        setChatError(info.error || '切换工作空间失败');
+        return;
+      }
+      setChatError('');
+      applyWorkspaceInfo(info, newFilePreset === 'read-only' ? 'workspace-write' : newFilePreset);
+    } catch {
+      setChatError('切换工作空间失败，请重试');
+    }
+  }, [applyWorkspaceInfo, bridge, newFilePreset]);
+
+  const createNewWorkspace = useCallback(async (name: string, parentDir?: string) => {
+    if (!bridge) return { ok: false, error: '桌面连接尚未就绪' };
+    try {
+      const info = await bridge.createWorkspace(name, parentDir);
+      if (!info.ok || !info.root) {
+        return { ok: false, error: info.error || '新建工作空间失败' };
+      }
+      setChatError('');
+      applyWorkspaceInfo(info, 'workspace-write');
+      setMessage(`已新建并切换到工作空间「${info.name || name}」`);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: '新建工作空间失败，请重试' };
+    }
+  }, [applyWorkspaceInfo, bridge]);
+
+  const pickWorkspaceParent = useCallback(async () => {
+    if (!bridge) return undefined;
+    try {
+      const reply = await bridge.pickWorkspaceParent();
+      if (reply.ok && reply.path) return reply.path;
+    } catch {
+      return undefined;
+    }
+    return undefined;
+  }, [bridge]);
+
+  const changeSessionWorkspacePath = useCallback(async (path: string) => {
+    const sessionId = focusedCard?.id;
+    const policy = focusedDetail?.filePolicy;
+    if (!bridge || !sessionId || !policy || sessionWorkspaceBusy) return false;
+    setSessionWorkspaceBusy(true);
+    setSessionWorkspaceError(null);
+    try {
+      const reply = await bridge.setSessionWorkspace(sessionId, path, policy.revision);
+      if (!reply.ok || !reply.policy) {
+        setSessionWorkspaceError({ sessionId, message: reply.error || '切换会话工作空间失败' });
+        setDetailRevision(v => v + 1);
+        return false;
+      }
+      setDetail(current => current ? mergeFilePolicy(current, sessionId, reply.policy!) : current);
+      if (reply.workspace?.ok && reply.workspace.root) {
+        applyWorkspaceInfo(reply.workspace, newFilePresetRef.current);
+      }
+      const nextName = reply.policy.root.split(/[\\/]/).filter(Boolean).pop() || reply.policy.root;
+      setMessage(`已将当前会话工作空间切换为「${nextName}」`);
+      return true;
+    } catch {
+      setSessionWorkspaceError({ sessionId, message: '切换工作空间结果未确认，请刷新后重试' });
+      setDetailRevision(v => v + 1);
+      return false;
+    } finally {
+      setSessionWorkspaceBusy(false);
+    }
+  }, [applyWorkspaceInfo, bridge, focusedCard?.id, focusedDetail?.filePolicy, sessionWorkspaceBusy, setDetail, setDetailRevision]);
+
+  const chooseSessionWorkspace = useCallback(async () => {
+    if (!bridge || sessionWorkspaceBusy) return;
+    try {
+      const info = await bridge.chooseWorkspace();
+      if (info.cancelled) return;
+      if (!info.ok || !info.root) {
+        if (focusedCard?.id) {
+          setSessionWorkspaceError({ sessionId: focusedCard.id, message: info.error || '选择工作空间失败' });
+        }
+        return;
+      }
+      await changeSessionWorkspacePath(info.root);
+    } catch {
+      if (focusedCard?.id) {
+        setSessionWorkspaceError({ sessionId: focusedCard.id, message: '选择工作空间失败，请重试' });
+      }
+    }
+  }, [bridge, changeSessionWorkspacePath, focusedCard?.id, sessionWorkspaceBusy]);
+
+  const createSessionWorkspace = useCallback(async (name: string, parentDir?: string) => {
+    if (!bridge) return { ok: false, error: '桌面连接尚未就绪' };
+    try {
+      const info = await bridge.createWorkspace(name, parentDir);
+      if (!info.ok || !info.root) {
+        return { ok: false, error: info.error || '新建工作空间失败' };
+      }
+      const switched = await changeSessionWorkspacePath(info.root);
+      if (!switched) {
+        return { ok: false, error: '工作空间已创建，但切换当前会话失败，请稍后重试' };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: '新建工作空间失败，请重试' };
+    }
+  }, [bridge, changeSessionWorkspacePath]);
+
+  const saveDefaultFilePreset = useCallback(async (preset: FilePolicy['mode']) => {
+    if (!bridge) return;
+    try {
+      const info = await bridge.setDefaultPermissionPreset(preset);
+      if (!info.ok) {
+        setChatError(info.error || '保存默认权限失败');
+        return;
+      }
+      applyWorkspaceInfo(info, preset);
+      const label = preset === 'danger-full-access' ? '完全访问' : preset === 'read-only' ? '仅只读' : '默认权限（工作区可写）';
+      setMessage(`已将「${label}」设为新对话默认权限`);
+    } catch {
+      setChatError('保存默认权限失败，请重试');
+    }
+  }, [applyWorkspaceInfo, bridge]);
+
+  const compactFocusedSession = useCallback(async (focus: string) => {
+    const sessionId = focusedCard?.id;
+    if (!bridge || !sessionId) {
+      return { ok: false, error: '当前没有可压缩的对话。' };
+    }
+    const reply = await bridge.compactSession(sessionId, focus);
+    if (reply.ok && reply.compacted) {
+      setDetailRevision(v => v + 1);
+    }
+    return reply;
+  }, [bridge, focusedCard?.id, setDetailRevision]);
 
   const focusedActive = Boolean(focusedCard && sessionIsActive(focusedCard.status));
   const canStop = Boolean(
@@ -934,9 +1127,17 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
     composer={!focusedCard ? <NewConversationComposer
             draft={chatDraft} onDraft={setChatDraft} onSend={() => void sendChat()}
             busy={chatBusy} error={chatError} bridgeReady={Boolean(bridge)}
-            focusKey={composerFocusKey} workspace={toolWorkspace} slashCommands={bridge?.slashCommands}
-            permission={newFilePolicy} onPreset={changeNewFilePreset}
-            onChooseWorkspace={() => void chooseWorkspace()} onCreateTask={openTaskDialog}
+            focusKey={composerFocusKey} workspace={toolWorkspace}
+            workspaces={workspaces} defaultWorkspaceParent={defaultWorkspaceParent}
+            slashCommands={bridge?.slashCommands}
+            permission={newFilePolicy} defaultPreset={defaultFilePreset}
+            onPreset={changeNewFilePreset}
+            onSaveDefaultPreset={saveDefaultFilePreset}
+            onSelectWorkspace={path => void selectWorkspacePath(path)}
+            onChooseWorkspace={() => void chooseWorkspace()}
+            onCreateWorkspace={createNewWorkspace}
+            onPickWorkspaceParent={pickWorkspaceParent}
+            onCreateTask={openTaskDialog}
             images={imagePaste.images} imageError={imagePaste.error}
             onPasteImage={imagePaste.paste} onRemoveImage={imagePaste.remove}
           /> : <Composer
@@ -957,9 +1158,20 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
             error={continueError}
             filePolicy={focusedDetail?.filePolicy}
             policyLoading={!focusedDetail && detailLoading}
-            policyBusy={sessionPermission.busy}
-            policyError={sessionPermission.error?.sessionId === focusedCard.id ? sessionPermission.error.message : focusedDetail?.filePolicyError}
+            policyBusy={sessionPermission.busy || sessionWorkspaceBusy}
+            policyError={
+              (sessionWorkspaceError?.sessionId === focusedCard.id ? sessionWorkspaceError.message : '')
+              || (sessionPermission.error?.sessionId === focusedCard.id ? sessionPermission.error.message : '')
+              || focusedDetail?.filePolicyError
+            }
             onFilePreset={preset => void changeSessionFilePreset(preset)}
+            workspaces={workspaces}
+            defaultWorkspaceParent={defaultWorkspaceParent}
+            onSelectWorkspace={path => void changeSessionWorkspacePath(path)}
+            onChooseWorkspace={() => void chooseSessionWorkspace()}
+            onCreateWorkspace={createSessionWorkspace}
+            onPickWorkspaceParent={pickWorkspaceParent}
+            onCompact={compactFocusedSession}
             bridgeReady={Boolean(bridge)}
             images={imagePaste.images} imageError={imagePaste.error}
             onPasteImage={imagePaste.paste} onRemoveImage={imagePaste.remove}

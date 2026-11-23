@@ -173,7 +173,12 @@ let mockKnowledge: KnowledgeCard[] = [
 
 const MOCK_WORKSPACE_A = 'E:\\mock-workspace\\personai';
 const MOCK_WORKSPACE_B = 'E:\\mock-workspace\\another-project';
+const MOCK_WORKSPACES_PARENT = 'E:\\mock-workspace';
 let mockWorkspaceRoot = MOCK_WORKSPACE_A;
+const mockWorkspaces = [
+  { id: 'demo', name: 'demo-project', path: MOCK_WORKSPACE_A, exists: true },
+  { id: 'another', name: 'another-project', path: MOCK_WORKSPACE_B, exists: true },
+];
 const mockFilePolicies = new Map<string, FilePolicy>();
 
 function mockFilePolicy(sessionId: string): FilePolicy {
@@ -187,9 +192,19 @@ function mockFilePolicy(sessionId: string): FilePolicy {
   return policy;
 }
 
+let mockDefaultPreset: FilePolicy['mode'] = 'workspace-write';
+
 function mockWorkspaceInfo() {
   const name = mockWorkspaceRoot.split(/[\\/]/).filter(Boolean).pop() || mockWorkspaceRoot;
-  return { root: mockWorkspaceRoot, name, readScope: 'anywhere', fullAccessAvailable: false };
+  return {
+    root: mockWorkspaceRoot,
+    name,
+    readScope: 'anywhere',
+    fullAccessAvailable: false,
+    defaultPreset: mockDefaultPreset,
+    defaultParent: MOCK_WORKSPACES_PARENT,
+    workspaces: mockWorkspaces.map(item => ({ ...item, isActive: item.path === mockWorkspaceRoot })),
+  };
 }
 
 let mockSessions: MockSession[] = [
@@ -1235,6 +1250,31 @@ export function createMockBridge(): NativeBridge {
         : name === 'review' ? { kind: 'template', body: '请审查当前工作区的改动。\n\n审查重点：$ARGUMENTS' }
           : { kind: 'unknown' }));
     },
+    compactionFinished: (() => {
+      const listeners = new Set<NativeCallback>();
+      (globalThis as Record<string, unknown>).__mockCompactionEmit = (payload: string) => {
+        for (const fn of listeners) fn(payload);
+      };
+      return {
+        connect: (cb: NativeCallback) => listeners.add(cb),
+        disconnect: (cb: NativeCallback) => listeners.delete(cb),
+      };
+    })(),
+    compactSession(_sessionId, _focus, requestId, callback) {
+      callback(asJson({ ok: true }));
+      const emit = (globalThis as Record<string, unknown>).__mockCompactionEmit as ((p: string) => void) | undefined;
+      window.setTimeout(() => {
+        emit?.(asJson({ ok: true, compacted: true, compactedMessages: 4, beforeTokens: 4200, afterTokens: 1100, message: '已压缩较早的 4 条消息（估算上下文 4200 → 1100 tokens），完整记录仍保留。', requestId }));
+      }, 10);
+    },
+    setDefaultPermissionPreset(preset, callback) {
+      if (preset !== 'read-only' && preset !== 'workspace-write') {
+        callback(asJson({ ok: false, error: '预设不可用' }));
+        return;
+      }
+      mockDefaultPreset = preset;
+      callback(asJson({ ok: true, ...mockWorkspaceInfo() }));
+    },
     workspaceInfo(callback) {
       callback(asJson({ ok: true, ...mockWorkspaceInfo() }));
     },
@@ -1242,6 +1282,38 @@ export function createMockBridge(): NativeBridge {
       // 模拟选目录：在两个固定路径之间切换，方便在浏览器预览里看到联动。
       mockWorkspaceRoot = mockWorkspaceRoot === MOCK_WORKSPACE_A ? MOCK_WORKSPACE_B : MOCK_WORKSPACE_A;
       callback(asJson({ ok: true, ...mockWorkspaceInfo() }));
+    },
+    selectWorkspace(path, callback) {
+      const clean = String(path || '').trim();
+      if (!clean) {
+        callback(asJson({ ok: false, error: '路径不能为空' }));
+        return;
+      }
+      mockWorkspaceRoot = clean;
+      if (!mockWorkspaces.some(item => item.path === clean)) {
+        const name = clean.split(/[\\/]/).filter(Boolean).pop() || clean;
+        mockWorkspaces.push({ id: `ws-${mockWorkspaces.length + 1}`, name, path: clean, exists: true });
+      }
+      callback(asJson({ ok: true, ...mockWorkspaceInfo() }));
+    },
+    createWorkspace(name, parentDir, callback) {
+      const clean = String(name || '').trim();
+      if (!clean) {
+        callback(asJson({ ok: false, error: '请输入工作空间名称' }));
+        return;
+      }
+      const base = (parentDir || MOCK_WORKSPACES_PARENT).replace(/[\\/]+$/, '');
+      const full = `${base}\\${clean}`;
+      if (mockWorkspaces.some(item => item.path === full)) {
+        callback(asJson({ ok: false, error: `目录已存在：${full}` }));
+        return;
+      }
+      mockWorkspaces.push({ id: `ws-${mockWorkspaces.length + 1}`, name: clean, path: full, exists: true });
+      mockWorkspaceRoot = full;
+      callback(asJson({ ok: true, ...mockWorkspaceInfo() }));
+    },
+    pickWorkspaceParent(callback) {
+      callback(asJson({ ok: true, path: MOCK_WORKSPACES_PARENT }));
     },
     sendChatWithPolicy(text, root, preset, callback) {
       if (!['read-only', 'workspace-write'].includes(preset)) {
@@ -1296,6 +1368,23 @@ export function createMockBridge(): NativeBridge {
       if (next.mode !== saved.mode || next.approval !== saved.approval) next.revision += 1;
       mockFilePolicies.set(sessionId, next);
       callback(asJson({ok: true, policy: next}));
+      publish();
+    },
+    setSessionWorkspace(sessionId, path, revision, callback) {
+      const saved = mockFilePolicy(sessionId);
+      const clean = String(path || '').trim();
+      if (revision !== saved.revision || !clean) {
+        callback(asJson({ ok: false, error: '工作区已变化或路径无效，请刷新后重试' }));
+        return;
+      }
+      const next = clean === saved.root ? saved : { ...saved, root: clean, revision: saved.revision + 1 };
+      mockFilePolicies.set(sessionId, next);
+      mockWorkspaceRoot = clean;
+      if (!mockWorkspaces.some(item => item.path === clean)) {
+        const name = clean.split(/[\\/]/).filter(Boolean).pop() || clean;
+        mockWorkspaces.push({ id: `ws-${mockWorkspaces.length + 1}`, name, path: clean, exists: true });
+      }
+      callback(asJson({ ok: true, policy: next, workspace: { ok: true, ...mockWorkspaceInfo() } }));
       publish();
     },
     sendChat(text, callback) {

@@ -26,6 +26,8 @@ import type {
   TaskContract,
   ConfirmedTaskResponse,
   WorkspaceInfo,
+  WorkspaceParentReply,
+  CompactSessionReply,
 } from '../types';
 
 import type { AttachmentRefJson } from '../types';
@@ -94,9 +96,16 @@ export type NativeBridge = {
   uploadImage?(dataUrl: string, callback: NativeCallback): void;
   sessionPermissions?(sessionId: string, callback: NativeCallback): void;
   setSessionPermissions?(sessionId: string, preset: string, approval: string, revision: number, callback: NativeCallback): void;
+  setSessionWorkspace?(sessionId: string, path: string, revision: number, callback: NativeCallback): void;
   slashCommands?(name: string, callback: NativeCallback): void;
+  compactionFinished?: NativeSignal;
+  compactSession?(sessionId: string, focus: string, requestId: string, callback: NativeCallback): void;
+  setDefaultPermissionPreset?(preset: string, callback: NativeCallback): void;
   workspaceInfo?(callback: NativeCallback): void;
   chooseWorkspace?(callback: NativeCallback): void;
+  selectWorkspace?(path: string, callback: NativeCallback): void;
+  createWorkspace?(name: string, parentDir: string, callback: NativeCallback): void;
+  pickWorkspaceParent?(callback: NativeCallback): void;
   createConfirmedTask(title: string, desc: string, contractJson: string, runtimeKind?: string, workspaceRoot?: string, filePreset?: string, callback?: NativeCallback): void;
   createPlannedTask(title: string, desc: string, contractJson: string, runtimeKind?: string, workspaceRoot?: string, filePreset?: string, callback?: NativeCallback): void;
   reviewTaskPlan(taskId: string, revision: number, action: string, feedback: string, callback: NativeCallback): void;
@@ -265,14 +274,20 @@ export type TaskBridgeClient = {
   createTask(title: string, desc: string): Promise<Snapshot>;
   sendChat(text: string): Promise<ConfirmedTaskResponse>;
   slashCommands(name: string): Promise<SlashCommandsReply>;
+  compactSession(sessionId: string, focus?: string): Promise<CompactSessionReply>;
+  setDefaultPermissionPreset(preset: string): Promise<WorkspaceInfo>;
   workspaceInfo(): Promise<WorkspaceInfo>;
   chooseWorkspace(): Promise<WorkspaceInfo>;
+  selectWorkspace(path: string): Promise<WorkspaceInfo>;
+  createWorkspace(name: string, parentDir?: string): Promise<WorkspaceInfo>;
+  pickWorkspaceParent(): Promise<WorkspaceParentReply>;
   startChat(text: string, root: string, preset: string, attachments?: AttachmentRefJson[]): Promise<ConfirmedTaskResponse>;
   continueSessionWithAttachments(sessionId: string, content: string, clientSubmitId: string, attachments?: AttachmentRefJson[]): Promise<SessionInputResponse>;
   uploadImage(dataUrl: string): Promise<UploadImageReply>;
   messageImage: LoadMessageImage;
   sessionPermissions(sessionId: string): Promise<FilePolicyReply>;
   setSessionPermissions(sessionId: string, preset: string, approval: string, revision: number): Promise<FilePolicyReply>;
+  setSessionWorkspace(sessionId: string, path: string, revision: number): Promise<FilePolicyReply>;
   createConfirmedTask(title: string, desc: string, contract: TaskContract, runtimeKind?: string, workspaceRoot?: string, filePreset?: string): Promise<ConfirmedTaskResponse>;
   createPlannedTask(title: string, desc: string, contract: TaskContract, runtimeKind?: string, workspaceRoot?: string, filePreset?: string): Promise<ConfirmedTaskResponse>;
   reviewTaskPlan(taskId: string, revision: number, action: string, feedback: string): Promise<ConfirmedTaskResponse>;

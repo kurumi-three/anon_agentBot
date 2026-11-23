@@ -1,6 +1,7 @@
-import type { AgentPendingInteraction, AgentSessionCard, FilePolicy } from '../types';
+import type { AgentPendingInteraction, AgentSessionCard, FilePolicy, WorkspaceItem } from '../types';
 import { sessionStatusLabel } from '../lib/derive';
-import { ComposerForm, type SlashCommandLookup } from './ComposerForm';
+import { ComposerForm, type CompactAction, type SlashCommandLookup } from './ComposerForm';
+import { PermissionPopover, WorkspacePopover } from './ComposerControls';
 import type { PendingImage } from '../lib/image-paste';
 import { ImageChips } from './ImageChips';
 
@@ -31,6 +32,13 @@ export function Composer(props: {
   policyBusy?: boolean;
   policyError?: string;
   onFilePreset?: (preset: string) => void;
+  workspaces?: WorkspaceItem[];
+  defaultWorkspaceParent?: string;
+  onSelectWorkspace?: (path: string) => Promise<void> | void;
+  onChooseWorkspace?: () => Promise<unknown> | void;
+  onCreateWorkspace?: (name: string, parentDir?: string) => Promise<{ ok: boolean; error?: string } | void>;
+  onPickWorkspaceParent?: () => Promise<string | undefined>;
+  onCompact?: CompactAction;
   images?: PendingImage[];
   imageError?: string;
   onPasteImage?: (event: { clipboardData: DataTransfer | null }) => boolean;
@@ -56,17 +64,35 @@ export function Composer(props: {
   // Tasks and multi-helper sessions keep the separate pause control instead.
   const chatReply = live && card.kind === 'chat';
   const stopMode = chatReply && !canSend && Boolean(props.onStop) && !['pausing', 'paused'].includes(card.status);
+  const workspaceName = props.filePolicy?.root
+    ? (props.filePolicy.root.split(/[\\/]/).filter(Boolean).pop() || props.filePolicy.root)
+    : '';
+  const canSwitchWorkspace = Boolean(props.onChooseWorkspace || props.onSelectWorkspace);
   return <footer className="composer">
     {props.filePolicy && <div className="session-file-policy">
-      <span className="session-workspace-root" title={`普通文件读取与工作区写入使用此目录：${props.filePolicy.root}`}>工作区 · {props.filePolicy.root}</span>
-      {props.onFilePreset && <select aria-label="本会话文件权限" disabled={props.bridgeReady === false || props.policyBusy} value={props.filePolicy.preset || 'custom'}
-        onChange={event => props.onFilePreset?.(event.target.value)}>
-        <option value="custom" disabled>自定义（只可切换）</option>
-        <option value="read-only">工作区只读</option><option value="workspace-write">工作区可写</option>
-        {(props.filePolicy.fullAccessAvailable || props.filePolicy.mode === 'danger-full-access') && <option value="danger-full-access" disabled={!props.filePolicy.fullAccessAvailable}>完全文件访问（关闭联网）</option>}
-      </select>}
-      <span className="composer-hint">读取：{props.filePolicy.readScope === 'anywhere' ? '本机文件（过滤凭据）' : '工作区'} · 联网工具：{props.filePolicy.networkTools === 'blocked' ? '已关闭（新会话可恢复）' : '按联网设置'}</span>
-      <details className="file-policy-details"><summary>权限说明</summary><small>{props.filePolicy.limitation} 只读禁止工作区文件写入；记忆和学习记录由各自能力控制。完全文件访问仍拒绝凭据文件，并永久关闭本会话联网工具。未隔离的插件进程不可执行。更换工作区或恢复联网请新建会话。</small></details>
+      {canSwitchWorkspace ? <WorkspacePopover
+        workspace={{ name: workspaceName, root: props.filePolicy.root, readScope: props.filePolicy.readScope }}
+        workspaces={props.workspaces}
+        defaultParent={props.defaultWorkspaceParent}
+        readOnlyMode={props.filePolicy.mode === 'read-only'}
+        disabled={props.bridgeReady === false || Boolean(props.policyBusy) || live}
+        onSelectWorkspace={props.onSelectWorkspace}
+        onChooseWorkspace={() => props.onChooseWorkspace?.()}
+        onCreateWorkspace={props.onCreateWorkspace}
+        onPickParent={props.onPickWorkspaceParent}
+        onUseReadOnlyChat={props.onFilePreset ? () => props.onFilePreset?.('read-only') : undefined}
+      /> : <span className="session-workspace-chip" title={`当前会话工作区：${props.filePolicy.root}`}>
+        <svg className="pill-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.5h4.8A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z" />
+        </svg>
+        <span className="session-workspace-root">{workspaceName}</span>
+      </span>}
+      {props.onFilePreset && <PermissionPopover
+        policy={props.filePolicy}
+        disabled={props.bridgeReady === false || props.policyBusy}
+        onChangePreset={preset => props.onFilePreset?.(preset)}
+      />}
+      {props.filePolicy.networkTools === 'blocked' && <span className="session-policy-badge" title="完全访问已关闭本会话联网工具，新会话可恢复">联网已关</span>}
     </div>}
     {props.policyError && <p className="composer-error" role="alert">{props.policyError}</p>}
     {props.policyLoading && <div className="composer-hint" role="status">正在读取会话文件权限…</div>}
@@ -92,9 +118,10 @@ export function Composer(props: {
       placeholder={mode === 'archived' ? '基于这份记录，接下来需要做什么？' : paused ? '先补充要求，继续执行后处理…' : '继续补充要求，或粘贴图片…'}
       sendLabel={busy ? '处理中…' : mode === 'archived' ? '继续处理' : '发送'} hasImages={images.length > 0}
       onPasteImage={props.onPasteImage} slashCommands={props.slashCommands} status={status}
+      onCompact={card.kind === 'chat' && !live ? props.onCompact : undefined}
       stopButton={stopMode && <button className="toolbar-btn danger send-btn stop-btn" type="button" aria-label="停止本次回复" title="停止本次回复"
         onClick={() => props.onStop?.()} disabled={props.bridgeReady === false || Boolean(props.stopBusy)}>
         {props.stopBusy ? '停止中…' : '■'}</button>} />
-    <div className="composer-shortcut">Enter 发送 · Shift + Enter 换行 · 可直接粘贴图片</div>
+    <div className="composer-shortcut">Enter 发送 · Shift + Enter 换行 · 输入 / 调用命令 · 可直接粘贴图片</div>
   </footer>;
 }

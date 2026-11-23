@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from personai.agent.compaction import _old_prefix_length
+from personai.agent.compaction import _old_prefix_ends
 from personai.workspace.slash_commands import slash_commands
 
 
@@ -19,10 +19,9 @@ class CompactionAndSlashTests(unittest.TestCase):
         # Active turn at the tail
         rows.append({"turn_id": "t7", "turn_status": "running", "role": "user", "content": "current"})
 
-        # 6 completed turns before t7 -> keep the latest 4 (t3..t6), compact t1..t2 (4 rows)
-        self.assertEqual(_old_prefix_length(rows, "t7"), 4)
-        # Wrong active turn_id must refuse compaction
-        self.assertEqual(_old_prefix_length(rows, "t999"), 0)
+        # t1 and t2 can end a prefix. t3 through t6 stay in the request.
+        self.assertEqual(_old_prefix_ends(rows, "t7"), [2, 4])
+        self.assertEqual(_old_prefix_ends(rows, "t999"), [])
 
     def test_slash_commands_catalog_builtin_and_custom_templates(self) -> None:
         with tempfile.TemporaryDirectory(prefix="personai-ci-slash-") as tmp:

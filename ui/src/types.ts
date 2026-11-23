@@ -40,7 +40,15 @@ export type FilePolicy = {
   readScope?: 'workspace' | 'anywhere';
   networkTools?: 'configured' | 'blocked';
 };
-export type FilePolicyReply = { ok: boolean; policy?: FilePolicy; error?: string };
+export type FilePolicyReply = { ok: boolean; policy?: FilePolicy; workspace?: WorkspaceInfo; error?: string };
+
+export type WorkspaceItem = {
+  id: string;
+  name: string;
+  path: string;
+  exists?: boolean;
+  isActive?: boolean;
+};
 
 /** 当前会话普通文件的读取与写入边界。 */
 export type WorkspaceInfo = {
@@ -49,6 +57,27 @@ export type WorkspaceInfo = {
   name?: string;
   readScope?: string;
   fullAccessAvailable?: boolean;
+  defaultPreset?: FilePolicy['mode'];
+  workspaces?: WorkspaceItem[];
+  defaultParent?: string;
+  cancelled?: boolean;
+  error?: string;
+};
+
+export type CompactSessionReply = {
+  ok: boolean;
+  compacted?: boolean;
+  compactedMessages?: number;
+  throughVersion?: number;
+  beforeTokens?: number;
+  afterTokens?: number;
+  message?: string;
+  error?: string;
+};
+
+export type WorkspaceParentReply = {
+  ok: boolean;
+  path?: string;
   cancelled?: boolean;
   error?: string;
 };
@@ -290,6 +319,7 @@ export type AgentPendingInteraction = {
   // Source, detection and destination notes; already appended to message.
   notes?: string[];
   maxLength?: number;
+  approvalScope?: { tool: string; directory: string };
   createdAt: string;
 };
 
@@ -472,7 +502,7 @@ export type SessionInputResponse = {
   snapshot: Snapshot;
 };
 
-export type InteractionDecision = 'approve' | 'reject' | 'revise' | 'answer';
+export type InteractionDecision = 'approve' | 'approve_session' | 'approve_workspace' | 'reject' | 'revise' | 'answer';
 
 export type InteractionResponseResult = {
   ok: boolean;

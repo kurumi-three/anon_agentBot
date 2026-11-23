@@ -85,21 +85,51 @@ _artifact_check_gate = threading.BoundedSemaphore(1)
 # One balance read at a time; each asks every service's host and can take seconds.
 _balance_gate = threading.BoundedSemaphore(1)
 _message_image_gate = threading.BoundedSemaphore(2)
+_compaction_gate = threading.BoundedSemaphore(1)
 
 
-def workspace_info_payload() -> dict:
-    """新会话默认工作区和部署能力；已有会话使用各自固定的目录。"""
-    from personai.tools.policy import load_tools_config
+def _workspace_items() -> list[dict]:
+    from personai.workspace import workspaces
+    items = []
+    for entry in workspaces.list_workspaces():
+        raw_path = str(entry.get('path') or '').strip()
+        if not raw_path:
+            continue
+        items.append({
+            'id': str(entry.get('id') or raw_path),
+            'name': str(entry.get('name') or Path(raw_path).name or raw_path),
+            'path': raw_path,
+            'exists': Path(raw_path).is_dir(),
+            'isActive': bool(entry.get('is_active')),
+        })
+    return items
 
-    from personai.agent.file_permissions import full_access_enabled
-    cfg = load_tools_config()
-    root = str(cfg.workspace_root)
+
+def workspace_info_payload(selected_root: str = '') -> dict:
+    """新会话默认工作区、常用工作空间列表和部署能力；已有会话使用各自固定的目录。"""
+    from personai.agent.file_permissions import default_ui_preset, full_access_enabled
+    from personai.tools.policy import load_tools_config, validate_workspace_root
+    from personai.workspace import workspaces
+
+    root = str(selected_root or '').strip()
+    if not root:
+        active = workspaces.get_active()
+        if active and active.get('path'):
+            resolved, _ = validate_workspace_root(str(active['path']))
+            if resolved is not None:
+                root = str(resolved)
+    if not root:
+        cfg = load_tools_config()
+        root = str(cfg.workspace_root)
     return {
         'ok': True,
         'root': root,
         'name': Path(root).name or root,
         'readScope': 'workspace',
         'fullAccessAvailable': full_access_enabled(),
+        'defaultPreset': default_ui_preset(),
+        'workspaces': _workspace_items(),
+        'defaultParent': str(workspaces.default_workspaces_root()),
     }
 
 
@@ -111,12 +141,17 @@ def apply_workspace_root(path: str) -> dict:
     内置工具 handler 拿的还是旧根，改完不生效。
     """
     from personai.admin import config as admin_config
+    from personai.workspace import workspaces
 
     current = admin_config.snapshot('execution')
     values = dict(current['values'])
     values['tools.workspaceRoot'] = str(path)
     admin_config.save('execution', current['revision'], values)
-    return workspace_info_payload()
+    try:
+        workspaces.ensure_workspace(str(path), activate=True)
+    except Exception:  # noqa: BLE001
+        pass
+    return workspace_info_payload(selected_root=str(Path(path).expanduser().resolve()))
 
 
 class _TaskCanvasBridge(QObject):
@@ -130,6 +165,7 @@ class _TaskCanvasBridge(QObject):
     settingsError = Signal(str)
     chatModelsChanged = Signal(str)
     balancesReady = Signal(str)
+    compactionFinished = Signal(str)
     _modelSettingsReceived = Signal()
     _sessionEventReceived = Signal(str)
     _taskEventReceived = Signal()
@@ -907,12 +943,73 @@ class _TaskCanvasBridge(QObject):
         except Exception as exc:
             return self._json({'ok': False, 'error': str(exc)})
 
+    @Slot(str, str, int, result=str)
+    def setSessionWorkspace(self, session_id: str, path: str, revision: int) -> str:
+        from personai.agent import file_permissions
+        from personai.workspace import workspaces
+        try:
+            policy = file_permissions.set_workspace(session_id, path, revision=revision)
+            try:
+                workspaces.ensure_workspace(policy['root'], activate=True)
+                event_bus.publish('admin.settings_changed', {'section': 'projects'}, source='desktop')
+            except Exception as exc:  # noqa: BLE001
+                _log.warning('切换会话工作区后登记工作空间失败（%s）', type(exc).__name__)
+            return self._json({
+                'ok': True,
+                'policy': policy,
+                'workspace': workspace_info_payload(selected_root=policy['root']),
+            })
+        except Exception as exc:  # noqa: BLE001
+            return self._json({'ok': False, 'error': str(exc)})
+
     @Slot(str, result=str)
     def slashCommands(self, name: str) -> str:
         from personai.config import get_personai_dir
         from personai.workspace.slash_commands import slash_commands
 
         return self._json(slash_commands(get_personai_dir(), name))
+
+    @Slot(str, str, str, result=str)
+    def compactSession(self, session_id: str, focus: str, request_id: str) -> str:
+        """在后台线程执行 /compact 手动上下文压缩，结果通过 compactionFinished 带 requestId 返回。"""
+        if not session_id.strip():
+            return self._json({'ok': False, 'error': '当前没有可压缩的会话。'})
+        if not request_id or len(request_id) > 100 or not _compaction_gate.acquire(blocking=False):
+            return self._json({'ok': False, 'error': '已有上下文压缩正在进行，请稍候。'})
+
+        def work():
+            try:
+                from personai.agent.compaction import compact_session_manually
+                result = compact_session_manually(session_id.strip(), focus=focus)
+            except Exception as exc:  # noqa: BLE001
+                _log.warning('手动上下文压缩失败（%s）', type(exc).__name__)
+                result = {'ok': False, 'error': str(exc) if isinstance(exc, ValueError) else '上下文压缩失败，请稍后重试。'}
+            finally:
+                _compaction_gate.release()
+            try:
+                self.compactionFinished.emit(self._json({'requestId': request_id, **result}))
+            except RuntimeError:
+                pass
+
+        try:
+            threading.Thread(target=work, name='session-compaction', daemon=True).start()
+        except Exception:  # noqa: BLE001
+            _compaction_gate.release()
+            return self._json({'ok': False, 'error': '无法启动上下文压缩任务，请稍后重试。'})
+        return self._json({'ok': True})
+
+    @Slot(str, result=str)
+    def setDefaultPermissionPreset(self, preset: str) -> str:
+        """持久化新对话的默认权限预设（走后台同一套校验与广播路径）。"""
+        try:
+            from personai.admin import config as admin_config
+            current = admin_config.snapshot('execution')
+            values = dict(current['values'])
+            values['tools.defaultPermissionPreset'] = str(preset or '').strip()
+            admin_config.save('execution', current['revision'], values)
+            return self._json(workspace_info_payload())
+        except Exception as exc:  # noqa: BLE001
+            return self._json({'ok': False, 'error': str(exc)})
 
     @Slot(result=str)
     def workspaceInfo(self) -> str:
@@ -925,11 +1022,15 @@ class _TaskCanvasBridge(QObject):
         except Exception as exc:  # noqa: BLE001
             return self._json({'ok': False, 'error': str(exc)})
 
+    def _dialog_parent(self):
+        from PySide6.QtWidgets import QWidget
+        return self._window if isinstance(self._window, QWidget) else None
+
     @Slot(result=str)
     def chooseWorkspace(self) -> str:
-        """选择新会话的工作区目录，返回给输入框草稿。
+        """选择新会话的工作区目录，并自动登记为常用工作空间。
 
-        已有会话继续使用创建时固定的目录；选择动作不修改全局配置。
+        已有会话继续使用创建时固定的目录；选择动作不修改已有会话权限。
         """
         from PySide6.QtWidgets import QFileDialog
 
@@ -941,20 +1042,66 @@ class _TaskCanvasBridge(QObject):
             _log.warning('读取默认工作区失败，从主目录打开（%s）', type(exc).__name__)
             start = ''
         path = QFileDialog.getExistingDirectory(
-            None, '选择新会话的工作区目录', start or str(Path.home()),
+            self._dialog_parent(), '选择工作空间目录', start or str(Path.home()),
         )
         if not path:
             return self._json({'ok': False, 'cancelled': True})
+        return self.selectWorkspace(path)
+
+    @Slot(str, result=str)
+    def selectWorkspace(self, path: str) -> str:
+        """切换到指定本地目录作为新会话工作区，并记入常用工作空间列表。"""
         try:
+            from personai.common import event_bus
             from personai.tools.policy import validate_workspace_root
+            from personai.workspace import workspaces
+
             selected, reason = validate_workspace_root(path)
             if selected is None:
                 raise ValueError(reason)
-            from personai.agent.file_permissions import full_access_enabled
-            return self._json({'ok': True, 'root': str(selected), 'name': selected.name,
-                'readScope': 'workspace', 'fullAccessAvailable': full_access_enabled()})
+            try:
+                workspaces.ensure_workspace(str(selected), activate=True)
+                event_bus.publish('admin.settings_changed', {'section': 'projects'}, source='desktop')
+            except Exception as exc:  # noqa: BLE001
+                _log.warning('登记工作空间失败（%s），仍允许当前草稿使用该目录', type(exc).__name__)
+            return self._json(workspace_info_payload(selected_root=str(selected)))
         except Exception as exc:  # noqa: BLE001
             return self._json({'ok': False, 'error': str(exc)})
+
+    @Slot(str, str, result=str)
+    def createWorkspace(self, name: str, parent_dir: str = '') -> str:
+        """新建本地工作空间文件夹并切换过去。"""
+        try:
+            from personai.common import event_bus
+            from personai.tools.policy import validate_workspace_root
+            from personai.workspace import workspaces
+
+            entry = workspaces.create_workspace(
+                name,
+                parent_dir or None,
+                activate=True,
+                validator=validate_workspace_root,
+            )
+            event_bus.publish('admin.settings_changed', {'section': 'projects'}, source='desktop')
+            return self._json(workspace_info_payload(selected_root=entry['path']))
+        except Exception as exc:  # noqa: BLE001
+            return self._json({'ok': False, 'error': str(exc)})
+
+    @Slot(result=str)
+    def pickWorkspaceParent(self) -> str:
+        """选择新建工作空间的存放父目录。"""
+        from PySide6.QtWidgets import QFileDialog
+        from personai.workspace import workspaces
+
+        default_parent = workspaces.default_workspaces_root()
+        start = str(default_parent) if default_parent.is_dir() else str(Path.home())
+        path = QFileDialog.getExistingDirectory(self._dialog_parent(), '选择新建工作空间的存放目录', start)
+        if not path:
+            return self._json({'ok': False, 'cancelled': True})
+        resolved = Path(path).expanduser().resolve()
+        if not resolved.is_dir():
+            return self._json({'ok': False, 'error': f'目录不存在：{resolved}'})
+        return self._json({'ok': True, 'path': str(resolved)})
 
     @Slot(str, str, str, result=str)
     @Slot(str, str, str, str, str, str, result=str)
