@@ -7,6 +7,7 @@ import re
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.error import URLError
 from urllib.parse import urlsplit
@@ -157,30 +158,33 @@ def refresh(should_stop=lambda: False) -> dict:
     return {'message': f'已更新目录，共 {len(items)} 个远程插件。'}
 
 
-def install(plugin_id: str, revision: str, should_stop=lambda: False) -> dict:
-    from .manager import get_plugin_manager
-    with _lock:
-        current = snapshot()
-        if current['revision'] != revision:
-            raise ValueError('目录已更新，请刷新后重新选择插件。')
-        row = next((r for r in current['items'] if r['id'] == plugin_id), None)
+@contextmanager
+def _reviewed_package(plugin_id: str, revision: str, should_stop):
+    current = snapshot()
+    if current['revision'] != revision:
+        raise ValueError('目录已更新，请刷新后重新选择插件。')
+    row = next((r for r in current['items'] if r['id'] == plugin_id), None)
     if row is None or not row['compatible']:
         raise ValueError('插件不存在或不兼容当前 PersonAI 插件协议。')
     with tempfile.TemporaryDirectory(prefix='personai-plugin-market-') as temporary:
+        if should_stop():
+            raise PluginError('操作已取消。')
         if row['builtin']:
             source = get_app_root() / 'examples/plugins/text-utils'
         else:
             package = _download(row['downloadUrl'], MAX_PACKAGE_BYTES, should_stop)
             if hashlib.sha256(package).hexdigest() != row['sha256']:
-                raise PluginError('安装包 SHA-256 与目录不符，已停止安装。')
+                raise PluginError('安装包 SHA-256 与目录不符，已停止操作。')
             source = Path(temporary) / 'plugin.zip'
             source.write_bytes(package)
         manifest, files, digest = inspect_package(source)
         if (manifest['id'] != row['id'] or manifest['version'] != row['version']
                 or manifest['permissions'] != row['permissions']
                 or (row['builtin'] and digest != row['sha256'])):
-            raise PluginError('安装包身份、版本或权限与目录不符，已停止安装。')
-        # Install the inspected bytes, even if a bundled source changes concurrently.
+            raise PluginError('安装包身份、版本或权限与目录不符，已停止操作。')
+        source_label = 'bundled:text-utils' if row['builtin'] else row['downloadUrl']
+        market_source = 'bundled' if row['builtin'] else current['source']
+        # Pass the inspected bytes forward, including for the bundled source.
         staged = Path(temporary) / 'reviewed'
         for name, content in files.items():
             destination = staged / name
@@ -188,6 +192,37 @@ def install(plugin_id: str, revision: str, should_stop=lambda: False) -> dict:
             destination.write_bytes(content)
         if should_stop():
             raise PluginError('操作已取消。')
-        result = get_plugin_manager().install(staged, source_label=(
-            'bundled:text-utils' if row['builtin'] else row['downloadUrl']))
+        if snapshot()['revision'] != revision:
+            raise ValueError('目录已更新，请刷新后重新选择插件。')
+        yield staged, source_label, market_source
+
+
+def install(plugin_id: str, revision: str, should_stop=lambda: False) -> dict:
+    from .manager import get_plugin_manager
+    with _reviewed_package(plugin_id, revision, should_stop) as (source, label, market_source):
+        result = get_plugin_manager().install(source, source_label=label, market_source=market_source)
     return {'message': '插件已安装，确认权限后可在“已安装”中启用。', 'plugin': result}
+
+
+def upgrade(plugin_id: str, revision: str, *, expected_generation: str, should_stop=lambda: False) -> dict:
+    from .manager import PluginUpgradeCancelled, get_plugin_manager
+
+    if not expected_generation:
+        raise ValueError('缺少已安装插件的授权代次，请刷新后重试。')
+    try:
+        with _reviewed_package(plugin_id, revision, should_stop) as (source, label, market_source):
+            result = get_plugin_manager().upgrade(
+                plugin_id, source, expected_generation=expected_generation,
+                source_label=label, market_source=market_source, should_stop=should_stop,
+            )
+    except PluginError as exc:
+        if should_stop() and str(exc) == '操作已取消。':
+            raise PluginUpgradeCancelled('插件升级已取消。') from None
+        raise
+    if result['requiresConfirmation']:
+        message = '插件已更新，请查看变更后重新确认启用。'
+    elif result['enabled']:
+        message = '插件已更新并恢复启用。'
+    else:
+        message = '插件已更新，当前为停用。'
+    return {'message': message, **result}

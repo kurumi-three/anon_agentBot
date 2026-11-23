@@ -89,4 +89,16 @@ describe('official plugin cards', () => {
     expect(officialState({ ...base, load: 'rejected' }).tone).toBe('bad');
     expect(officialState({ ...base, lifecycle: { state: 'disabled', error: '' } }).label).toBe('已安装，未启用');
   });
+
+  it('shows a direct configure button when a loaded official plugin declares a page', () => {
+    fixture.values['/resources/official-plugins'] = { items: [
+      base,
+      { ...base, id: 'builtin.qq', title: 'QQ 连接', restartPending: true },
+    ] };
+    const html = renderToStaticMarkup(<OfficialPlugins client={client} pluginPages={[
+      { id: 'gal', owner: 'builtin.gal', group: 'system', label: 'Gal 陪玩', title: 'Gal 陪玩', description: '', settings: 'gal', panels: [], statusText: {} },
+      { id: 'qq', owner: 'builtin.qq', group: 'system', label: '外部连接', title: '外部连接 · QQ', description: '', settings: 'qq', panels: [], statusText: {} },
+    ]} />);
+    expect(html.match(/>配置<\/button>/g)).toHaveLength(1);
+  });
 });

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -13,8 +14,37 @@ from pathlib import Path, PurePosixPath
 MAX_FILES = 256
 MAX_FILE_BYTES = 2_000_000
 MAX_PACKAGE_BYTES = 10_000_000
+MAX_CONFIG_FIELDS = 12
+MAX_CONFIG_CHOICES = 20
+MAX_SKILL_FILES = 4
+MAX_SKILL_BYTES = 32_000
+MAX_SKILL_KEYWORDS = 24
 ID_RE = re.compile(r"[a-z][a-z0-9-]{0,23}")
+CONFIG_KEY_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9_]{0,39}")
+ENV_NAME_RE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+HEADER_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
+CONFIG_FIELD_TYPES = frozenset({"string", "secret", "boolean", "number", "select"})
+_CONFIG_FIELD_KEYS = frozenset({"key", "label", "type", "default", "required", "hint", "choices", "env", "header"})
+_SKILL_KEYS = frozenset({"keywords", "files"})
 _RESERVED = re.compile(r"(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\.|$)", re.I)
+RESERVED_ENV_NAMES = frozenset({
+    "PATH", "PATHEXT", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONIOENCODING",
+    "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "TEMP", "TMP",
+    "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)",
+    "PROGRAMDATA", "HOMEDRIVE", "HOMEPATH",
+    "LD_PRELOAD", "LD_LIBRARY_PATH", "IFS", "ENV", "BASH_ENV",
+})
+_RESERVED_ENV_PREFIXES = ("PERSONAI_", "DYLD_", "PYTHON")
+_RESERVED_HEADERS = frozenset({"host", "content-length", "transfer-encoding", "connection", "mcp-session-id"})
+
+
+def is_reserved_env_name(name: str) -> bool:
+    upper = str(name or "").strip().upper()
+    if not upper:
+        return True
+    if upper in RESERVED_ENV_NAMES:
+        return True
+    return any(upper.startswith(prefix) for prefix in _RESERVED_ENV_PREFIXES)
 
 
 class PluginError(RuntimeError):
@@ -66,6 +96,170 @@ def _validate_keep_alive(runtime: dict) -> None:
         raise PluginError("keepAlive 必须是布尔值。")
 
 
+def finite_config_number(value: object) -> bool:
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def validate_config_schema(raw: object, *, runtime_kind: str) -> list[dict]:
+    """Validate optional ``configSchema`` declarations in ``plugin.json`` (ADR 0029)."""
+    if not isinstance(raw, list) or len(raw) > MAX_CONFIG_FIELDS:
+        raise PluginError(f"configSchema 必须是至多 {MAX_CONFIG_FIELDS} 项的配置字段数组。")
+    seen_keys: set[str] = set()
+    seen_envs: set[str] = set()
+    seen_headers: set[str] = set()
+    fields: list[dict] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise PluginError("configSchema 字段项必须是对象。")
+        keys = set(item)
+        if not {"key", "label", "type"}.issubset(keys) or not keys.issubset(_CONFIG_FIELD_KEYS):
+            raise PluginError("configSchema 字段包含不支持的属性或缺少 key/label/type。")
+        key = item["key"]
+        if not isinstance(key, str) or not CONFIG_KEY_RE.fullmatch(key) or key in seen_keys:
+            raise PluginError("configSchema 的 key 格式无效或存在重复。")
+        seen_keys.add(key)
+        label = item["label"]
+        if not isinstance(label, str) or not label.strip() or len(label) > 80:
+            raise PluginError(f"配置项「{key}」的 label 为空或过长。")
+        field_type = item["type"]
+        if not isinstance(field_type, str) or field_type not in CONFIG_FIELD_TYPES:
+            raise PluginError(f"配置项「{key}」的类型不受支持。")
+        if "required" in item and type(item["required"]) is not bool:
+            raise PluginError(f"配置项「{key}」的 required 必须是布尔值。")
+        if "hint" in item and (not isinstance(item["hint"], str) or len(item["hint"]) > 300):
+            raise PluginError(f"配置项「{key}」的 hint 必须是至多 300 字符的字符串。")
+        choice_ids: list[str] = []
+        if field_type == "select":
+            raw_choices = item.get("choices")
+            if not isinstance(raw_choices, list) or not raw_choices or len(raw_choices) > MAX_CONFIG_CHOICES:
+                raise PluginError(f"配置项「{key}」的 select 类型必须提供 1-{MAX_CONFIG_CHOICES} 个选项。")
+            for choice in raw_choices:
+                if isinstance(choice, str):
+                    cid, clabel = choice, choice
+                elif isinstance(choice, dict) and set(choice) == {"id", "label"}:
+                    cid, clabel = choice["id"], choice["label"]
+                else:
+                    raise PluginError(f"配置项「{key}」的 choices 选项格式无效。")
+                if (not isinstance(cid, str) or not cid.strip() or len(cid) > 80
+                        or not isinstance(clabel, str) or not clabel.strip() or len(clabel) > 80
+                        or cid in choice_ids):
+                    raise PluginError(f"配置项「{key}」的 choices 选项无效或重复。")
+                choice_ids.append(cid)
+        elif "choices" in item:
+            raise PluginError(f"配置项「{key}」只有 select 类型允许声明 choices。")
+        if "default" in item:
+            default = item["default"]
+            if field_type == "secret":
+                if default != "":
+                    raise PluginError(f"敏感配置项「{key}」不允许在清单中设置非空默认值。")
+            elif field_type == "string":
+                if not isinstance(default, str) or len(default) > 2000:
+                    raise PluginError(f"配置项「{key}」的默认字符串无效。")
+            elif field_type == "boolean":
+                if type(default) is not bool:
+                    raise PluginError(f"配置项「{key}」的默认值必须是布尔值。")
+            elif field_type == "number":
+                if not finite_config_number(default):
+                    raise PluginError(f"配置项「{key}」的默认值必须是有限数字。")
+            elif field_type == "select":
+                if not isinstance(default, str) or default not in choice_ids:
+                    raise PluginError(f"配置项「{key}」的默认值必须位于 choices 中。")
+        if "env" in item:
+            if runtime_kind not in ("python-stdio", "command-stdio"):
+                raise PluginError(f"配置项「{key}」的 env 绑定仅支持 stdio 插件。")
+            env_name = item["env"]
+            if not isinstance(env_name, str) or not ENV_NAME_RE.fullmatch(env_name):
+                raise PluginError(f"配置项「{key}」的环境变量名无效。")
+            if is_reserved_env_name(env_name):
+                raise PluginError(f"配置项「{key}」不允许覆盖系统保留环境变量 {env_name}。")
+            if env_name in seen_envs:
+                raise PluginError(f"环境变量名 {env_name} 在 configSchema 中重复。")
+            seen_envs.add(env_name)
+        if "header" in item:
+            if runtime_kind != "http":
+                raise PluginError(f"配置项「{key}」的 header 绑定仅支持 http 插件。")
+            header_name = item["header"]
+            if (not isinstance(header_name, str) or not HEADER_NAME_RE.fullmatch(header_name)
+                    or header_name.lower() in _RESERVED_HEADERS):
+                raise PluginError(f"配置项「{key}」的 HTTP 请求头名称无效或为保留头。")
+            lowered = header_name.lower()
+            if lowered in seen_headers:
+                raise PluginError(f"HTTP 请求头 {header_name} 在 configSchema 中重复。")
+            seen_headers.add(lowered)
+        fields.append(item)
+    return fields
+
+
+def _validate_skill_bytes(rel: str, content: bytes) -> None:
+    if len(content) > MAX_SKILL_BYTES:
+        raise PluginError(f"Skill 文档「{rel}」超过 {MAX_SKILL_BYTES} 字节限制。")
+    try:
+        content.decode("utf-8")
+    except UnicodeError as exc:
+        raise PluginError(f"Skill 文档「{rel}」必须是有效的 UTF-8 文本。") from exc
+
+
+def validate_skills(raw: object, files: dict[str, bytes]) -> dict:
+    """Validate optional ``skills`` declarations in ``plugin.json`` (ADR 0029 M3)."""
+    if not isinstance(raw, dict) or not raw or not set(raw).issubset(_SKILL_KEYS):
+        raise PluginError("skills 必须是包含 keywords 和/或 files 的非空对象。")
+    if "keywords" in raw:
+        keywords = raw["keywords"]
+        if (not isinstance(keywords, list) or len(keywords) > MAX_SKILL_KEYWORDS
+                or any(not isinstance(k, str) or not k.strip() or len(k) > 60 for k in keywords)):
+            raise PluginError(f"skills.keywords 应为至多 {MAX_SKILL_KEYWORDS} 项非空关键词（每项至多 60 字符）。")
+    if "files" in raw:
+        raw_files = raw["files"]
+        if not isinstance(raw_files, list) or not raw_files or len(raw_files) > MAX_SKILL_FILES:
+            raise PluginError(f"skills.files 应为 1-{MAX_SKILL_FILES} 个相对 Markdown 路径。")
+        seen: set[str] = set()
+        for entry in raw_files:
+            rel = safe_relative(entry)
+            if not rel.lower().endswith(".md"):
+                raise PluginError(f"Skill 文档「{rel}」必须为 .md 文件。")
+            lowered = rel.casefold()
+            if lowered in seen:
+                raise PluginError(f"skills.files 存在重复路径：{rel}。")
+            seen.add(lowered)
+            if rel not in files:
+                raise PluginError(f"清单声明的 Skill 文档不存在：{rel}。")
+            _validate_skill_bytes(rel, files[rel])
+    else:
+        if "SKILL.md" not in files:
+            raise PluginError("声明 skills 但未指定 files 时，包根目录需包含 SKILL.md。")
+        _validate_skill_bytes("SKILL.md", files["SKILL.md"])
+    return raw
+
+
+def discover_skill_files(manifest: dict, files: dict[str, bytes]) -> list[str]:
+    """Return validated relative skill markdown paths declared or discovered in package."""
+    skills = manifest.get("skills")
+    if isinstance(skills, dict):
+        if isinstance(skills.get("files"), list):
+            return [str(p) for p in skills["files"]]
+        return ["SKILL.md"] if "SKILL.md" in files else []
+    if "SKILL.md" in files:
+        return ["SKILL.md"]
+    return []
+
+
+def skills_digest(manifest: dict, files: dict[str, bytes]) -> str:
+    """Stable hash of declared skills metadata + skill markdown bytes ('' when none)."""
+    paths = discover_skill_files(manifest, files)
+    if not paths and "skills" not in manifest:
+        return ""
+    h = hashlib.sha256()
+    h.update(json.dumps(manifest.get("skills"), ensure_ascii=False, sort_keys=True).encode("utf-8"))
+    for rel in sorted(paths):
+        h.update(b"\0" + rel.encode("utf-8") + b"\0" + files.get(rel, b""))
+    return h.hexdigest()
+
+
 def manifest_from(files: dict[str, bytes]) -> dict:
     try:
         raw = files["plugin.json"]
@@ -75,7 +269,8 @@ def manifest_from(files: dict[str, bytes]) -> dict:
     except (KeyError, ValueError, UnicodeError) as exc:
         raise PluginError("根目录需要有效的 plugin.json 清单。") from exc
     required = {"schemaVersion", "id", "name", "version", "description", "runtime", "permissions"}
-    if not isinstance(manifest, dict) or set(manifest) != required:
+    optional = {"configSchema", "skills"}
+    if not isinstance(manifest, dict) or not required.issubset(manifest) or not set(manifest).issubset(required | optional):
         raise PluginError("插件清单字段不符合版本 1 规范。")
     if type(manifest["schemaVersion"]) is not int or manifest["schemaVersion"] != 1:
         raise PluginError("不支持的插件清单版本。")
@@ -141,6 +336,12 @@ def manifest_from(files: dict[str, bytes]) -> dict:
     if (not isinstance(permissions, list) or len(permissions) > 8
             or any(not isinstance(p, str) or not p.strip() or len(p) > 200 for p in permissions)):
         raise PluginError("permissions 应为至多 8 项权限用途说明。")
+    if "configSchema" in manifest:
+        validate_config_schema(manifest["configSchema"], runtime_kind=kind)
+    if "skills" in manifest:
+        validate_skills(manifest["skills"], files)
+    elif "SKILL.md" in files:
+        _validate_skill_bytes("SKILL.md", files["SKILL.md"])
     return manifest
 
 

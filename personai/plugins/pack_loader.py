@@ -362,10 +362,103 @@ def format_packs_for_prompt(packs: list[LoadedPack], user_message: str = "") -> 
     )
 
 
+def load_plugin_packs(plugin_manager=None) -> list[LoadedPack]:
+    """从已启用的第三方插件包中加载内嵌的 Skill 文档（ADR 0029 M3）。
+
+    只有当前处于 enabled=True 状态的插件才会参与提示词注入；停用或卸载后自动下线。
+    """
+    from .package import MAX_SKILL_BYTES, MAX_SKILL_FILES, PluginError, reject_link, safe_relative
+
+    try:
+        if plugin_manager is None:
+            from .manager import get_plugin_manager
+            plugin_manager = get_plugin_manager()
+        records = plugin_manager.list_plugins()
+    except (PluginError, OSError) as exc:
+        _log.warning("读取插件 Skill 列表失败，已跳过：%s", exc)
+        return []
+
+    packs: list[LoadedPack] = []
+    for record in records:
+        if not record.get("enabled"):
+            continue
+        skill_files = record.get("skillFiles") or []
+        if not skill_files:
+            continue
+        pid = str(record.get("id") or "")
+        manifest = record.get("manifest") or {}
+        if record.get("devLink"):
+            pkg_root = Path(str(record.get("devPath") or ""))
+        else:
+            pkg_root = Path(plugin_manager.root) / "packages" / pid
+        try:
+            if not pkg_root.is_dir():
+                continue
+            reject_link(pkg_root)
+            resolved_root = pkg_root.resolve()
+        except (PluginError, OSError):
+            continue
+
+        docs: list[PackDocument] = []
+        for raw_rel in skill_files[:MAX_SKILL_FILES]:
+            try:
+                rel = safe_relative(str(raw_rel))
+                target = pkg_root / rel
+                if not target.is_file():
+                    continue
+                reject_link(target)
+                if not target.resolve().is_relative_to(resolved_root):
+                    continue
+                if target.stat().st_size > MAX_SKILL_BYTES:
+                    continue
+                content = target.read_text("utf-8")
+            except (PluginError, OSError, UnicodeError):
+                continue
+            docs.append(PackDocument(_read_title(target.name, content), f"plugin:{pid}/{rel}", content))
+        if not docs:
+            continue
+
+        skills_meta = manifest.get("skills") if isinstance(manifest.get("skills"), dict) else {}
+        tool_names = [str(t.get("name") or "") for t in (record.get("tools") or []) if isinstance(t, dict)]
+        raw_keywords = [
+            pid,
+            str(manifest.get("name") or pid),
+            *_to_str_list(skills_meta.get("keywords")),
+            *tool_names,
+        ]
+        seen_kw: dict[str, None] = {}
+        for term in raw_keywords:
+            n = _normalize(term)
+            if n:
+                seen_kw.setdefault(n, None)
+        packs.append(
+            LoadedPack(
+                id=f"plugin:{pid}",
+                name=f"{manifest.get('name') or pid}（插件技能）",
+                description=str(manifest.get("description") or "").strip(),
+                version=str(manifest.get("version") or "").strip(),
+                enabled=True,
+                keywords=list(seen_kw.keys()),
+                root_dir=str(pkg_root),
+                knowledge=[],
+                skills=docs,
+            )
+        )
+    packs.sort(key=lambda p: p.name)
+    return packs
+
+
 def build_relevant_pack_prompt(
-    user_message: str, base_dir: Optional[Path] = None
+    user_message: str,
+    base_dir: Optional[Path] = None,
+    *,
+    plugin_manager=None,
+    include_plugins: Optional[bool] = None,
 ) -> str:
-    """一步到位：加载 → 选相关 → 渲染。供对话链路直接调用。"""
+    """一步到位：加载（本地知识包 + 已启用插件 Skill）→ 选相关 → 渲染。供对话链路直接调用。"""
     packs = load_packs(base_dir)
+    should_include = ((base_dir is None) or (plugin_manager is not None)) if include_plugins is None else include_plugins
+    if should_include:
+        packs = [*packs, *load_plugin_packs(plugin_manager)]
     relevant = select_relevant_packs(packs, user_message)
     return format_packs_for_prompt(relevant, user_message)

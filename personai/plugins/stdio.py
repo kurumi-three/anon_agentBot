@@ -19,7 +19,7 @@ from typing import Callable
 
 from personai.common.log import get_logger
 
-from .package import PluginError
+from .package import PluginError, is_reserved_env_name
 
 _log = get_logger("plugins.stdio")
 
@@ -63,8 +63,18 @@ class _WindowsJob:
             self.close()
             raise PluginError("无法隔离插件进程生命周期，已拒绝启动。")
 
-    def close(self):
-        if self.handle:
+    def close(self, *, wait: bool = False):
+        if not self.handle:
+            return
+        try:
+            if wait:
+                # Waiting for Popen alone can leave the Python launcher child
+                # holding package or working-directory handles on Windows.
+                from personai.security.job_process import terminate_job_and_wait
+
+                if not terminate_job_and_wait(self.handle):
+                    _log.warning("等待插件进程树退出未完成。")
+        finally:
             self.kernel.CloseHandle(self.handle)
             self.handle = None
 
@@ -77,9 +87,12 @@ def child_environment(data_dir: Path, extra: dict[str, str] | None = None) -> di
     env = {key: os.environ[key] for key in names if key in os.environ}
     env.update({"PYTHONIOENCODING": "utf-8", "PERSONAI_PLUGIN_DATA_DIR": str(data_dir)})
     if extra:
-        # command-stdio 插件声明的固定环境变量（如 npm 缓存位置）。
-        # 只覆盖自己声明的键，不能借机注入宿主未暴露的变量。
-        env.update(extra)
+        # 插件声明的环境变量（command-stdio 固定 env 或 configSchema 绑定 env）。
+        # 只允许注入非保留键，禁止覆写 PATH / PYTHON* / PERSONAI_* 等宿主变量。
+        for key, value in extra.items():
+            if is_reserved_env_name(key):
+                raise PluginError(f"拒绝覆盖系统保留环境变量：{key}。")
+            env[key] = value
     return env
 
 
@@ -113,7 +126,7 @@ class MCPProcess:
                 self._sandbox_session = None
             process = self._process
             if self._job:
-                self._job.close()
+                self._job.close(wait=True)
                 self._job = None
             if process:
                 if os.name != "nt":
@@ -162,7 +175,7 @@ class MCPProcess:
                 process = subprocess.Popen(
                     launch.argv,
                     cwd=str(launch.cwd),
-                    env=child_environment(data_dir, command_env if command else None),
+                    env=child_environment(data_dir, command_env),
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     shell=False, close_fds=True,
                     creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
@@ -350,12 +363,14 @@ class PersistentMCPSession:
         data_dir: Path,
         command: list[str] | None = None,
         command_env: dict[str, str] | None = None,
+        redact_values: tuple[str, ...] = (),
     ):
         self._python = python
         self._entry = entry
         self._data_dir = data_dir
         self._command = list(command) if command else None
         self._command_env = dict(command_env) if command_env else None
+        self.redact_values = redact_values
         self._lock = threading.RLock()
         self._cancelled = threading.Event()
         self._process = None
@@ -387,7 +402,7 @@ class PersistentMCPSession:
             self._job = None
             self._rpc = None
         if job:
-            job.close()
+            job.close(wait=True)
         if process:
             if os.name != "nt":
                 try:
@@ -426,7 +441,7 @@ class PersistentMCPSession:
             process = subprocess.Popen(
                 launch.argv,
                 cwd=str(launch.cwd),
-                env=child_environment(self._data_dir, self._command_env if self._command else None),
+                env=child_environment(self._data_dir, self._command_env),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,

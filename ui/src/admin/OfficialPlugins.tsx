@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { AdminClient } from './api';
 import { Modal, Notice, ResourceStatus, useResource } from './common';
+import type { PluginPage } from './navigation';
 
 type Warning = { code: string; message: string };
 export type OfficialPlugin = {
@@ -25,7 +26,9 @@ export function officialState(row: OfficialPlugin): { label: string; tone: strin
   return { label: '未安装', tone: '' };
 }
 
-export function OfficialPlugins({ client }: { client: AdminClient }) {
+export function OfficialPlugins({ client, pluginPages = [], onNavigate }: {
+  client: AdminClient; pluginPages?: PluginPage[]; onNavigate?: (page: string) => void;
+}) {
   const resource = useResource<OfficialList>(client, '/resources/official-plugins');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -55,6 +58,9 @@ export function OfficialPlugins({ client }: { client: AdminClient }) {
     {message && <Notice error={failed}>{message}</Notice>}
     <div className="plugin-grid">{rows.map(row => {
       const state = officialState(row);
+      const configPage = row.load === 'loaded' && !row.restartPending
+        ? pluginPages.find(page => page.owner === row.id)
+        : undefined;
       return <article className="panel plugin-card" key={row.id} data-plugin={row.id}>
         <div className="plugin-card-title"><span className="plugin-icon">{row.title.slice(0, 1)}</span><div><h2>{row.title}</h2><small className="muted">v{row.version} · {row.id}</small></div></div>
         <div className="plugin-tags"><span className={'status-badge ' + state.tone}>{state.label}</span>
@@ -66,6 +72,10 @@ export function OfficialPlugins({ client }: { client: AdminClient }) {
         {!row.onDisk && !row.bundled && <p className="muted">本程序没有随附这个插件包，可选择单独下载的 {row.archive} 安装。</p>}
         {row.data.length > 0 && !row.onDisk && <p className="muted">保留的插件数据：{row.data.join('、')}</p>}
         <div className="form-actions">
+          {configPage && <button type="button" className="primary" disabled={busy} onClick={() => {
+            if (onNavigate) onNavigate(configPage.id);
+            else window.dispatchEvent(new CustomEvent('personai:admin-navigate', { detail: configPage.id }));
+          }}>配置</button>}
           {row.onDisk && row.load === 'rejected' && !row.restartPending && row.bundled
             && <button className="primary" disabled={busy} onClick={() => void run({ action: 'official.install', id: row.id })}>重新安装</button>}
           {row.onDisk

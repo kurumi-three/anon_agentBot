@@ -1,7 +1,7 @@
 """Plugin installation, explicit trust, cached tool discovery and lifecycle.
 
-Only trusted Python MCP packages are supported. Declarations are NOT an OS
-sandbox. All plugin tool invocations require confirmation in the host.
+Plugin declarations are NOT an OS sandbox. The host stores an explicit trust
+policy per plugin and derives tool confirmation requirements from that policy.
 
 python-stdio plugins run in one of two host-wide modes (decision 0008), chosen
 by ``tools.pluginIsolation``: ``trusted`` (the user-chosen interpreter) or
@@ -24,14 +24,29 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import uuid
+from functools import partial
 from pathlib import Path
+from urllib.parse import urlsplit
 
+from ..common.log import get_logger
+from ..common.storage import replace_file
 from ..config import atomic_write_json, get_personai_dir
 from . import bundled_runtime
+from .config_store import PluginConfigStore, schema_fields
 from .http_client import MCPHttpClient
 from .mcp_import import parse_mcp_servers_json
-from .package import ID_RE, PluginError, inspect_package, manifest_from, reject_link, safe_relative
+from .package import (
+    ID_RE,
+    PluginError,
+    discover_skill_files,
+    inspect_package,
+    manifest_from,
+    reject_link,
+    safe_relative,
+    skills_digest,
+)
 from .stdio import MCPProcess, PersistentMCPSession
 
 MAX_PLUGINS = 16
@@ -41,6 +56,82 @@ MAX_CONCURRENT = 2
 DISCOVERY_TIMEOUT = 20.0
 CALL_TIMEOUT = 45.0
 POOL_IDLE_TTL = 300.0
+UPGRADE_DRAIN_TIMEOUT = CALL_TIMEOUT + 10.0
+TRUST_POLICIES = ("ask", "auto-read", "auto-all")
+ANNOTATION_HINTS = ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint")
+
+
+class PluginRevisionConflict(PluginError):
+    """A change was based on an outdated plugin generation."""
+
+
+class PluginUpgradeCancelled(PluginError):
+    """The upgrade stopped before the package and state were committed."""
+
+
+def _same_package_source(previous: str, selected: str) -> bool:
+    if previous == selected:
+        return True
+    try:
+        a, b = urlsplit(previous), urlsplit(selected)
+        return (a.scheme == b.scheme == "https" and a.hostname == b.hostname
+                and (a.port or 443) == (b.port or 443))
+    except ValueError:
+        return False
+
+
+def _contains_secret(value, secrets: tuple[str, ...]) -> bool:
+    if isinstance(value, str):
+        return any(secret in value for secret in secrets)
+    if isinstance(value, dict):
+        return any(_contains_secret(key, secrets) or _contains_secret(item, secrets)
+                   for key, item in value.items())
+    if isinstance(value, list):
+        return any(_contains_secret(item, secrets) for item in value)
+    return False
+
+
+def _tool_changes(previous: list[dict], discovered: list[dict]) -> dict[str, list[str]]:
+    old = {tool["name"]: tool for tool in previous}
+    new = {tool["name"]: tool for tool in discovered}
+    return {
+        "added": sorted(new.keys() - old.keys()),
+        "removed": sorted(old.keys() - new.keys()),
+        "changed": sorted(
+            name for name in old.keys() & new.keys()
+            if json.dumps(old[name], sort_keys=True) != json.dumps(new[name], sort_keys=True)
+        ),
+    }
+
+
+def _annotations(raw) -> dict:
+    if not isinstance(raw, dict):
+        raise PluginError("插件工具 annotations 必须是对象。")
+    hints = {}
+    for key in ANNOTATION_HINTS:
+        if key in raw:
+            if type(raw[key]) is not bool:
+                raise PluginError(f"插件工具 {key} 必须是布尔值。")
+            hints[key] = raw[key]
+    return hints
+
+
+def _scrub_secrets(text: str, secrets: tuple[str, ...]) -> str:
+    if not secrets or not text:
+        return text
+    for secret in sorted(secrets, key=len, reverse=True):
+        if secret:
+            text = text.replace(secret, "[REDACTED]")
+    return text
+
+
+def _tool_policy(policy: str, tool: dict) -> tuple[bool, str]:
+    if policy == "auto-all":
+        return False, "medium"
+    hints = tool.get("annotations", {})
+    if policy == "auto-read" and hints.get("readOnlyHint") is True and hints.get("destructiveHint") is not True:
+        return False, "low"
+    return True, "high"
 
 
 def default_python() -> str:
@@ -135,7 +226,7 @@ def _tool_name(plugin_id, tool):
     return f"plg_{plugin_id.replace('-', '_')}__{stem}_{digest}"
 
 
-def _discover(rpc) -> list[dict]:
+def _discover(rpc, *, secrets: tuple[str, ...] = ()) -> list[dict]:
     tools, names, cursor = [], set(), None
     for _ in range(MAX_TOOLS + 1):
         reply = rpc.request("tools/list", {"cursor": cursor} if cursor else {})
@@ -152,10 +243,16 @@ def _discover(rpc) -> list[dict]:
                     or not isinstance(description, str) or len(description) > 2000
                     or not isinstance(schema, dict) or schema.get("type") != "object"):
                 raise PluginError("插件工具名称、参数或数量不符合限制（最多 8 项）。")
-            if len(json.dumps(schema, ensure_ascii=False, allow_nan=False)) > 8000:
+            schema_json = json.dumps(schema, ensure_ascii=False, allow_nan=False)
+            if len(schema_json) > 8000:
                 raise PluginError("插件工具参数格式过大。")
-            # Ignore plugin claims of low risk / readOnlyHint. Host decides.
-            tools.append({"name": name, "description": description[:600], "inputSchema": schema})
+            # A tool name or Schema key cannot be redacted without changing
+            # the tool contract. Reject credential echoes before caching it.
+            if secrets and _contains_secret([name, description, schema], secrets):
+                raise PluginError("插件工具声明包含敏感凭据，已拒绝加载。")
+            raw_annotations = raw.get("annotations")
+            tools.append({"name": name, "description": description[:600], "inputSchema": schema,
+                          "annotations": _annotations({} if raw_annotations is None else raw_annotations)})
             names.add(name)
         next_cursor = reply.get("nextCursor")
         if not next_cursor:
@@ -200,13 +297,16 @@ def _extract_content_text(result: dict) -> str:
 
 
 class PluginManager:
-    def __init__(self, root: Path | None = None, *, pool_idle_ttl: float = POOL_IDLE_TTL):
+    def __init__(self, root: Path | None = None, *, pool_idle_ttl: float = POOL_IDLE_TTL, secret_store=None):
         self.root = Path(root or (get_personai_dir() / "plugins")).absolute()
         self._lock = threading.RLock()
+        self._operations = threading.Condition(self._lock)
+        self._upgrading: set[str] = set()
         self._active: dict[str, MCPProcess | MCPHttpClient | PersistentMCPSession] = {}
         self._pool: dict[str, tuple[str, PersistentMCPSession]] = {}
         self._pool_idle_ttl = float(pool_idle_ttl)
         self._closed = False
+        self._config = PluginConfigStore(self.root, secret_store=secret_store)
 
     def _path(self, *parts: str) -> Path:
         path = self.root.joinpath(*parts)
@@ -240,18 +340,38 @@ class PluginManager:
                     raise ValueError("invalid fields")
                 if not re.fullmatch(r"[a-f0-9]{64}", record["digest"]) or not re.fullmatch(r"[a-f0-9]{32}", record["generation"]):
                     raise ValueError("invalid fingerprint")
+                policy = record.setdefault("trustPolicy", "ask")
+                if policy not in TRUST_POLICIES:
+                    raise ValueError("invalid trust policy")
                 manifest = record.get("manifest")
                 if not isinstance(manifest, dict) or not isinstance(manifest.get("runtime"), dict):
                     raise ValueError("invalid manifest")
                 runtime = manifest["runtime"]
-                if runtime.get("kind") in ("command-stdio", "http"):
-                    # 外部命令型与远程 HTTP 型：重新走完整清单校验。
-                    manifest_from({"plugin.json": json.dumps(manifest).encode()})
-                else:
-                    entry = safe_relative(runtime.get("entry"))
-                    manifest_from({"plugin.json": json.dumps(manifest).encode(), entry: b""})
+                manifest_bytes = json.dumps(manifest, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                synth_files: dict[str, bytes] = {"plugin.json": manifest_bytes}
+                if runtime.get("kind") not in ("command-stdio", "http"):
+                    synth_files[safe_relative(runtime.get("entry"))] = b""
+                skills_decl = manifest.get("skills")
+                if isinstance(skills_decl, dict):
+                    if isinstance(skills_decl.get("files"), list):
+                        for rel in skills_decl["files"]:
+                            synth_files[safe_relative(rel)] = b""
+                    else:
+                        synth_files["SKILL.md"] = b""
+                manifest_from(synth_files)
                 if manifest["id"] != plugin_id:
                     raise ValueError("manifest identity mismatch")
+                if "devLink" in record:
+                    if type(record["devLink"]) is not bool:
+                        raise ValueError("invalid devLink")
+                    if record["devLink"]:
+                        dev_path = record.get("devPath")
+                        if not isinstance(dev_path, str) or not dev_path.strip() or not Path(dev_path).is_absolute():
+                            raise ValueError("invalid devPath")
+                if "skillFiles" in record:
+                    sfiles = record["skillFiles"]
+                    if not isinstance(sfiles, list) or any(not isinstance(s, str) for s in sfiles):
+                        raise ValueError("invalid skillFiles")
                 isolation = record.get("isolation")
                 if isolation is not None and isolation != {"mode": "trusted"} and not (
                         isinstance(isolation, dict) and set(isolation) == {"mode", "runtime", "fingerprint"}
@@ -270,10 +390,14 @@ class PluginManager:
                             or not isinstance(tool.get("inputSchema"), dict)
                             or tool["inputSchema"].get("type") != "object"):
                         raise ValueError("invalid tool")
+                    tool["annotations"] = _annotations(tool.get("annotations", {}))
                     names.add(tool["name"])
-            return state
         except (ValueError, KeyError, TypeError, AttributeError, OSError, PluginError) as exc:
             raise PluginError("插件状态文件损坏，已停止加载；请勿直接删除个人插件数据。") from exc
+        for plugin_id, record in state["plugins"].items():
+            if plugin_id not in self._upgrading:
+                self._recover_upgrade(record)
+        return state
 
     def _write(self, state):
         if len(json.dumps(state, ensure_ascii=False, indent=2).encode("utf-8")) > 1_000_000:
@@ -287,11 +411,96 @@ class PluginManager:
             rows = []
             for key, value in sorted(state["plugins"].items()):
                 row = copy.deepcopy(value)
-                row["busy"] = key in self._active
+                for tool in row["tools"]:
+                    tool["requiresConfirmation"] = _tool_policy(row["trustPolicy"], tool)[0]
+                row["upgrading"] = key in self._upgrading
+                row["busy"] = key in self._active or row["upgrading"]
                 pooled = self._pool.get(key)
                 row["connected"] = bool(pooled and pooled[1].is_alive())
+                fields = schema_fields(row["manifest"])
+                row["hasConfigSchema"] = bool(fields)
+                if fields:
+                    try:
+                        cfg = self._config.snapshot(key, row["manifest"])
+                        row["missingRequiredConfig"] = cfg["missingRequired"]
+                    except PluginError:
+                        row["missingRequiredConfig"] = [f["key"] for f in fields if f.get("required")]
+                else:
+                    row["missingRequiredConfig"] = []
+                skill_files = list(row.get("skillFiles") or [])
+                if not skill_files:
+                    try:
+                        pkg_dir = self._package_dir(row)
+                        if (pkg_dir / "SKILL.md").is_file():
+                            skill_files = ["SKILL.md"]
+                    except (PluginError, OSError):
+                        pass
+                row["skillFiles"] = skill_files
+                row["skillCount"] = len(skill_files)
                 rows.append(row)
             return rows
+
+    def _config_revision(self, record: dict, cfg_snapshot: dict) -> str:
+        raw = f"{record['generation']}:{cfg_snapshot['revision']}".encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()
+
+    def get_plugin_config(self, plugin_id: str) -> dict:
+        with self._lock:
+            state = self._read()
+            record = self._record(state, plugin_id)
+            cfg = self._config.snapshot(plugin_id, record["manifest"])
+            return {
+                "id": plugin_id,
+                "name": record["manifest"]["name"],
+                "fields": cfg["fields"],
+                "values": cfg["values"],
+                "storedSecrets": cfg["storedSecrets"],
+                "missingRequired": cfg["missingRequired"],
+                "trustPolicy": record["trustPolicy"],
+                "generation": record["generation"],
+                "revision": self._config_revision(record, cfg),
+            }
+
+    def save_plugin_config(
+        self,
+        plugin_id: str,
+        *,
+        values: dict,
+        clear_secrets: list[str] | tuple[str, ...] = (),
+        expected_revision: str = "",
+        trust_policy: str | None = None,
+    ) -> dict:
+        if trust_policy is not None and trust_policy not in TRUST_POLICIES:
+            raise PluginError("无效的插件信任策略。")
+        with self._lock:
+            self._require_available(plugin_id)
+            state = self._read()
+            record = self._record(state, plugin_id)
+            current_cfg = self._config.snapshot(plugin_id, record["manifest"])
+            current_rev = self._config_revision(record, current_cfg)
+            if not expected_revision or expected_revision != current_rev:
+                raise PluginRevisionConflict("插件配置已变化，请刷新后重新保存。")
+            saved_cfg = self._config.save(plugin_id, record["manifest"], values, clear_secrets=clear_secrets)
+            policy_changed = trust_policy is not None and trust_policy != record["trustPolicy"]
+            updates: dict = {"generation": uuid.uuid4().hex}
+            if policy_changed:
+                updates["trustPolicy"] = trust_policy
+            record.update(updates)
+            self._write(state)
+            self._stop_plugin_locked(plugin_id, cancel_active=True)
+            result = {
+                "id": plugin_id,
+                "name": record["manifest"]["name"],
+                "fields": saved_cfg["fields"],
+                "values": saved_cfg["values"],
+                "storedSecrets": saved_cfg["storedSecrets"],
+                "missingRequired": saved_cfg["missingRequired"],
+                "trustPolicy": record["trustPolicy"],
+                "generation": record["generation"],
+                "revision": self._config_revision(record, saved_cfg),
+            }
+        _invalidate()
+        return result
 
     def _record(self, state, plugin_id):
         if not isinstance(plugin_id, str) or not ID_RE.fullmatch(plugin_id):
@@ -312,7 +521,49 @@ class PluginManager:
                 reject_link(Path(root) / name)
         shutil.rmtree(path)
 
-    def install(self, source: Path, *, source_label: str | None = None) -> dict:
+    def _discard_upgrade_dir(self, path: Path) -> None:
+        if path.exists() or path.is_symlink():
+            try:
+                self._remove_package(path)
+            except (OSError, PluginError) as exc:
+                get_logger("plugins").warning("升级临时目录清理失败（%s）：%s", type(exc).__name__, path.name)
+
+    def _recover_upgrade(self, record: dict) -> None:
+        """Use the committed state to finish or undo a directory swap."""
+        if record.get("devLink"):
+            return
+        plugin_id = record["id"]
+        packages = self.root / "packages"
+        backup_name = f".upgrade-backup-{plugin_id}"
+        stage_name = f".upgrade-stage-{plugin_id}"
+        backup = packages / backup_name
+        stage = packages / stage_name
+        if backup.exists() or backup.is_symlink():
+            try:
+                backup = self._path("packages", backup_name)
+                destination = self._path("packages", plugin_id)
+                try:
+                    self._verify_manifest_package(record, package=destination)
+                except (OSError, PluginError):
+                    self._verify_manifest_package(record, package=backup)
+                    if destination.exists():
+                        if stage.exists() or stage.is_symlink():
+                            raise PluginError("升级暂存目录仍被占用。")
+                        replace_file(destination, self._path("packages", stage_name))
+                    replace_file(backup, destination)
+            except (OSError, PluginError) as exc:
+                raise PluginError(f"插件「{plugin_id}」的升级恢复失败，旧包备份已保留。") from exc
+            self._discard_upgrade_dir(backup)
+        self._discard_upgrade_dir(stage)
+
+    def _write_package(self, directory: Path, files: dict[str, bytes]) -> None:
+        for name, content in files.items():
+            target = directory / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+
+    def install(self, source: Path, *, source_label: str | None = None,
+                market_source: str | None = None) -> dict:
         manifest, files, digest = inspect_package(source)
         plugin_id = manifest["id"]
         with self._lock:
@@ -321,23 +572,23 @@ class PluginManager:
             state = self._read()
             destination = self._path("packages", plugin_id)
             if plugin_id in state["plugins"] or destination.exists():
-                raise PluginError("相同 ID 已安装；第一版不覆盖更新，请停用并卸载旧版后安装。")
+                raise PluginError("相同 ID 已安装，请使用市场升级动作，或卸载后安装。")
             if len(state["plugins"]) >= MAX_PLUGINS:
                 raise PluginError("最多安装 16 个插件。")
             self._path("packages").mkdir(parents=True, exist_ok=True)
             stage = Path(tempfile.mkdtemp(prefix=".install-", dir=self._path("packages")))
             moved = False
             try:
-                for name, content in files.items():
-                    target = stage / name
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(content)
+                self._write_package(stage, files)
                 os.replace(stage, destination)
                 moved = True
                 record = {"id": plugin_id, "manifest": manifest, "digest": digest,
                           "source": source_label or str(Path(source).absolute()),
-                          "enabled": False, "tools": [], "python": "", "error": "",
+                          "enabled": False, "trustPolicy": "ask", "tools": [], "python": "", "error": "",
+                          "skillFiles": discover_skill_files(manifest, files),
                           "generation": uuid.uuid4().hex}
+                if market_source is not None:
+                    record["marketSource"] = market_source
                 state["plugins"][plugin_id] = record
                 self._write(state)
             except Exception:
@@ -345,6 +596,154 @@ class PluginManager:
                 raise
         _invalidate()
         return copy.deepcopy(record)
+
+    def upgrade(self, plugin_id: str, new_source: Path, *, expected_generation: str,
+                source_label: str | None = None, market_source: str | None = None,
+                should_stop=lambda: False) -> dict:
+        """Commit an inspected replacement after draining this plugin's calls."""
+        manifest, files, digest = inspect_package(new_source)
+        if manifest["id"] != plugin_id:
+            raise PluginError("新包的插件 ID 与已安装插件不符。")
+
+        def check_cancelled():
+            if should_stop():
+                raise PluginUpgradeCancelled("插件升级已取消。")
+            if self._closed:
+                raise PluginError("程序正在退出，插件升级未提交。")
+
+        with self._lock:
+            self._require_available(plugin_id)
+            check_cancelled()
+            old = self._record(self._read(), plugin_id)
+            if not expected_generation or expected_generation != old["generation"]:
+                raise PluginRevisionConflict("插件状态已变化，请刷新后重新选择版本。")
+            if old.get("devLink"):
+                raise PluginError("开发链接插件不能通过市场更新。")
+            if manifest["version"] == old["manifest"]["version"]:
+                raise PluginError("该版本已安装，请选择不同的版本。")
+            destination = self._path("packages", plugin_id)
+            stage = self._path("packages", f".upgrade-stage-{plugin_id}")
+            backup = self._path("packages", f".upgrade-backup-{plugin_id}")
+            if stage.exists() or backup.exists():
+                raise PluginError("之前的升级临时目录尚未清理，请稍后重试。")
+            self._upgrading.add(plugin_id)
+
+        runner = None
+        try:
+            _invalidate()
+            stage.mkdir()
+            self._write_package(stage, files)
+            deadline = time.monotonic() + UPGRADE_DRAIN_TIMEOUT
+            with self._operations:
+                while plugin_id in self._active:
+                    check_cancelled()
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise PluginError("等待插件在途操作结束超时，升级未提交。")
+                    self._operations.wait(min(0.1, remaining))
+                check_cancelled()
+                current = self._record(self._read(), plugin_id)
+                if current["generation"] != old["generation"]:
+                    raise PluginRevisionConflict("插件状态已变化，请刷新后重试升级。")
+                self._stop_plugin_locked(plugin_id)
+                old_manifest_disk, old_files_disk, _ = inspect_package(destination)
+                self._verify_manifest_package(current, package=destination)
+                old_skills_hash = skills_digest(old_manifest_disk, old_files_disk)
+
+            candidate = dict(old, manifest=manifest, digest=digest, enabled=False,
+                             tools=[], error="", skillFiles=discover_skill_files(manifest, files),
+                             generation=uuid.uuid4().hex)
+            if source_label is not None:
+                candidate["source"] = source_label
+            if market_source is not None:
+                candidate["marketSource"] = market_source
+            previous_market = old.get("marketSource")
+            changed_market = previous_market is not None and market_source != previous_market
+            changed_download = source_label is not None and not _same_package_source(old.get("source", ""), source_label)
+            changes = {
+                "permissionsChanged": manifest["permissions"] != old["manifest"]["permissions"],
+                "runtimeChanged": manifest["runtime"] != old["manifest"]["runtime"],
+                "configSchemaChanged": manifest.get("configSchema", []) != old["manifest"].get("configSchema", []),
+                "skillsChanged": skills_digest(manifest, files) != old_skills_hash,
+                "sourceChanged": changed_market or changed_download,
+                "isolationChanged": False,
+                "tools": None,
+            }
+            review = any(changes.values())
+            if old["enabled"] and not review:
+                launch, _ = self._launch_settings(candidate, old["python"])
+                changes["isolationChanged"] = _isolation_record(launch) != (old.get("isolation") or {"mode": "trusted"})
+                review = changes["isolationChanged"]
+                if not review:
+                    with self._lock:
+                        check_cancelled()
+                        runner = self._reserve(plugin_id, self._runner(candidate), for_upgrade=True)
+                    try:
+                        tools = self._discover_tools(
+                            candidate, runner, launch, old["python"], package=stage,
+                            should_stop=lambda: should_stop() or self._closed,
+                        )
+                    except PluginError:
+                        check_cancelled()
+                        raise
+                    # The list order can affect what the model sees, but has
+                    # no bearing on which concrete tools are authorized.
+                    changes["tools"] = _tool_changes(old["tools"], tools)
+                    review = any(changes["tools"].values())
+                    candidate.update(tools=tools, enabled=not review,
+                                     isolation=_isolation_record(launch))
+            if review:
+                candidate["error"] = "插件版本发生变化，请查看权限与设置后重新确认启用。"
+
+            with self._lock:
+                check_cancelled()
+                state = self._read()
+                current = self._record(state, plugin_id)
+                if current["generation"] != old["generation"]:
+                    raise PluginRevisionConflict("插件状态已变化，请刷新后重试升级。")
+                if candidate["enabled"]:
+                    launch, _ = self._launch_settings(candidate, old["python"])
+                    if candidate["isolation"] != _isolation_record(launch):
+                        changes["isolationChanged"] = review = True
+                        candidate.update(enabled=False, error="受限运行方式发生变化，请重新确认启用。")
+                    else:
+                        self._check_tool_limit(state, plugin_id, candidate["tools"])
+                self._verify_manifest_package(candidate, package=stage)
+                self._verify_manifest_package(current, package=destination)
+                # Committed state is the recovery record across both renames.
+                # No call can cross the swap while this plugin is reserved.
+                check_cancelled()
+                replace_file(destination, backup)
+                try:
+                    replace_file(stage, destination)
+                    state["plugins"][plugin_id] = candidate
+                    self._write(state)
+                except Exception:
+                    self._recover_upgrade(self._record(self._read(), plugin_id))
+                    raise
+                self._discard_upgrade_dir(backup)
+            return {
+                "id": plugin_id, "previousVersion": old["manifest"]["version"],
+                "version": manifest["version"], "generation": candidate["generation"],
+                "enabled": candidate["enabled"], "requiresConfirmation": review, "changes": changes,
+            }
+        except Exception as exc:
+            if isinstance(exc, OSError):
+                raise PluginError("插件文件暂时无法替换，升级未提交。") from exc
+            raise
+        finally:
+            # Preserve the pending replacement as well as the backup if an
+            # interrupted rollback still needs to be recovered on the next read.
+            try:
+                if not backup.exists():
+                    self._discard_upgrade_dir(stage)
+            finally:
+                with self._operations:
+                    if runner is not None:
+                        self._release(plugin_id, runner)
+                    self._upgrading.remove(plugin_id)
+                    self._operations.notify_all()
+                _invalidate()
 
     def install_mcp_servers(self, raw_json: str, *, source_label: str = "mcpServers JSON") -> list[dict]:
         """Import one or more servers from standard ``mcpServers`` JSON (disabled by default)."""
@@ -387,6 +786,7 @@ class PluginManager:
                         "digest": digest,
                         "source": source_label,
                         "enabled": False,
+                        "trustPolicy": "ask",
                         "tools": [],
                         "python": "",
                         "error": "",
@@ -403,135 +803,294 @@ class PluginManager:
         _invalidate()
         return copy.deepcopy(installed)
 
-    def _evict_idle_locked(self) -> list[PersistentMCPSession]:
-        stale: list[PersistentMCPSession] = []
+    def _stop_plugin_locked(self, plugin_id: str, *, cancel_active: bool = False) -> None:
+        runner = self._active.get(plugin_id) if cancel_active else None
+        pooled = self._pool.get(plugin_id)
+        if runner is not None:
+            runner.cancel()
+        if pooled is not None:
+            session = pooled[1]
+            if session is not runner:
+                session.close()
+            self._pool.pop(plugin_id)
+
+    def _evict_idle_locked(self) -> None:
         for pid, (_gen, session) in list(self._pool.items()):
-            if pid in self._active:
+            if pid in self._active or pid in self._upgrading:
                 continue
             if not session.is_alive() or session.is_idle(self._pool_idle_ttl):
-                self._pool.pop(pid, None)
-                stale.append(session)
-        return stale
+                self._stop_plugin_locked(pid)
 
-    def _pop_pooled_locked(self, plugin_id: str) -> PersistentMCPSession | None:
-        entry = self._pool.pop(plugin_id, None)
-        return entry[1] if entry else None
-
-    def _reserve(self, plugin_id, runner=None):
+    def _require_available(self, plugin_id: str) -> None:
         if self._closed:
             raise PluginError("程序正在退出。")
+        if plugin_id in self._upgrading:
+            raise PluginError("该插件正在更新，请等待升级完成。")
+
+    def _reserve(self, plugin_id, runner=None, *, for_upgrade=False):
+        if not for_upgrade:
+            self._require_available(plugin_id)
         if plugin_id in self._active:
             raise PluginError("该插件有操作正在执行，请等待完成。")
         if len(self._active) >= MAX_CONCURRENT:
             raise PluginError("插件并发已达上限，请稍后手动重试。")
-        active_runner = runner if runner is not None else MCPProcess()
-        self._active[plugin_id] = active_runner
-        return active_runner
+        runner = runner if runner is not None else MCPProcess()
+        self._active[plugin_id] = runner
+        return runner
 
-    def _verified_entry(self, record) -> Path:
-        package = self._path("packages", record["id"])
+    def _release(self, plugin_id, runner) -> None:
+        with self._operations:
+            if self._active.get(plugin_id) is runner:
+                self._active.pop(plugin_id)
+                self._operations.notify_all()
+
+    def _package_dir(self, record: dict) -> Path:
+        if record.get("devLink"):
+            dev_path = Path(str(record.get("devPath") or ""))
+            if not dev_path.is_absolute() or not dev_path.is_dir():
+                raise PluginError("开发模式链接的插件目录不存在，请检查源路径或移除链接。")
+            reject_link(dev_path)
+            return dev_path
+        return self._path("packages", record["id"])
+
+    def link_dev(self, source: Path) -> dict:
+        """Link a local source directory in dev mode without copying package files."""
+        source_dir = Path(source).absolute()
+        if not source_dir.exists():
+            raise PluginError("插件源目录不存在。")
+        reject_link(source_dir)
+        if not source_dir.is_dir():
+            raise PluginError("开发模式链接需要选择本地插件文件夹（不支持 ZIP）。")
+        manifest, files, digest = inspect_package(source_dir)
+        plugin_id = manifest["id"]
+        with self._lock:
+            if self._closed:
+                raise PluginError("程序正在退出。")
+            state = self._read()
+            destination = self._path("packages", plugin_id)
+            if plugin_id in state["plugins"] or destination.exists():
+                raise PluginError("相同 ID 的插件已安装；请先停用并卸载后再以开发模式链接。")
+            if len(state["plugins"]) >= MAX_PLUGINS:
+                raise PluginError("最多安装 16 个插件。")
+            record = {
+                "id": plugin_id,
+                "manifest": manifest,
+                "digest": digest,
+                "source": f"dev:{source_dir}",
+                "devLink": True,
+                "devPath": str(source_dir),
+                "enabled": False,
+                "trustPolicy": "ask",
+                "tools": [],
+                "python": "",
+                "error": "",
+                "skillFiles": discover_skill_files(manifest, files),
+                "generation": uuid.uuid4().hex,
+            }
+            state["plugins"][plugin_id] = record
+            self._write(state)
+        _invalidate()
+        return copy.deepcopy(record)
+
+    def reload_dev(self, plugin_id: str, *, python: str = "", should_stop=lambda: False) -> dict:
+        """Re-inspect a dev-linked folder, refresh digest/skills/tools, and drop stale keepAlive sessions."""
+        runner = None
+        with self._lock:
+            self._require_available(plugin_id)
+            state = self._read()
+            record = self._record(state, plugin_id)
+            if not record.get("devLink"):
+                raise PluginError("只有开发模式链接的插件支持一键重载。")
+            if plugin_id in self._active:
+                raise PluginError("该插件有操作正在执行，请等待完成。")
+            dev_dir = self._package_dir(record)
+            manifest, files, digest = inspect_package(dev_dir)
+            if manifest["id"] != plugin_id:
+                raise PluginError("开发目录中的 plugin.json ID 与已链接插件不一致。")
+            was_enabled = bool(record["enabled"])
+            effective_python = python or record.get("python") or default_python()
+            skill_files = discover_skill_files(manifest, files)
+            generation = uuid.uuid4().hex
+            self._stop_plugin_locked(plugin_id, cancel_active=True)
+            if not was_enabled:
+                record.update(
+                    manifest=manifest,
+                    digest=digest,
+                    skillFiles=skill_files,
+                    tools=[],
+                    error="",
+                    generation=generation,
+                )
+                self._write(state)
+                result = copy.deepcopy(record)
+            else:
+                candidate = dict(record, manifest=manifest, digest=digest, skillFiles=skill_files)
+                launch, interpreter = self._launch_settings(candidate, effective_python)
+                runner = self._reserve(plugin_id, self._runner(candidate))
+                record.update(
+                    manifest=manifest,
+                    digest=digest,
+                    skillFiles=skill_files,
+                    enabled=False,
+                    tools=[],
+                    error="",
+                    generation=generation,
+                )
+                try:
+                    self._write(state)
+                except Exception:
+                    self._release(plugin_id, runner)
+                    raise
+                snapshot = copy.deepcopy(record)
+                result = None
+        _invalidate()
+        if result is not None:
+            return result
+        try:
+            tools = self._discover_tools(snapshot, runner, launch, effective_python, package=dev_dir,
+                                         should_stop=lambda: should_stop() or self._closed)
+            with self._lock:
+                state = self._read()
+                record = self._record(state, plugin_id)
+                if self._closed or record["generation"] != generation:
+                    raise PluginError("插件状态已变化，忽略迟到的重载结果。")
+                self._check_tool_limit(state, plugin_id, tools)
+                runtime = snapshot["manifest"]["runtime"]
+                if runtime["kind"] == "http":
+                    target_label = runtime["url"]
+                elif interpreter is not None:
+                    target_label = str(interpreter)
+                else:
+                    target_label = " ".join([runtime["command"], *runtime["args"]])
+                record.update(
+                    enabled=True,
+                    tools=tools,
+                    python=target_label,
+                    error="",
+                    isolation=_isolation_record(launch),
+                )
+                self._write(state)
+                return copy.deepcopy(record)
+        except Exception as exc:
+            self._save_error(plugin_id, generation, exc, disable=True)
+            raise
+        finally:
+            if runner is not None:
+                self._release(plugin_id, runner)
+            _invalidate()
+
+    def _verify_manifest_package(self, record, *, package: Path) -> None:
         manifest, _, digest = inspect_package(package)
         if digest != record["digest"] or manifest != record["manifest"]:
-            raise PluginError("插件文件已变化，不能沿用旧授权；请卸载后重新安装。")
-        return self._path("packages", record["id"], manifest["runtime"]["entry"])
-
-    def _verify_manifest_package(self, record) -> None:
-        """命令型与远程 HTTP 型插件被篡改的防线：包内容变化必须反映在 digest 上。"""
-        package = self._path("packages", record["id"])
-        manifest, _, digest = inspect_package(package)
-        if digest != record["digest"] or manifest != record["manifest"]:
+            if record.get("devLink"):
+                raise PluginError("开发模式插件文件已变化，请先点击“重载”以刷新授权。")
             raise PluginError("插件文件已变化，不能沿用旧授权；请卸载后重新安装。")
 
-    def _launch_argv(self, record, python: str) -> tuple[list[str], dict[str, str] | None, Path | None]:
-        """按运行时类型返回 (argv, 固定环境变量, python 入口或 None)。"""
+    def _launch_argv(self, record, *, package: Path) -> tuple[list[str], dict[str, str] | None, Path | None]:
+        """Return the launch arguments for the exact bytes approved by the host."""
+        self._verify_manifest_package(record, package=package)
         runtime = record["manifest"]["runtime"]
         kind = runtime.get("kind")
         if kind == "command-stdio":
-            self._verify_manifest_package(record)
-            argv = [runtime["command"], *runtime.get("args", [])]
-            return argv, dict(runtime.get("env") or {}), None
+            return [runtime["command"], *runtime.get("args", [])], dict(runtime.get("env") or {}), None
         if kind == "http":
-            self._verify_manifest_package(record)
             return [], None, None
-        entry = self._verified_entry(record)
-        return [], None, entry
+        return [], None, package / runtime["entry"]
+
+    def _runner(self, record):
+        return MCPHttpClient() if record["manifest"]["runtime"]["kind"] == "http" else MCPProcess()
+
+    def _launch_settings(self, record, python: str) -> tuple[dict, Path | None]:
+        if record["manifest"]["runtime"]["kind"] != "python-stdio":
+            return {"mode": "trusted"}, None
+        launch = _launch_mode()
+        if launch.get("interpreter") is not None:
+            if record.get("devLink"):
+                raise PluginError("开发模式链接的插件仅支持信任模式运行，不能在受限沙箱模式下启动。")
+            return launch, launch["interpreter"]
+        interpreter = Path(python)
+        if not python or not interpreter.is_absolute() or not interpreter.is_file():
+            raise PluginError("请选择已安装的 Python 解释器绝对路径；不会自动安装依赖。")
+        if getattr(sys, "frozen", False) and interpreter.resolve() == Path(sys.executable).resolve():
+            raise PluginError("打包版需要独立 Python 解释器，不能使用 PersonAI.exe。")
+        return launch, interpreter
+
+    def _discover_tools(self, record, runner, launch, python: str, *, package: Path,
+                        should_stop=lambda: False) -> list[dict]:
+        plugin_id = record["id"]
+        runtime = record["manifest"]["runtime"]
+        sandboxed = launch.get("interpreter")
+        argv, fixed_env, entry = self._launch_argv(record, package=package)
+        env_overrides, headers, secrets = self._config.resolve_runtime(
+            plugin_id, record["manifest"], sandboxed=(sandboxed is not None)
+        )
+        merged_env = {**(fixed_env or {}), **env_overrides} or None
+        discover = partial(_discover, secrets=secrets)
+        options = {"timeout": DISCOVERY_TIMEOUT, "should_stop": should_stop}
+        try:
+            if runtime["kind"] == "http":
+                return runner.run(runtime["url"], discover, headers=headers,
+                                  transport=runtime.get("transport", "streamable-http"), **options)
+            if sandboxed is not None:
+                return runner.run_sandboxed(sandboxed, entry, discover, **options)
+            data = self._path("data", plugin_id)
+            data.mkdir(parents=True, exist_ok=True)
+            if entry is not None:
+                return runner.run(python, entry, data, discover, command_env=merged_env, **options)
+            return runner.run("", data / "-", data, discover, command=argv, command_env=merged_env, **options)
+        except PluginError as exc:
+            if secrets:
+                raise PluginError(_scrub_secrets(str(exc), secrets)) from None
+            raise
+        except Exception:
+            if secrets:
+                raise PluginError("插件工具发现失败。") from None
+            raise
+
+    def _check_tool_limit(self, state: dict, plugin_id: str, tools: list[dict]) -> None:
+        total = sum(len(r["tools"]) for k, r in state["plugins"].items()
+                    if k != plugin_id and r["enabled"])
+        if total + len(tools) > MAX_ACTIVE_TOOLS:
+            raise PluginError("启用工具总数超过 48 项，请先停用不需要的插件。")
 
     def enable(self, plugin_id: str, *, trusted: bool, python: str,
                expected_digest: str) -> dict:
         if trusted is not True:
             raise PluginError("启用会运行本地程序或连接外部服务，必须先由用户确认信任。")
-        stale_session: PersistentMCPSession | None = None
         with self._lock:
+            self._require_available(plugin_id)
             state = self._read()
             record = self._record(state, plugin_id)
             if expected_digest != record["digest"]:
                 raise PluginError("插件版本已变化，请重新查看后确认。")
-            kind = record["manifest"]["runtime"].get("kind")
-            is_command = kind == "command-stdio"
-            is_http = kind == "http"
-            launch = {"mode": "trusted"} if (is_command or is_http) else _launch_mode()
-            sandboxed = launch.get("interpreter")
-            if sandboxed is not None:
-                # The host-configured runtime replaces the user-chosen interpreter.
-                interpreter = sandboxed
-            elif not is_command and not is_http:
-                interpreter = Path(python)
-                if not python or not interpreter.is_absolute() or not interpreter.is_file():
-                    raise PluginError("请选择已安装的 Python 解释器绝对路径；不会自动安装依赖。")
-                if getattr(sys, "frozen", False) and interpreter.resolve() == Path(sys.executable).resolve():
-                    raise PluginError("打包版需要独立 Python 解释器，不能使用 PersonAI.exe。")
-            else:
-                interpreter = None
-            runner = self._reserve(plugin_id, MCPHttpClient() if is_http else MCPProcess())
-            stale_session = self._pop_pooled_locked(plugin_id)
+            launch, interpreter = self._launch_settings(record, python)
+            runner = self._reserve(plugin_id, self._runner(record))
             generation = uuid.uuid4().hex
             record.update(enabled=False, generation=generation, tools=[], error="")
             try:
+                self._stop_plugin_locked(plugin_id)
                 self._write(state)
             except Exception:
-                self._active.pop(plugin_id, None)
+                self._release(plugin_id, runner)
                 raise
             snapshot = copy.deepcopy(record)
-        if stale_session is not None:
-            stale_session.close()
         _invalidate()
         try:
-            runtime = snapshot["manifest"]["runtime"]
-            argv, fixed_env, entry = self._launch_argv(snapshot, python)
-            if runtime.get("kind") == "http":
-                tools = runner.run(
-                    runtime["url"],
-                    _discover,
-                    headers=runtime.get("headers") or {},
-                    transport=runtime.get("transport", "streamable-http"),
-                    timeout=DISCOVERY_TIMEOUT,
-                )
-            elif sandboxed is not None:
-                tools = runner.run_sandboxed(sandboxed, entry, _discover, timeout=DISCOVERY_TIMEOUT)
-            elif entry is not None:
-                data = self._path("data", plugin_id)
-                data.mkdir(parents=True, exist_ok=True)
-                tools = runner.run(python, entry, data, _discover, timeout=DISCOVERY_TIMEOUT)
-            else:
-                data = self._path("data", plugin_id)
-                data.mkdir(parents=True, exist_ok=True)
-                tools = runner.run("", data / "-", data, _discover, timeout=DISCOVERY_TIMEOUT,
-                                   command=argv, command_env=fixed_env)
+            package = self._package_dir(snapshot)
+            tools = self._discover_tools(snapshot, runner, launch, python, package=package)
             with self._lock:
                 state = self._read()
                 record = self._record(state, plugin_id)
                 if self._closed or record["generation"] != generation:
                     raise PluginError("插件已停用，忽略迟到的启用结果。")
-                total = sum(len(r.get("tools", [])) for k, r in state["plugins"].items()
-                            if k != plugin_id and r.get("enabled"))
-                if total + len(tools) > MAX_ACTIVE_TOOLS:
-                    raise PluginError("启用工具总数超过 48 项，请先停用不需要的插件。")
-                if runtime.get("kind") == "http":
+                self._check_tool_limit(state, plugin_id, tools)
+                runtime = snapshot["manifest"]["runtime"]
+                if runtime["kind"] == "http":
                     target_label = runtime["url"]
-                elif interpreter:
+                elif interpreter is not None:
                     target_label = str(interpreter)
                 else:
-                    target_label = " ".join(argv)
+                    target_label = " ".join([runtime["command"], *runtime["args"]])
                 record.update(enabled=True, tools=tools,
                               python=target_label, error="",
                               isolation=_isolation_record(launch))
@@ -541,8 +1100,7 @@ class PluginManager:
             self._save_error(plugin_id, generation, exc, disable=True)
             raise
         finally:
-            with self._lock:
-                self._active.pop(plugin_id, None)
+            self._release(plugin_id, runner)
             _invalidate()
 
     def _save_error(self, plugin_id, generation, exc, *, disable=False):
@@ -558,38 +1116,51 @@ class PluginManager:
         except (OSError, PluginError):
             pass  # Do not mask the original failure.
 
-    def disable(self, plugin_id: str) -> None:
-        pooled: PersistentMCPSession | None = None
+    def set_trust_policy(self, plugin_id: str, policy: str, *, expected_generation: str) -> dict:
+        if policy not in TRUST_POLICIES:
+            raise PluginError("无效的插件信任策略。")
         with self._lock:
+            self._require_available(plugin_id)
             state = self._read()
             record = self._record(state, plugin_id)
-            runner = self._active.get(plugin_id)
-            if runner:
-                runner.cancel()
-            pooled = self._pop_pooled_locked(plugin_id)
+            if not expected_generation or record["generation"] != expected_generation:
+                raise PluginRevisionConflict("插件状态已经变化，请刷新后重新设置。")
+            if record["trustPolicy"] == policy:
+                return copy.deepcopy(record)
+            record.update(trustPolicy=policy, generation=uuid.uuid4().hex)
+            self._write(state)
+            # Keep the reservation until the cancelled worker unwinds.
+            self._stop_plugin_locked(plugin_id, cancel_active=True)
+            snapshot = copy.deepcopy(record)
+        _invalidate()
+        return snapshot
+
+    def disable(self, plugin_id: str) -> None:
+        with self._lock:
+            self._require_available(plugin_id)
+            state = self._read()
+            record = self._record(state, plugin_id)
+            self._stop_plugin_locked(plugin_id, cancel_active=True)
             record.update(enabled=False, generation=uuid.uuid4().hex)
             self._write(state)
-        if pooled is not None:
-            pooled.close()
         _invalidate()
 
     def uninstall(self, plugin_id: str) -> None:
-        pooled: PersistentMCPSession | None = None
         with self._lock:
+            self._require_available(plugin_id)
             state = self._read()
             record = self._record(state, plugin_id)
             if record["enabled"] or plugin_id in self._active:
                 raise PluginError("请先停用插件，并等待在途操作结束后卸载。")
-            pooled = self._pop_pooled_locked(plugin_id)
-            # Only disabled packages can be removed. If state saving fails,
-            # retry can remove the stale disabled entry. User data is kept.
-            package = self._path("packages", plugin_id)
-            if package.exists():
-                self._remove_package(package)
+            self._stop_plugin_locked(plugin_id)
+            # Only disabled packages can be removed. Dev-linked plugins only remove
+            # the state entry and NEVER delete the user's workspace source directory.
+            if not record.get("devLink"):
+                package = self._path("packages", plugin_id)
+                if package.exists():
+                    self._remove_package(package)
             del state["plugins"][plugin_id]
             self._write(state)
-        if pooled is not None:
-            pooled.close()
         _invalidate()
 
     def call(self, plugin_id, name, arguments, generation, should_stop=lambda: False):
@@ -599,35 +1170,30 @@ class PluginManager:
             raise PluginError("工具总开关已关闭。")
         if len(json.dumps(arguments, ensure_ascii=False, allow_nan=False)) > 64_000:
             raise PluginError("插件工具参数过大。")
-        stale_sessions: list[PersistentMCPSession] = []
         pooled_session: PersistentMCPSession | None = None
         with self._lock:
-            stale_sessions.extend(self._evict_idle_locked())
+            self._require_available(plugin_id)
             state = self._read()
             record = self._record(state, plugin_id)
             if not record["enabled"] or record["generation"] != generation:
                 raise PluginError("插件已停用或授权版本变化，旧调用不会执行。")
             if name not in {tool["name"] for tool in record["tools"]}:
                 raise PluginError("插件工具未获启用。")
+            if plugin_id in self._active:
+                raise PluginError("该插件有操作正在执行，请等待完成。")
+            self._evict_idle_locked()
             runtime = record["manifest"]["runtime"]
-            kind = runtime.get("kind")
-            is_http = kind == "http"
-            is_command = kind == "command-stdio"
+            is_http = runtime["kind"] == "http"
             use_keep_alive = bool(runtime.get("keepAlive")) and not is_http
             if use_keep_alive:
                 existing_pool = self._pool.get(plugin_id)
                 if existing_pool and existing_pool[0] == generation and existing_pool[1].is_alive():
                     pooled_session = existing_pool[1]
                 elif existing_pool:
-                    self._pool.pop(plugin_id, None)
-                    stale_sessions.append(existing_pool[1])
-            runner = self._reserve(
-                plugin_id,
-                MCPHttpClient() if is_http else (pooled_session if pooled_session is not None else MCPProcess()),
-            )
+                    self._stop_plugin_locked(plugin_id)
+            runner = self._reserve(plugin_id, pooled_session if pooled_session is not None else self._runner(record))
             snapshot = copy.deepcopy(record)
-        for dead in stale_sessions:
-            dead.close()
+        injected_secrets: tuple[str, ...] = ()
         try:
             runtime = snapshot["manifest"]["runtime"]
             kind = runtime.get("kind")
@@ -641,10 +1207,21 @@ class PluginManager:
             if not is_command and not is_http and enabled_as != _isolation_record(launch):
                 raise PluginError("插件运行方式或受限运行时已变化，旧授权失效；请停用后重新启用。")
             sandboxed = launch.get("interpreter")
-            argv, fixed_env, entry = self._launch_argv(snapshot, snapshot.get("python") or "")
+            if snapshot.get("devLink") and sandboxed is not None:
+                raise PluginError("开发模式链接的插件仅支持信任模式运行，不能在受限沙箱模式下启动。")
+            argv, fixed_env, entry = self._launch_argv(snapshot, package=self._package_dir(snapshot))
+            env_overrides, resolved_headers, injected_secrets = self._config.resolve_runtime(
+                plugin_id, snapshot["manifest"], sandboxed=(sandboxed is not None)
+            )
+            merged_env = {**(fixed_env or {}), **env_overrides} or None
+            if pooled_session is not None:
+                # The live process can still have older values if a config
+                # save only partly succeeded or a credential was edited externally.
+                injected_secrets = tuple(dict.fromkeys(pooled_session.redact_values + injected_secrets))
 
             def invoke(rpc):
-                if _discover(rpc) != snapshot["tools"]:
+                tools = _discover(rpc, secrets=injected_secrets)
+                if any(_tool_changes(snapshot["tools"], tools).values()):
                     raise PluginError("插件工具说明发生变化，请停用后重新确认启用。")
                 # Disable/cancel may have happened while discovering.
                 with self._lock:
@@ -658,7 +1235,7 @@ class PluginManager:
                 result = runner.run(
                     runtime["url"],
                     invoke,
-                    headers=runtime.get("headers") or {},
+                    headers=resolved_headers,
                     transport=runtime.get("transport", "streamable-http"),
                     timeout=CALL_TIMEOUT,
                     should_stop=should_stop,
@@ -675,12 +1252,16 @@ class PluginManager:
                         entry=entry,
                         data_dir=data,
                         command=argv if entry is None else None,
-                        command_env=fixed_env if entry is None else None,
+                        command_env=merged_env,
+                        redact_values=injected_secrets,
                     )
                     with self._lock:
-                        if self._closed:
+                        current = self._record(self._read(), plugin_id)
+                        if (self._closed or not current["enabled"]
+                                or current["generation"] != generation or should_stop()):
                             pooled_session.close()
-                            raise PluginError("程序正在退出。")
+                            raise PluginError("插件授权已变化或调用已取消，未启动连接。")
+                        runner = pooled_session
                         self._active[plugin_id] = pooled_session
                         self._pool[plugin_id] = (generation, pooled_session)
                 result = pooled_session.run(invoke, timeout=CALL_TIMEOUT, should_stop=should_stop)
@@ -689,12 +1270,13 @@ class PluginManager:
                 data.mkdir(parents=True, exist_ok=True)
                 if entry is not None:
                     result = runner.run(snapshot["python"], entry, data, invoke,
-                                        timeout=CALL_TIMEOUT, should_stop=should_stop)
+                                        timeout=CALL_TIMEOUT, should_stop=should_stop,
+                                        command_env=merged_env)
                 else:
                     result = runner.run("", data / "-", data, invoke,
                                         timeout=CALL_TIMEOUT, should_stop=should_stop,
-                                        command=argv, command_env=fixed_env)
-            text = _extract_content_text(result)
+                                        command=argv, command_env=merged_env)
+            text = _scrub_secrets(_extract_content_text(result), injected_secrets)
             if result.get("isError"):
                 self._save_error(plugin_id, generation, PluginError("插件工具报告执行失败。"))
                 return ToolResult(ok=False, content="", error=text)
@@ -705,16 +1287,19 @@ class PluginManager:
                 with self._lock:
                     if self._pool.get(plugin_id) == (generation, pooled_session):
                         self._pool.pop(plugin_id, None)
+            if injected_secrets:
+                message = (_scrub_secrets(str(exc), injected_secrets) if isinstance(exc, PluginError)
+                           else "插件执行失败。")
+                exc = PluginError(message)
             self._save_error(plugin_id, generation, exc)
-            raise
+            raise exc from None
         finally:
-            with self._lock:
-                self._active.pop(plugin_id, None)
+            self._release(plugin_id, runner)
 
     def register_tools(self, registry):
         from ..tools.types import ToolSpec
         for record in self.list_plugins():
-            if not record.get("enabled"):
+            if not record.get("enabled") or record["upgrading"]:
                 continue
             is_http = record["manifest"]["runtime"].get("kind") == "http"
             prefix = "远程 MCP" if is_http else "本地插件"
@@ -723,18 +1308,20 @@ class PluginManager:
                 def invoke(args, should_stop=lambda: False, pid=record["id"],
                            name=tool["name"], generation=record["generation"]):
                     return self.call(pid, name, args, generation, should_stop)
+                confirm, risk = _tool_policy(record["trustPolicy"], tool)
                 registry.register(ToolSpec(capabilities=caps,
                     name=_tool_name(record["id"], tool["name"]),
                     description=f"[{prefix} {record['manifest']['name']}] {tool['description']}",
                     parameters=tool["inputSchema"], handler=invoke, cancellable_handler=invoke,
-                    requires_confirmation=True, risk="high", strong_confirmation=True,
-                    untrusted_output=True,
+                    requires_confirmation=confirm, risk=risk, strong_confirmation=confirm,
+                    untrusted_output=True, remote_guest_allowed=False,
                     display_name=f"{prefix}「{record['manifest']['name']}」的工具 {tool['name']}",
                 ))
 
     def shutdown(self):
-        with self._lock:
+        with self._operations:
             self._closed = True
+            self._operations.notify_all()
             runners = list(self._active.values())
             pooled = [session for _gen, session in self._pool.values()]
             self._pool.clear()
