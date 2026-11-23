@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactElement } from 'react';
 import type { AdminClient } from './api';
-import { Notice, ResourceStatus, useResource, useToast } from './common';
+import { Empty, Notice, ResourceStatus, useResource, useToast } from './common';
 import { ActionStatus, useAdminAction } from './actions';
 import { VoicePreview } from './VoicePreview';
 import { QQEmojiLibrary } from './QQEmojiLibrary';
@@ -11,10 +11,21 @@ import { Icon } from './icons';
 
 type Field = { key:string; label:string; default:any; kind:string; choices?: any[]; minimum?:number; maximum?:number; hint?:string; advanced?:boolean };
 
+const toolChoiceLabels: Record<string, string> = {
+  web_search: '联网搜索',
+  fetch_url: '读取网页',
+  recall_memory: '回忆过往对话',
+  search_knowledge: '查询知识包',
+  get_group_members: '查询本群成员',
+  send_emoji: '发送表情包',
+  get_time: '获取当前时间',
+  get_weather: '查询天气',
+  calculator: '计算器',
+};
+
 /**
- * 工具勾选列表：后端给出全部可选工具（含「不可选」标记），前端渲染成复选框。
- * 可选工具紧凑排成两列；不可选的一整排折进一行说明——它们勾不了，
- * 平铺十几个灰色复选框只会把表单撑长，而且什么也做不了。
+ * 外部渠道工具权限：默认提供「仅纯聊天 / 全部安全工具」一键预设，
+ * 将逐个工具复选框折叠进高级微调，避免每次新增安全工具都手动打勾。
  */
 function ToolChoiceList({ id, disabled, field, values, onChange }: {
   id: string; disabled?: boolean; field: Field; values: string[]; onChange: (value: string[]) => void;
@@ -23,26 +34,52 @@ function ToolChoiceList({ id, disabled, field, values, onChange }: {
   const selected = new Set(values);
   const available = choices.filter(choice => !choice.disabled);
   const unavailable = choices.filter(choice => choice.disabled);
+  const labelFor = (choice: { id: string; label: string }) =>
+    choice.label && choice.label !== choice.id ? choice.label : (toolChoiceLabels[choice.id] || choice.id);
+  const selectedItems = available.filter(choice => selected.has(choice.id));
+  const selectedCount = selectedItems.length;
+  const mode: 'chat-only' | 'all-safe' | 'custom' =
+    selectedCount === 0 ? 'chat-only' : selectedCount === available.length ? 'all-safe' : 'custom';
   const toggle = (name: string, checked: boolean) => {
     const next = new Set(selected);
     if (checked) next.add(name); else next.delete(name);
     onChange(available.filter(c => next.has(c.id)).map(c => c.id));
   };
   if (!available.length) return <p className="muted">当前没有可开放的工具。</p>;
-  return <div id={id}>
-    <div className="tool-choice-list" role="group" aria-label={field.label}>
-      {available.map(choice => {
-        const checked = selected.has(choice.id);
-        return <label key={choice.id} className="check tool-choice">
-          <input type="checkbox" checked={checked} disabled={disabled}
-            onChange={event => toggle(choice.id, event.target.checked)} />
-          <span>{choice.label}</span>
-        </label>;
-      })}
+  return <div id={id} className="tool-choice-control">
+    <div className="tool-preset-bar" role="group" aria-label={field.label + '快捷预设'}>
+      <button type="button" className={'tool-preset-btn' + (mode === 'chat-only' ? ' active' : '')}
+        aria-pressed={mode === 'chat-only'} disabled={disabled}
+        onClick={() => onChange([])}>仅纯聊天</button>
+      <button type="button" className={'tool-preset-btn' + (mode === 'all-safe' ? ' active' : '')}
+        aria-pressed={mode === 'all-safe'} disabled={disabled}
+        onClick={() => onChange(available.map(c => c.id))}>全部安全工具</button>
+      {mode === 'custom' && <span className="tool-preset-pill" aria-live="polite">自定义 · {selectedCount}/{available.length}</span>}
     </div>
-    {unavailable.length > 0 && <small className="muted tool-choice-unavailable">
-      另有 {unavailable.length} 个工具涉及本地文件、命令或屏幕，不对外部渠道开放。
-    </small>}
+    <p className="muted tool-preset-summary">
+      {mode === 'chat-only'
+        ? '当前仅纯聊天，不调用外部工具。'
+        : mode === 'all-safe'
+          ? `已开放全部 ${available.length} 项安全工具，无需逐个勾选。`
+          : `已开放：${selectedItems.map(labelFor).join('、')}`}
+    </p>
+    <details className="tool-choice-advanced">
+      <summary>高级：按单个工具微调（已选 {selectedCount}/{available.length}）</summary>
+      <div className="tool-choice-list" role="group" aria-label={field.label}>
+        {available.map(choice => {
+          const checked = selected.has(choice.id);
+          const displayLabel = labelFor(choice);
+          return <label key={choice.id} className="check tool-choice" title={choice.id}>
+            <input type="checkbox" checked={checked} disabled={disabled}
+              onChange={event => toggle(choice.id, event.target.checked)} />
+            <span>{displayLabel}</span>
+          </label>;
+        })}
+      </div>
+      {unavailable.length > 0 && <small className="muted tool-choice-unavailable">
+        另有 {unavailable.length} 个工具涉及本地文件、命令或屏幕，已自动屏蔽，不对外部渠道开放。
+      </small>}
+    </details>
   </div>;
 }
 type LocalModel = { key:string; label:string; sizeHint:number; purpose:'asr'|'kws'; ready:boolean; downloading:boolean; downloaded:number; total:number; error:string };
@@ -56,12 +93,89 @@ const PLUGIN_PANELS: Record<string, (props: { client: AdminClient; revision: str
   'qq-emoji': ({ client, revision, dirty }) => <QQEmojiLibrary client={client} settingsRevision={revision} settingsDirty={dirty} />,
 };
 
-export function ConfigPage({ client, section, title, description = '调整配置后点击保存。', panels = [], statusText = {} }: {
+type ApprovalEffect = 'allow' | 'ask' | 'deny';
+type ApprovalRule = {
+  id: number;
+  revision: number;
+  session_id: string | null;
+  session_title: string | null;
+  root: string;
+  directory: string;
+  tool: string;
+  effect: ApprovalEffect;
+};
+const approvalEffects: Record<ApprovalEffect, string> = { allow: '自动允许', ask: '每次确认', deny: '拒绝' };
+const approvalTools: Record<string, string> = { save_document: '保存文档', write_file: '写入文件（含覆盖）', edit_file: '编辑文件' };
+
+function ApprovalRulesSection({ client, standalone = false }: { client: AdminClient; standalone?: boolean }) {
+  const resource = useResource<{ items: ApprovalRule[] }>(client, '/approval-rules');
+  const [busy, setBusy] = useState(false);
+  const [issue, setIssue] = useState('');
+  const items = resource.data?.items || [];
+  async function update(rule: ApprovalRule, effect: ApprovalEffect | 'revoke') {
+    if (busy) return;
+    setBusy(true);
+    setIssue('');
+    try {
+      const updated = await client.request<{ items: ApprovalRule[] }>('/approval-rules/' + rule.id, 'PUT', {
+        revision: rule.revision, effect,
+      });
+      resource.setData(updated);
+    } catch (error) {
+      setIssue(error instanceof Error ? error.message : '更新权限规则失败');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <section className={'panel approval-rules-panel' + (standalone ? '' : ' embedded')} aria-label="已保存的目录授权">
+    <div className="panel-heading">
+      <div>
+        {standalone
+          ? <h1>权限规则</h1>
+          : <h2>已保存的目录授权{resource.data && <span className="count-badge">{items.length}</span>}</h2>}
+        <p className="muted">在对话写入确认卡中勾选记住授权后，可在这里统一修改或撤销。冲突时按拒绝、每次确认、自动允许处理。</p>
+      </div>
+      <button type="button" onClick={resource.reload} disabled={busy}>刷新</button>
+    </div>
+    <ResourceStatus {...resource} />
+    {issue && <Notice error>{issue}</Notice>}
+    {resource.data && items.length === 0 && (standalone
+      ? <Empty>暂无已保存的权限规则。</Empty>
+      : <p className="muted approval-rules-empty">暂无已保存的目录授权。在对话确认卡中记住授权后，会自动出现在这里。</p>)}
+    {items.map(rule => <div className="approval-rule-row" key={rule.id}>
+      <div className="approval-rule-meta">
+        <strong>{approvalTools[rule.tool] || rule.tool}</strong>
+        <small>{rule.session_id ? '会话 · ' + (rule.session_title || '未命名会话') : '工作区 · ' + rule.root}</small>
+        <small className="approval-rule-dir">{rule.directory}</small>
+      </div>
+      <div className="approval-rule-controls">
+        <label className="approval-rule-select"><span>策略</span><select value={rule.effect} disabled={busy} onChange={e => {
+          const effect = e.target.value;
+          if (effect === 'allow' || effect === 'ask' || effect === 'deny') void update(rule, effect);
+        }}>
+          {(Object.keys(approvalEffects) as ApprovalEffect[]).map(effect =>
+            <option value={effect} key={effect}>{approvalEffects[effect]}</option>)}
+        </select></label>
+        <button type="button" className="danger" onClick={() => void update(rule, 'revoke')} disabled={busy}>撤销</button>
+      </div>
+    </div>)}
+  </section>;
+}
+
+export function ApprovalRulesPage({ client }: { client: AdminClient }) {
+  return <ApprovalRulesSection client={client} standalone />;
+}
+
+export function ConfigPage({ client, section, title, description = '调整配置后点击保存。', panels = [], statusText = {}, embedded = false, reloadSignal = 0 }: {
   client: AdminClient; section: string; title: string; description?: string;
   /** A plugin page's core panels, by name (decision 0017). */
   panels?: string[];
   /** A plugin's own status and error codes -> text. */
   statusText?: Record<string, string>;
+  /** Render as a secondary stacked section card (h2 heading) inside a composite tab. */
+  embedded?: boolean;
+  /** Increment to trigger an external reload (e.g. after a sibling preset button saves). */
+  reloadSignal?: number;
 }) {
   const resource = useResource<Config>(client, '/config/' + section);
   const [draft, setDraft] = useState<Record<string, any>>({});
@@ -73,13 +187,21 @@ export function ConfigPage({ client, section, title, description = '调整配置
   // 看起来就是输入框闪了一下。
   const draftRef = useRef<Record<string, any>>({});
   draftRef.current = draft;
+  const lastServerJsonRef = useRef<string>('');
   useEffect(() => {
     if (!resource.data) return;
-    if (JSON.stringify(draftRef.current) === JSON.stringify(resource.data.values)
-        || !draftRef.current || Object.keys(draftRef.current).length === 0) {
+    const nextJson = JSON.stringify(resource.data.values);
+    const draftJson = JSON.stringify(draftRef.current);
+    if (!lastServerJsonRef.current || draftJson === lastServerJsonRef.current || draftJson === nextJson) {
       setDraft(resource.data.values);
+      lastServerJsonRef.current = nextJson;
     }
   }, [resource.data]);
+  const reloadRef = useRef(resource.reload);
+  reloadRef.current = resource.reload;
+  useEffect(() => {
+    if (reloadSignal > 0) reloadRef.current();
+  }, [reloadSignal]);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const dirty = !resource.data || JSON.stringify(draft) !== JSON.stringify(resource.data.values);
@@ -128,19 +250,27 @@ export function ConfigPage({ client, section, title, description = '调整配置
     finally { setSaving(false); }
   };
   const run = (action: string, label: string, confirmed = false) => { void operation.run({ action, confirmed }, label); };
-  return <>
-    <div className="panel-heading"><div><h1>{title}</h1><p className="muted">{description}</p></div><div className="row-actions">
-      {resource.data && <span className="save-state" role="status">{dirty ? '有未保存的修改' : '已同步'}</span>}
-      <button disabled={busy} onClick={resource.reload}><Icon name="refresh" size={15} />刷新</button>
-      <button type="submit" form={formId} className="primary" disabled={!resource.data || busy || !dirty}><Icon name="check" size={15} />{saving ? '保存中…' : '保存设置'}</button>
-    </div></div>
+  const visibleBasicFields = (resource.data?.fields || []).filter(field => {
+    if (field.advanced) return false;
+    if (section === 'recall' && !draft.embeddingEnabled && (field.key === 'providerId' || field.key === 'model')) return false;
+    return true;
+  });
+  const content = <>
+    <div className={'panel-heading' + (embedded ? ' config-embedded-head' : '')}>
+      <div>{embedded ? <h2>{title}</h2> : <h1>{title}</h1>}<p className="muted">{description}</p></div>
+      <div className="row-actions">
+        {resource.data && <span className="save-state" role="status">{dirty ? '有未保存的修改' : '已同步'}</span>}
+        <button type="button" disabled={busy} onClick={resource.reload}><Icon name="refresh" size={15} />刷新</button>
+        <button type="submit" form={formId} className="primary" disabled={!resource.data || busy || !dirty}><Icon name="check" size={15} />{saving ? '保存中…' : '保存设置'}</button>
+      </div>
+    </div>
     <div className="config-feedback-slot"><ResourceStatus {...resource} /></div>
     {resource.data?.applyHint && <p className="settings-note">{resource.data.applyHint}</p>}
     <ActionStatus action={operation} />{toast && <Notice error={failed}>{toast}</Notice>}
     {resource.data && <form id={formId} className="panel config-fields" onSubmit={event => { event.preventDefault(); void save(); }}>
-      {resource.data.fields.filter(field => !field.advanced).map(renderField)}
+      {visibleBasicFields.map(renderField)}
       {resource.data.fields.some(field => field.advanced && !(section === 'recall' && field.key.startsWith('summary'))) && <details className="memory-advanced">
-        <summary>高级设置与诊断</summary>
+        <summary>{section === 'recall' ? '高级设置与诊断' : '高级设置'}</summary>
         {resource.data.fields.filter(field => field.advanced && !(section === 'recall' && field.key.startsWith('summary'))).map(renderField)}
         {section === 'recall' && <div className="form-actions"><button type="button" disabled={busy || dirty} onClick={() => run('recall.import', '导入对话', true)}>导入已有对话</button><button type="button" disabled={busy || dirty} onClick={() => run('recall.index', '建立向量索引', true)}>建立向量索引</button><button type="button" disabled={busy || dirty} onClick={() => run('recall.probe', '探测向量接口')}>探测向量接口</button></div>}
         {section === 'recall' && resource.data.memory && <MemoryHealth data={resource.data.memory} />}
@@ -164,6 +294,8 @@ export function ConfigPage({ client, section, title, description = '调整配置
     {resource.data && panels.map(name => { const Panel = Object.prototype.hasOwnProperty.call(PLUGIN_PANELS, name) ? PLUGIN_PANELS[name] : null; return Panel ? <Panel key={name} client={client} revision={resource.data!.revision} dirty={dirty} /> : null; })}
     {section === 'appearance' && <Live2DLibrary client={client} settingsDirty={!!resource.data && dirty} onChanged={resource.reload} />}
     {section === 'speech' && <VoicePreview client={client} disabled={dirty || busy} />}
+    {section === 'execution' && <ApprovalRulesSection client={client} />}
     {resource.data?.status && <Notice>{typeof resource.data.status === 'string' ? resource.data.status : serviceStatusText(resource.data.status, statusText)}</Notice>}
   </>;
+  return embedded ? <div className="config-embedded-section">{content}</div> : content;
 }

@@ -3,9 +3,9 @@ import { AdminClient } from './api';
 import { UsagePage, LogsPage } from './Reports';
 import { MemoryPage, PendingMemoryPanel } from './MemoryPage';
 import { SettingsPage } from './SettingsPage';
-import { DeliveryPage } from './DeliveryPage';
 import { PluginsPage } from './PluginsPage';
 import { ConfigPage } from './ManagementPages';
+import { AutomationOverview } from './AutomationOverview';
 import { ProjectsPage, PacksPage, BackupPage, DiagnosticsPage } from './ResourcePages';
 import { resolvePage, sectionFor, withPluginPages, type PluginPage } from './navigation';
 import { BrandMark, Icon, type IconName } from './icons';
@@ -14,12 +14,8 @@ import { useWheelSelectGuard } from './wheel-guard';
 import './admin.css';
 
 const configPages: Record<string, { title: string; description: string }> = {
-  appearance: { title: '外观', description: '选择桌宠形象和窗口配色。' },
-  speech: { title: '语音', description: '设置语音输入、唤醒和回复朗读。' },
-  vision: { title: '视觉', description: '选择看图模型，设置屏幕感知频率。' },
-  privacy: { title: '隐私与免打扰', description: '设置全屏时的桌宠显示和截图排除应用。' },
-  behavior: { title: '行为与通知', description: '调整桌宠巡检和系统通知。' },
-  execution: { title: '执行设置', description: '管理定时任务、自动验收和会话保留时间。任务过程在 Harness 中查看。' },
+  appearance: { title: '外观与形象', description: '选择主题配色、明暗模式与桌宠 Live2D 形象。' },
+  speech: { title: '语音交互', description: '管理语音输入、唤醒词与回复朗读；底层声学参数已折入高级设置。' },
 };
 
 export function AdminApp({ token, logout }: { token: string; logout: () => void }) {
@@ -34,7 +30,6 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
   const [page, setPage] = useState(() => resolvePage(requestedPage.current));
   const [navOpen, setNavOpen] = useState(() => window.innerWidth > 760);
   const [narrow, setNarrow] = useState(() => window.innerWidth <= 760);
-  const [expandedGroup, setExpandedGroup] = useState(() => sectionFor(page).id);
   useEffect(() => {
     let active = true;
     client.request<{ items: PluginPage[] }>('/pages').then(data => {
@@ -44,12 +39,13 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
       // A plugin page asked for in the URL (or by the desktop) before the list arrived.
       const wanted = requestedPage.current;
       if (wanted && pages.some(item => item.id === wanted)) {
-        setPage(wanted); setExpandedGroup(sectionFor(wanted, withPluginPages(pages)).id);
+        setPage(wanted);
       }
     }).catch(() => undefined);
     return () => { active = false; };
   }, [client]);
   const [query, setQuery] = useState('');
+  const [automationSync, setAutomationSync] = useState(0);
   const searchRef = useRef<HTMLInputElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const navRef = useRef<HTMLElement>(null);
@@ -60,7 +56,7 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
   const navigate = useCallback((next: string) => {
     requestedPage.current = next;
     const resolved = resolvePage(next, nav);
-    setPage(resolved); setExpandedGroup(sectionFor(resolved, nav).id); setQuery('');
+    setPage(resolved); setQuery('');
     if (window.innerWidth <= 760) setNavOpen(false);
   }, [nav]);
   const searchResults = nav.flatMap(group => group.pages
@@ -126,14 +122,24 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
   const pluginPage = pluginPages.find(item => item.id === page);
   const body = page === 'settings' ? <SettingsPage client={client} />
     : page === 'usage' ? <UsagePage client={client} />
+    : page === 'execution' ? <>
+      <AutomationOverview client={client} onNavigate={navigate} onPresetApplied={() => setAutomationSync(n => n + 1)} />
+      <ConfigPage client={client} section="execution" title="执行与默认策略" description="配置默认工作区、自动验收策略与已保存的目录写入授权。" embedded />
+      <ConfigPage client={client} section="behavior" title="主动巡检与通知" description="控制书桌笺巡检与系统桌面通知。" embedded reloadSignal={automationSync} />
+    </>
     : page === 'memories' ? <><PendingMemoryPanel client={client} /><MemoryPage client={client} /></>
-    : page === 'memory-behavior' ? <ConfigPage client={client} section="memory" title="自动抽取" description="控制模型提出长期事实候选，以及桌宠是否学习对话习惯。" />
-    : page === 'recall' ? <ConfigPage client={client} section="recall" title="过往对话召回" description="控制历史片段是否保存、召回，以及可选的语义检索。" />
-    : page === 'conversation-memory' ? <ConfigPage client={client} section="conversation-memory" title="会话压缩" description="整理当前会话较早内容，减少上下文压力；原始对话仍保留。" />
+    : page === 'memory-behavior' ? <>
+      <ConfigPage client={client} section="memory" title="自动抽取与习惯学习" description="控制模型自动提取长期事实候选，以及桌宠是否学习对话习惯。" />
+      <ConfigPage client={client} section="recall" title="过往对话召回" description="控制历史片段保存、关键词或向量语义检索。" embedded />
+      <ConfigPage client={client} section="conversation-memory" title="长对话自动压缩" description="整理当前会话较早内容以减少上下文压力；原始对话完整保留。" embedded />
+    </>
+    : page === 'vision' ? <>
+      <ConfigPage client={client} section="vision" title="视觉与屏幕感知" description="配置看图模型与可选的后台屏幕感知。" />
+      <ConfigPage client={client} section="privacy" title="隐私与免打扰" description="设置全屏应用时的桌宠免打扰与截图排除应用。" embedded />
+    </>
     : page === 'packs' ? <PacksPage client={client} />
-    : page === 'plugins' ? <PluginsPage client={client} />
+    : page === 'plugins' ? <PluginsPage client={client} pluginPages={pluginPages} onNavigate={navigate} />
     : page === 'projects' ? <ProjectsPage client={client} />
-    : page === 'deliveries' ? <DeliveryPage client={client} />
     : page === 'diagnostics' ? <DiagnosticsPage client={client} />
     : page === 'logs' ? <LogsPage client={client} />
     : page === 'data' ? <BackupPage client={client} />
@@ -163,17 +169,32 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
         </span>
       </div>
       <nav aria-label="主要功能">
-        <div className="nav-caption">{query.trim() ? '查找结果' : '管理空间'}</div>
-        {query.trim() ? <div className="nav-results">{searchResults.map(item => <button key={item.id} className={'nav-result' + (page === item.id ? ' active' : '')} aria-current={page === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><Icon name={item.group.id as IconName} /><span>{item.label}<small>{item.group.label}</small></span><Icon name="chevron" size={14} /></button>)}{!searchResults.length && <p className="nav-empty">没有找到相关设置</p>}</div> : nav.map(item => <div className="nav-group" key={item.id}>
-          <button data-section={item.id} className={'nav-section' + (section.id === item.id ? ' active' : '')} aria-expanded={item.pages.length > 1 ? expandedGroup === item.id : undefined} aria-controls={item.pages.length > 1 ? 'nav-group-' + item.id : undefined} aria-current={item.pages.length === 1 && section.id === item.id ? 'page' : undefined} onClick={() => { if (item.pages.length > 1) setExpandedGroup(value => value === item.id ? '' : item.id); else navigate(item.pages[0].id); }}><Icon name={item.id as IconName} /><span>{item.label}</span>{item.pages.length > 1 && <span className={'nav-chevron' + (expandedGroup === item.id ? ' expanded' : '')}><Icon name="chevron" size={14} /></span>}</button>
-          {item.pages.length > 1 && <div className="nav-children" id={'nav-group-' + item.id} hidden={expandedGroup !== item.id}>{item.pages.map(child => <button key={child.id} data-page={child.id} className={page === child.id ? 'active' : ''} aria-current={page === child.id ? 'page' : undefined} onClick={() => navigate(child.id)}>{child.label}{page === child.id && <span className="nav-current-dot" />}</button>)}</div>}
-        </div>)}
+        <div className="nav-caption">{query.trim() ? '查找结果' : '设置中心'}</div>
+        {query.trim() ? <div className="nav-results">{searchResults.map(item => <button key={item.id} className={'nav-result' + (page === item.id ? ' active' : '')} aria-current={page === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><Icon name={item.group.id as IconName} /><span>{item.label}<small>{item.group.label}</small></span><Icon name="chevron" size={14} /></button>)}{!searchResults.length && <p className="nav-empty">没有找到相关设置</p>}</div> : nav.map(item => {
+          const active = section.id === item.id;
+          return <div className="nav-group" key={item.id}>
+            <button data-section={item.id} className={'nav-section flat' + (active ? ' active' : '')}
+              aria-current={active ? 'page' : undefined}
+              onClick={() => navigate(active ? page : item.pages[0].id)}>
+              <Icon name={item.id as IconName} />
+              <span>{item.label}</span>
+              {active && <span className="nav-current-dot" />}
+            </button>
+          </div>;
+        })}
       </nav>
       <div className="nav-footer"><div className="nav-environment"><Icon name="monitor" size={16} /><span>本机管理空间<small>配置你的日常工作伙伴</small></span></div><div className="nav-footer-actions"><ThemePicker theme={theme} onChange={changeTheme} /><button className="icon-button" title="退出登录" aria-label="退出登录" onClick={logout}><Icon name="logout" size={17} /></button></div></div>
     </aside>
     {navOpen && <button className="nav-scrim" aria-label="关闭导航菜单" onClick={() => setNavOpen(false)} tabIndex={-1} />}
     <div ref={workspaceRef} className="admin-workspace"><header className="admin-topbar"><button ref={toggleRef} className="icon-button" aria-label={navOpen ? '收起侧栏' : '展开侧栏'} aria-expanded={navOpen} aria-controls="admin-navigation" onClick={() => setNavOpen(value => !value)}><Icon name="sidebar" /></button><div className="breadcrumb"><span>管理后台</span><Icon name="chevron" size={13} />{section.pages.length > 1 && <><span>{section.label}</span><Icon name="chevron" size={13} /></>}<strong>{section.pages.find(item => item.id === page)?.label}</strong></div><span className="topbar-caption">PERSONAL WORKSPACE</span></header>
-      <main ref={mainRef} className="admin-main" id="admin-content" tabIndex={-1}><div className="admin-content"><div key={page} id={'panel-' + page} data-admin-page={page}>{body}</div><footer className="content-footer"><BrandMark /><span>PersonAI · 让工作与生活，井然有序。</span></footer></div></main>
+      <main ref={mainRef} className="admin-main" id="admin-content" tabIndex={-1}><div className="admin-content">
+        {section.pages.length > 1 && <div className="section-tabs" role="tablist" aria-label={section.label + '子页面'}>
+          {section.pages.map(child => <button key={child.id} type="button" role="tab" data-page={child.id}
+            aria-selected={page === child.id}
+            className={'section-tab' + (page === child.id ? ' active' : '')}
+            onClick={() => navigate(child.id)}>{child.label}</button>)}
+        </div>}
+        <div key={page} id={'panel-' + page} data-admin-page={page}>{body}</div><footer className="content-footer"><BrandMark /><span>PersonAI · 让工作与生活，井然有序。</span></footer></div></main>
     </div>
   </div>;
 }

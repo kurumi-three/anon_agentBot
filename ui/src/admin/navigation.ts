@@ -8,30 +8,50 @@ export type PluginPage = {
 
 export const sections: NavSection[] = [
   { id: 'models', label: '模型', pages: [{ id: 'settings', label: '模型配置' }, { id: 'usage', label: '用量与费用' }] },
-  { id: 'pet', label: '桌宠', pages: [{ id: 'appearance', label: '外观' }, { id: 'speech', label: '语音' }, { id: 'vision', label: '视觉' }, { id: 'privacy', label: '隐私与免打扰' }, { id: 'behavior', label: '行为与通知' }] },
-  { id: 'memory', label: '记忆', pages: [{ id: 'memories', label: '记忆内容' }, { id: 'memory-behavior', label: '自动抽取' }, { id: 'recall', label: '召回设置' }, { id: 'conversation-memory', label: '会话压缩' }] },
-  { id: 'plugins', label: '插件市场', pages: [{ id: 'plugins', label: '插件市场' }, { id: 'packs', label: '知识包' }] },
-  { id: 'workspace', label: '工作区', pages: [{ id: 'projects', label: '项目' }, { id: 'deliveries', label: '交付验收' }, { id: 'execution', label: '执行设置' }] },
-  { id: 'system', label: '系统', pages: [{ id: 'diagnostics', label: '服务状态' }, { id: 'logs', label: '运行日志' }, { id: 'data', label: '备份' }] },
+  { id: 'workspace', label: '自动化与工作区', pages: [{ id: 'execution', label: '自动化与执行' }, { id: 'projects', label: '项目目录' }] },
+  { id: 'memory', label: '记忆', pages: [{ id: 'memories', label: '记忆库' }, { id: 'memory-behavior', label: '自动策略' }] },
+  { id: 'plugins', label: '扩展与连接', pages: [{ id: 'plugins', label: '插件与 MCP' }, { id: 'packs', label: '知识包' }] },
+  { id: 'pet', label: '桌宠与交互', pages: [{ id: 'appearance', label: '外观' }, { id: 'speech', label: '语音' }, { id: 'vision', label: '视觉与隐私' }] },
+  { id: 'system', label: '系统', pages: [{ id: 'diagnostics', label: '服务状态' }, { id: 'logs', label: '运行日志' }, { id: 'data', label: '数据备份' }] },
 ];
 
 /**
  * The core sections with the installed plugins' pages added to the groups they
  * name (decision 0017). A page naming an unknown group or taking a core page's
- * id is left out; the backend refuses both already.
+ * id is left out; the backend refuses both already. Plugin pages targeting the
+ * system ops group are grouped under plugins so "系统" stays strictly ops-only.
  */
 export function withPluginPages(pluginPages: PluginPage[], base: NavSection[] = sections): NavSection[] {
+  const sectionIds = new Set(base.map(section => section.id));
   const taken = new Set(base.flatMap(section => [section.id, ...section.pages.map(page => page.id)]));
   return base.map(section => ({
     ...section,
     pages: [...section.pages, ...pluginPages
-      .filter(page => page.group === section.id && !taken.has(page.id))
+      .filter(page => {
+        if (!sectionIds.has(page.group) || taken.has(page.id)) return false;
+        const target = page.group === 'system' && sectionIds.has('plugins') ? 'plugins' : page.group;
+        return target === section.id;
+      })
       .map(page => ({ id: page.id, label: page.label }))],
   }));
 }
 
 // 0020: the "工具权限" page is gone; its old links open the system section.
-const aliases: Record<string, string> = { capabilities: 'system', permissions: 'system', workspaces: 'projects', overview: 'settings', coding: 'projects', learning: 'memories' };
+// Legacy manual deliveries and standalone approval-rules routes redirect to execution.
+const aliases: Record<string, string> = {
+  capabilities: 'system',
+  permissions: 'system',
+  workspaces: 'projects',
+  overview: 'settings',
+  coding: 'projects',
+  learning: 'memories',
+  deliveries: 'execution',
+  'approval-rules': 'execution',
+  behavior: 'execution',
+  recall: 'memory-behavior',
+  'conversation-memory': 'memory-behavior',
+  privacy: 'vision',
+};
 export function resolvePage(requested: string | null, nav: NavSection[] = sections): string {
   if (!requested) return 'settings';
   const name = Object.prototype.hasOwnProperty.call(aliases, requested) ? aliases[requested] : requested;

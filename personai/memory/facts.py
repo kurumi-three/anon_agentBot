@@ -741,10 +741,24 @@ def extract_from_conversation(
         if source_key and source_key in mem.get('extractionReceipts', {}):
             return 0
         if pending:
+            threshold = auto_commit_threshold()
+            direct = [c for c in candidates if threshold is not None and float(c["confidence"]) >= threshold]
+            staged = [c for c in candidates if threshold is None or float(c["confidence"]) < threshold]
             rows = mem.setdefault("pendingMemories", [])
-            if source_key and len(rows) + len(candidates) > 200:
+            if source_key and len(rows) + len(staged) > 200:
                 raise ValueError('Pending memory review queue is full')
-            for c in candidates:
+            auto_committed = 0
+            for c in direct:
+                if remember(
+                    mem, c["type"], c["key"], c["value"],
+                    confidence=c["confidence"], source="extracted", workspace_id=workspace_id,
+                    retention=c.get('retention'), recurrence=c.get('recurrence'), observed_at=observed_at,
+                ):
+                    written += 1
+                    auto_committed += 1
+            if auto_committed:
+                _log.info("高置信度记忆自动入库 %d 条（阈值 %.2f）", auto_committed, threshold)
+            for c in staged:
                 if source_key and any(row.get('type') == c['type'] and row.get('key') == c['key']
                         and row.get('value') == c['value'] and row.get('workspaceId') == (workspace_id or GLOBAL_PROJECT_SCOPE)
                         for row in rows if isinstance(row, dict)):
@@ -1054,6 +1068,19 @@ def is_auto_memory_enabled() -> bool:
     except (FileNotFoundError, json.JSONDecodeError, OSError):
         pass
     return True
+
+
+def auto_commit_threshold() -> Optional[float]:
+    """高置信度记忆自动入库阈值；未开启时返回 None（全部进待审核队列）。"""
+    try:
+        data = read_json(_app_config_path())
+        if isinstance(data, dict) and data.get("autoCommitMemory") is True:
+            raw = data.get("autoCommitMinConfidence", 0.85)
+            value = float(raw) if isinstance(raw, (int, float)) else 0.85
+            return max(0.7, min(1.0, value))
+    except (FileNotFoundError, json.JSONDecodeError, OSError, TypeError, ValueError):
+        pass
+    return None
 
 
 @serialized_app_config

@@ -2,20 +2,21 @@ import { useState } from 'react';
 import type { AdminClient } from './api';
 import { Empty, Modal, Notice, ResourceStatus, useResource } from './common';
 
-type Output = { kind: 'file' | 'assessment'; id: string; label: string; sha256?: string };
-type Check = Output & { ok: boolean; message: string; content?: string; truncated?: boolean };
+type Output = { kind: 'file'; id: string; label: string; sha256?: string };
+type ManifestItem = Omit<Output, 'kind'> & { kind: 'file' | 'assessment' };
+type Check = ManifestItem & { ok: boolean; message: string; content?: string; truncated?: boolean };
 type Manifest = { id: string; session_id: string; title: string; status: string; revision: number; stale: boolean;
-  source_status: string; items: Output[]; checks: Check[]; checked_at: string; reviewed_at: string; note: string;
+  source_status: string; items: ManifestItem[]; checks: Check[]; checked_at: string; reviewed_at: string; note: string;
   history?: { action: string; status: string; note: string; created_at: string }[] };
 const labels: Record<string, string> = { pending: '待校验', ready: '待验收', accepted: '验收通过', needs_changes: '需要修改' };
 
 export function DeliveryPage({ client }: { client: AdminClient }) {
   const list = useResource<{ sessions: { id: string; title: string; kind: string; status: string }[] }>(client, '/deliveries');
   const [sid, setSid] = useState('');
-  return <><div className="panel-heading"><div><h1>交付验收</h1><p className="muted">把真实生成的文件或学习评估组成清单，核实后再人工验收。这里的结论针对这一批成果。</p></div><button onClick={list.reload}>刷新会话</button></div>
+  return <><div className="panel-heading"><div><h1>交付验收</h1><p className="muted">选择会话中已登记的文件，创建清单并验收。</p></div><button onClick={list.reload}>刷新会话</button></div>
     <ResourceStatus {...list} />{list.data && <section className="panel"><label>来源会话<select value={sid} onChange={e => setSid(e.target.value)}><option value="">选择已有成果的会话</option>
       {list.data.sessions.map(s => <option key={s.id} value={s.id}>{s.title || '未命名会话'} · {s.kind === 'chat' ? '聊天' : '任务'}</option>)}</select></label>
-      {!list.data.sessions.length && <Empty>暂时没有可交付成果。先让桌宠保存文档或完成学习评估。</Empty>}</section>}
+      {!list.data.sessions.length && <Empty>暂时没有可交付文件。可以先让桌宠保存一份文档。</Empty>}</section>}
     {sid && <SessionDeliveries key={sid} client={client} sid={sid} />}
   </>;
 }
@@ -38,7 +39,7 @@ function CreateManifest({ client, sid, outputs, onClose, onSaved }: { client: Ad
     try { const data = await client.request<Manifest>('/deliveries/' + sid, 'POST', { title, outputs: outputs.filter(o => selected.includes(o.kind + ':' + o.id)).map(({ kind, id }) => ({ kind, id })) }); onSaved(data.id); }
     catch (ex) { setError(ex instanceof Error ? ex.message : '提交失败'); } finally { setBusy(false); }
   }}><label>交付标题<input required maxLength={160} value={title} onChange={e => setTitle(e.target.value)} disabled={busy} /></label>
-    <fieldset><legend>选择已生成成果（最多 20 项）</legend>{outputs.map(o => <label className="switch" key={o.kind + o.id}><input type="checkbox" checked={selected.includes(o.kind + ':' + o.id)} disabled={busy} onChange={e => select(old => e.target.checked ? [...old, o.kind + ':' + o.id] : old.filter(x => x !== o.kind + ':' + o.id))} />{o.kind === 'file' ? '文件' : '评估'} · {o.label}</label>)}</fieldset>
+    <fieldset><legend>选择已生成成果（最多 20 项）</legend>{outputs.map(o => <label className="switch" key={o.kind + o.id}><input type="checkbox" checked={selected.includes(o.kind + ':' + o.id)} disabled={busy} onChange={e => select(old => e.target.checked ? [...old, o.kind + ':' + o.id] : old.filter(x => x !== o.kind + ':' + o.id))} />{o.label}</label>)}</fieldset>
     {error && <Notice error>{error}</Notice>}<div className="form-actions"><button type="button" onClick={onClose} disabled={busy}>取消</button><button className="primary" disabled={busy || !selected.length || selected.length > 20}>提交清单</button></div>
   </form></Modal>;
 }

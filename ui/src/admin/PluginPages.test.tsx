@@ -38,4 +38,41 @@ describe('plugin admin pages', () => {
     expect(unknown).not.toContain('data-panel');
     expect(renderToStaticMarkup(<ConfigPage client={client} section="qq" title="x" />)).not.toContain('data-panel');
   });
+
+  it('renders tool choices with quick presets and collapsible fine-tuning', () => {
+    fixture.values['/config/qq'] = {
+      section: 'qq', revision: 'r', applyHint: '',
+      fields: [{
+        key: 'friend_tools', label: '好友可用的工具', default: [], kind: 'tool-choices',
+        choices: [
+          { id: 'web_search', label: 'web_search' },
+          { id: 'recall_memory', label: 'recall_memory' },
+          { id: 'run_shell', label: 'run_shell', disabled: true },
+        ],
+      }],
+      values: { friend_tools: [] },
+    };
+    const html = renderToStaticMarkup(<ConfigPage client={client} section="qq" title="外部连接 · QQ" />);
+    expect(html).toContain('仅纯聊天');
+    expect(html).toContain('全部安全工具');
+    expect(html).toContain('tool-choice-advanced');
+    expect(html).toContain('联网搜索');
+    expect(html).toContain('回忆过往对话');
+    expect(html).toContain('另有 1 个工具涉及本地文件、命令或屏幕');
+  });
+
+  it('embeds saved directory approval rules inside the execution settings page', () => {
+    fixture.values['/config/execution'] = {
+      section: 'execution', revision: 'r', applyHint: '',
+      fields: [{ key: 'tools.maxRounds', label: '单轮最多工具步数', default: 8, kind: 'number' }],
+      values: { 'tools.maxRounds': 8 },
+    };
+    fixture.values['/approval-rules'] = {
+      items: [{ id: 1, revision: 1, session_id: null, session_title: null, root: 'demo', directory: 'E:/demo/docs', tool: 'write_file', effect: 'allow' }],
+    };
+    const html = renderToStaticMarkup(<ConfigPage client={client} section="execution" title="执行与权限" />);
+    expect(html).toContain('已保存的目录授权');
+    expect(html).toContain('写入文件（含覆盖）');
+    expect(html).toContain('E:/demo/docs');
+  });
 });
