@@ -220,6 +220,10 @@ class VoiceFlow:
     def confirm_pending(self) -> bool:
         return self._confirm is not None
 
+    @property
+    def scoped_confirmation(self) -> bool:
+        return bool(self._confirm and self._confirm['interaction'].get('approvalScope'))
+
     def begin_confirm(self, interaction: object, box: dict, evt) -> None:
         """收到 worker 的确认请求 → 显示带按钮的问题，等待点击或打字回答。"""
         if self.closed or box.get("expired"):
@@ -249,16 +253,23 @@ class VoiceFlow:
             self.clear_confirm()
             self._ui.set_status("确认超时，已按拒绝处理" if pending["box"].get("timeout") else "确认已结束")
 
-    def answer_confirm(self, approved: bool) -> bool:
+    def answer_confirm(self, approved: bool | str) -> bool:
         """按钮回答。返回 False 表示已经没有待确认项（已回答、超时或本轮结束）。"""
         pending = self._confirm
         if pending is None or pending["box"].get("expired"):
             if pending is not None:
                 self.clear_confirm()
             return False
-        decision = "approve" if approved else "reject"
-        self._settle_confirm(pending, {"decision": decision,
-                                       "content": "用户点击了「允许」" if approved else "用户点击了「拒绝」"})
+        decision = ("approve" if approved else "reject") if isinstance(approved, bool) else approved
+        if decision in ("approve_session", "approve_workspace"):
+            if not self.scoped_confirmation:
+                return False
+            content = ""
+        elif decision in ("approve", "reject"):
+            content = "用户点击了「允许」" if decision == "approve" else "用户点击了「拒绝」"
+        else:
+            return False
+        self._settle_confirm(pending, {"decision": decision, "content": content})
         return True
 
     def resolve_confirm(self, text: str) -> bool:
@@ -283,7 +294,7 @@ class VoiceFlow:
         pending["box"]["approval"] = approval
         pending["evt"].set()
         self.clear_confirm()
-        approved = approval.get("decision") == "approve"
+        approved = approval.get("decision") in ("approve", "approve_session", "approve_workspace")
         self._ui.set_status("好，这就去做" if approved else "好，不动它")
 
     def clear_confirm(self) -> None:
@@ -323,14 +334,16 @@ class VoiceFlow:
             or self.recognizing
         ):
             return
+        if self.tts_speaking:
+            self._restart_listening_for_barge_in()
+            return
         speech = self.ensure_device()
         if speech is None:
             return
         self.background = True
         # 续聊/续说仍架 KWS(电视/旁人不能只靠能量进 ASR),同时打开近讲能量门:
         # 用户接话不用再喊名字,但远场环境音过不了更高的起说门。
-        # 桌宠朗读时绝不开近讲门,否则扬声器会自我打断。
-        skip_gate = (self.in_followup() or bool(self._merge_pending)) and not self.tts_speaking
+        skip_gate = self.in_followup() or bool(self._merge_pending)
         if not speech.start_recording(wait_forever=True, skip_wake_gate=skip_gate):
             self.background = False
             self.schedule_listening(1500)
@@ -354,6 +367,8 @@ class VoiceFlow:
                 self.set_suspended(True)
             return
         self.tts_speaking = False
+        if self.device is not None:
+            self.device.set_acoustic_wake_required(False)
         if self.suspended:
             self.set_suspended(False)
             return
@@ -403,6 +418,7 @@ class VoiceFlow:
         speech = self.ensure_device()
         if speech is None or speech.is_recognizing:
             return
+        speech.set_acoustic_wake_required(True)
         if speech.is_recording:
             if getattr(speech, "kws_armed", False) and not getattr(
                 speech, "ungated_vad_open", False
@@ -413,7 +429,7 @@ class VoiceFlow:
         self._listen_timer.stop()
         self.background = True
         if not speech.start_recording(wait_forever=True, skip_wake_gate=False):
-            self.background = False
+            self.set_suspended(True)
 
     def set_suspended(self, suspended: bool) -> None:
         """桌宠朗读期间暂停常驻监听，结束后自动恢复。"""

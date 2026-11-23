@@ -109,6 +109,8 @@ export function useSessionView({ detail, focusedCard, agentTargets, liveRuns, sn
       const notes = live.interaction?.notes;
       const question = live.interaction?.type === 'question';
       const maxLength = live.interaction?.maxLength;
+      const scope = live.interaction?.approvalScope as AgentPendingInteraction['approvalScope'];
+      const approvalScope = typeof scope?.tool === 'string' && typeof scope?.directory === 'string' ? scope : undefined;
       return {
         interactionId: live.interactionId,
         sessionId: live.sessionId,
@@ -124,6 +126,7 @@ export function useSessionView({ detail, focusedCard, agentTargets, liveRuns, sn
         action: live.interactionAction,
         ...(Array.isArray(notes) ? { notes: notes.map(String) } : {}),
         ...(question && typeof maxLength === 'number' ? { maxLength } : {}),
+        ...(!question && approvalScope ? { approvalScope } : {}),
         createdAt: '',
       };
     }

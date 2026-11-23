@@ -186,6 +186,7 @@ def run() -> int:
     # 先拆可见 Qt/WebEngine，再停止所有生产新工作的服务，最后取消运行时。
     # 统一入口确保托盘退出、系统退出和测试触发都只执行一次。
     lifecycle.add("聊天和麦克风", pet.chat.shutdown)
+    lifecycle.add("桌宠语音播放", pet.shutdown_voice)
     lifecycle.add("托盘和桌宠空间", tray.shutdown)
     lifecycle.add("GUI 看门狗", ui_watchdog.stop)
     lifecycle.add("定时任务", scheduler.stop)

@@ -17,15 +17,19 @@ from __future__ import annotations
 
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any, Optional
+from uuid import uuid4
 
-from PySide6.QtCore import QObject, QTimer, QUrl, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QAudioDecoder, QAudioFormat, QAudioOutput, QMediaPlayer
 
 from personai.config import get_personai_dir, load_app_config
 from personai.common.log import get_logger
-from personai.speech.tts_engines import DEFAULT_EDGE_RATE, DEFAULT_EDGE_VOICE, TtsEngine, create_tts_engine
+from personai.speech.tts_engines import (
+    DEFAULT_EDGE_RATE, DEFAULT_EDGE_VOICE, TtsEngine, TtsSynthesisCancelled, create_tts_engine,
+)
 
 _log = get_logger("voice")
 
@@ -35,6 +39,8 @@ DEFAULT_RATE = DEFAULT_EDGE_RATE
 
 # 口型包络的时间粒度(毫秒)。50ms ≈ 每秒 20 帧嘴型,足够自然。
 _ENVELOPE_MS = 50
+_SYNTHESIS_SHUTDOWN_SECONDS = 1.0
+_AUDIO_CLEANUP_SECONDS = 2.0
 
 # 送 TTS 前清掉不适合读出来的东西:代码块、行内代码、URL、markdown 记号
 _CODE_BLOCK_RE = re.compile(r"```.*?```", re.S)
@@ -64,6 +70,16 @@ def tts_text(text: str, limit: int = 400) -> str:
     return t
 
 
+def _unlink_audio(path: Path) -> bool:
+    try:
+        path.unlink(missing_ok=True)
+    except PermissionError:
+        return False
+    except OSError as exc:
+        _log.debug("语音临时文件清理失败：%s", exc)
+    return True
+
+
 class VoicePlayer(QObject):
     """一次一条:新语音打断旧语音。mouth_level 信号 0.0~1.0 驱动口型。"""
 
@@ -91,10 +107,18 @@ class VoicePlayer(QObject):
         self._mouth_timer = QTimer(self)
         self._mouth_timer.setInterval(33)  # 与渲染同步 ~30fps
         self._mouth_timer.timeout.connect(self._tick_mouth)
+        self._cleanup_timer = QTimer(self)
+        self._cleanup_timer.setInterval(50)
+        self._cleanup_timer.timeout.connect(self._retry_audio_cleanup)
+        self._pending_cleanup: dict[Path, float] = {}
 
         self._tmp_dir = get_personai_dir() / "tts-cache"
         self._tmp_dir.mkdir(parents=True, exist_ok=True)
         self._seq = 0
+        self._closed = False
+        self._synth_stop: threading.Event | None = None
+        self._workers: list[threading.Thread] = []
+        self._audio_path: Path | None = None
         self._speaking = False
         self._active_request_id = ""
         self._playing_request_id = ""
@@ -117,6 +141,10 @@ class VoicePlayer(QObject):
         force: bool = False,
     ) -> bool:
         """合成并播放；config 允许设置页试听尚未保存的临时配置。"""
+        if self._closed:
+            if request_id:
+                self.request_failed.emit(request_id, "语音播放器已停止。")
+            return False
         cfg = dict(config) if config is not None else load_app_config()
         if not force and not cfg.get("voiceEnabled", True):
             if request_id:
@@ -138,37 +166,103 @@ class VoicePlayer(QObject):
         self._seq += 1
         seq = self._seq
         self._active_request_id = request_id
-        out = self._tmp_dir / (
-            f"say_{seq % 4}{engine.file_extension}"
-        )  # 环形复用，不积文件
+        # A cancelled worker can still be closing its output when another starts.
+        out = self._tmp_dir / f"say_{uuid4().hex}{engine.file_extension}"
+        stopped = threading.Event()
+        self._synth_stop = stopped
+        self._audio_path = out
         _log.info(
             "TTS 开始合成（engine=%s，%d 字，seq=%d）",
             engine.engine_id,
             len(cleaned),
             seq,
         )
-        threading.Thread(
+        worker = threading.Thread(
             target=self._synth_worker,
-            args=(cleaned, engine, out, seq, request_id),
+            args=(cleaned, engine, out, seq, request_id, stopped),
+            name="personai-tts",
             daemon=True,
-        ).start()
+        )
+        self._workers = [previous for previous in self._workers if previous.is_alive()]
+        try:
+            worker.start()
+        except RuntimeError as exc:
+            self._on_synth_failed(request_id, seq, str(exc))
+            return False
+        self._workers.append(worker)
         return True
 
     def stop(self) -> None:
-        # 同时让仍在后台合成、尚未开始播放的旧请求失效。
+        if self._player is None:
+            return
         request_id = self._active_request_id
+        self._seq += 1
+        if self._synth_stop is not None:
+            self._synth_stop.set()
+        self._release_audio()
+        if request_id:
+            self.request_failed.emit(request_id, "试听已停止。")
+
+    def shutdown(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self.stop()
+        # aboutToQuit is the last chance to destroy the media backend explicitly.
+        player, self._player = self._player, None
+        player.deleteLater()
+        QCoreApplication.sendPostedEvents(player, QEvent.Type.DeferredDelete)
+        deadline = time.monotonic() + _SYNTHESIS_SHUTDOWN_SECONDS
+        for worker in self._workers:
+            worker.join(max(0.0, deadline - time.monotonic()))
+        self._workers = [worker for worker in self._workers if worker.is_alive()]
+        if self._workers:
+            _log.warning("语音退出时仍有 %d 个合成请求正在收尾", len(self._workers))
+        self._cleanup_timer.stop()
+        while self._pending_cleanup:
+            self._retry_audio_cleanup()
+            remaining = deadline - time.monotonic()
+            if not self._pending_cleanup or remaining <= 0:
+                break
+            time.sleep(min(0.02, remaining))
+        if self._pending_cleanup:
+            _log.debug("语音退出时仍有 %d 个临时文件被占用", len(self._pending_cleanup))
+            self._pending_cleanup.clear()
+
+    def _retry_audio_cleanup(self) -> None:
+        now = time.monotonic()
+        for path, expires in list(self._pending_cleanup.items()):
+            if _unlink_audio(path):
+                del self._pending_cleanup[path]
+            elif now >= expires:
+                _log.debug("语音临时文件仍被占用：%s", path.name)
+                del self._pending_cleanup[path]
+        if not self._pending_cleanup:
+            self._cleanup_timer.stop()
+
+    def _release_audio(self) -> None:
+        was_speaking = self._speaking
+        self._speaking = False
         self._active_request_id = ""
         self._playing_request_id = ""
         self._playing_seq = 0
-        self._seq += 1
-        self._player.stop()
+        self._synth_stop = None
+        path, self._audio_path = self._audio_path, None
         self._mouth_timer.stop()
-        if self._speaking:
-            self._speaking = False
+        self._stop_decoder()
+        self._envelope.clear()
+        self._env_ready = False
+        self._player.stop()
+        if not self._player.source().isEmpty():
+            self._player.setSource(QUrl())
+        if path is not None and not _unlink_audio(path):
+            # On Windows the media backend can release its file handle after stop returns.
+            self._pending_cleanup[path] = time.monotonic() + _AUDIO_CLEANUP_SECONDS
+            if not self._closed and not self._cleanup_timer.isActive():
+                self._cleanup_timer.start()
+        if was_speaking:
             self.mouth_level.emit(0.0)
             self.finished.emit()
-        if request_id:
-            self.request_failed.emit(request_id, "试听已停止。")
 
     def stop_request(self, request_id: str) -> bool:
         """只停止匹配的试听，避免旧设置窗口误伤后续聊天朗读。"""
@@ -186,26 +280,24 @@ class VoicePlayer(QObject):
         out: Path,
         seq: int,
         request_id: str,
+        stopped: threading.Event,
     ) -> None:
+        handed_off = False
         try:
-            audio_path = engine.synthesize(text, out)
-        except Exception as e:  # noqa: BLE001
-            _log.warning(
-                "TTS 合成失败(静默跳过，engine=%s): %s",
-                engine.engine_id,
-                e,
-            )
-            if seq == self._seq:
-                self._synth_failed.emit(request_id, seq, str(e))
-            return
-        if seq != self._seq:
-            return  # 已被更新的一条打断
-        _log.info("TTS 合成完成（engine=%s，seq=%d）", engine.engine_id, seq)
-        self._synth_done.emit(
-            str(audio_path),
-            seq,
-            request_id,
-        )  # 信号跨线程排队回主线程
+            audio_path = engine.synthesize(text, out, should_stop=stopped.is_set)
+            if not stopped.is_set():
+                _log.info("TTS 合成完成（engine=%s，seq=%d）", engine.engine_id, seq)
+                self._synth_done.emit(str(audio_path), seq, request_id)
+                handed_off = True
+        except TtsSynthesisCancelled:
+            pass
+        except Exception as exc:  # noqa: BLE001
+            if not stopped.is_set():
+                _log.warning("TTS 合成失败（engine=%s）: %s", engine.engine_id, exc)
+                self._synth_failed.emit(request_id, seq, str(exc))
+        finally:
+            if not handed_off or stopped.is_set():
+                _unlink_audio(out)
 
     def _on_synth_done(self, path: str, seq: int, request_id: str) -> None:
         self._play(Path(path), seq, request_id)
@@ -218,8 +310,7 @@ class VoicePlayer(QObject):
     ) -> None:
         if seq != self._seq:
             return
-        if request_id == self._active_request_id:
-            self._active_request_id = ""
+        self._release_audio()
         if request_id:
             self.request_failed.emit(request_id, error)
 
@@ -228,6 +319,7 @@ class VoicePlayer(QObject):
     def _play(self, path: Path, seq: int, request_id: str = "") -> None:
         if seq != self._seq:
             return
+        self._synth_stop = None
         if not path.is_file():
             self._on_synth_failed(request_id, seq, "TTS 没有生成音频文件。")
             return
@@ -244,9 +336,16 @@ class VoicePlayer(QObject):
             return
         _log.info("TTS 开始播放（seq=%d）", seq)
         self.started.emit()
-        if request_id:
+        if seq == self._playing_seq and request_id:
             self.request_started.emit(request_id)
-        self._mouth_timer.start()
+        if seq == self._playing_seq:
+            self._mouth_timer.start()
+
+    def _stop_decoder(self) -> None:
+        decoder, self._decoder = self._decoder, None
+        if decoder is not None:
+            decoder.stop()
+            decoder.deleteLater()
 
     def _start_decode(self, path: Path) -> None:
         """解码音频 → PCM，按 _ENVELOPE_MS 归一化出音量包络。失败则嘴不动。"""
@@ -256,12 +355,15 @@ class VoicePlayer(QObject):
             fmt.setChannelCount(1)
             fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
             dec = QAudioDecoder(self)
+            self._decoder = dec
             dec.setAudioFormat(fmt)
             dec.setSource(QUrl.fromLocalFile(str(path)))
             samples_per_bucket = int(16000 * _ENVELOPE_MS / 1000)
             state = {"acc": 0.0, "n": 0}
 
             def on_ready() -> None:
+                if self._decoder is not dec:
+                    return
                 buf = dec.read()
                 if not buf.isValid():
                     return
@@ -279,6 +381,8 @@ class VoicePlayer(QObject):
                         state["n"] = 0
 
             def on_finished() -> None:
+                if self._decoder is not dec:
+                    return
                 if state["n"]:
                     self._envelope.append(state["acc"] / state["n"])
                 # 归一化到 0~1(响的部分张大嘴)
@@ -286,14 +390,19 @@ class VoicePlayer(QObject):
                 if peak > 0:
                     self._envelope = [min(1.0, v / peak * 1.4) for v in self._envelope]
                 self._env_ready = True
+                self._decoder = None
                 dec.deleteLater()
+
+            def on_error(_error) -> None:
+                if self._decoder is dec:
+                    self._stop_decoder()
 
             dec.bufferReady.connect(on_ready)
             dec.finished.connect(on_finished)
-            dec.error.connect(lambda _e: dec.deleteLater())
+            dec.error.connect(on_error)
             dec.start()
-            self._decoder = dec
         except Exception as e:  # noqa: BLE001
+            self._stop_decoder()
             _log.warning(f"口型包络解码不可用: {e}")
 
     def _tick_mouth(self) -> None:
@@ -307,14 +416,8 @@ class VoicePlayer(QObject):
         if status != QMediaPlayer.MediaStatus.EndOfMedia or not self._speaking:
             return
         request_id = self._playing_request_id
-        self._active_request_id = ""
-        self._playing_request_id = ""
-        self._playing_seq = 0
-        self._mouth_timer.stop()
-        self._speaking = False
-        self.mouth_level.emit(0.0)
+        self._release_audio()
         _log.info("TTS 播放完成")
-        self.finished.emit()
         if request_id:
             self.request_finished.emit(request_id)
 
@@ -323,13 +426,7 @@ class VoicePlayer(QObject):
             return
         request_id = self._playing_request_id
         message = error_string.strip() or "音频播放器无法播放合成结果。"
-        self._active_request_id = ""
-        self._playing_request_id = ""
-        self._playing_seq = 0
-        self._mouth_timer.stop()
-        self._speaking = False
-        self.mouth_level.emit(0.0)
+        self._release_audio()
         _log.warning("TTS 播放失败: %s", message)
-        self.finished.emit()
         if request_id:
             self.request_failed.emit(request_id, message)

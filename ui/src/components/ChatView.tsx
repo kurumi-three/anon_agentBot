@@ -146,8 +146,14 @@ export function ChatView(props: {
   };
 
   if (!card) return <main className="chat-pane"><div className="welcome">
-    <div className="welcome-title">新对话</div>
-    <div className="welcome-copy">可以直接提问，或描述需要完成的事。</div>
+    <div className="welcome-badge" aria-hidden="true">
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l-1 1v-9a9 9 0 0 1 18 0Z" />
+        <path d="M8 10h8M8 14h5" />
+      </svg>
+    </div>
+    <div className="welcome-title">与 {assistantName} 开始新对话</div>
+    <div className="welcome-copy">可以直接提问、粘贴图片，或描述需要完成的项目任务。</div>
   </div></main>;
   return <main className="chat-pane">
     <header className="chat-head">

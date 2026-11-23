@@ -16,6 +16,7 @@ from PySide6.QtCore import QBuffer, QEasingCurve, QEvent, QIODevice, QPropertyAn
 from PySide6.QtGui import QImage, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
+    QGridLayout,
     QHBoxLayout,
     QGraphicsOpacityEffect,
     QLayout,
@@ -695,11 +696,18 @@ class ChatPanel(QWidget):
         self._close_confirm_actions()
         row = QWidget()
         row.setStyleSheet("background:transparent;")
-        layout = QHBoxLayout(row)
+        layout = QGridLayout(row)
         layout.setContentsMargins(2, 0, 2, 0)
         layout.setSpacing(6)
+        layout.setColumnStretch(2, 1)
         buttons = []
-        for label, approved, color in (("允许", True, "#9be3b4"), ("拒绝", False, "#f2a3a3")):
+        if self._voice.scoped_confirmation:
+            actions = (("仅本次", True, "#9be3b4"), ("拒绝", False, "#f2a3a3"),
+                       ("本会话允许", "approve_session", "#9be3b4"),
+                       ("保存为工作区规则", "approve_workspace", "#9be3b4"))
+        else:
+            actions = (("允许", True, "#9be3b4"), ("拒绝", False, "#f2a3a3"))
+        for index, (label, approved, color) in enumerate(actions):
             button = QPushButton(label)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -711,13 +719,12 @@ class ChatPanel(QWidget):
                 "QPushButton:disabled{color:#6b7180; border-color:rgba(255,255,255,18);}"
             )
             button.clicked.connect(lambda _checked=False, value=approved: self._answer_confirm(value))
-            layout.addWidget(button)
+            layout.addWidget(button, index // 2, index % 2)
             buttons.append(button)
-        layout.addStretch(1)
         self.msg_layout.addWidget(row)
         self._confirm_buttons = buttons
 
-    def _answer_confirm(self, approved: bool) -> None:
+    def _answer_confirm(self, approved: bool | str) -> None:
         if not self._voice.answer_confirm(approved):
             self._set_status("这次确认已经结束，点击没有生效")
         self._scroll_to_bottom()

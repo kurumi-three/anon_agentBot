@@ -652,6 +652,7 @@ class SpeechInput(QObject):
         self._recording = False
         self._recognizing = False
         self._wait_forever = False
+        self._acoustic_wake_required = False
         self._heard_voice = False
         self._last_voice_at = 0.0
         self._voice_started_at = 0.0
@@ -716,6 +717,10 @@ class SpeechInput(QObject):
         """
         return self._kws_stream is not None or self._kws_pending
 
+    def set_acoustic_wake_required(self, required: bool) -> None:
+        """Require acoustic wake for background capture while audio is playing."""
+        self._acoustic_wake_required = required
+
     @property
     def is_capturing(self) -> bool:
         """已经听到有效人声、正在积累命令音频（打断它会丢掉用户这句话）。"""
@@ -742,16 +747,20 @@ class SpeechInput(QObject):
         requested.setSampleFormat(QAudioFormat.SampleFormat.Int16)
         fmt = requested if device.isFormatSupported(requested) else device.preferredFormat()
         try:
+            cfg = load_app_config()
+            silence_seconds = max(0.4, float(cfg.get("speechSilenceSeconds", DEFAULT_SILENCE_SECONDS)))
+            silence_threshold = max(0.001, float(cfg.get("speechSilenceThreshold", DEFAULT_SILENCE_THRESHOLD)))
             _qt_sample_format_name(fmt)
             source = QAudioSource(device, fmt, self)
+            self._source = source
             stream = source.start()
             if stream is None:
                 raise RuntimeError("无法打开麦克风设备。")
-        except Exception as e:  # noqa: BLE001
-            self.failed.emit(str(e))
+        except Exception as exc:  # noqa: BLE001
+            self._release_capture()
+            self.failed.emit(str(exc))
             return False
 
-        self._source = source
         self._device_io = stream
         self._format = fmt
         self._stopping = False
@@ -766,14 +775,8 @@ class SpeechInput(QObject):
         self._heard_voice = False
         self._last_voice_at = self._started_at
         self._voice_started_at = 0.0
-        cfg = load_app_config()
-        self._silence_seconds = max(
-            0.4, float(cfg.get("speechSilenceSeconds", DEFAULT_SILENCE_SECONDS))
-        )
-        self._silence_threshold = max(
-            0.001,
-            float(cfg.get("speechSilenceThreshold", DEFAULT_SILENCE_THRESHOLD)),
-        )
+        self._silence_seconds = silence_seconds
+        self._silence_threshold = silence_threshold
         self._adaptive_vad = bool(cfg.get("speechAdaptiveVad", True))
         try:
             near_talk = float(
@@ -801,10 +804,18 @@ class SpeechInput(QObject):
         self.last_cycle_checkin = False
         # 常驻监听始终架 KWS:环境音/电视/旁人不能只靠能量进 ASR。
         # skip_wake_gate 只额外打开「近讲能量门」(续聊/续说),不再摘掉唤醒门。
-        if self._wait_forever:
-            self._arm_kws(cfg)
+        try:
+            if self._wait_forever:
+                self._arm_kws(cfg)
+                if self._acoustic_wake_required and not self.kws_armed:
+                    self.cancel()
+                    return False
+            stream.readyRead.connect(lambda: self._read_available(source))
+        except Exception as exc:  # noqa: BLE001
+            self.cancel()
+            self.failed.emit(str(exc))
+            return False
         self._recording = True
-        stream.readyRead.connect(self._read_available)
         if not self._wait_forever:
             self._max_timer.start(MAX_RECORDING_MS)
         self._endpoint_timer.start()
@@ -841,10 +852,8 @@ class SpeechInput(QObject):
                 self._kws_stream = self._kws_spotter.create_stream()
                 self._start_kws_worker()
                 _log.info("KWS 声学唤醒已启用(%s)", model_dir.name)
-            except Exception as e:  # noqa: BLE001 — 模型损坏等,回退旧链路
-                _log.warning("KWS 初始化失败,回退文本匹配: %s", e)
-                self._kws_spotter = None
-                self._kws_stream = None
+            except Exception as exc:  # noqa: BLE001
+                self._handle_kws_failure("初始化", str(exc))
             return
 
         # 冷:后台构建。期间门处于「未就绪」而非「没有」——音频丢弃。
@@ -877,16 +886,12 @@ class SpeechInput(QObject):
             self._kws_stream = spotter.create_stream()
             self._start_kws_worker()
             _log.info("KWS 声学唤醒已启用(后台构建完成)")
-        except Exception as e:  # noqa: BLE001
-            _log.warning("KWS 装门失败,回退文本匹配: %s", e)
-            self._kws_spotter = None
-            self._kws_stream = None
+        except Exception as exc:  # noqa: BLE001
+            self._handle_kws_failure("装门", str(exc))
 
     def _on_kws_build_failed(self, error: str, gen: int) -> None:
-        if gen != self._arm_gen:
-            return
-        self._kws_pending = False
-        _log.warning("KWS 初始化失败,回退文本匹配: %s", error)
+        if gen == self._arm_gen:
+            self._handle_kws_failure("初始化", error)
 
     def _start_kws_worker(self) -> None:
         self._stop_kws_worker()
@@ -925,13 +930,21 @@ class SpeechInput(QObject):
         self.voice_detected.emit()
 
     def _on_kws_error(self, error: str, gen: int) -> None:
-        if gen != self._arm_gen:
-            return
-        _log.warning("KWS 解码失败,本轮回退文本匹配: %s", error)
+        if gen == self._arm_gen and not self._kws_fired:
+            self._handle_kws_failure("解码", error)
+
+    def _handle_kws_failure(self, stage: str, error: str) -> None:
+        self._kws_pending = False
         self._stop_kws_worker()
         self._kws_audio_buf.clear()
         self._kws_spotter = None
         self._kws_stream = None
+        if self._acoustic_wake_required and self._wait_forever:
+            _log.warning("KWS %s失败，播放期间暂停监听：%s", stage, error)
+            if self._recording:
+                self.cancel()
+        else:
+            _log.warning("KWS %s失败，回退文本匹配：%s", stage, error)
 
     def _feed_kws(self, chunk: bytes) -> None:
         """合批后投递原始音频；格式转换和 KWS 推理均在后台执行。"""
@@ -968,8 +981,8 @@ class SpeechInput(QObject):
         if len(self._kws_preroll) > max_bytes:
             del self._kws_preroll[:-max_bytes]
 
-    def _read_available(self) -> None:
-        if self._device_io is None:
+    def _read_available(self, source: QAudioSource | None = None) -> None:
+        if self._device_io is None or (source is not None and source is not self._source):
             return
         chunk = bytes(self._device_io.readAll())
         if not chunk:
@@ -1155,29 +1168,37 @@ class SpeechInput(QObject):
         if now - self._last_voice_at >= self._required_silence():
             self.stop_and_transcribe()
 
+    def _release_capture(self) -> None:
+        source, self._source = self._source, None
+        self._device_io = None
+        self._format = None
+        if source is not None:
+            try:
+                source.stop()
+            finally:
+                source.deleteLater()
+
     def stop_and_transcribe(self) -> None:
         if not self._recording:
             return
         self.last_cycle_checkin = False
+        source = self._source
         self._read_available()
+        if not self._recording or self._source is not source:
+            return
         self._max_timer.stop()
         self._endpoint_timer.stop()
         self._stopping = True  # 自己停的,别让 stateChanged 误判成设备掉线
         self._last_chunk_at = 0.0
-        if self._source is not None:
-            self._source.stop()
         duration = time.monotonic() - (
             self._voice_started_at or self._started_at
         )
         self._recording = False
         self._wait_forever = False
-        self.recording_changed.emit(False)
 
         raw = bytes(self._raw)
         fmt = self._format
-        self._source = None
-        self._device_io = None
-        self._format = None
+        self._release_capture()
         self._raw.clear()
         self._stop_kws_worker()
         self._kws_stream = None
@@ -1186,6 +1207,10 @@ class SpeechInput(QObject):
         self._last_kws_feed_at = 0.0
         self._kws_pending = False
         self._arm_gen += 1
+        generation = self._arm_gen
+        self.recording_changed.emit(False)
+        if self._arm_gen != generation:
+            return
         if duration < MIN_RECORDING_SECONDS or not raw or fmt is None:
             self._fail_or_checkin("录音太短，请重新说一次。")
             return
@@ -1294,13 +1319,9 @@ class SpeechInput(QObject):
         self._endpoint_timer.stop()
         self._stopping = True  # 自己停的,别让 stateChanged 误判成设备掉线
         self._last_chunk_at = 0.0
-        if self._source is not None:
-            self._source.stop()
         was_recording = self._recording
         was_recognizing = self._recognizing
-        self._source = None
-        self._device_io = None
-        self._format = None
+        self._release_capture()
         self._raw.clear()
         self._stop_kws_worker()
         self._kws_spotter = None

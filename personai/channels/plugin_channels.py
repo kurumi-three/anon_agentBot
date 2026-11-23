@@ -103,6 +103,8 @@ def refusal(session_id: str, spec: object) -> str:
     channel = registered(name)
     if channel is None:
         return f"{name} 渠道的插件没有启用；这个会话的操作没有执行"
+    if not getattr(spec, "remote_guest_allowed", True) and not owner_full(session_id):
+        return "该工具仅供本人使用，外部渠道访客未获授权，操作没有执行"
     try:
         reason = channel.refuse(session_id, spec)
     except Exception:  # noqa: BLE001

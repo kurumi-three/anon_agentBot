@@ -1,6 +1,7 @@
 """Internal request engine. Business callers use ModelService."""
 from __future__ import annotations
 import json
+import re
 import time
 from itertools import chain
 from typing import Optional
@@ -214,6 +215,30 @@ def _parse_tool_calls(message: dict) -> list:
     return out
 
 
+def _completion_result(message: dict, finish_reason: str):
+    from personai.tools.types import ChatCompletionResult
+
+    content = message.get('content')
+    content = '' if content is None else str(content)
+    tool_calls = _parse_tool_calls(message)
+    if not tool_calls and not content.strip():
+        if finish_reason == 'length':
+            raise ProviderResponseError('output_limit')
+        if message.get('reasoning_content'):
+            raise ProviderResponseError('reasoning_only')
+        if finish_reason == 'content_filter':
+            raise ProviderResponseError('content_filtered')
+        raise ProviderResponseError('empty_content')
+    return ChatCompletionResult(content=content, tool_calls=tool_calls,
+                                finish_reason=finish_reason, raw_message=message)
+
+
+def _response_choice(adapter, data):
+    choice = (adapter.normalize_response(data).get('choices') or [{}])[0]
+    message = choice.get('message')
+    return message if isinstance(message, dict) else {}, str(choice.get('finish_reason') or '')
+
+
 def complete_chat_result(
     messages: list[dict],
     *,
@@ -255,28 +280,10 @@ def complete_chat_result(
         data = resp.json()
         raw_usage = adapter.response_usage(data) if isinstance(data, dict) else None
         served = _served_of(adapter, data)
-        data = adapter.normalize_response(data)
-        choice = (data.get("choices") or [{}])[0]
-        message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
-        content = message.get("content")
-        if content is None:
-            content = ""
-        if not isinstance(content, str):
-            content = str(content)
-        tool_calls = _parse_tool_calls(message)
-        finish_reason = str(choice.get("finish_reason") or "")
-        # tool_calls 时 content 可为空，这是合法的。
-        if not tool_calls and not content.strip():
-            if finish_reason == 'length':
-                raise ProviderResponseError('output_limit')
-            if message.get('reasoning_content'):
-                raise ProviderResponseError('reasoning_only')
-            if finish_reason == 'content_filter':
-                raise ProviderResponseError('content_filtered')
-            raise ProviderResponseError('empty_content')
+        result = _completion_result(*_response_choice(adapter, data))
+        content, tool_calls = result.content, result.tool_calls
         status = "ok"
-        return ChatCompletionResult(content=content, tool_calls=tool_calls,
-                                    finish_reason=finish_reason, raw_message=message)
+        return result
     finally:
         # A 2xx response may contain billable usage even when its content is invalid.
         _record_usage(cfg, raw_usage, messages=messages, output_text=content,
@@ -335,17 +342,36 @@ def stream_chat(
     timeout: float = 30.0,
     retries: int = _DEFAULT_RETRIES,
 ) -> str:
-    """流式聊天补全：每个文本片段回调 on_delta(text)，返回完整文本。
+    """Stream text and return the full reply."""
+    return stream_chat_result(messages, config=config, adapter=adapter, on_delta=on_delta,
+                              should_stop=should_stop, max_tokens=max_tokens,
+                              timeout=timeout, retries=retries).content
 
-    config 显式给定时用它（多帮手协作里每个帮手挂各自模型）；否则用统一默认配置。
-    retries：仅在「连接阶段失败且还没吐出任何内容」时退避重试——一旦开始产出
-    就不重试(否则会重复回调 on_delta,且服务端已在生成非幂等补全)。
-    """
-    cfg = config
-    _observe_budget(messages, None, cfg, max_tokens=max_tokens)
-    url, headers, payload = adapter.build_request(cfg, messages, stream=True, max_tokens=max_tokens)
-    usage_key = cfg.base_url.rstrip("/")
+
+def stream_chat_result(
+    messages: list[dict],
+    *,
+    config: ModelConfig,
+    adapter: ProviderAdapter,
+    on_delta=None,
+    should_stop=None,
+    max_tokens: Optional[int] = None,
+    timeout: float = 30.0,
+    retries: int = _DEFAULT_RETRIES,
+    tools: Optional[list] = None,
+    tool_choice: Optional[str | dict] = None,
+    tool_decoder=None,
+):
+    """Stream one reply. Structured calls become available after settlement."""
+    from personai.tools.types import ChatCompletionResult
     from personai.metrics.usage import CallTimer
+
+    cfg = config
+    _observe_budget(messages, tools, cfg, max_tokens=max_tokens)
+    tool_options = {'tools': tools, 'tool_choice': tool_choice} if tool_decoder is not None else {}
+    url, headers, payload = adapter.build_request(cfg, messages, stream=True, max_tokens=max_tokens,
+                                                  **tool_options)
+    usage_key = cfg.base_url.rstrip("/")
 
     deadline = time.monotonic() + timeout
     attempts = max(0, retries) + 1
@@ -355,16 +381,17 @@ def stream_chat(
         attempt += 1
         # 每次尝试前查取消:重试前用户可能已点停,不该再开新连接产出内容
         if should_stop and should_stop():
-            return ""
+            return ChatCompletionResult()
         with_usage = adapter.supports_stream_usage and not skip_usage_field and usage_key not in _STREAM_USAGE_REJECTED
         request_payload = (
             {**payload, "stream_options": {"include_usage": True}} if with_usage else payload
         )
         collected: list[str] = []
         usage_raw = None
-        decoder = adapter.decoder()
+        decoder = tool_decoder if tool_decoder is not None else adapter.decoder()
         responded = False
         cancelled = False
+        streamed = True
         timer = CallTimer()
         try:
             with _stream(
@@ -372,21 +399,40 @@ def stream_chat(
             ) as resp:
                 if resp.status_code >= 400:
                     body_text = resp.read().decode("utf-8", "ignore")
-                    if with_usage and resp.status_code in (400, 422):
+                    error = ProviderHTTPError(resp.status_code, body_text)
+                    rejected = resp.status_code in (400, 422) and not error.account_problem
+                    if (tool_decoder is not None and rejected
+                            and re.search(r'\b(?:stream|streaming)\b', body_text, re.IGNORECASE)):
+                        break
+                    if with_usage and rejected:
                         # 可能是端点不认 stream_options:去掉重发一次,不占重试次数。
                         # 只有重发成功才记住这个地址——否则会把「上下文超长」之类的
                         # 400 误判成不支持,让这个端点从此再也拿不到用量
                         skip_usage_field = True
                         attempt -= 1
                         continue
-                    raise ProviderHTTPError(resp.status_code, body_text)
+                    raise error
                 responded = True
                 if skip_usage_field and usage_key not in _STREAM_USAGE_REJECTED:
                     _STREAM_USAGE_REJECTED.add(usage_key)
                     _log.info("端点不接受 stream_options,之后不再发送: %s", usage_key)
+                chunks = resp.iter_text()
+                if tool_decoder is not None and 'application/json' in resp.headers.get('Content-Type', '').lower():
+                    body = ''.join(chunks)
+                    if not body.lstrip().startswith('data:'):
+                        # Some compatible gateways return a settled JSON reply even with stream=true.
+                        streamed = False
+                        data = json.loads(body)
+                        usage_raw = adapter.response_usage(data)
+                        result = _completion_result(*_response_choice(adapter, data))
+                        _record_usage(cfg, usage_raw, messages=messages, output_text=result.content,
+                                      tools=tools, tool_calls=result.tool_calls, streamed=False,
+                                      status="ok", timer=timer, served=_served_of(adapter, data))
+                        return result
+                    chunks = (body,)
                 buffer = ""
                 # Flush a final SSE usage line even if the gateway omitted its newline.
-                for chunk in chain(resp.iter_text(), ("\n",)):
+                for chunk in chain(chunks, ("\n",)):
                     if should_stop and should_stop():
                         cancelled = True
                         break
@@ -408,8 +454,12 @@ def stream_chat(
                         try:
                             obj = json.loads(payload_line)
                         except json.JSONDecodeError:
+                            if tool_decoder is not None:
+                                raise ProviderResponseError('invalid_tool_stream') from None
                             continue
                         if not isinstance(obj, dict):
+                            if tool_decoder is not None:
+                                raise ProviderResponseError('invalid_tool_stream')
                             continue
                         # 有的网关把 usage 放倒数第二帧、末帧给空值,取最后一次非空
                         delta = decoder.feed(obj)
@@ -424,14 +474,20 @@ def stream_chat(
             if adapter.requires_stream_completion and not cancelled and not decoder.done:
                 raise RuntimeError("Provider stream ended before completion")
             text = "".join(collected)
+            cancelled = cancelled or bool(should_stop and should_stop())
+            result = (
+                _completion_result(tool_decoder.complete(text), tool_decoder.finish_reason)
+                if tool_decoder is not None and not cancelled else ChatCompletionResult(content=text)
+            )
             _record_usage(cfg, usage_raw, messages=messages, output_text=text, streamed=True,
+                          tools=tools, tool_calls=result.tool_calls,
                           status="cancelled" if cancelled else "ok", timer=timer, served=_decoded_served(decoder))
-            return text
+            return result
         except _RETRIABLE_ERRORS as e:
             # 只有连接阶段就失败(还没产出)才重试;否则已回调过 on_delta,重试会重复
             if responded:
                 _record_usage(cfg, usage_raw, messages=messages, output_text="".join(collected),
-                              streamed=True, status="error", timer=timer, served=_decoded_served(decoder))
+                              tools=tools, streamed=streamed, status="error", timer=timer, served=_decoded_served(decoder))
                 raise
             if collected or attempt >= attempts:
                 _annotate_connect_error(e, attempts, "流式连接失败")
@@ -442,15 +498,23 @@ def stream_chat(
         except RequestCancelled:
             text = "".join(collected)
             _record_usage(cfg, usage_raw, messages=messages, output_text=text, streamed=True,
-                          status="cancelled", timer=timer, served=_decoded_served(decoder))
-            return text
+                          tools=tools, status="cancelled", timer=timer, served=_decoded_served(decoder))
+            return ChatCompletionResult(content=text)
         except Exception:
             # 已开始产出后断流:服务端多半已计费,按已收到的内容估算记一笔
             if responded:
                 _record_usage(cfg, usage_raw, messages=messages, output_text="".join(collected),
-                              streamed=True, status="error", timer=timer, served=_decoded_served(decoder))
+                              tools=tools, streamed=streamed, status="error", timer=timer, served=_decoded_served(decoder))
             raise
-    raise AssertionError("unreachable")
+    else:
+        raise AssertionError("unreachable")
+    # An explicit HTTP rejection of streaming received before any model output.
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise RequestDeadlineExceeded('模型请求超过总等待时限')
+    return complete_chat_result(messages, config=cfg, adapter=adapter, max_tokens=max_tokens,
+                                timeout=remaining, retries=retries, should_stop=should_stop,
+                                tools=tools, tool_choice=tool_choice)
 
 
 def list_model_catalog(config: ModelConfig, adapter: ProviderAdapter, *, timeout: float,

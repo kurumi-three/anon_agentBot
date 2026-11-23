@@ -269,6 +269,7 @@ class PetWindow(QWidget):
         self._force_visible = False
         self._visibility_revision = 0
         self._voice = None  # VoicePlayer 懒加载;False = 初始化失败不再试
+        self._voice_closed = False
         self._restore_animation_timer = QTimer(self)
         self._restore_animation_timer.setSingleShot(True)
         self._restore_animation_timer.timeout.connect(self._restore_default_animation)
@@ -408,6 +409,8 @@ class PetWindow(QWidget):
 
     def _ensure_voice_player(self):
         """懒加载唯一播放器；聊天朗读和设置试听必须共用这条口型链路。"""
+        if self._voice_closed:
+            return None
         if self._voice is None:
             try:
                 from personai.speech.voice import VoicePlayer
@@ -483,6 +486,11 @@ class PetWindow(QWidget):
             request_id=request_id,
             force=True,
         )
+
+    def shutdown_voice(self) -> None:
+        self._voice_closed = True
+        if self._voice:
+            self._voice.shutdown()
 
     def cancel_voice_preview(self, request_id: str) -> None:
         voice = self._voice if self._voice else None

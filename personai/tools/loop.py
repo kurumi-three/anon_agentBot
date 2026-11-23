@@ -316,6 +316,42 @@ def _checked_reply(result: Any) -> str:
     return text.strip()
 
 
+class _ReplyPreview:
+    """Show model prose while holding markup for the final tool-protocol check."""
+
+    def __init__(self, emit, reset) -> None:
+        self._emit = emit
+        self._reset = reset
+        self._shown = 0
+        self._whitespace = ""
+        self._hold_markup = False
+
+    def feed(self, chunk: str) -> None:
+        if not self._emit or not self._reset or self._hold_markup:
+            return
+        text = self._whitespace + chunk
+        if not self._shown:
+            text = text.lstrip()
+        # Every fake-tool marker starts with '<', including markers split
+        # across frames. The final reply check owns this suffix.
+        prefix, marker, _ = text.partition("<")
+        self._hold_markup = bool(marker)
+        ready = prefix.rstrip()
+        self._whitespace = prefix[len(ready):]
+        if ready:
+            self._shown += len(ready)
+            self._emit(ready)
+
+    def clear(self) -> None:
+        if self._shown:
+            self._reset()
+            self._shown = 0
+
+    def finish(self, reply: str) -> None:
+        if self._emit and len(reply) > self._shown:
+            self._emit(reply[self._shown:])
+
+
 def _buffered_stream(
     stream_fn: StreamFn, messages: list[dict[str, Any]], *,
     should_stop: Optional[Callable[[], bool]] = None, **kwargs: Any,
@@ -376,6 +412,8 @@ def run_tool_loop_with_fallback(
     approval_available: Optional[bool] = None,
     tool_hooks: BeforeToolCallHooks | None = None,
     model_location: str = "unknown",
+    stream_result_fn: Optional[CompleteFn] = None,
+    on_response_reset: Optional[Callable[[], None]] = None,
 ) -> str:
     """工具环 + 统一兜底:chat_panel 与 chat_api runtime 共用的编排入口。
 
@@ -404,6 +442,8 @@ def run_tool_loop_with_fallback(
             approval_available=approval_available,
             tool_hooks=tool_hooks,
             model_location=model_location,
+            stream_result_fn=stream_result_fn,
+            on_response_reset=on_response_reset,
         )
     except ToolLoopError as exc:
         if should_stop and should_stop():
@@ -628,7 +668,7 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
     validation = registry.validate_arguments(call) if spec is not None else None
     is_question = spec is not None and spec.name == ASK_USER_TOOL
     from .policy_engine import get_policy_engine, PermissionOutcome
-    from .approval import request as request_tool_approval, ApprovalTarget
+    from .approval import request as request_tool_approval, ApprovalTarget, authorized_rule, remember_write
     permission = get_policy_engine().evaluate(call, spec) if validation is None else None
     if permission is not None and permission.outcome == PermissionOutcome.DENY:
         denial = permission.rejection(call)
@@ -649,7 +689,12 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
         return denial
     decision, response_content, interaction_id = "approve", "", ""
     approval_target = None
-    if not deferred and permission is not None and (permission.outcome == PermissionOutcome.ASK or hook_notes):
+    remember = ''
+    rule = permission.remembered_rule if permission is not None else None
+    auto_write = bool(permission and permission.required_mode == 'workspace-write'
+                      and rule and rule[2] == 'allow' and not permission.tainted and not hook_notes)
+    if (not deferred and not auto_write and permission is not None
+            and (permission.outcome == PermissionOutcome.ASK or hook_notes)):
         interaction = _confirmation_payload(call, spec, round_idx)
         interaction['strongConfirm'] = permission.strong_confirm
         approval_target = ApprovalTarget.capture(call, spec)
@@ -680,6 +725,20 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
             interaction['risk'] = 'high'
             interaction['reason'] = permission.message
             interaction['message'] = f"{permission.message}\n{interaction['message']}"
+        if permission.rule_directory and permission.required_mode == 'workspace-write' and not hook_notes:
+            interaction['approvalScope'] = {
+                'tool': call.name,
+                'directory': permission.rule_directory,
+            }
+            interaction['title'] = '允许写入文件？'
+            detail = interaction.get('detail') or ''
+            label = interaction['action'].get('label', call.name)
+            interaction['message'] = (f'工具：{label}\n目录：{permission.rule_directory}\n'
+                                      '可仅允许这次操作，或记住此工具在该目录的写入权限。')
+            if call.name == 'write_file':
+                interaction['message'] += '\n此工具也可覆盖已经读取过的文件。'
+            if detail:
+                interaction['message'] += '\n\n' + detail
         notes = _confirmation_notes(spec, registry)
         if permission.tainted:
             # The escalation reason above already reports the injection hit.
@@ -690,6 +749,7 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
         approval = request_tool_approval(interaction, request_approval,
                                         policy=permission.approval_policy, allow_unbound=True)
         decision, response_content = approval.decision, approval.content
+        remember = approval.remember
         emit_tool({**interaction, 'status': {
             'approve': 'approved', 'reject': 'rejected', 'revise': 'revised', 'cancel': 'cancelled',
         }[decision], 'decision': decision, 'outcome': approval.outcome})
@@ -738,10 +798,15 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
             policy = current_policy()
             if policy['revision'] != permission.policy_revision:
                 raise ValueError('审批期间会话权限已变化，操作未执行')
+            if remember:
+                latest = get_policy_engine().evaluate(call, spec)
+                if latest.authorization_key() != permission.authorization_key() or not latest.rule_directory:
+                    raise ValueError('审批期间文件或规则已变化，操作未执行')
+                remember_write(latest, spec.name, workspace=remember == 'approve_workspace', stopped=stopped)
         except (ValueError, OSError) as exc:
             status, result = "rejected", failure(call, str(exc), 'rejected')
         else:
-            with one_call(permission.required_mode):
+            with authorized_rule(permission if auto_write else None), one_call(permission.required_mode):
                 return _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint,
                     stopped, emit_tool, request_approval, evidence, executor=executor)
     else:
@@ -834,10 +899,13 @@ def run_tool_loop(
     approval_available: Optional[bool] = None,
     tool_hooks: BeforeToolCallHooks | None = None,
     model_location: str = "unknown",
+    stream_result_fn: Optional[CompleteFn] = None,
+    on_response_reset: Optional[Callable[[], None]] = None,
 ) -> str:
     """Run tool rounds then return final assistant text.
 
-    - Tool rounds use non-stream `complete_fn` (must accept tools=...).
+    - Tool rounds use `stream_result_fn` if supplied, otherwise `complete_fn`.
+      Both return settled structured calls before any tool is dispatched.
     - All max_rounds rounds may execute tools. An answer in the final round
       earns one additional model round without another question. On exhaustion,
       a persistent runtime can pause; other callers finalize once without tools.
@@ -905,16 +973,18 @@ def run_tool_loop(
             working.append(snapshot)
             last_policy_snapshot = snapshot
         schemas, _ = round_registry.split_for_activation(activated)
+        preview = _ReplyPreview(on_delta, on_response_reset)
+        invoke = stream_result_fn or complete_fn
+        options = {**ckw, "tools": schemas, "tool_choice": "auto"}
+        if stream_result_fn is not None:
+            options["on_delta"] = preview.feed
         try:
-            result = complete_fn(
-                working,
-                tools=schemas,
-                tool_choice="auto",
-                **ckw,
-            )
+            result = invoke(working, **options)
         except (ToolEvidenceError, ToolBudgetReached):
+            preview.clear()
             raise
         except Exception as exc:  # noqa: BLE001
+            preview.clear()
             if isinstance(exc, (RequestCancelled, RequestDeadlineExceeded)) or network.is_transport_error(exc):
                 raise
             # A plain request cannot repair an unavailable/auth-failing/rate-limited endpoint.
@@ -930,6 +1000,7 @@ def run_tool_loop(
         if stopped():
             return ""
         if incoming:
+            preview.clear()
             working = _without_legacy_advice(working)
             working.extend(incoming)
             # The plan was computed before the new requirement. Ask again
@@ -937,6 +1008,7 @@ def run_tool_loop(
             continue
 
         if isinstance(result, ChatCompletionResult) and result.has_tool_calls:
+            preview.clear()
             working.append(_assistant_tool_call_message(result))
             deferred: list[dict[str, Any]] = []
             question_index = next((index for index, call in enumerate(result.tool_calls)
@@ -988,14 +1060,15 @@ def run_tool_loop(
 
         content = result.content if isinstance(result, ChatCompletionResult) else result
         if not str(content or "").strip():
+            preview.clear()
             reason = "模型在工具阶段没有提供最终答复。"
             break
         try:
             final = _checked_reply(result)
         except ToolReplyError as exc:
+            preview.clear()
             raise ToolLoopError(str(exc), working) from exc
-        if on_delta:
-            on_delta(final)
+        preview.finish(final)
         return final
 
     working.extend(checkpoint())

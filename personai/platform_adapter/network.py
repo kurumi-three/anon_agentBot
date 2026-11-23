@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 
+from personai.common.http_tls import verified_ssl_context
+
 USER_AGENT_DEFAULT = "Mozilla/5.0"
 
 
@@ -47,6 +49,7 @@ def fetch(url: str, *, check: Callable[[str], tuple[bool, str]], timeout: float,
     current = url
     with httpx.Client(
         follow_redirects=False,
+        verify=verified_ssl_context(),
         timeout=timeout,
         headers={"User-Agent": user_agent, "Accept": "text/html,text/plain,*/*"},
     ) as client:
@@ -115,7 +118,7 @@ def download(url: str, *, check: Callable[[str], Optional[str]], max_bytes: int,
     from urllib.parse import urljoin
 
     limits = httpx.Timeout(timeout, connect=connect_timeout) if connect_timeout is not None else timeout
-    with httpx.Client(timeout=limits, follow_redirects=False) as client:
+    with httpx.Client(timeout=limits, follow_redirects=False, verify=verified_ssl_context()) as client:
         for _ in range(max_redirects + 1):
             url = check(url) or url
             with client.stream("GET", url) as response:

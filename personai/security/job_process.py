@@ -326,18 +326,31 @@ class _JobAccounting(ctypes.Structure):
 _JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = 1
 
 
-def _active_processes(b, job) -> int:
+def _active_processes(b, job) -> int | None:
     info = _JobAccounting()
     if not b.QueryInfoJob(job, _JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, ctypes.addressof(info),
                           ctypes.sizeof(info), None):
-        return 0
+        return None
     return int(info.ActiveProcesses)
 
 
-def _wait_until_empty(b, job, limit: float) -> None:
+def _wait_until_empty(b, job, limit: float) -> bool:
     deadline = time.monotonic() + limit
-    while _active_processes(b, job) and time.monotonic() < deadline:
+    while True:
+        active = _active_processes(b, job)
+        if active == 0:
+            return True
+        if active is None or time.monotonic() >= deadline:
+            return False
         time.sleep(0.01)
+
+
+def terminate_job_and_wait(job: int, *, timeout: float = 5.0) -> bool:
+    """Stop the whole Windows Job and confirm it has no active processes."""
+    from personai.security.sandbox_windows import _win
+
+    b = _win()
+    return bool(b.TerminateJob(job, 1)) and _wait_until_empty(b, job, timeout)
 
 
 def _close(b, *handles: ctypes.c_void_p) -> None:

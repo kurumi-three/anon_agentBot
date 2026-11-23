@@ -1,6 +1,7 @@
 """Stateless builtin wire adapters; ownership is supplied by the plugin host."""
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import json
 from typing import Protocol
 from .model_config import ModelConfig
 from . import provider_protocols as wire
@@ -57,6 +58,93 @@ class ChatCompletionsDecoder:
         return _chunk_delta(value)
 
 
+@dataclass
+class _FunctionDelta:
+    call_id: str = ''
+    name: list[str] = field(default_factory=list)
+    arguments: list[str] = field(default_factory=list)
+
+    def append(self, item: dict) -> None:
+        call_id = item.get('id')
+        function = item.get('function') or {}
+        if (item.get('type') not in (None, 'function') or not isinstance(function, dict)
+                or call_id is not None and not isinstance(call_id, str)):
+            raise wire.ProviderResponseError('invalid_tool_stream')
+        if call_id:
+            if self.call_id and self.call_id != call_id:
+                raise wire.ProviderResponseError('invalid_tool_stream')
+            self.call_id = call_id
+        for key, fragments in (('name', self.name), ('arguments', self.arguments)):
+            part = function.get(key)
+            if part is not None:
+                if not isinstance(part, str):
+                    raise wire.ProviderResponseError('invalid_tool_stream')
+                fragments.append(part)
+
+    def complete(self) -> dict:
+        name = ''.join(self.name)
+        arguments = ''.join(self.arguments)
+        try:
+            valid = isinstance(json.loads(arguments), dict)
+        except ValueError:
+            valid = False
+        if not self.call_id.strip() or not name.strip() or not valid:
+            raise wire.ProviderResponseError('incomplete_tool_calls')
+        return {'id': self.call_id, 'type': 'function',
+                'function': {'name': name, 'arguments': arguments}}
+
+
+class ChatCompletionsToolDecoder(ChatCompletionsDecoder):
+    """Accumulate one choice's structured tool calls until the model settles it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._calls: dict[int, _FunctionDelta] = {}
+        self._reasoning: list[str] = []
+        self.finish_reason = ''
+
+    def feed(self, value: dict) -> str:
+        if value.get('error'):
+            raise wire.ProviderResponseError('upstream_error')
+        text = super().feed(value)
+        choices = value.get('choices') or []
+        if not choices:
+            return ''
+        choice = choices[0]
+        delta = choice.get('delta') or {}
+        if not isinstance(delta, dict) or self.finish_reason and delta:
+            raise wire.ProviderResponseError('invalid_tool_stream')
+        calls = delta.get('tool_calls')
+        if calls is not None:
+            if not isinstance(calls, list):
+                raise wire.ProviderResponseError('invalid_tool_stream')
+            for item in calls:
+                index = item.get('index') if isinstance(item, dict) else None
+                if type(index) is not int or index < 0:
+                    raise wire.ProviderResponseError('invalid_tool_stream')
+                self._calls.setdefault(index, _FunctionDelta()).append(item)
+        reasoning = delta.get('reasoning_content')
+        if isinstance(reasoning, str):
+            self._reasoning.append(reasoning)
+        self.finish_reason = choice.get('finish_reason') or self.finish_reason
+        return text
+
+    def complete(self, content: str) -> dict:
+        if not self.finish_reason:
+            raise wire.ProviderResponseError('incomplete_tool_stream')
+        message = {'role': 'assistant', 'content': content}
+        if self._calls or self.finish_reason == 'tool_calls':
+            if not self._calls or self.finish_reason != 'tool_calls':
+                raise wire.ProviderResponseError('incomplete_tool_calls')
+            calls = [self._calls[index].complete() for index in sorted(self._calls)]
+            if len({call['id'] for call in calls}) != len(calls):
+                raise wire.ProviderResponseError('invalid_tool_stream')
+            message['tool_calls'] = calls
+        if self._reasoning:
+            message['reasoning_content'] = ''.join(self._reasoning)
+        return message
+
+
 @dataclass(frozen=True)
 class BuiltinProtocolAdapter:
     protocol: str
@@ -97,3 +185,6 @@ class BuiltinProtocolAdapter:
 
     def decoder(self) -> ResponseDecoder:
         return ChatCompletionsDecoder() if self.protocol == 'openai' else wire.StreamDecoder(self.protocol)
+
+    def tool_decoder(self) -> ChatCompletionsToolDecoder | None:
+        return ChatCompletionsToolDecoder() if self.protocol == 'openai' else None

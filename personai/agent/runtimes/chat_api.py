@@ -28,6 +28,7 @@ QUESTION_TIMEOUT_SECONDS = 300
 class _PendingInteraction:
     kind: str
     deadline: float | None
+    scoped_approval: bool = False
     response: dict[str, str] | None = None
 
 
@@ -53,6 +54,7 @@ class ChatApiRuntimeHandle:
         resolve_by_id: Callable[[Optional[str]], Any],
         resolve_default: Callable[[str], Any],
         complete_fn: Optional[Callable[..., Any]] = None,
+        stream_result_fn: Optional[Callable[..., Any]] = None,
         tools_enabled: Optional[bool] = None,
         tool_hooks: BeforeToolCallHooks | None = None,
         vision_resolver: Optional[Callable[[], Any]] = None,
@@ -67,6 +69,7 @@ class ChatApiRuntimeHandle:
         self._resolve_by_id = resolve_by_id
         self._resolve_default = resolve_default
         self._complete_fn = complete_fn
+        self._stream_result_fn = stream_result_fn
         self._tool_hooks = tool_hooks
         self._tools_enabled_override = tools_enabled
         self._vision_resolver = vision_resolver
@@ -296,7 +299,8 @@ class ChatApiRuntimeHandle:
             if (pending.response is not None or self._stop.is_set()
                     or pending.deadline is not None and time.monotonic() >= pending.deadline):
                 return {"ok": False, "reason": "interaction_stale"}
-            error = interaction_reply_error(pending.kind, normalized_decision, answer)
+            error = interaction_reply_error(pending.kind, normalized_decision, answer,
+                                            scoped_approval=pending.scoped_approval)
             if error:
                 return {"ok": False, "reason": error}
             pending.response = {
@@ -313,7 +317,8 @@ class ChatApiRuntimeHandle:
         with self._interaction_condition:
             if self._stop.is_set():
                 return {"decision": "cancel", "content": "runtime cancelled"}
-            pending = _PendingInteraction(str(interaction.get("type") or "confirmation"), deadline)
+            pending = _PendingInteraction(str(interaction.get("type") or "confirmation"), deadline,
+                                          scoped_approval=bool(interaction.get("approvalScope")))
             self._pending_interactions[interaction_id] = pending
         try:
             _safe_emit(self.events.on_interaction, interaction)
@@ -573,17 +578,16 @@ class ChatApiRuntimeHandle:
             registry = registry.copy()
             registry.register(ask_user_spec(self._ask_user), replace=True)
 
-        def complete_fn(messages, **kwargs):
+        def complete_fn(messages, *, tools=None, tool_choice=None, on_delta=None):
             self._messages = without_tool_loop_prompts(messages, registry)
-            # Strip loop-only keys that provider may not understand if mis-forwarded
-            tools = kwargs.pop("tools", None)
-            tool_choice = kwargs.pop("tool_choice", None)
             # 工具那一跳单独放宽超时:推理模型要先想清楚该不该调工具再回,
             # 沿用请求超时会把它掐断,退化成无工具请求后模型就编造工具调用
             timeout = self.request.timeout
             if tools:
                 timeout = max(float(timeout or 0), tools_cfg.tool_timeout_seconds)
-            return self._routed(messages, lambda projected, call_config: self._complete_fn(
+            request_fn = self._stream_result_fn if on_delta is not None else self._complete_fn
+            stream_options = {"on_delta": on_delta} if on_delta is not None else {}
+            return self._routed(messages, lambda projected, call_config: request_fn(
                 projected,
                 mode=self.request.mode,
                 config=call_config,
@@ -592,6 +596,7 @@ class ChatApiRuntimeHandle:
                 should_stop=self._stop.is_set,
                 tools=tools,
                 tool_choice=tool_choice,
+                **stream_options,
             ), tool_schemas=tools)
 
         def stream_fn(messages, **kwargs):
@@ -647,6 +652,8 @@ class ChatApiRuntimeHandle:
             parallel_searches=plan.parallel_searches,
             tool_hooks=self._tool_hooks,
             model_location=self._turn_model_location(config, model_location),
+            stream_result_fn=complete_fn if self._stream_result_fn is not None else None,
+            on_response_reset=lambda: on_tool_event({"type": "response_reset"}),
         )
 
     def _turn_model_location(self, config: Any, locate: Callable[[str], str]) -> str:
@@ -718,13 +725,18 @@ class ChatApiRuntimeAdapter:
         events: RuntimeEvents,
     ) -> ChatApiRuntimeHandle:
         stream_fn, complete_fn = self._stream_fn, self._complete_fn
+        stream_result_fn = None
         if stream_fn is None or complete_fn is None:
             if self._models is not None:
                 # Resolve once per turn: a stopped model plugin refuses here,
                 # before the turn starts, as get_model_service() did.
                 service = self._models()
                 stream_fn = stream_fn or service.stream_chat
-                complete_fn = complete_fn or service.complete_chat_result
+                if complete_fn is None:
+                    complete_fn = service.complete_chat_result
+                    channel = (request.conversation or {}).get("channel")
+                    if channel in ("pet", "desktop") and events.on_delta and events.on_interaction:
+                        stream_result_fn = getattr(service, "stream_chat_result", None)
             else:
                 # Test doubles may supply only the path they exercise; an
                 # unassembled path fails loudly if a turn actually reaches it.
@@ -737,6 +749,7 @@ class ChatApiRuntimeAdapter:
             resolve_by_id=self._resolve_by_id,
             resolve_default=self._resolve_default,
             complete_fn=complete_fn,
+            stream_result_fn=stream_result_fn,
             tools_enabled=self._tools_enabled,
             tool_hooks=self._tool_hooks,
         )

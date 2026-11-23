@@ -322,6 +322,9 @@ def build_confirm_question(interaction: dict[str, Any], *, passphrase: bool = Tr
     detail = str(interaction.get("detail") or "").strip()
     if detail and not passphrase:
         question = f"{question}\n{detail}"
+    scope = interaction.get("approvalScope")
+    if not passphrase and scope:
+        question += f"\n记住的范围：{scope['tool']} · {scope['directory']}"
 
     # 升格确认（本轮读到过注入尝试）：先把理由说清楚，再问要不要做。
     # 不解释原因的话，用户会觉得「刚才没问现在怎么突然问了」。

@@ -58,6 +58,27 @@ class ModelService:
             request.check_provider()
             return text
 
+    def stream_chat_result(self, messages: list[dict], mode: Mode = 'default', *,
+                           config: ModelConfig | None = None, on_delta=None, should_stop=None,
+                           max_tokens: int | None = None, timeout: float = 30.0, retries: int = 2,
+                           tools: list | None = None, tool_choice: str | dict | None = None):
+        """Stream a tool-capable reply when the active adapter supports it."""
+        cfg = self._snapshot(config, mode)
+        messages, tools, tool_choice = deepcopy((messages, tools, tool_choice))
+        with self._providers.request(cfg.protocol, should_stop) as request:
+            factory = getattr(request.adapter, 'tool_decoder', None)
+            decoder = factory() if callable(factory) else None
+            options = dict(config=cfg, adapter=request.adapter, should_stop=request.should_stop,
+                           max_tokens=max_tokens, timeout=timeout, retries=retries,
+                           tools=tools, tool_choice=tool_choice)
+            if decoder is None:
+                result = requests.complete_chat_result(messages, **options)
+            else:
+                result = requests.stream_chat_result(messages, **options, on_delta=on_delta,
+                                                     tool_decoder=decoder)
+            request.check_provider()
+            return result
+
     def list_models(self, config: ModelConfig, *, timeout: float = 10.0, should_stop=None) -> list[str]:
         return list(self.list_model_catalog(config, timeout=timeout, should_stop=should_stop))
 
