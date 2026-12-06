@@ -10,7 +10,6 @@ readme = "README.md"
 requires-python = ">=3.10,<3.15"
 dependencies = [
     "PySide6>=6.6,<7",
-    "PySide6-Fluent-Widgets>=1.11",
     "httpx>=0.27,<1",
     "watchdog>=4.0",
     "psutil>=5.9",
@@ -23,6 +22,7 @@ dependencies = [
 [project.scripts]
 personai = "personai.app:run"
 personai-assistant-py = "personai.app:run"
+personai-web = "personai.serve:main"
 
 [project.optional-dependencies]
 # The local API is required by the Web management console and is in core.
@@ -106,9 +106,7 @@ ignore_imports = [
     "personai.agent.api -> personai.admin.static",
     "personai.agent.api -> personai.desktop.live2d_library",
     "personai.agent.context_service -> personai.desktop.emotion",
-    "personai.agent.memory_service -> personai.desktop.emotion",
     "personai.memory.recall -> personai.desktop.emotion",
-    "personai.plugins.marketplace -> personai.admin.store",
 ]
 
 # Shared infrastructure stays at the bottom of the graph.
@@ -143,11 +141,7 @@ unmatched_ignore_imports_alerting = "error"
 ignore_imports = [
     "personai.tools.approval -> personai.agent.file_permissions",
     "personai.tools.approval -> personai.agent.tool_context",
-    "personai.tools.builtin -> personai.agent.artifacts",
-    "personai.tools.builtin -> personai.agent.tool_context",
     "personai.tools.builtin -> personai.agent.tool_evidence",
-    "personai.tools.delivery -> personai.agent.delivery",
-    "personai.tools.delivery -> personai.agent.tool_context",
     "personai.tools.documents -> personai.agent.artifacts",
     "personai.tools.file_sandbox -> personai.agent.artifacts",
     "personai.tools.file_sandbox -> personai.agent.file_permissions",

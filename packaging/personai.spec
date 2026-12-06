@@ -46,6 +46,7 @@ feature_packages = {
     "speech": ("sherpa_onnx", "edge_tts", "pypinyin", "numpy"),
     "vision": ("mss", "PIL"),
     "automation": ("mss", "PIL", "rapidocr", "onnxruntime", "numpy", "win32ui"),
+    "study": ("pypdf",),
 }
 requested_features = {
     value.strip().lower()
@@ -98,8 +99,6 @@ def include_optional(package: str) -> None:
     hiddenimports.extend(package_hidden)
 
 
-# qfluentwidgets is imported statically by the UI and stores its resources in
-# Python modules. collect_all() would also pull its unused multimedia/QML tree.
 # Feature packages stay explicit so a full development venv cannot silently
 # produce a multi-gigabyte build.
 for optional_package in sorted(selected_packages):
@@ -114,7 +113,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", *sorted(all_optional_packages - selected_packages)],
+    excludes=["tkinter", "qfluentwidgets", *sorted(all_optional_packages - selected_packages)],
     noarchive=False,
     optimize=1,
 )

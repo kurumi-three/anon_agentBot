@@ -58,6 +58,10 @@ docs/.vitepress/cache/
 build/
 dist/
 release/
+*.tar.gz
+
+# Local Docker Compose runtime volume (contains .personai secrets and SQLite DBs)
+/data/
 
 # 学习资料(个人内容,不进版本库;保留 README 说明)
 study/*
@@ -89,6 +93,8 @@ test_*.py
 tests/*
 !tests/ci/
 !tests/ci/**
+tests/ci/**/__pycache__/
+tests/ci/**/*.py[cod]
 !ui/src/**/*.test.ts
 !ui/src/**/*.test.tsx
 __tests__/
