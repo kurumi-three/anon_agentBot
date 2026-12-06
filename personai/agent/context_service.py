@@ -38,19 +38,11 @@ def turn_runtime_context(
     from personai.agent.tool_context import runtime_context as tool_context
     from personai.memory.recall import runtime_context as recall_context
     from personai.metrics.usage import usage_source
-    from personai.memory.facts import project_scope
-    identity = request.identity
-    if identity is None:
-        from personai.agent import sessions
-        from personai.agent.session_identity import SessionIdentity
-        session = sessions.get_session(request.session_id) or {"id": request.session_id}
-        identity = SessionIdentity.from_session(session, request.conversation, workspace_root=request.workspace_root)
 
     with (
         usage_source(usage_source_for_request(request), request.session_id),
-        project_scope(identity.fact_scope),
         recall_context(request.session_id, request.conversation, should_stop=should_stop),
-        tool_context(request.session_id, request.turn_id, should_stop=should_stop),
+        tool_context(request.session_id, request.turn_id, should_stop=should_stop, delegation=request.delegation),
     ):
         yield
 
@@ -64,7 +56,7 @@ class ContextService:
         self.max_dynamic_chars = max(0, int(max_dynamic_chars))
 
     def prepare(self, request, messages=None, *, config=None, should_stop=lambda: False):
-        if should_stop():
+        if should_stop() or request.delegation is not None:
             return PreparedContext([dict(m) for m in (request.messages if messages is None else messages)])
         if request.identity and request.identity.restricted:
             identity = request.identity
@@ -128,6 +120,43 @@ class ContextService:
                 parts = self.prompts.build(user_message)
                 prompt = parts.stable
                 dynamic_parts.append((3, parts.dynamic))
+
+            is_restricted = bool(request.identity and request.identity.restricted)
+            conv_channel = str((request.conversation or {}).get("channel") or "")
+            conv_sender = str((request.conversation or {}).get("senderId") or "")
+            if conv_channel == "qq" and (conv_sender or (request.conversation or {}).get("groupId")):
+                is_restricted = True
+            workspace_root = str(request.workspace_root or "").strip()
+            if workspace_root and not is_restricted and conv_channel not in {"qq", "pet"}:
+                from personai.prompts.workspace_instructions import (
+                    build_workspace_instructions_section,
+                    is_explicit_workspace,
+                )
+
+                if is_explicit_workspace(workspace_root):
+                    workspace_rules = optional(
+                        "workspace-instructions",
+                        lambda: build_workspace_instructions_section(workspace_root),
+                    )
+                    if workspace_rules:
+                        prompt = f"{prompt}\n\n{workspace_rules}" if prompt else workspace_rules
+
+            if request.session_id and not is_restricted and conv_channel != "qq":
+                from personai.agent.file_permissions import get as get_file_policy
+                from personai.common.scratch import build_scratch_prompt_section
+
+                scratch_clause = optional(
+                    "scratch-dir",
+                    lambda: (
+                        build_scratch_prompt_section(request.session_id)
+                        if (get_file_policy(request.session_id) or {}).get("mode")
+                        in {"workspace-write", "danger-full-access"}
+                        else ""
+                    ),
+                )
+                if scratch_clause:
+                    prompt = f"{prompt}\n\n{scratch_clause}" if prompt else scratch_clause
+
             from personai.prompts.prompt_builder import (
                 budget_dynamic_sections,
             )

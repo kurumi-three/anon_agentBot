@@ -32,8 +32,8 @@ class ToolsConfig:
     enabled: bool = True
     # 4 步对「先看目录再读几个文件」这类请求根本不够：轮数用尽后模型只会
     # 说「还没读完」，用户看到的是一堆工具调用加一句道歉。8 步能走完
-    # 「列目录 → 读 2-3 个关键文件 → 汇总」这条最短路径。
-    max_rounds: int = 8
+    # 「列目录 → 读 2-3 个关键文件 → 汇总」这条最短路径；工作台交互对话与手动任务则不设轮数上限（None）。
+    max_rounds: Optional[int] = 8
     # 工具环那一跳的读超时。默认 30s 对推理模型太短:它要先想清楚该不该
     # 调工具再回,首字节常在 40s 之后。超时会退化成无工具请求,模型就开始
     # 在正文里编造工具调用(见 tools/loop.py 的 strip_fake_tool_calls)。
@@ -56,7 +56,12 @@ class ToolsConfig:
     max_list_entries: int = 80
 
 
-def load_tools_config(cfg: Optional[dict[str, Any]] = None) -> ToolsConfig:
+def load_tools_config(
+    cfg: Optional[dict[str, Any]] = None,
+    *,
+    workbench: bool = False,
+    unattended_task: bool = False,
+) -> ToolsConfig:
     """Read tools section from app-config (or provided dict)."""
     root_cfg = cfg if isinstance(cfg, dict) else load_app_config()
     section = root_cfg.get("tools") if isinstance(root_cfg, dict) else None
@@ -64,8 +69,21 @@ def load_tools_config(cfg: Optional[dict[str, Any]] = None) -> ToolsConfig:
         section = {}
 
     enabled = bool(section.get("enabled", True))
-    max_rounds = int(section.get("maxRounds") or 8)
-    max_rounds = max(1, min(max_rounds, 12))
+    raw_rounds = section.get("maxRounds")
+    max_rounds: Optional[int]
+    if workbench:
+        try:
+            configured = int(raw_rounds) if raw_rounds is not None and not isinstance(raw_rounds, bool) else 0
+        except (ValueError, TypeError, OverflowError):
+            configured = 0
+        max_rounds = configured if configured >= 1 else None
+    else:
+        default_rounds, ceiling = (24, 32) if unattended_task else (8, 12)
+        try:
+            configured_rounds = int(raw_rounds or default_rounds)
+        except (ValueError, TypeError, OverflowError):
+            configured_rounds = default_rounds
+        max_rounds = max(1, min(configured_rounds, ceiling))
 
     workspace = str(section.get("workspaceRoot") or "").strip()
     workspace_root = Path(workspace).expanduser().resolve() if workspace else get_app_root()
@@ -448,7 +466,7 @@ def is_tools_enabled_for_target(target: Optional[dict], config: Optional[ToolsCo
 
 UI_AUTOMATION_ALLOWLIST_REQUIRED = (
     "UI 自动化未配置进程白名单；请先在设置里填写允许操作的进程名"
-    "（系统 → Gal 陪玩；tools.uiAutomation.allowedProcesses）。"
+    "（系统 → 游戏陪玩；tools.uiAutomation.allowedProcesses）。"
 )
 
 

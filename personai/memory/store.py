@@ -8,8 +8,9 @@ import math
 import sqlite3
 import struct
 
+from personai.common.redaction import redact_text
+from personai.common.tokenize import tokenize
 from personai.config import get_personai_dir
-from personai.learning.study_index import tokenize
 
 _SCHEMA = '''
 CREATE TABLE IF NOT EXISTS episodes (
@@ -227,7 +228,6 @@ def _invalidate_summaries(conn):
 
 def correct(turn_id: str, user_text: str, assistant_text: str, *, expected_user: str, expected_assistant: str) -> bool:
     """Explicit user correction; optimistic comparison prevents overwriting newer edits."""
-    from personai.agent.tool_evidence import redact_text
     user_text, assistant_text = redact_text(user_text, limit=4000), redact_text(assistant_text, limit=6000)
     if not user_text.strip() or not assistant_text.strip():
         raise ValueError('用户内容和回复内容都不能为空')

@@ -136,11 +136,6 @@ def _responses_input(messages):
     return output
 
 
-def supports_deepseek_thinking(config):
-    name = config.model.lower().rsplit('/', 1)[-1]
-    return config.protocol == 'openai' and name.startswith(('deepseek-v4', 'deepseek-flash'))
-
-
 def request_output_limit(protocol: str, max_tokens: int | None) -> int | None:
     """Output cap sent on the wire, including the required Anthropic default."""
     if max_tokens is not None and max_tokens > 0:
@@ -150,14 +145,13 @@ def request_output_limit(protocol: str, max_tokens: int | None) -> int | None:
 
 def build_request(config, messages, *, stream=False, max_tokens=None, tools=None, tool_choice=None):
     protocol = validate_protocol(config.protocol)
-    output_limit = request_output_limit(protocol, max_tokens)
+    effective_max = max_tokens if max_tokens is not None else getattr(config, 'max_tokens', None)
+    output_limit = request_output_limit(protocol, effective_max)
     payload = {'model': config.model, 'stream': stream}
     if protocol == 'openai':
         suffix = '/chat/completions'
         payload.update(messages=[{k: v for k, v in m.items() if not k.startswith('_')} for m in messages],
                        temperature=config.temperature)
-        if supports_deepseek_thinking(config) and config.thinking_mode != 'default':
-            payload['thinking'] = {'type': config.thinking_mode}
         if output_limit is not None:
             payload['max_tokens'] = output_limit
         if tools:
@@ -189,6 +183,8 @@ def build_request(config, messages, *, stream=False, max_tokens=None, tools=None
                 payload['tool_choice'] = {'type': 'function', 'name': tool_choice['function']['name']}
             elif tool_choice is not None:
                 payload['tool_choice'] = tool_choice
+    from .reasoning import apply_parameters
+    apply_parameters(payload, config, output_limit)
     return config.base_url.rstrip('/') + suffix, request_headers(config), payload
 
 
@@ -219,7 +215,7 @@ def normalize_response(protocol, data):
         raise ProviderResponseError('output_limit' if details.get('reason') == 'max_output_tokens' else 'incomplete_response')
     if data.get('status') in ('failed', 'cancelled'):
         raise ProviderResponseError('upstream_error')
-    content, calls = [], []
+    content, calls, thinking = [], [], []
     message = {'role': 'assistant'}
     if protocol == 'anthropic':
         blocks = data.get('content') or []
@@ -227,6 +223,8 @@ def normalize_response(protocol, data):
         for item in blocks:
             if item.get('type') == 'text':
                 content.append(item['text'])
+            elif item.get('type') == 'thinking' and isinstance(item.get('thinking'), str):
+                thinking.append(item['thinking'])
             elif item.get('type') == 'tool_use':
                 calls.append({'id': item['id'], 'type': 'function', 'function': {
                     'name': item['name'], 'arguments': json.dumps(item['input'], ensure_ascii=False)}})
@@ -240,11 +238,17 @@ def normalize_response(protocol, data):
         for item in output:
             if item.get('type') == 'message':
                 content.extend(p['text'] for p in item.get('content', []) if p.get('type') == 'output_text')
+            elif item.get('type') == 'reasoning':
+                for summary_item in item.get('summary') or []:
+                    if isinstance(summary_item, dict) and isinstance(summary_item.get('text'), str):
+                        thinking.append(summary_item['text'])
             elif item.get('type') == 'function_call':
                 calls.append({'id': item['call_id'], 'type': 'function', 'function': {
                     'name': item['name'], 'arguments': item['arguments']}})
         reason = 'tool_calls' if calls else 'stop'
     message.update(content=''.join(content), tool_calls=calls)
+    if thinking:
+        message['reasoning_content'] = ''.join(thinking) if protocol == 'anthropic' else '\n'.join(t for t in thinking if t)
     if not message['content'].strip() and not calls:
         if protocol == 'anthropic' and reason == 'max_tokens':
             raise ProviderResponseError('output_limit')
@@ -277,8 +281,15 @@ class StreamDecoder:
         self.usage = None
         self.done = False
         self.served = ''
+        self.reasoning_delta = ''
+        self._reasoning: list[str] = []
+
+    @property
+    def reasoning_text(self) -> str:
+        return ''.join(self._reasoning)
 
     def feed(self, obj):
+        self.reasoning_delta = ''
         kind = obj.get('type', '')
         if kind in ('error', 'response.failed', 'response.incomplete') or obj.get('error'):
             raise RuntimeError('Provider stream reported an error or incomplete response')
@@ -290,12 +301,24 @@ class StreamDecoder:
                 self.usage = {**(self.usage or {}), **(obj.get('usage') or {})}
             elif kind == 'message_stop':
                 self.done = True
-            elif kind == 'content_block_delta' and obj.get('delta', {}).get('type') == 'text_delta':
-                return obj['delta'].get('text', '')
+            elif kind == 'content_block_delta':
+                delta = obj.get('delta') or {}
+                if delta.get('type') == 'text_delta':
+                    return delta.get('text', '')
+                if delta.get('type') == 'thinking_delta':
+                    thinking = delta.get('thinking', '')
+                    if isinstance(thinking, str) and thinking:
+                        self.reasoning_delta = thinking
+                        self._reasoning.append(thinking)
         else:
             if kind == 'response.completed':
                 self.usage = response_usage(self.protocol, obj.get('response', {}))
                 self.done = True
             elif kind == 'response.output_text.delta':
                 return obj.get('delta', '')
+            elif kind in ('response.reasoning_summary_text.delta', 'response.reasoning_text.delta'):
+                thinking = obj.get('delta', '')
+                if isinstance(thinking, str) and thinking:
+                    self.reasoning_delta = thinking
+                    self._reasoning.append(thinking)
         return ''

@@ -168,10 +168,13 @@ class ConversationChannel:
     @staticmethod
     def model_info():
         import os
-        from personai.providers.model_config import load_providers
+        from personai.providers.model_config import is_non_chat_model, load_providers
         from personai.common.settings_store import load_provider_settings
         selected = load_provider_settings().selected_provider_id
-        providers = [provider for provider in load_providers() if provider.enabled]
+        providers = [
+            provider for provider in load_providers()
+            if provider.enabled and not is_non_chat_model(provider.model, provider.name)
+        ]
         active = next((provider for provider in providers if provider.id == selected), None)
         active = active or next(iter(providers), None)
         if active is not None:

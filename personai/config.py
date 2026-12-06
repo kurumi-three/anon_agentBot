@@ -18,6 +18,7 @@ from personai.common.storage import atomic_write_json, json_transaction, update_
 
 # 用 stdlib logger 而非 .log:config 是最底层模块,不能反向依赖日志模块
 _log = logging.getLogger("personai.config")
+_SOURCE_ROOT = Path(__file__).resolve().parent.parent
 
 
 def get_app_root() -> Path:
@@ -25,7 +26,7 @@ def get_app_root() -> Path:
     bundle_root = getattr(sys, "_MEIPASS", None)
     if bundle_root:
         return Path(bundle_root)
-    return Path(__file__).resolve().parent.parent
+    return _SOURCE_ROOT
 
 
 def get_personai_dir() -> Path:
@@ -126,6 +127,12 @@ def load_app_config() -> dict:
 
     migrated, _report = migrate_document("app-config.json", cfg, stamp_version=False)
     return migrated
+
+
+def is_companion_live2d_enabled() -> bool:
+    """是否启用 Live2D 动态立绘渲染（默认开启；关闭后切回轻量占位外观并释放渲染开销）。"""
+    raw = load_app_config().get("companionLive2DEnabled", True)
+    return True if raw is None else bool(raw)
 
 
 def get_companion_live2d_path() -> str | None:

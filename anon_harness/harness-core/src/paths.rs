@@ -130,8 +130,8 @@ mod tests {
     fn explicit_home_is_used_as_is() {
         let resolved = resolve(
             Some(OsString::from("/tmp/explicit")),
-            Some(OsString::from("/home/hanhan")),
-            Some(OsString::from("C:\\Users\\hanhan")),
+            Some(OsString::from("/home/example")),
+            Some(OsString::from("C:\\Users\\example")),
         )
         .expect("显式覆盖应当生效");
 
@@ -145,19 +145,19 @@ mod tests {
     #[test]
     fn home_gets_the_directory_name_appended() {
         let resolved =
-            resolve(None, Some(OsString::from("/home/hanhan")), None).expect("HOME 应当能解析");
+            resolve(None, Some(OsString::from("/home/example")), None).expect("HOME 应当能解析");
 
-        assert_eq!(resolved, PathBuf::from("/home/hanhan").join(DIR_NAME));
+        assert_eq!(resolved, PathBuf::from("/home/example").join(DIR_NAME));
     }
 
     #[test]
     fn windows_falls_back_to_user_profile() {
-        let resolved = resolve(None, None, Some(OsString::from("C:\\Users\\hanhan")))
+        let resolved = resolve(None, None, Some(OsString::from("C:\\Users\\example")))
             .expect("USERPROFILE 应当能解析");
 
         assert_eq!(
             resolved,
-            PathBuf::from("C:\\Users\\hanhan").join(DIR_NAME),
+            PathBuf::from("C:\\Users\\example").join(DIR_NAME),
             "没有 HOME 时应当退回 USERPROFILE"
         );
     }

@@ -3,7 +3,7 @@
   "name": "学习",
   "description": "学习资料的知识要点、练习方法与复习安排。教材原文放在 study/ 目录，由文件工具按需读取。",
   "version": "0.1.0",
-  "enabled": true,
+  "enabled": false,
   "keywords": [
     "学习",
     "教材",

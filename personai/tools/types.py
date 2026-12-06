@@ -94,6 +94,9 @@ class ToolSpec:
     scoped_write_approval: bool = False
     # Host trust for local use does not grant access to remote guests.
     remote_guest_allowed: bool = True
+    # Trusted host declaration: the handler supports concurrent independent reads.
+    # Plugin manifests and model arguments cannot opt tools into this contract.
+    parallel_read: bool = False
 
     def summary_line(self) -> str:
         """One line for the deferred-tool catalogue: name and the first sentence."""

@@ -5,7 +5,7 @@ from pathlib import PureWindowsPath
 
 # PRAGMA user_version marks one-off data migrations that must run once only.
 _PRESUMED_BLOCKS_RELEASED = 1
-_CONTEXT_COMPACTION_ADDED = 3
+_EXECUTION_TRACE_ADDED = 4
 _FILE_TOOLS = ("read_file", "list_files", "search_workspace", "search_study", "import_study_material",
                "save_document", "write_file", "edit_file")
 
@@ -77,7 +77,8 @@ _TURN_EVENTS_SCHEMA = """CREATE TABLE agent_turn_events (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
     turn_id TEXT NOT NULL REFERENCES agent_turns(id) ON DELETE CASCADE,
     event_type TEXT NOT NULL CHECK (event_type IN (
-        'turn/start', 'step/start', 'tool_call', 'tool_result', 'turn/end', 'context/compacted'
+        'turn/start', 'step/start', 'tool_call', 'tool_result', 'turn/end', 'context/compacted',
+        'phase/start', 'phase/end', 'output/first'
     )),
     created_at TEXT NOT NULL,
     step INTEGER,
@@ -90,39 +91,54 @@ _TURN_EVENT_INDEXES = (
     """CREATE UNIQUE INDEX idx_agent_turn_events_execution
        ON agent_turn_events(turn_id, execution_id, event_type) WHERE execution_id IS NOT NULL""",
     """CREATE UNIQUE INDEX idx_agent_turn_events_lifecycle ON agent_turn_events(turn_id, event_type)
-       WHERE event_type IN ('turn/start', 'turn/end', 'context/compacted')""",
+       WHERE event_type IN ('turn/start', 'turn/end', 'context/compacted', 'output/first')""",
 )
 
 
-def _add_context_compaction(conn: sqlite3.Connection) -> None:
-    if conn.execute("PRAGMA user_version").fetchone()[0] >= _CONTEXT_COMPACTION_ADDED:
+_CONTEXT_CHECKPOINTS_SCHEMA = """CREATE TABLE agent_context_checkpoints (
+    event_sequence INTEGER PRIMARY KEY REFERENCES agent_turn_events(sequence) ON DELETE CASCADE,
+    session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+    through_version INTEGER NOT NULL CHECK (through_version > 0),
+    summary TEXT NOT NULL CHECK (length(summary) BETWEEN 1 AND 4000),
+    UNIQUE(session_id, through_version)
+)"""
+
+
+def _upgrade_turn_events(conn: sqlite3.Connection) -> None:
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= _EXECUTION_TRACE_ADDED:
         return
     conn.execute("BEGIN IMMEDIATE")
     try:
-        if conn.execute("PRAGMA user_version").fetchone()[0] < _CONTEXT_COMPACTION_ADDED:
-            existing = conn.execute("SELECT 1 FROM sqlite_master WHERE name='agent_turn_events'").fetchone()
-            if existing:
+        if conn.execute("PRAGMA user_version").fetchone()[0] < _EXECUTION_TRACE_ADDED:
+            tables = {row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
+                "('agent_turn_events', 'agent_context_checkpoints')"
+            )}
+            has_checkpoints = 'agent_context_checkpoints' in tables
+            has_events = 'agent_turn_events' in tables
+            if has_checkpoints:
+                conn.execute("ALTER TABLE agent_context_checkpoints RENAME TO old_context_checkpoints")
+            if has_events:
                 conn.execute("ALTER TABLE agent_turn_events RENAME TO old_turn_events")
+
             conn.execute(_TURN_EVENTS_SCHEMA)
-            if existing:
+            conn.execute(_CONTEXT_CHECKPOINTS_SCHEMA)
+            if has_events:
                 conn.execute("INSERT INTO agent_turn_events SELECT * FROM old_turn_events")
-                # Keep cursors monotonic even when all old rows were removed.
+                # Keep issued cursors monotonic, even after their rows were deleted.
                 if conn.execute("SELECT 1 FROM sqlite_sequence WHERE name='agent_turn_events'").fetchone() is None:
                     conn.execute("INSERT INTO sqlite_sequence(name, seq) VALUES ('agent_turn_events', 0)")
                 conn.execute("""UPDATE sqlite_sequence SET seq=max(seq, coalesce(
                     (SELECT seq FROM sqlite_sequence WHERE name='old_turn_events'), 0))
                     WHERE name='agent_turn_events'""")
+            if has_checkpoints:
+                conn.execute("INSERT INTO agent_context_checkpoints SELECT * FROM old_context_checkpoints")
+                conn.execute("DROP TABLE old_context_checkpoints")
+            if has_events:
                 conn.execute("DROP TABLE old_turn_events")
             for index in _TURN_EVENT_INDEXES:
                 conn.execute(index)
-            conn.execute("""CREATE TABLE IF NOT EXISTS agent_context_checkpoints (
-                event_sequence INTEGER PRIMARY KEY REFERENCES agent_turn_events(sequence) ON DELETE CASCADE,
-                session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
-                through_version INTEGER NOT NULL CHECK (through_version > 0),
-                summary TEXT NOT NULL CHECK (length(summary) BETWEEN 1 AND 4000),
-                UNIQUE(session_id, through_version)
-            )""")
-            conn.execute(f"PRAGMA user_version = {_CONTEXT_COMPACTION_ADDED}")
+            conn.execute(f"PRAGMA user_version = {_EXECUTION_TRACE_ADDED}")
     except Exception:
         conn.rollback()
         raise
@@ -151,6 +167,9 @@ def initialize(conn):
             completed_at TEXT,
             archived_at TEXT NOT NULL DEFAULT ''
         );
+
+        CREATE INDEX IF NOT EXISTS idx_agent_sessions_workspace_created
+            ON agent_sessions(workspace_id, created_at);
 
         CREATE TABLE IF NOT EXISTS agent_context_origins (
             session_id TEXT PRIMARY KEY REFERENCES agent_sessions(id) ON DELETE CASCADE,
@@ -183,6 +202,21 @@ def initialize(conn):
             started_at TEXT NOT NULL,
             completed_at TEXT,
             FOREIGN KEY (session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_file_changes (
+            id INTEGER PRIMARY KEY,
+            turn_id TEXT NOT NULL REFERENCES agent_turns(id) ON DELETE CASCADE,
+            root TEXT NOT NULL, path TEXT NOT NULL, path_key TEXT NOT NULL,
+            original BLOB, written BLOB, pending BLOB,
+            mixed INTEGER NOT NULL DEFAULT 0,
+            state TEXT NOT NULL DEFAULT 'applied',
+            UNIQUE(turn_id, path_key)
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_file_syntax (
+            change_id INTEGER PRIMARY KEY REFERENCES agent_file_changes(id) ON DELETE CASCADE,
+            status TEXT NOT NULL, line INTEGER, message TEXT NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS agent_messages (
@@ -280,10 +314,52 @@ def initialize(conn):
         CREATE INDEX IF NOT EXISTS idx_tool_executions_turn
             ON agent_tool_executions(turn_id, status);
 
+        CREATE TABLE IF NOT EXISTS agent_startup_continuations (
+            session_id TEXT PRIMARY KEY REFERENCES agent_sessions(id) ON DELETE CASCADE,
+            source_turn_id TEXT NOT NULL REFERENCES agent_turns(id) ON DELETE CASCADE,
+            state TEXT NOT NULL DEFAULT 'pending',
+            reason TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS agent_tool_fingerprints (
+            execution_id TEXT PRIMARY KEY REFERENCES agent_tool_executions(id) ON DELETE CASCADE,
+            fingerprint TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_command_jobs (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+            turn_id TEXT NOT NULL REFERENCES agent_turns(id) ON DELETE CASCADE,
+            cwd TEXT NOT NULL, status TEXT NOT NULL, output TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_command_jobs_session ON agent_command_jobs(session_id);
         CREATE TABLE IF NOT EXISTS agent_command_outputs (
             execution_id TEXT PRIMARY KEY REFERENCES agent_tool_executions(id) ON DELETE CASCADE,
             output TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS agent_turn_thoughts (
+            turn_id TEXT NOT NULL REFERENCES agent_turns(id) ON DELETE CASCADE,
+            session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+            round_number INTEGER NOT NULL,
+            content TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (turn_id, round_number)
+        );
+        CREATE INDEX IF NOT EXISTS idx_turn_thoughts_session
+            ON agent_turn_thoughts(session_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS agent_turn_widgets (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+            turn_id TEXT NOT NULL REFERENCES agent_turns(id) ON DELETE CASCADE,
+            round_number INTEGER NOT NULL DEFAULT 0,
+            title TEXT NOT NULL,
+            html TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_turn_widgets_session
+            ON agent_turn_widgets(session_id, created_at);
 
         CREATE TABLE IF NOT EXISTS agent_artifacts (
             sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -296,6 +372,8 @@ def initialize(conn):
             size_bytes INTEGER NOT NULL,
             mtime_ns INTEGER NOT NULL,
             created_at TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            presented INTEGER NOT NULL DEFAULT 0,
             verification_json TEXT NOT NULL DEFAULT '{}',
             UNIQUE(execution_id, path),
             FOREIGN KEY (session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE,
@@ -369,10 +447,29 @@ def initialize(conn):
         except sqlite3.OperationalError as exc:
             if "duplicate column name" not in str(exc).lower():
                 raise
+    artifact_columns = {str(row["name"]) for row in conn.execute("PRAGMA table_info(agent_artifacts)")}
+    if "description" not in artifact_columns:
+        try:
+            conn.execute("ALTER TABLE agent_artifacts ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc).lower():
+                raise
+    if "presented" not in artifact_columns:
+        try:
+            conn.execute("ALTER TABLE agent_artifacts ADD COLUMN presented INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc).lower():
+                raise
     session_columns = {
         str(row["name"])
         for row in conn.execute("PRAGMA table_info(agent_sessions)").fetchall()
     }
+    if 'reasoning_revision' not in session_columns:
+        try:
+            conn.execute("ALTER TABLE agent_sessions ADD COLUMN reasoning_revision INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc).lower():
+                raise
     for column in (
         "agent_target_id",
         "runtime_kind",
@@ -381,6 +478,7 @@ def initialize(conn):
         "parent_turn_id",
         "root_session_id",
         "handoff_id",
+        "reasoning_effort",
         "archived_at",  # 归档时间戳；空串 = 未归档
     ):
         if column in session_columns:
@@ -413,6 +511,12 @@ def initialize(conn):
     if "attachments_json" not in command_columns:
         try:
             conn.execute("ALTER TABLE agent_session_commands ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc).lower():
+                raise
+    if "delivery" not in command_columns:
+        try:
+            conn.execute("ALTER TABLE agent_session_commands ADD COLUMN delivery TEXT NOT NULL DEFAULT 'queue'")
         except sqlite3.OperationalError as exc:
             if "duplicate column name" not in str(exc).lower():
                 raise
@@ -462,4 +566,4 @@ def initialize(conn):
     # such as append_message() intentionally begin their own IMMEDIATE
     # transaction, so hand them a clean connection.
     conn.commit()
-    _add_context_compaction(conn)
+    _upgrade_turn_events(conn)

@@ -11,6 +11,55 @@ from .provider_protocols import validate_protocol
 _log = get_logger('providers.model_config')
 Mode = str
 
+_LOCAL_BGE_API_MODEL = "bge-small-zh-v1.5-chunked-v1"
+_EMBEDDING_OR_RERANK_SUBSTRINGS = (
+    "embedding",
+    "embed-",
+    "-embed",
+    "_embed",
+    "bge-",
+    "rerank",
+    "multilingual-e5",
+)
+_EMBEDDING_MODEL_PREFIXES = ("e5-", "gte-")
+_AUDIO_NON_CHAT_SUBSTRINGS = (
+    "whisper",
+    "paraformer",
+    "sensevoice",
+    "funasr",
+    "tts-1",
+    "cosyvoice",
+    "fish-speech",
+)
+
+
+def is_embedding_or_rerank_model(model: str, name: str = "") -> bool:
+    """Return True for passive vector embedding or reranker models."""
+    raw_model = str(model or "").strip().lower()
+    raw_name = str(name or "").strip().lower()
+    if "仅记忆" in raw_name:
+        return True
+    if not raw_model:
+        return False
+    if raw_model == _LOCAL_BGE_API_MODEL:
+        return True
+    if any(token in raw_model for token in _EMBEDDING_OR_RERANK_SUBSTRINGS):
+        return True
+    tail = raw_model.rsplit("/", 1)[-1]
+    return any(tail.startswith(prefix) for prefix in _EMBEDDING_MODEL_PREFIXES)
+
+
+def is_non_chat_model(model: str, name: str = "") -> bool:
+    """Return True for passive/non-chat models (embeddings, rerankers, ASR/TTS)."""
+    if is_embedding_or_rerank_model(model, name):
+        return True
+    raw_model = str(model or "").strip().lower()
+    if not raw_model:
+        return False
+    if raw_model.endswith("-tts"):
+        return True
+    return any(token in raw_model for token in _AUDIO_NON_CHAT_SUBSTRINGS)
+
 
 def _redact(secret: str) -> str:
     """把密钥脱敏成可安全写日志的占位:只保留「是否已设置」,不泄漏内容。
@@ -33,13 +82,18 @@ class ModelConfig:
     provider_name: str = ""
     protocol: str = "openai"
     thinking_mode: str = "default"
+    supports_tools: bool = True
     supports_images: bool = False
     # Context-compression review, step 1: the model's context window in tokens.
     # None means unknown, and the budget then reports no verdict.
     context_window: Optional[int] = None
+    max_tokens: Optional[int] = None
+    reasoning_effort: str = 'default'
 
     def __post_init__(self):
         validate_protocol(self.protocol)
+        from .reasoning import validate_effort
+        validate_effort(self.reasoning_effort)
         if self.thinking_mode not in ('default', 'disabled', 'enabled'):
             raise ValueError('Unsupported thinking mode')
 
@@ -62,9 +116,12 @@ class Provider:
     enabled: bool
     protocol: str = "openai"
     thinking_mode: str = "default"
+    supports_tools: bool = True
     supports_images: bool = False
     # Effective window: manual entry, provider catalog, or unknown.
     context_window: Optional[int] = None
+    max_tokens: Optional[int] = None
+    reasoning_effort: str = 'default'
 
     def __repr__(self) -> str:
         return (
@@ -104,8 +161,11 @@ def load_providers() -> list[Provider]:
                 enabled=bool(p.get("enabled", True)),
                 protocol=p.get("protocol", "openai"),
                 thinking_mode=p.get("thinkingMode", "default"),
+                reasoning_effort=p.get("reasoningEffort", "default"),
+                supports_tools=p.get("supportsTools") is not False,
                 supports_images=p.get("supportsImages") is True,
                 context_window=context_window_value(p.get("contextWindow")) or detected_context_window(p),
+                max_tokens=max_tokens_value(p.get("maxTokens")),
             )
         )
     return out
@@ -114,6 +174,8 @@ def load_providers() -> list[Provider]:
 # A window outside this range is a typing mistake, not a model.
 MIN_CONTEXT_WINDOW = 1_000
 MAX_CONTEXT_WINDOW = 10_000_000
+MIN_MAX_TOKENS = 256
+MAX_MAX_TOKENS = 1_000_000
 
 
 def context_window_value(raw) -> Optional[int]:
@@ -123,6 +185,13 @@ def context_window_value(raw) -> Optional[int]:
     so a damaged value can never make the budget look trustworthy.
     """
     if type(raw) is not int or not MIN_CONTEXT_WINDOW <= raw <= MAX_CONTEXT_WINDOW:
+        return None
+    return raw
+
+
+def max_tokens_value(raw) -> Optional[int]:
+    """The stored max output token cap, or None when unset or invalid."""
+    if type(raw) is not int or not MIN_MAX_TOKENS <= raw <= MAX_MAX_TOKENS:
         return None
     return raw
 
@@ -148,8 +217,8 @@ def detected_context_window(provider: dict) -> int | None:
 def _get_active_provider(
     providers: Iterable[Provider], selected_id: Optional[str]
 ) -> Optional[Provider]:
-    """selectedId 命中且 enabled → 它；否则第一个 enabled；否则 None。"""
-    pros = list(providers)
+    """selectedId 命中且 enabled（且非被动向量/非对话模型）→ 它；否则第一个可用对话模型；否则 None。"""
+    pros = [p for p in providers if not is_non_chat_model(p.model, p.name)]
     if not pros:
         return None
     if selected_id:
@@ -222,7 +291,7 @@ def resolve_model_config(mode: Mode = "default") -> ModelConfig:
                 return ModelConfig(
                     active.base_url, active.api_key, active.model, active.temperature,
                     provider_id=active.id, provider_name=active.name, protocol=active.protocol, thinking_mode=active.thinking_mode,
-                    supports_images=active.supports_images, context_window=active.context_window,
+                    reasoning_effort=active.reasoning_effort, supports_tools=active.supports_tools, supports_images=active.supports_images, context_window=active.context_window, max_tokens=active.max_tokens,
                 )
     except Exception as e:  # 读取失败静默回退 env，不阻塞
         _log.warning(f"读配置失败，回退 env: {e}")
@@ -239,11 +308,11 @@ def resolve_model_config_by_id(provider_id: Optional[str]) -> Optional[ModelConf
         return None
     try:
         for p in load_providers():
-            if p.id == provider_id and p.base_url and p.model:
+            if p.id == provider_id and p.base_url and p.model and not is_non_chat_model(p.model, p.name):
                 return ModelConfig(
                     p.base_url, p.api_key, p.model, p.temperature,
                     provider_id=p.id, provider_name=p.name, protocol=p.protocol, thinking_mode=p.thinking_mode,
-                    supports_images=p.supports_images, context_window=p.context_window,
+                    reasoning_effort=p.reasoning_effort, supports_tools=p.supports_tools, supports_images=p.supports_images, context_window=p.context_window, max_tokens=p.max_tokens,
                 )
     except Exception as e:  # noqa: BLE001
         _log.warning(f"按 id 解析配置失败: {e}")

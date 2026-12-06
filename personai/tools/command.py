@@ -1,25 +1,30 @@
-"""run_command: one PowerShell command in the session's project, sandboxed (0021).
+"""run_command: unified Windows PowerShell command execution with Job Object lifecycle.
 
-The pet space's command tool. The command runs in an AppContainer
-(``security.command_sandbox``): it can read and write the session's project,
-run approved toolchains and reach the internet, and cannot read the user's
-other files or write outside the project. So a ``workspace-write`` session runs
-it without asking, as DeepSeek Harness does with its sandboxed shell. Anything
-the sandbox refuses goes through ``run_shell`` (0009), confirmed each time.
+Replaces the former split between the AppContainer ``run_command`` and the
+separate ``run_shell`` tool:
 
-Who: the same sessions as ``write_file`` / ``edit_file`` (0019,
-``editing_source``), and only at ``workspace-write``. Turn assembly leaves it
-out elsewhere; the policy engine refuses again at execution.
-
-Toolchains: the programs a command names are found on the user's PATH. A
-directory the sandbox cannot read yet is asked about once (the confirmation
-card names it); approved directories are remembered. A directory the user
-cannot change the permissions of is never granted by raising privileges.
+- Every launch runs hidden (``CREATE_NO_WINDOW``) inside a Windows Job Object
+  with a sanitized environment (no PersonAI API keys or data-dir paths) and
+  kills the entire child process tree on timeout or cancellation.
+- Permission tiers follow DeepSeek Harness:
+  * ``read-only`` (and ``pet`` / ``qq-owner`` sessions): asks for user
+    confirmation before each command, binding the command text, resolved working
+    directory and PowerShell executable.
+  * ``workspace-write``: runs directly without confirmation inside the session's
+    workspace root (full access to PATH toolchains, localhost services and
+    ``.git``); asks for confirmation if ``working_directory`` is outside the
+    session workspace.
+  * ``danger-full-access``: runs directly without confirmation in any existing
+    local directory.
 """
 from __future__ import annotations
 
+import base64
 import os
 import secrets
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -28,17 +33,64 @@ from .types import ToolResult, ToolSpec
 
 NAME = "run_command"
 TIMEOUT_SECONDS = 120
+MAX_TIMEOUT_SECONDS = 600
 OUTPUT_CHARS = 32000
+FOREGROUND_WAIT_SECONDS = 10
+_job_runner = ContextVar("command_job_runner", default=None)
+
+
+@contextmanager
+def bind_job_runner(runner):
+    token = _job_runner.set(runner)
+    try:
+        yield
+    finally:
+        _job_runner.reset(token)
+
+
+# Sanitized host environment passed to child commands: keeps system/toolchain
+# paths and user profile locations, never PersonAI's own secrets or data dir.
+ENVIRONMENT = (
+    "SystemRoot", "WINDIR", "SystemDrive", "ComSpec", "PATHEXT", "PATH", "PSModulePath",
+    "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "ProgramData",
+    "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles",
+    "CommonProgramFiles(x86)", "CommonProgramW6432", "PUBLIC", "ALLUSERSPROFILE", "TEMP", "TMP",
+    "USERNAME", "USERDOMAIN", "COMPUTERNAME", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS",
+)
+
+PARSE_MARKER = "PERSONAI-COMMAND-PARSE-ERROR"
+
+# Fixed wrapper: parses the base64 UTF-16LE command via ScriptBlock::Create
+# before executing anything so syntax errors never partially run and untrusted
+# command text cannot close the wrapper.
+_WRAPPER = (
+    "$ProgressPreference='SilentlyContinue'; "
+    "$global:LASTEXITCODE = 0; "
+    "$__c = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('{payload}')); "
+    "try {{ $__b = [ScriptBlock]::Create($__c) }} catch {{ [Console]::Out.WriteLine('{marker}'); "
+    "[Console]::Out.WriteLine($_.Exception.Message); exit 9009 }} "
+    "try {{ & $__b 2>&1 | Out-String -Stream -Width 200 }} catch {{ "
+    "$_ | Out-String -Stream -Width 200; exit 1 }}; "
+    "exit ([int]$LASTEXITCODE)"
+)
 
 DESCRIPTION = (
-    "在会话的项目目录里用 Windows PowerShell 5.1 运行一条命令（跑测试、构建、查看 git 状态、"
-    "安装依赖等）。命令在沙箱里运行：可以读写这个项目、可以联网、可以用用户批准过的工具"
-    "（python、node、git 等），不能读写项目以外的文件，项目的 .git 只读（不能提交）。"
-    "工作区可写的会话直接运行，不用确认。沙箱拦下的操作（改项目外的文件、git commit 等）"
-    "请改用 run_shell，那个每次都要用户确认。command 写一条完整的 PowerShell 命令；"
-    "working_directory 可选，须在项目目录内。命令不能等待输入，最长运行 120 秒，输出最多 32000 字。"
+    "用 Windows PowerShell 5.1 运行一条命令并返回输出（跑测试、构建、git 操作、安装依赖、"
+    "执行自动化脚本等）。工作区可写（workspace-write）会话在项目目录内直接运行无需确认；"
+    "完全访问（danger-full-access）会话在任意目录直接运行无需确认；只读（read-only）会话"
+    "或超出工作区目录时会先向用户请求一次确认。command 写一条完整的 PowerShell 命令；"
+    "working_directory 可选（相对会话工作区或已存在的绝对目录，省略时使用会话工作区）。"
+    f"命令不能等待标准输入，默认运行时限 {TIMEOUT_SECONDS} 秒。"
+    f"构建、安装或测试可用 timeout_seconds 指定更长时限，最多 {MAX_TIMEOUT_SECONDS} 秒。"
+    "超时或取消会自动结束整个子进程树，输出最多 32000 字。"
     "Write-Error 这类非终止错误不会让退出码变成非零，要看输出里的错误文字。"
 )
+
+
+def powershell_path() -> Path:
+    """Windows PowerShell 5.1 under SystemRoot; never resolved from PATH."""
+    root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
+    return Path(root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
 
 
 def _session_policy() -> Optional[dict]:
@@ -48,157 +100,170 @@ def _session_policy() -> Optional[dict]:
 
 def project_root() -> Path:
     policy = _session_policy()
-    if not policy:
+    if not policy or not policy.get("root"):
         raise ValueError("没有会话工作区")
     return Path(policy["root"]).resolve(strict=True)
 
 
 def resolve_working_directory(args: dict, project: Optional[Path] = None) -> Path:
-    project = project or project_root()
+    """Resolve the real directory the command will run in."""
     raw = str(args.get("working_directory") or "").strip()
     if not raw:
-        return project
+        base = project or project_root()
+        return base
     path = Path(raw)
     if not path.is_absolute():
-        path = project / path
+        base = project or project_root()
+        path = base / path
     resolved = path.resolve(strict=True)
     if not resolved.is_dir():
         raise ValueError("working_directory 不是目录")
-    try:
-        resolved.relative_to(project)
-    except ValueError:
-        raise ValueError("working_directory 必须在项目目录内") from None
     return resolved
 
 
-# --- which programs does the command name? --------------------------------
-
-def named_programs(command: str) -> list[str]:
-    """Command names in ``command``, from PowerShell's own tokenizer (run on
-    the host, as a parser only). Cmdlets, aliases and paths are dropped later
-    because they do not resolve to a program on PATH."""
-    from personai.platform_adapter.processes import tokenize_powershell
-    from personai.security.command_sandbox import powershell_path
-    return tokenize_powershell(powershell_path(), command)
+def _marker(nonce: str) -> str:
+    return f"{PARSE_MARKER}-{nonce}"
 
 
-def missing_toolchain(args: dict) -> list[Path]:
-    """Toolchain directories this command needs that are not approved yet."""
-    from personai.security.command_sandbox import needed_directories
-    try:
-        project = project_root()
-    except (OSError, ValueError):
-        return []
-    return needed_directories(named_programs(str(args.get("command") or "")), project)
+def command_line(command: str, nonce: str = "0" * 16) -> str:
+    payload = base64.b64encode(command.encode("utf-16-le")).decode("ascii")
+    script = _WRAPPER.format(payload=payload, marker=_marker(nonce))
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    return f'"{powershell_path()}" -NoProfile -NonInteractive -EncodedCommand {encoded}'
 
-
-# --- preflight, confirmation and running --------------------------------------
 
 def argument_error(args: dict) -> str:
     from personai.security.job_process import MAX_COMMAND_LINE_UNITS, command_line_units
-    from personai.security.command_sandbox import command_line
+
     command = args.get("command")
     if not isinstance(command, str) or not command.strip():
         return "command 不能为空"
     if "\0" in command:
         return "command 不能包含空字符"
+    if command_line_units(command_line(command)) > MAX_COMMAND_LINE_UNITS:
+        return "命令太长，超过 Windows 命令行上限；请拆成几条或写成脚本文件再执行"
+    if "wait_seconds" in args:
+        value = args["wait_seconds"]
+        if type(value) is not int or not 0 <= value <= MAX_TIMEOUT_SECONDS:
+            return f"wait_seconds 必须是 0 到 {MAX_TIMEOUT_SECONDS} 之间的整数"
+        if _job_runner.get() is None:
+            return "此会话未启用后台命令作业"
+    if "timeout_seconds" in args:
+        timeout = args["timeout_seconds"]
+        if type(timeout) is not int or not 1 <= timeout <= MAX_TIMEOUT_SECONDS:
+            return f"timeout_seconds 必须是 1 到 {MAX_TIMEOUT_SECONDS} 之间的整数"
     try:
-        project = project_root()
-        cwd = resolve_working_directory(args, project)
+        resolve_working_directory(args)
     except (OSError, ValueError) as exc:
         return f"工作目录不可用：{exc}"
-    if command_line_units(command_line(command, project, cwd, "0" * 16)) > MAX_COMMAND_LINE_UNITS:
-        return "命令太长，超过 Windows 命令行上限；请拆成几条或写成脚本文件再执行"
-    blocked = _blocked_directories(missing_toolchain(args))
-    if blocked:
-        # Refused before any card: approving could not make it work.
-        from personai.security.command_sandbox import admin_grant_command
-        names = "、".join(str(d) for d in blocked)
-        steps = "\n".join(admin_grant_command(d) for d in blocked)
-        return (f"沙箱读不到 {names}，当前用户也不能修改这个目录的权限（需要管理员），命令没有执行。"
-                "PersonAI 不会自动提权。可以改用 run_shell（每次确认、不隔离），"
-                f"或请用户用管理员身份运行一次下面的命令，之后沙箱就能用这个目录：\n{steps}")
     return ""
 
 
-def _blocked_directories(directories: list[Path]) -> list[Path]:
-    from personai.security.command_sandbox import can_change_permissions
-    return [d for d in directories if not can_change_permissions(d)]
+def command_resources(args: dict) -> tuple[tuple[str, str], ...]:
+    """Host-resolved values bound into the approval decision."""
+    return (
+        (str(resolve_working_directory(args)), "command-cwd"),
+        (str(powershell_path()), "command-exe"),
+    )
+
+
+def needs_confirmation(session_id: str, args: dict) -> bool:
+    """Decide whether this call requires per-call user confirmation."""
+    from personai.security.capability_rules import classify
+    import importlib
+
+    kind = classify(session_id).kind
+    if kind in ("pet", "qq-owner"):
+        return True
+    try:
+        policy = importlib.import_module("personai.tools.file_sandbox").session_policy(session_id)
+    except (OSError, ValueError):
+        return True
+    if not policy:
+        return True
+    mode = policy.get("mode")
+    if mode == "danger-full-access":
+        return False
+    if mode == "workspace-write":
+        from personai.common.scratch import ensure_session_scratch_dir
+
+        try:
+            project = Path(policy["root"]).resolve(strict=True)
+            cwd = resolve_working_directory(args, project)
+        except (OSError, ValueError):
+            return True
+        if cwd.is_relative_to(project):
+            return False
+        scratch_dir = ensure_session_scratch_dir(session_id)
+        return not (scratch_dir is not None and cwd.is_relative_to(scratch_dir))
+    return True
 
 
 def confirmation_message(args: dict) -> str:
-    needed = missing_toolchain(args)
     command = str(args.get("command") or "")
-    if not needed:
-        return f"在沙箱里运行这条命令：\n{command}"
-    lines = "\n".join(f"- {d}" for d in needed)
+    try:
+        cwd = str(resolve_working_directory(args))
+    except (OSError, ValueError) as exc:
+        cwd = f"（不可用：{exc}）"
+    timeout = args.get("timeout_seconds", TIMEOUT_SECONDS)
+    wait = args.get("wait_seconds", FOREGROUND_WAIT_SECONDS)
+    background = f"前台等待 {wait} 秒，之后命令可继续在本会话后台运行。\n" if _job_runner.get() else ""
     return (
-        "这条命令要用到沙箱还不能读取的程序目录。允许后，沙箱里的命令以后都可以读取并运行这些目录里的程序"
-        "（只读，不能修改）；会给这些目录加一条只读权限，PersonAI 卸载后仍在。\n"
-        f"{lines}\n命令：\n{command}"
+        "将以当前系统用户身份运行以下 PowerShell 命令（执行后无法自动撤销，仅允许这一次）：\n"
+        f"命令：\n{command}\n"
+        f"工作目录：{cwd}\n"
+        f"运行时限：{timeout} 秒\n"
+        f"{background}Shell：{powershell_path()}"
     )
 
 
 def tool_run_command(args: dict, should_stop: Callable[[], bool]) -> ToolResult:
-    from personai.security import command_sandbox as cs
+    from personai.platform_adapter.processes import run_unconfined
+    from personai.security import job_process as jp
+
     problem = argument_error(args)
     if problem:
         return ToolResult(False, "", problem)
     refusal = _source_refusal()
     if refusal:
         return ToolResult(False, "", refusal)
-    needed = missing_toolchain(args)
-    try:
-        for directory in needed:
-            # The approval of this call (the confirmation card) named these.
-            cs.approve_toolchain(directory)
-    except Exception as exc:  # noqa: BLE001
-        return ToolResult(False, "", f"命令没有执行：工具目录授权失败：{exc}")
-    project = project_root()
-    cwd = resolve_working_directory(args, project)
+    cwd = resolve_working_directory(args)
+    timeout = args.get("timeout_seconds", TIMEOUT_SECONDS)
     nonce = secrets.token_hex(8)
-    from personai.platform_adapter.processes import run_confined
+    env = jp.environment_from(ENVIRONMENT)
+    env["PYTHONIOENCODING"] = "utf-8"
+    line = command_line(str(args["command"]), nonce)
+
+    def launch(stopped, preview=None):
+        outcome = run_unconfined(line, cwd=cwd, env=env, timeout=timeout, should_stop=stopped,
+                                 max_chars=OUTPUT_CHARS, **({"on_output": preview} if preview else {}))
+        result = _result(outcome, nonce, timeout)
+        status = outcome.reason if outcome.reason != "exit" else "completed" if result.ok else "failed"
+        return status, result
+
     try:
-        outcome = run_confined(str(args["command"]), project=project, cwd=cwd, timeout=TIMEOUT_SECONDS,
-                               should_stop=should_stop, max_chars=OUTPUT_CHARS, nonce=nonce)
-    except cs.CommandSandboxError as exc:
-        return ToolResult(False, "", f"沙箱没有启动，命令没有执行（不会改用不隔离的方式）：{exc}")
-    return _result(outcome, nonce)
+        runner = _job_runner.get()
+        if runner is not None:
+            from personai.platform_adapter.processes import command_output_sink
+            return runner(launch, cwd=cwd, wait=args.get("wait_seconds", FOREGROUND_WAIT_SECONDS),
+                          should_stop=should_stop, foreground_output=command_output_sink())
+        return launch(should_stop)[1]
+    except jp.JobProcessError as exc:
+        return ToolResult(False, "", f"命令没有执行：{exc}")
 
 
-_DENIAL_SIGNS = ("拒绝访问", "access is denied", "access to the path", "permission denied",
-                 "unauthorizedaccess", "访问被拒绝")
-_LOOPBACK_SIGNS = ("127.0.0.1", "localhost", "::1", "econnrefused", "actively refused", "积极拒绝",
-                   "以一种访问权限不允许的方式", "forbidden by its access permissions")
-
-
-def _hints(output: str) -> str:
-    text = output.casefold()
-    hints = []
-    if any(sign in text for sign in _DENIAL_SIGNS):
-        hints.append("[沙箱：输出里有“拒绝访问”。项目外的文件、.git 写入（提交）和未授权目录在沙箱里不可用；"
-                     "确实需要时改用 run_shell，由用户逐条确认。]")
-    if any(sign in text for sign in _LOOPBACK_SIGNS):
-        from personai.security.command_sandbox import LOOPBACK_EXEMPT_COMMAND, loopback_exempt
-        if not loopback_exempt():
-            hints.append("[沙箱：本机服务（127.0.0.1、localhost）默认连不上。需要连本机数据库等服务时，"
-                         f"请用户用管理员身份运行一次：{LOOPBACK_EXEMPT_COMMAND}；PersonAI 不会自动提权。]")
-    return ("\n" + "\n".join(hints)) if hints else ""
-
-
-def _result(outcome, nonce: str) -> ToolResult:
-    from personai.security.command_sandbox import PARSE_MARKER
+def _result(outcome, nonce: str, timeout: float) -> ToolResult:
     if outcome.reason == "timeout":
-        head = f"命令运行超过 {TIMEOUT_SECONDS} 秒，已结束整个进程树；不会自动重试。"
+        head = f"命令运行超过 {timeout} 秒，已结束整个进程树；不会自动重试。"
         return ToolResult(False, outcome.output, head + ("\n已有输出：\n" + outcome.output if outcome.output else ""))
     if outcome.reason == "cancelled":
         return ToolResult(False, outcome.output, "命令已取消，已结束整个进程树。已经发生的操作不会撤销。")
     output = outcome.output
-    marker = f"{PARSE_MARKER}-{nonce}"
+    marker = _marker(nonce)
     if outcome.exit_code == 9009 and output.startswith(marker):
         return ToolResult(False, "", "命令没有通过 PowerShell 语法解析，什么也没有执行：\n" + output[len(marker):].strip())
-    head = f"退出码：{outcome.exit_code}（用时 {outcome.seconds} 秒，沙箱内运行）"
-    body = (f"{head}\n{output}" if output else f"{head}\n（没有输出）") + _hints(output)
+    head = f"退出码：{outcome.exit_code}（用时 {outcome.seconds} 秒）"
+    body = f"{head}\n{output}" if output else f"{head}\n（没有输出）"
     return ToolResult(outcome.exit_code == 0, body, "" if outcome.exit_code == 0 else body)
 
 
@@ -213,21 +278,19 @@ def _source_refusal() -> str:
 
 
 def command_source(session_id: str) -> tuple[bool, str]:
-    """0021: the 0019 sessions, at workspace-write only, and not network-blocked.
-    The session rule is the one table in ``capability_rules`` (0022)."""
+    """Check whether ``session_id`` may use ``run_command``."""
     from personai.security.capability_rules import allowed as rule
     import importlib
-    allowed, label = rule("confined_command", session_id)
+
+    allowed, label = rule("run_command", session_id)
     if not allowed:
         return False, label
     try:
         policy = importlib.import_module("personai.tools.file_sandbox").session_policy(session_id)
     except (OSError, ValueError):
         policy = None
-    if not policy or policy.get("mode") != "workspace-write":
-        return False, "只有“工作区可写”的会话能运行沙箱命令"
-    if policy.get("network_blocked"):
-        return False, "本会话已关闭联网，不能运行沙箱命令"
+    if policy and policy.get("network_blocked"):
+        return False, "本会话已关闭联网，不能运行命令"
     return True, label
 
 
@@ -239,8 +302,17 @@ def command_spec() -> ToolSpec:
             "type": "object",
             "properties": {
                 "command": {"type": "string", "description": "一条完整的 PowerShell 命令"},
-                "working_directory": {"type": "string",
-                                      "description": "可选：项目目录内的目录（绝对或相对项目）；省略时用项目目录"},
+                "timeout_seconds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_TIMEOUT_SECONDS,
+                    "default": TIMEOUT_SECONDS,
+                    "description": "可选运行时限（秒），适用于构建、安装依赖或长时间测试",
+                },
+                "working_directory": {
+                    "type": "string",
+                    "description": "可选：相对会话工作区或已存在的绝对目录；省略时用会话工作区",
+                },
             },
             "required": ["command"],
             "additionalProperties": False,
@@ -249,13 +321,11 @@ def command_spec() -> ToolSpec:
         cancellable_handler=tool_run_command,
         argument_error=argument_error,
         confirmation_message=confirmation_message,
-        # Confirmation only when a toolchain directory must be approved, or
-        # after suspected injection; see the policy engine's sandboxed hook.
         requires_confirmation=False,
         risk="medium",
         capabilities=ToolCapabilities(process=True, network=True),
         untrusted_output=True,
-        display_name="沙箱命令",
+        display_name="PowerShell 命令",
     )
 
 
@@ -270,13 +340,35 @@ def builtin_command_spec() -> ToolSpec:
 
 
 def maybe_register_command_tool(registry: Any) -> None:
-    """Registered on Windows; channel tables and command_source narrow who
-    sees it (0020: no switch)."""
+    """Registered on Windows; channel tables and command_source narrow who sees it."""
     if os.name != "nt":
         return
+    spec = builtin_command_spec()
+    _register_policy(spec)
+    registry.register(spec, replace=True)
+
+
+@lru_cache(maxsize=1)
+def job_command_spec() -> ToolSpec:
+    from dataclasses import replace
+
+    base = builtin_command_spec()
+    wait_parameter = {"type": "integer", "minimum": 0, "maximum": MAX_TIMEOUT_SECONDS,
+                      "default": FOREGROUND_WAIT_SECONDS,
+                      "description": "前台等待秒数。0 立即返回作业 ID，达到等待时间的命令在后台继续运行。"}
+    parameters = {**base.parameters, "properties": {**base.parameters["properties"], "wait_seconds": wait_parameter}}
+    spec = replace(base, parameters=parameters, description=base.description +
+                   " 默认前台等待 10 秒，超出等待时间返回后台作业 ID。用 job_output 查询，job_kill 停止。")
+    _register_policy(spec)
+    return spec
+
+
+def _register_policy(spec: ToolSpec) -> None:
     import importlib
     engine = importlib.import_module("personai.tools.policy_engine")
-    spec = builtin_command_spec()
-    engine.register_sandboxed_process_tool(engine.SandboxedProcessTool(
-        spec=spec, source=command_source, toolchain=missing_toolchain))
-    registry.register(spec, replace=True)
+    engine.register_command_process_tool(engine.CommandProcessTool(
+        spec=spec,
+        source=command_source,
+        bound_resources=command_resources,
+        requires_confirmation=needs_confirmation,
+    ))

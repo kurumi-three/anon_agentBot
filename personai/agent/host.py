@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import threading
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
 
@@ -96,6 +96,13 @@ class AgentHost:
         self._runtime_lock = threading.RLock()
         self._interaction_lock = threading.RLock()
         self._submit_lock = threading.RLock()
+        from personai.agent.command_jobs import CommandJobs
+        from personai.agent.subagents import Subagents
+        self.subagents = Subagents(self)
+        self.command_jobs = CommandJobs()
+        from personai.agent.startup_continuation import StartupContinuation
+        self.startup_continuation = StartupContinuation(self)
+        self._goal_turns: dict[str, str] = {}
         self._runtimes: dict[str, RuntimeBinding] = {}
         self._pending_interactions: dict[tuple[str, str], dict[str, Any]] = {}
         self._interaction_responses: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -707,7 +714,11 @@ class AgentHost:
         events: Optional[RuntimeEvents] = None,
         harness_spec: Optional[dict] = None,
         attachments: Optional[list] = None,
+        delegation=None,
     ) -> dict:
+        if kind == "subagent" and (delegation is None or delegation.parent_session != parent_session_id
+                                   or delegation.parent_turn != parent_turn_id):
+            raise ValueError("子任务需要本轮父会话委派")
         target = self._require_target(target_id)
         launch_spec = harness_spec or {}
         requested_runtime = str(launch_spec.get("runtimeKind") or "").strip()
@@ -785,6 +796,8 @@ class AgentHost:
             events=events,
             operation="create",
             attachments=attachments,
+            arm_goal=self._goal_round_limit(session) > 1,
+            delegation=delegation,
         )
 
     def send_input(
@@ -839,6 +852,47 @@ class AgentHost:
             attachments=attachments,
         )
 
+    def _goal_round_limit(self, session: dict) -> int:
+        if (self._store is not agent_sessions or session.get("kind") != "chat"
+                or session.get("runtime_kind") != "chat_api" or session.get("parent_session_id")):
+            return 0
+        spec = self.get_harness_spec(session["id"]) or {}
+        cap = spec.get("goalRoundLimit")
+        return cap if type(cap) is int and 1 <= cap <= 5 and (
+            spec.get("conversation") or {}
+        ).get("channel") == "desktop" else 0
+
+    def _goal_can_continue_after_retry(self, session: dict, latest: dict) -> bool:
+        limit = self._goal_round_limit(session)
+        if limit < 3:
+            return False
+        first = self._store.list_turns(session["id"], limit=1)
+        current = latest
+        # The retry being submitted consumes one of the remaining rounds.
+        for _ in range(limit - 2):
+            if not current or current["session_id"] != session["id"]:
+                return False
+            if first and current["id"] == first[0]["id"]:
+                return True
+            current = self.get_turn(current.get("retry_of_turn_id") or "")
+        return False
+
+    def _finish_goal_turn(self, session_id: str, turn_id: str, *, continue_goal: bool) -> None:
+        with self._submit_lock:
+            if self._goal_turns.get(session_id) != turn_id:
+                return
+            del self._goal_turns[session_id]
+            if not continue_goal:
+                return
+            session = self.get_session(session_id)
+            if not session or session.get("archived_at") or session.get("status") != "interrupted":
+                return
+            try:
+                self.retry_turn(session_id, turn_id=turn_id, client_submit_id=f"goal-continuation:{turn_id}")
+            except (RuntimeBusyError, RuntimeLaunchError, ValueError):
+                # Recovery rejected a stale turn or published a launch error.
+                return
+
     def retry_turn(self, session_id: str, *, turn_id: str = "", client_submit_id: str,
                    events: Optional[RuntimeEvents] = None) -> dict:
         """Start a new attempt in the same session; keep prior attempts immutable."""
@@ -865,6 +919,7 @@ class AgentHost:
                 client_submit_id=client_submit_id, mode="default", max_tokens=None,
                 timeout=60.0, events=events, operation="send_input",
                 retry_of_turn_id=latest["id"], recovery_context=context,
+                arm_goal=self._goal_can_continue_after_retry(session, latest),
             )
 
     def resume_session(
@@ -885,6 +940,8 @@ class AgentHost:
                 raise RuntimeBusyError(
                     f"agent session already has an active runtime: {normalized_id}"
                 )
+            if session.get("kind") == "subagent":
+                raise ValueError("请从父会话重新委派子任务")
             active_turns = self._store.list_active_turns(normalized_id)
             if not active_turns:
                 raise ValueError(
@@ -1014,7 +1071,11 @@ class AgentHost:
         attachments: Optional[list] = None,
         retry_of_turn_id: str = "",
         recovery_context: Optional[list] = None,
+        arm_goal: bool = False,
+        delegation=None,
     ) -> dict:
+        if session.get("kind") == "subagent" and delegation is None:
+            raise ValueError("子任务已结束，请从父会话重新委派")
         with self._submit_lock:
             session_id = str(session.get("id") or "")
             prompt = str(content or "").strip()
@@ -1063,19 +1124,18 @@ class AgentHost:
             messages = self._runtime_messages(session_id, conversation, exclude_failed=bool(recovery_context))
             if recovery_context:
                 messages[-1:-1] = recovery_context
-            return self._launch_runtime_turn(
-                session,
-                target,
-                turn,
-                adapter,
-                messages=messages,
-                mode=mode,
-                max_tokens=max_tokens,
-                timeout=timeout,
-                events=events,
-                operation=operation,
-                conversation=conversation,
-            )
+            if arm_goal:
+                self._goal_turns[session_id] = turn["id"]
+            try:
+                return self._launch_runtime_turn(
+                    session, target, turn, adapter, messages=messages, mode=mode,
+                    max_tokens=max_tokens, timeout=timeout, events=events,
+                    operation=operation, conversation=conversation, delegation=delegation,
+                )
+            except Exception:
+                if self._goal_turns.get(session_id) == turn["id"]:
+                    del self._goal_turns[session_id]
+                raise
 
     def _launch_runtime_turn(
         self,
@@ -1091,15 +1151,21 @@ class AgentHost:
         events: Optional[RuntimeEvents],
         operation: str,
         conversation: Optional[dict] = None,
+        delegation=None,
     ) -> dict:
         from personai.agent.runtime_turn import RuntimeTurn
 
         token = f"runtime-{uuid.uuid4().hex}"
-        run = RuntimeTurn(self, session=session, target=target, turn=turn, token=token, downstream=events)
+        run = RuntimeTurn(
+            self, session=session, target=target, turn=turn, token=token, downstream=events,
+            goal_armed=self._goal_turns.get(session["id"]) == turn["id"],
+        )
         session_id, turn_id = run.session_id, run.turn_id
         request = self._runtime_request(session, target, turn, messages=messages, mode=mode,
                                         max_tokens=max_tokens, timeout=timeout,
                                         conversation=conversation, operation=operation)
+        if delegation is not None:
+            request = replace(request, delegation=delegation)
         run.conversation = request.conversation
         runtime_events = run.events()
 
@@ -1233,20 +1299,49 @@ class AgentHost:
         from personai.agent.session_identity import SessionIdentity
         identity = SessionIdentity.from_session(session, profile, workspace_root=(file_policy or {}).get('root') or '')
         desktop_chat = identity.channel == 'desktop' and (profile or {}).get('channel') == 'desktop'
-        manual_task = (identity.channel == 'task' and session.get('kind') == 'task'
+        pet_or_qq_chat = (
+            identity.channel in ('pet', 'qq') and not parent_session_id and session.get('kind') == 'chat'
+        )
+        task_session = session.get('kind') == 'task' and not parent_session_id
+        subagent_session = session.get('kind') == 'subagent' and bool(parent_session_id)
+        manual_task = (identity.channel == 'task' and task_session
                        and launch_spec.get('taskOrigin') == 'manual')
         tool_output_budget = (
-            desktop_chat and not parent_session_id and session.get('kind') == 'chat'
-            and session.get('runtime_kind') == 'chat_api' and self._store is agent_sessions
+            self._store is agent_sessions
+            and session.get('runtime_kind') == 'chat_api'
+            and (
+                (desktop_chat and not parent_session_id and session.get('kind') == 'chat')
+                or task_session
+                or subagent_session
+            )
         )
-        context_compaction = tool_output_budget and not turn.get('retry_of_turn_id') and operation != 'resume'
+        workbench = (self._store is agent_sessions and not parent_session_id and file_policy is not None
+                        and session.get("runtime_kind") == "chat_api"
+                        and ((desktop_chat and session.get("kind") == "chat"
+                              and (launch_spec.get("conversation") or {}).get("channel") == "desktop") or manual_task))
+        context_compaction = (
+            self._store is agent_sessions
+            and session.get('runtime_kind') == 'chat_api'
+            and not turn.get('retry_of_turn_id')
+            and operation != 'resume'
+            and (
+                (desktop_chat and not parent_session_id and session.get('kind') == 'chat')
+                or pet_or_qq_chat
+                or task_session
+            )
+        )
         return RuntimeRequest(
             identity=identity,
             context_compaction=context_compaction,
             tool_output_budget=tool_output_budget,
+            workbench=workbench,
+            subagents=self.subagents if workbench else None,
+            command_jobs=self.command_jobs if self._store is agent_sessions and not parent_session_id and (desktop_chat or manual_task) else None,
+            command_output_preview=not parent_session_id and (desktop_chat or manual_task),
             context_builder=self._context_service.prepare,
             approval_available=approval_available,
             question_available=not parent_session_id and (desktop_chat or manual_task),
+            widget_available=self._store is agent_sessions and not parent_session_id and (desktop_chat or manual_task),
             pause_on_tool_budget=(
                 launch_spec.get("pauseOnToolBudget") is True
                 or not profile and not parent_session_id
@@ -1259,6 +1354,7 @@ class AgentHost:
             target=dict(target),
             messages=[dict(message) for message in messages],
             mode=str(mode or "default"),
+            reasoning_effort=str(session.get("reasoning_effort") or "default"),
             max_tokens=max_tokens,
             timeout=float(timeout),
             provider_session_id=str(session.get("provider_session_id") or ""),
@@ -1276,12 +1372,18 @@ class AgentHost:
                 "turnId": normalized_turn_id,
             }
         session_id = str(turn.get("session_id") or "")
+        with self._submit_lock:
+            if self._goal_turns.get(session_id) == normalized_turn_id:
+                del self._goal_turns[session_id]
+        stopped_jobs = self.command_jobs.cancel(session_id, normalized_turn_id)
         if str(turn.get("status") or "") not in {
             "submitted",
             "running",
             "waiting",
             "settling",
         }:
+            if stopped_jobs:
+                return {"ok": True, "reason": "cancel_requested", "sessionId": session_id, "turnId": normalized_turn_id}
             return {
                 "ok": False,
                 "reason": "not_running",
@@ -1330,11 +1432,19 @@ class AgentHost:
 
     def cancel_session(self, session_id: str) -> dict:
         normalized_id = str(session_id or "").strip()
-        session = self.get_session(normalized_id)
+        with self._submit_lock:
+            disarmed_goal = self._goal_turns.pop(normalized_id, None)
+            if self._store is agent_sessions:
+                from personai.agent.startup_continuation import cancel_pending
+                disarmed_goal = cancel_pending(normalized_id) or disarmed_goal
+            session = self.get_session(normalized_id)
         if session is None:
             return {"ok": False, "reason": "not_found", "sessionId": normalized_id}
+        stopped_jobs = self.command_jobs.cancel(normalized_id)
         self._memory_service.cancel(normalized_id)
         if session.get("status") not in {"running", "pausing", "paused"}:
+            if disarmed_goal or stopped_jobs:
+                return {"ok": True, "reason": "cancel_requested", "sessionId": normalized_id, "turnIds": []}
             return {
                 "ok": False,
                 "reason": "not_running",
@@ -1396,6 +1506,8 @@ class AgentHost:
         """
         from personai.agent.startup_recovery import recover_stale_sessions
 
+        if local_only and self._store is agent_sessions:
+            self.command_jobs.recover()
         return recover_stale_sessions(
             self._store,
             is_live=self.has_runtime,
@@ -1405,7 +1517,9 @@ class AgentHost:
 
     def clear_runtime_bindings(self) -> None:
         """Drop process-local bindings; intended for orderly shutdown/tests."""
-        with self._runtime_lock:
+        self.startup_continuation.stop()
+        with self._submit_lock, self._runtime_lock:
+            self._goal_turns.clear()
             self._runtimes.clear()
         with self._interaction_lock:
             self._pending_interactions.clear()

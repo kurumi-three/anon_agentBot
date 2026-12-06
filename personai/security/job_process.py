@@ -159,6 +159,11 @@ class _Collector:
             while self._tail and self._tail_size - len(self._tail[0]) >= self._keep:
                 self._tail_size -= len(self._tail.popleft())
 
+    def preview_bytes(self) -> bytes | None:
+        if self.total != len(self._head) + self._tail_size:
+            return None
+        return bytes(self._head) + b"".join(self._tail)
+
     def text(self, codepage: Optional[int]) -> tuple[str, int]:
         """The output, and how many bytes were left out of the middle."""
         tail_bytes = b"".join(self._tail)
@@ -180,7 +185,8 @@ class _Collector:
 
 def run(command_line: str, *, cwd: Path | str, env: Mapping[str, str], timeout: float,
         should_stop: Callable[[], bool] = lambda: False, max_chars: int = 32000,
-        codepage: Optional[int] = None, poll: float = 0.05) -> ProcessOutcome:
+        codepage: Optional[int] = None, poll: float = 0.05,
+        on_output: Optional[Callable[[str], None]] = None) -> ProcessOutcome:
     """Run ``command_line`` (passed to CreateProcessW unchanged) and wait."""
     if os.name != "nt":
         raise JobProcessError("unavailable", "当前平台不支持该命令执行方式。")
@@ -264,6 +270,7 @@ def run(command_line: str, *, cwd: Path | str, env: Mapping[str, str], timeout: 
     import msvcrt  # local: Windows-only
 
     collector = _Collector(max_chars)
+    output_lock = threading.Lock()
     reader_fd = msvcrt.open_osfhandle(out_rd.value, os.O_RDONLY)
 
     def read() -> None:
@@ -272,7 +279,8 @@ def run(command_line: str, *, cwd: Path | str, env: Mapping[str, str], timeout: 
                 chunk = os.read(reader_fd, 65536)
                 if not chunk:
                     return
-                collector.add(chunk)
+                with output_lock:
+                    collector.add(chunk)
         except OSError:
             return
         finally:
@@ -285,14 +293,39 @@ def run(command_line: str, *, cwd: Path | str, env: Mapping[str, str], timeout: 
 
     reason = "exit"
     deadline = started + max(0.0, timeout)
+    next_preview = started
+    last_preview = ""
+    previewed_bytes = 0
     try:
         while b.WaitForSingle(pi.hProcess, int(poll * 1000)) == sw._WAIT_TIMEOUT:
             if should_stop():
                 reason = "cancelled"
                 break
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            if now >= deadline:
                 reason = "timeout"
                 break
+            if on_output is not None and now >= next_preview:
+                next_preview = now + 0.2
+                with output_lock:
+                    if collector.total == previewed_bytes:
+                        continue
+                    previewed_bytes = collector.total
+                    # Keep the last preview once the collector drops middle bytes.
+                    raw = collector.preview_bytes()
+                if raw is None:
+                    on_output = None
+                    continue
+                last_line = raw.rfind(b"\n")
+                if last_line < 0:
+                    continue
+                preview = decode_output(raw[:last_line + 1], page)
+                if preview != last_preview:
+                    last_preview = preview
+                    try:
+                        on_output(preview)
+                    except Exception:  # Preview delivery must not alter process lifetime.
+                        on_output = None
     finally:
         # Read the exit code first: the process has already ended on its own,
         # so ending the Job below cannot change it.
@@ -311,8 +344,10 @@ def run(command_line: str, *, cwd: Path | str, env: Mapping[str, str], timeout: 
         b.CloseHandle(pi.hProcess)
         b.CloseHandle(job)
         reader.join(5)
-    output, omitted = collector.text(page)
-    return ProcessOutcome(reason=reason, exit_code=exit_code, output=output, total_bytes=collector.total,
+    with output_lock:
+        output, omitted = collector.text(page)
+        total_bytes = collector.total
+    return ProcessOutcome(reason=reason, exit_code=exit_code, output=output, total_bytes=total_bytes,
                           omitted_bytes=omitted, seconds=round(time.monotonic() - started, 3))
 
 

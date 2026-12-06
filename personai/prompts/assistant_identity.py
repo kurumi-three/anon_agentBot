@@ -25,18 +25,8 @@ def assistant_identity() -> dict:
 
 
 def build_task_prompt(objective: str) -> str:
-    from personai.prompts.prompt_builder import build_system_prompt
+    """Planning uses the same brief Harness identity as task execution."""
+    from personai.prompts.prompt_builder import build_prompt_parts
 
-    return build_system_prompt(user_message=objective) + "\n\n" + task_clause()
-
-
-def task_clause() -> str:
-    return (
-        "[桌宠委托执行约定]\n"
-        "你以当前桌宠身份负责本次委托，与日常聊天使用同一身份和记忆。"
-        "根据任务需要理解要求、使用可用工具、检查结果并交付；简单任务直接完成。"
-        "能力来自实际提供的工具和上下文，不需要扮演其他帮手或虚构团队讨论。"
-        "遵守工具权限和确认流程；只有真实执行过的操作才能报告为已完成。"
-        "清楚区分已完成、未验证和受阻的部分，交付时给出证据或结果。"
-        "执行结束不等于独立验收通过。"
-    )
+    stable, dynamic = build_prompt_parts(user_message=objective, harness=True)
+    return "\n\n".join(part for part in (stable, dynamic) if part)

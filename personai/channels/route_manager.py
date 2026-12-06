@@ -126,7 +126,7 @@ class RouteManager:
     """
 
     _policies = MappingProxyType({
-        'desktop': ChannelPolicy('桌面聊天', desktop_delivery=True,
+        'desktop': ChannelPolicy('', desktop_delivery=True,
                                  supports_emotion=True, accepts_confirmation=True),
         'pet': ChannelPolicy('桌宠闲聊', desktop_delivery=True,
                              supports_emotion=True, accepts_confirmation=True),
@@ -178,8 +178,13 @@ class RouteManager:
             # A desktop continuation stays in its saved workspace even if the
             # active desktop workspace changed after the conversation began.
             key = RouteKey(key.channel, session.get('workspace_id') or '')
+        excerpt = request.content.strip()[:40]
+        if policy.title_prefix:
+            default_title = f"{policy.title_prefix} · {excerpt}" if excerpt else policy.title_prefix
+        else:
+            default_title = excerpt or '新对话'
         return RouteDecision(key=key, policy=policy,
-            title=request.title or policy.title_prefix + ' · ' + request.content[:40],
+            title=request.title or default_title,
             presentation=ConversationPresentation(
                 policy.supports_emotion and request.presentation.emotion_enabled),
             sender_id=request.sender_id)

@@ -21,6 +21,15 @@ def _latest(conn, session_id: str) -> Checkpoint | None:
     return Checkpoint(origin["through_version"], "") if origin is not None else None
 
 
+def latest_summary(session_id: str) -> str:
+    """Latest durable chat summary for the desktop conversation view."""
+    from personai.agent import sessions
+
+    with sessions._connect() as conn:
+        checkpoint = _latest(conn, session_id)
+        return checkpoint.summary if checkpoint else ""
+
+
 def _messages_after(conn, session_id, turn_id, through_version, limit):
     return conn.execute("""SELECT m.*, t.status AS turn_status FROM agent_messages m
         LEFT JOIN agent_turns t ON t.id=m.turn_id
@@ -54,7 +63,7 @@ def snapshot(session_id: str, turn_id: str, *, limit: int,
     for attempt in range(2):
         with sessions.read_snapshot(), sessions._connect() as conn:
             owner = conn.execute("""SELECT 1 FROM agent_turns t JOIN agent_sessions s ON s.id=t.session_id
-                WHERE t.id=? AND t.session_id=? AND t.status='running' AND s.kind='chat'
+                WHERE t.id=? AND t.session_id=? AND t.status='running' AND s.kind IN ('chat', 'task')
                   AND s.parent_session_id=''""", (turn_id, session_id)).fetchone()
             if owner is None:
                 return None
@@ -120,8 +129,8 @@ def snapshot_idle(session_id: str, *, limit: int) -> tuple[Checkpoint, list[dict
         ).fetchone()
         if session is None:
             raise ValueError("当前会话不存在。")
-        if session["kind"] != "chat" or session["parent_session_id"]:
-            raise ValueError("/compact 仅支持普通对话会话。")
+        if session["kind"] not in ("chat", "task") or session["parent_session_id"]:
+            raise ValueError("/compact 仅支持普通对话或任务会话。")
         active = conn.execute(
             "SELECT 1 FROM agent_turns WHERE session_id=? AND status IN ('submitted', 'running', 'waiting', 'settling') LIMIT 1",
             (session_id,),

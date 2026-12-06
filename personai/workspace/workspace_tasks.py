@@ -41,7 +41,7 @@ _RUNNERS = {"chat_api", "codex_cli"}
 # task (decision 0009). Anything else, and tasks saved before this field
 # existed, are "unknown" unless the creator said otherwise.
 TASK_ORIGINS = {"manual", "scheduler", "desk", "agent_api", "unknown"}
-_FILE_PRESETS = {"read-only", "workspace-write"}
+_FILE_PRESETS = {"read-only", "workspace-write", "danger-full-access"}
 _store_lock = threading.RLock()
 
 
@@ -151,6 +151,8 @@ def add_task(title: str = "", desc: str = "", pos: Optional[list] = None, *, tas
     if not isinstance(plan_first, bool):
         raise ValueError("plan_first must be a boolean")
     if runtime_kind not in _RUNNERS or file_preset not in _FILE_PRESETS:
+        raise ValueError("Unsupported task runtime or file permission")
+    if runtime_kind == "codex_cli" and file_preset == "danger-full-access":
         raise ValueError("Unsupported task runtime or file permission")
     if origin not in TASK_ORIGINS:
         raise ValueError("Unsupported task origin")

@@ -13,7 +13,7 @@ MAX_UPLOAD = 256 * 1024 * 1024
 MAX_EXPANDED = 1024 * 1024 * 1024
 MAX_FILES = 10000
 EXCLUDED_DIRS = {'_restore', 'backups', '__pycache__'}
-EXCLUDED_FILES = {'instance.lock', 'agent-api-token', MANIFEST}
+EXCLUDED_FILES = {'instance.lock', 'agent-api-token', 'remote-pet-secrets.json', MANIFEST}
 
 
 def safe_name(name: str) -> str:

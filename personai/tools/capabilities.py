@@ -49,12 +49,6 @@ def document_write(args, config):
     return [('deliverables/' + str(args.get('filename') or ''), 'write')]
 
 
-def study_import(args, config):
-    from .file_sandbox import import_paths
-    target, files, destination = import_paths(args, config)
-    return [(str(target), 'read'), *[(str(p), 'read') for p in files], (str(destination), 'write')]
-
-
 def file_tool(spec):
     return isinstance(getattr(spec, 'capabilities', None), ToolCapabilities) and spec.capabilities.filesystem != 'none'
 

@@ -38,6 +38,8 @@ class ModelService:
                              timeout: float = 30.0, retries: int = 2, should_stop=None,
                              tools: list | None = None, tool_choice: str | dict | None = None):
         cfg = self._snapshot(config, mode)
+        if not bool(getattr(cfg, 'supports_tools', True)):
+            tools, tool_choice = None, None
         messages, tools, tool_choice = deepcopy((messages, tools, tool_choice))
         with self._providers.request(cfg.protocol, should_stop) as request:
             result = requests.complete_chat_result(messages, config=cfg, adapter=request.adapter,
@@ -47,23 +49,25 @@ class ModelService:
             return result
 
     def stream_chat(self, messages: list[dict], mode: Mode = 'default', *,
-                    config: ModelConfig | None = None, on_delta=None, should_stop=None,
+                    config: ModelConfig | None = None, on_delta=None, on_reasoning=None, should_stop=None,
                     max_tokens: int | None = None, timeout: float = 30.0, retries: int = 2) -> str:
         cfg = self._snapshot(config, mode)
         messages = deepcopy(messages)
         with self._providers.request(cfg.protocol, should_stop) as request:
             text = requests.stream_chat(messages, config=cfg, adapter=request.adapter,
-                on_delta=on_delta, should_stop=request.should_stop, max_tokens=max_tokens,
+                on_delta=on_delta, on_reasoning=on_reasoning, should_stop=request.should_stop, max_tokens=max_tokens,
                 timeout=timeout, retries=retries)
             request.check_provider()
             return text
 
     def stream_chat_result(self, messages: list[dict], mode: Mode = 'default', *,
-                           config: ModelConfig | None = None, on_delta=None, should_stop=None,
+                           config: ModelConfig | None = None, on_delta=None, on_reasoning=None, should_stop=None,
                            max_tokens: int | None = None, timeout: float = 30.0, retries: int = 2,
                            tools: list | None = None, tool_choice: str | dict | None = None):
         """Stream a tool-capable reply when the active adapter supports it."""
         cfg = self._snapshot(config, mode)
+        if not bool(getattr(cfg, 'supports_tools', True)):
+            tools, tool_choice = None, None
         messages, tools, tool_choice = deepcopy((messages, tools, tool_choice))
         with self._providers.request(cfg.protocol, should_stop) as request:
             factory = getattr(request.adapter, 'tool_decoder', None)
@@ -75,7 +79,7 @@ class ModelService:
                 result = requests.complete_chat_result(messages, **options)
             else:
                 result = requests.stream_chat_result(messages, **options, on_delta=on_delta,
-                                                     tool_decoder=decoder)
+                                                     on_reasoning=on_reasoning, tool_decoder=decoder)
             request.check_provider()
             return result
 

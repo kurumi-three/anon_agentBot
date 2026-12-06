@@ -19,13 +19,14 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
 
-from personai.config import get_personai_dir
+from personai.memory.diary_store import DIARY_DIR_NAME as DIARY_DIR_NAME
+from personai.memory.diary_store import diary_dir as _diary_dir
+from personai.memory.diary_store import list_diaries as list_diaries
 from personai.common.log import get_logger
 from personai.metrics.reporting_time import LOGICAL_DAY_CUTOFF_HOUR
 
 _log = get_logger("diary")
 
-DIARY_DIR_NAME = "diary"
 
 # 素材条数上限：日记要有取舍，不是台账
 _MAX_TASKS = 12
@@ -70,12 +71,6 @@ def logical_day_range(day: str) -> tuple[datetime, datetime]:
         hour=LOGICAL_DAY_CUTOFF_HOUR, minute=0, second=0, microsecond=0
     )
     return start, start + timedelta(days=1)
-
-
-def _diary_dir() -> Path:
-    d = get_personai_dir() / DIARY_DIR_NAME
-    d.mkdir(parents=True, exist_ok=True)
-    return d
 
 
 def diary_path(day: str) -> Path:
@@ -170,6 +165,19 @@ def collect_material(day: str) -> dict[str, list[str]]:
     except Exception:  # noqa: BLE001
         _log.warning("日记取成长素材失败", exc_info=True)
 
+    try:
+        from personai.memory import soul as soul_store
+
+        for obs in soul_store.list_observations(limit=20):
+            if not _in_range(obs.get("createdAt"), start, end):
+                continue
+            src = str(obs.get("source") or "").strip()
+            react = str(obs.get("reaction") or "").strip()
+            if src or react:
+                material["reflections"].append(f"冲浪随感（{src}）：{react}"[:220])
+    except Exception:  # noqa: BLE001
+        _log.warning("日记取冲浪观察素材失败", exc_info=True)
+
     material["tasks"] = material["tasks"][:_MAX_TASKS]
     material["cards"] = material["cards"][:_MAX_CARDS]
     material["sessions"] = material["sessions"][:_MAX_SESSIONS]
@@ -260,19 +268,3 @@ def write_diary(day: Optional[str] = None, *, force: bool = False) -> Optional[P
         return None
     _log.info("日记已写好：%s（%d 字）", path.name, len(content))
     return path
-
-
-def list_diaries(limit: int = 30) -> list[dict[str, Any]]:
-    """最近的日记列表（新到旧）。"""
-    try:
-        files = sorted(_diary_dir().glob("*.md"), reverse=True)
-    except OSError:
-        return []
-    out: list[dict[str, Any]] = []
-    for path in files[: max(1, limit)]:
-        try:
-            text = path.read_text("utf-8", errors="replace")
-        except OSError:
-            continue
-        out.append({"day": path.stem, "path": str(path), "content": text})
-    return out

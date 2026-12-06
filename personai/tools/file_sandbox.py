@@ -36,6 +36,11 @@ def current_session_id():
     return current()[0]
 
 
+def capture_file_change(path, root, original, written, *, syntax=None):
+    from personai.agent.tool_context import capture_file_change as capture
+    return capture(path, root, original, written, syntax=syntax)
+
+
 def session_policy(session_id):
     """A session's saved file policy by id, or None (0021: turn assembly asks
     before any tool context is bound)."""
@@ -59,14 +64,25 @@ def apply(config):
     narrowed = config.workspace_root.resolve() == root and config.read_scope == 'workspace' and getattr(
         config, 'session_bound', False)
     return replace(config, workspace_root=root,
-        allowed_paths=config.allowed_paths if config.workspace_root.resolve() == root else [], extra_roots=(),
+        allowed_paths=config.allowed_paths if config.workspace_root.resolve() == root else [],
+        extra_roots=config.extra_roots if narrowed else (),
         read_scope='workspace' if narrowed else SESSION_READ_SCOPE,
         danger_full_access=policy['mode'] == 'danger-full-access', session_bound=True)
 
 
 def for_writing(config):
-    """The session's config narrowed to its workspace: write targets (0022)."""
-    return replace(apply(config), read_scope='workspace', extra_roots=())
+    """Write targets stay in the session workspace (plus the session's own scratch dir in workspace-write mode) unless danger-full-access is active."""
+    applied = apply(config)
+    if applied.danger_full_access:
+        return applied
+    extra: tuple[Path, ...] = ()
+    policy = current_policy()
+    if policy is not None and policy.get('mode') == 'workspace-write':
+        from personai.common.scratch import ensure_session_scratch_dir
+        scratch_dir = ensure_session_scratch_dir(current_session_id())
+        if scratch_dir is not None:
+            extra = (scratch_dir,)
+    return replace(applied, read_scope='workspace', extra_roots=extra)
 
 
 # Decision 0022: as in DeepSeek Harness, a session reads anywhere on this
@@ -105,10 +121,6 @@ def is_escalated():
 
 @contextmanager
 def one_call(mode):
-    if mode == 'danger-full-access':
-        from personai.agent.tool_context import current
-        from personai.agent.file_permissions import block_network
-        block_network(current()[0])
     token = _override.set(mode)
     try:
         yield
@@ -216,9 +228,8 @@ def runtime_snapshot():
         'escalationModes': escalation_modes}, ensure_ascii=False) +
         '\n读文件、列目录、搜索可以用绝对路径访问这台电脑上的其他目录，不用申请权限；'
         '凭据文件（密钥、.ssh、.env 等）与 PersonAI 自己的数据目录不能读。相对路径从本会话工作区算起。'
-        '文件写入取决于 mode；专用记忆和学习记录仍走独立的范围及确认规则。'
-        '完全文件访问不会放开凭据文件，且会关闭本会话联网工具；这不控制模型请求或聊天回复。'
-        '工具未声明能力或插件缺少运行隔离时不可执行。'
+        '文件写入取决于 mode（workspace-write 写本工作区，danger-full-access 可跨目录写）；专用记忆和学习记录仍走独立的范围及确认规则。'
+        '完全文件访问仍拒绝凭据文件与 PersonAI 数据目录，不会关闭本会话联网工具。'
         '用户明确要求且已有工具支持时先直接调用；需要更高文件权限时，运行时会针对原调用直接发起审批。'
         '不要添加 sandbox_permissions 或 justification，也不要为了触发审批重复调用。'
         '审批不可用属于运行环境限制，不能通过修改参数、口头点头或重试绕过。'}

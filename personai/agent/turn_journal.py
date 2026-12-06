@@ -6,6 +6,7 @@ this log keeps their execution IDs and the order in which facts were recorded.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from typing import Any
 
@@ -73,6 +74,65 @@ def record_tool(
         append(conn, turn_id, "tool_result", row["completed_at"], step=step, execution_id=execution_id,
                data={"status": row["status"], "executed": None if executed is None else bool(executed),
                      "duration_ms": row["duration_ms"]})
+
+
+def record_execution(conn: sqlite3.Connection, turn_id: str, event: dict, now: str) -> dict | None:
+    kind = event.get('event')
+    if kind == 'first_output':
+        duration = event.get('duration_ms')
+        if type(duration) is not int or duration < 0:
+            return None
+        existing = conn.execute(
+            "SELECT 1 FROM agent_turn_events WHERE turn_id = ? AND event_type = 'output/first'", (turn_id,),
+        ).fetchone()
+        if existing:
+            return None
+        return _record_event(conn, turn_id, 'output/first', now, _latest_step(conn, turn_id),
+                             {'duration_ms': duration})
+
+    phase, span_id = event.get('phase'), event.get('span_id')
+    if (phase not in ('context', 'model', 'approval', 'question', 'tools')
+            or not isinstance(span_id, str) or re.fullmatch(r'[a-f0-9]{32}', span_id) is None
+            or kind not in ('start', 'end')):
+        return None
+    rows = conn.execute(
+        """SELECT event_type, step, data_json FROM agent_turn_events
+           WHERE turn_id = ? AND event_type IN ('phase/start', 'phase/end')
+             AND json_extract(data_json, '$.span_id') = ? ORDER BY sequence""",
+        (turn_id, span_id),
+    ).fetchall()
+    data = {'phase': phase, 'span_id': span_id}
+    step = _latest_step(conn, turn_id)
+    if kind == 'start':
+        if rows:
+            return None
+        for field in ('count', 'attempt'):
+            value = event.get(field)
+            if type(value) is int and 1 <= value <= 1000:
+                data[field] = value
+        if type(event.get('parallel')) is bool:
+            data['parallel'] = event['parallel']
+    else:
+        if len(rows) != 1 or rows[0]['event_type'] != 'phase/start':
+            return None
+        data = json.loads(rows[0]['data_json'])
+        if data['phase'] != phase:
+            return None
+        status, duration = event.get('status'), event.get('duration_ms')
+        if (status not in ('completed', 'failed', 'cancelled', 'rejected', 'timed_out')
+                or type(duration) is not int or duration < 0):
+            return None
+        data.update(status=status, duration_ms=duration)
+        step = rows[0]['step']
+    return _record_event(conn, turn_id, 'phase/' + kind, now, step, data)
+
+
+def _record_event(conn, turn_id, event_type, now, step, data) -> dict | None:
+    sequence = append(conn, turn_id, event_type, now, step=step, data=data)
+    if sequence is None:
+        return None
+    return {'sequence': sequence, 'turn_id': turn_id, 'event_type': event_type,
+            'created_at': now, 'step': step, 'execution_id': None, 'data': data}
 
 
 def read(conn: sqlite3.Connection, turn_id: str, *, after: int = 0, limit: int = 100) -> list[dict]:

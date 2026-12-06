@@ -198,6 +198,7 @@ def candidates(default_config: Any, *, settings: Optional[dict] = None,
         return [default_config]
     if resolve_by_id is None:
         from personai.providers.model_config import resolve_model_config_by_id as resolve_by_id
+    from personai.providers.model_config import is_non_chat_model
     table = table or rests()
     default_id = str(getattr(default_config, "provider_id", "") or "")
     ordered = [default_config]
@@ -210,8 +211,10 @@ def candidates(default_config: Any, *, settings: Optional[dict] = None,
             config = resolve_by_id(provider_id)
         except Exception:  # noqa: BLE001
             config = None
-        if config is None:
-            _log.info("备用模型 %s 不可用（已删除、停用或配置不完整），本轮跳过", provider_id)
+        if config is None or is_non_chat_model(
+            getattr(config, "model", ""), getattr(config, "provider_name", "")
+        ):
+            _log.info("备用模型 %s 不可用（已删除、停用、非对话模型或配置不完整），本轮跳过", provider_id)
             continue
         ordered.append(config)
     if len(ordered) == 1:

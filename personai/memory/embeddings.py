@@ -26,11 +26,66 @@ _status: dict[str, str] = {}
 
 DEFAULTS = {
     'enabled': True, 'recordEnabled': True, 'summaryEnabled': True, 'embeddingEnabled': False,
-    'providerId': '', 'model': '', 'vectorBackend': 'auto', 'similarityThreshold': .55,
+    'providerId': '', 'remoteBaseUrl': '', 'model': '', 'vectorBackend': 'auto', 'similarityThreshold': .55,
     'summaryProviderId': '', 'summaryMinTurns': 6, 'summaryInputChars': 12000, 'summaryMaxChars': 2400,
 }
 _BOUNDS = {'summaryMinTurns': (2, 16), 'summaryInputChars': (2000, 32000),
            'summaryMaxChars': (400, 2400), 'similarityThreshold': (0, 1)}
+_REMOTE_SECRET_ID = 'remote'
+
+
+def _secret_store(root: Path | None = None):
+    from personai.common.secret_store import ProviderSecretStore
+    base = (root or get_personai_dir()) / 'memory' / 'embedding-secrets.json'
+    return ProviderSecretStore(base, service='PersonAI embedding')
+
+
+def has_remote_api_key(*, root: Path | None = None) -> bool:
+    from personai.common.secret_store import SecretStoreError
+    store = _secret_store(root)
+    try:
+        values, ids = store.load_all()
+        return bool(values.get(_REMOTE_SECRET_ID)) or _REMOTE_SECRET_ID in ids
+    except SecretStoreError:
+        return _REMOTE_SECRET_ID in store.encrypted_ids()
+
+
+def load_remote_api_key(*, root: Path | None = None) -> str:
+    from personai.common.secret_store import SecretStoreError
+    try:
+        values, _ = _secret_store(root).load_all()
+        return str(values.get(_REMOTE_SECRET_ID) or '')
+    except SecretStoreError:
+        return ''
+
+
+def save_remote_api_key(credential: str | None, *, clear: bool = False) -> None:
+    from personai.common.secret_store import SecretStoreError
+    if credential is None and not clear:
+        return
+    store = _secret_store()
+    next_val = '' if clear else str(credential or '').strip()
+    if not store.available:
+        if next_val:
+            raise SecretStoreError('安全密钥存储不可用，无法保存向量接口密钥。')
+        return
+    store.update({_REMOTE_SECRET_ID: next_val}, valid_ids={_REMOTE_SECRET_ID}, preserve_ids=set())
+
+
+def normalize_embedding_url(raw_url: str) -> str:
+    from urllib.parse import urlsplit, urlunsplit
+    value = (raw_url or '').strip().rstrip('/')
+    if not value:
+        return ''
+    if value.lower().endswith('/embeddings'):
+        value = value[:-len('/embeddings')].rstrip('/')
+    parsed = urlsplit(value)
+    if parsed.scheme not in {'http', 'https'} or not parsed.hostname:
+        raise ValueError('向量 API 地址须以 http:// 或 https:// 开头')
+    path = parsed.path.rstrip('/')
+    if not path:
+        path = '/v1'
+    return urlunsplit((parsed.scheme, parsed.netloc, path, '', ''))
 
 
 def load_settings(*, root=None) -> dict:
@@ -48,15 +103,6 @@ def load_settings(*, root=None) -> dict:
                 result[key] = int(value) if type(default) is int else value
         elif isinstance(value, str):
             result[key] = value
-    # Before recordEnabled existed, autoMemoryEnabled also gated episode
-    # capture. Preserve that behavior for old data until the user saves the
-    # new recall settings page, which writes an explicit recordEnabled value.
-    if 'recordEnabled' not in raw:
-        try:
-            legacy = load_json_guarded((root or get_personai_dir()) / 'app-config.json', {})
-            result['recordEnabled'] = isinstance(legacy, dict) and legacy.get('autoMemoryEnabled', True) is True
-        except Exception:
-            result['recordEnabled'] = True
     if result['vectorBackend'] not in {'auto', 'exact'}:
         result['vectorBackend'] = 'auto'
     return result
@@ -64,16 +110,17 @@ def load_settings(*, root=None) -> dict:
 
 def save_settings(*, enabled: bool | None = None, record_enabled: bool | None = None,
                   embedding_enabled: bool | None = None, provider_id: str | None = None,
-                  model: str | None = None, **options) -> None:
+                  remote_base_url: str | None = None, model: str | None = None, **options) -> None:
     import math
     current = load_settings()
     enabled = current['enabled'] if enabled is None else enabled
     record_enabled = current['recordEnabled'] if record_enabled is None else record_enabled
     embedding_enabled = current['embeddingEnabled'] if embedding_enabled is None else embedding_enabled
     provider_id = current['providerId'] if provider_id is None else provider_id
+    remote_base_url = current['remoteBaseUrl'] if remote_base_url is None else normalize_embedding_url(remote_base_url)
     model = current['model'] if model is None else model
-    if embedding_enabled and (not provider_id.strip() or not model.strip()):
-        raise ValueError('请先选择向量接口，并填写 embedding 模型名')
+    if embedding_enabled and (not (provider_id.strip() or remote_base_url.strip()) or not model.strip()):
+        raise ValueError('请填写向量 API 地址与 Embedding 模型名')
     if set(options) - set(DEFAULTS):
         raise ValueError('未知的记忆配置')
     for key, value in options.items():
@@ -89,6 +136,7 @@ def save_settings(*, enabled: bool | None = None, record_enabled: bool | None = 
         raise ValueError('未知的向量检索方式')
     updates = {'enabled': bool(enabled), 'recordEnabled': bool(record_enabled),
                'embeddingEnabled': bool(embedding_enabled), 'providerId': provider_id.strip(),
+               'remoteBaseUrl': remote_base_url.strip()[:2000],
                'model': model.strip()[:200], **options}
     update_json(get_personai_dir() / 'memory' / 'recall-config.json', lambda cfg: cfg.update(updates))
     with _lock:
@@ -132,6 +180,16 @@ def configured(*, root=None, settings: dict | None = None) -> EmbeddingConfig | 
     # never load credentials belonging to another data directory.
     if root is not None and Path(root).resolve() != get_personai_dir().resolve():
         return None
+    from personai.memory.local_embeddings import API_MODEL as LOCAL_API_MODEL
+    remote_url = str(settings.get('remoteBaseUrl') or '').rstrip('/')
+    if remote_url and settings['model'] and settings['model'] != LOCAL_API_MODEL:
+        return EmbeddingConfig(
+            'standalone-embedding',
+            '远程向量服务',
+            remote_url,
+            load_remote_api_key(root=root),
+            settings['model'],
+        )
     from personai.common.settings_store import load_provider_settings
     for provider in load_provider_settings().providers:
         if provider.get('id') == settings['providerId'] and provider.get('enabled', True):
@@ -159,19 +217,26 @@ def status_text() -> str:
         return _status.get(config.key, '向量接口已配置；首次检索或建立索引时连接。')
 
 
+def probe_config(config: EmbeddingConfig) -> dict:
+    """Test an explicit EmbeddingConfig with fixed non-private samples."""
+    with _lock:
+        _cooldowns.pop(config.key, None)
+    samples = ['我对花生过敏', '吃花生会让我过敏', '今天修好了电脑风扇']
+    vectors = embed(samples, config)
+    if not vectors:
+        raise ValueError('无法连接向量接口，请检查 API 地址、密钥与模型 ID 是否正确')
+    related = sum(x*y for x, y in zip(vectors[0], vectors[1]))
+    unrelated = sum(x*y for x, y in zip(vectors[0], vectors[2]))
+    return {'dimensions': len(vectors[0]), 'related': round(related, 3), 'unrelated': round(unrelated, 3),
+            'signal': related > unrelated}
+
+
 def probe() -> dict:
     """Explicit connection check with fixed non-private samples."""
     config = configured()
     if config is None:
         raise ValueError('请先保存并开启向量接口配置')
-    samples = ['我对花生过敏', '吃花生会让我过敏', '今天修好了电脑风扇']
-    vectors = embed(samples, config)
-    if not vectors:
-        raise ValueError(status_text())
-    related = sum(x*y for x, y in zip(vectors[0], vectors[1]))
-    unrelated = sum(x*y for x, y in zip(vectors[0], vectors[2]))
-    return {'dimensions': len(vectors[0]), 'related': round(related, 3), 'unrelated': round(unrelated, 3),
-            'signal': related > unrelated}
+    return probe_config(config)
 
 
 def embed(texts: list[str], config: EmbeddingConfig, *, query=False, session_id='', should_stop=lambda: False) -> list[list[float]] | None:

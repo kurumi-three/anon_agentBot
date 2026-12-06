@@ -236,19 +236,29 @@ class HarnessRuntime:
         workspace_root: str = '',
         permission_preset: str = '',
         attachments: Optional[list] = None,
+        reasoning_effort: str = 'default',
     ) -> dict:
         """Start a plain conversation: kind='chat', no task contract.
 
         Delegation stays on ``start`` so a chat can never pick up acceptance
         criteria, a plan gate or a delivery manifest by accident.
         """
+        content = normalize_conversation_input(content, has_attachments=bool(attachments))
+        goal_round_limit = 0
+        parts = content.split(maxsplit=1)
+        if channel == 'desktop' and parts and parts[0] == '/goal':
+            if len(parts) != 2:
+                raise ValueError('请在 /goal 后写下目标')
+            content = parts[1]
+            goal_round_limit = 5
         return self._conversation.start(
-            normalize_conversation_input(content, has_attachments=bool(attachments)),
+            content,
             channel=channel,
             workspace_id=workspace_id, title=title, client_submit_id=client_submit_id,
             workspace_root=workspace_root, permission_preset=permission_preset,
             attachments=attachments,
             pause_on_tool_budget=channel == 'desktop',
+            goal_round_limit=goal_round_limit, reasoning_effort=reasoning_effort,
         )
 
     def overview(self, *, recent_limit: int = 60, exclude_conversation_channel: str = '') -> dict:
@@ -309,61 +319,13 @@ class HarnessRuntime:
             "latestVersion": detail["paging"]["latestVersion"],
             "cancellable": detail["cancellable"],
             "controllable": detail["controllable"],
-            "evaluation": detail["evaluation"],
         }
 
-    def evaluation(self, run_id: str) -> Optional[dict]:
-        """Return independent acceptance state without changing execution.
-
-        The record carries ``stale``: True when the run produced new output
-        after the verdict, so an old "accepted" never vouches for new work.
-        """
-        from personai.agent import session_service as service
-
-        return service.get_session_evaluation(run_id)
-
-    def evaluation_history(self, run_id: str) -> list[dict]:
-        from personai.agent import session_service as service
-
-        return service.list_session_evaluations(run_id)
-
     def rework_request(self, run_id: str, *, note: str = "") -> dict:
-        """Compose (not create) a follow-up delegation carrying the verdict."""
+        """Compose (not create) a follow-up delegation carrying prior context."""
         from personai.agent import session_service as service
 
         return service.build_rework_request(run_id, note=note)
-
-    def begin_evaluation(
-        self,
-        run_id: str,
-        *,
-        criteria: Optional[list[Any]] = None,
-        evaluator_id: str = "",
-    ) -> dict:
-        from personai.agent import session_service as service
-
-        return service.begin_session_evaluation(
-            run_id, criteria=criteria, evaluator_id=evaluator_id,
-        )
-
-    def submit_evaluation(
-        self,
-        run_id: str,
-        *,
-        status: str,
-        results: Optional[list[Any]] = None,
-        summary: str = "",
-        evaluator_id: Optional[str] = None,
-    ) -> dict:
-        from personai.agent import session_service as service
-
-        return service.update_session_evaluation(
-            run_id,
-            status=status,
-            results=results,
-            summary=summary,
-            evaluator_id=evaluator_id,
-        )
 
     def messages(
         self, run_id: str, *, after_version: int = 0, limit: int = 100,
@@ -381,24 +343,16 @@ class HarnessRuntime:
         )
 
     def tool_executions(self, run_id: str, *, before: int = 0, limit: int = 100) -> dict:
-        from personai.agent.tool_evidence import page
-        return page(run_id, before=before, limit=limit)
+        from personai.agent.tool_evidence import page, thoughts_for_session, widgets_for_session
+        result = page(run_id, before=before, limit=limit)
+        if not before:
+            result["jobs"] = self._controller._host.command_jobs.recent(run_id)
+            result["thoughts"] = thoughts_for_session(run_id)
+            result["widgets"] = widgets_for_session(run_id)
+        return result
 
-    def delivery_outputs(self, run_id: str):
-        from personai.agent.delivery import outputs
-        return outputs(run_id)
-
-    def deliveries(self, run_id: str):
-        from personai.agent.delivery import list_for_session
-        return list_for_session(run_id)
-
-    def submit_delivery(self, run_id: str, title: str, outputs: list):
-        from personai.agent.delivery import create
-        return create(run_id, title, outputs)
-
-    def review_delivery(self, run_id: str, delivery_id: str, *, revision: int, decision='check', note=''):
-        from personai.agent.delivery import review
-        return review(run_id, delivery_id, revision=revision, decision=decision, note=note)
+    def stop_command_job(self, run_id: str, job_id: str) -> bool:
+        return self._controller._host.command_jobs.request_stop(run_id, job_id)
 
     def artifacts(self, run_id: str, *, before: int = 0, limit: int = 50) -> dict:
         from personai.agent.artifacts import page
@@ -412,6 +366,10 @@ class HarnessRuntime:
         from personai.agent.artifacts import read_text
         return read_text(run_id, artifact_id)
 
+    def open_artifact(self, run_id: str, artifact_id: str, *, mode: str = 'reveal') -> dict:
+        from personai.agent.artifacts import open_local
+        return open_local(run_id, artifact_id, mode=mode)
+
     def artifact_evidence(self, run_id: str, artifact_id: str):
         from personai.agent.artifacts import get
         from personai.agent.tool_evidence import execution
@@ -421,7 +379,7 @@ class HarnessRuntime:
     def send(
         self, run_id: str, content: str = "", *, command_type: str = "",
         target: str = "coordinator", agent_id: str = "", client_submit_id: str = "",
-        attachments: Optional[list] = None,
+        attachments: Optional[list] = None, delivery: str = "queue",
     ) -> dict[str, Any]:
         """Dispatch a message or an explicit control (which may have no text).
 
@@ -463,8 +421,18 @@ class HarnessRuntime:
                 run_id, command, content=content, target=target,
                 agent_id=agent_id, client_submit_id=submit_id,
                 attachments=attachments,
+                **({"delivery": delivery} if delivery and delivery != "queue" else {}),
             )
         return {**result, "clientSubmitId": submit_id}
+
+    def update_queue(
+        self, run_id: str, command_id: str = "", *, action: str, content: str = "",
+    ) -> dict[str, Any]:
+        from personai.agent import session_service as service
+
+        return service.update_queued_instruction(
+            run_id, command_id, action=action, content=content,
+        )
 
     def cancel(self, run_id: str) -> dict:
         run_id = str(run_id or "").strip()
@@ -487,6 +455,17 @@ class HarnessRuntime:
         from personai.agent import session_service as service
 
         return service.delete_session(run_id)
+
+    def rename(self, run_id: str, title: str) -> bool:
+        from personai.agent import session_service as service
+
+        return service.rename_session(run_id, title) is not None
+
+    def set_archived(self, run_id: str, archived: bool = True) -> bool:
+        from personai.agent import session_service as service
+
+        updated = service.archive_session(run_id) if archived else service.restore_session(run_id)
+        return updated is not None
 
     def subscribe(
         self, run_id: Optional[str], callback: Callable[[dict], None], *,

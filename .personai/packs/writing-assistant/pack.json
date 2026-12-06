@@ -3,7 +3,7 @@
   "name": "写作助手",
   "description": "中文写作的结构、润色与表达约定。与开发无关，用于验证 pack 机制领域无关。",
   "version": "0.1.0",
-  "enabled": true,
+  "enabled": false,
   "keywords": [
     "写作",
     "文案",

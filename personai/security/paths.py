@@ -10,7 +10,7 @@ SENSITIVE_DIRECTORIES = frozenset({
     '.config/gcloud',  # matched as adjacent components below
 })
 SENSITIVE_NAMES = frozenset({
-    'model-providers.json', 'provider-secrets.json', 'balance-secrets.json', 'agent-api-token', 'secrets.json',
+    'model-providers.json', 'remote-pet-secrets.json', 'provider-secrets.json', 'balance-secrets.json', 'agent-api-token', 'secrets.json',
     '.netrc', '_netrc', '.git-credentials', '.npmrc', '.pypirc',
     'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'identity',
     'cookies', 'cookies.sqlite', 'login data', 'logins.json', 'key3.db', 'key4.db',
@@ -22,9 +22,10 @@ SYSTEM_DIRECTORIES = frozenset({'windows', 'program files', 'program files (x86)
     'programdata', 'system volume information', '$recycle.bin'})
 
 
-def sensitive_path(path) -> bool:
-    parts = [p.casefold().rstrip(' .') for p in PurePosixPath(str(path).replace('\\', '/')).parts]
+def _has_non_app_sensitive_token(parts: list[str]) -> bool:
     for index, part in enumerate(parts):
+        if part == '.personai':
+            continue
         if (part in SENSITIVE_DIRECTORIES or part in SENSITIVE_NAMES or part.startswith('.env')
                 or part.endswith(SENSITIVE_SUFFIXES)):
             return True
@@ -33,12 +34,48 @@ def sensitive_path(path) -> bool:
     return False
 
 
+def inside_skills_dir(path) -> bool:
+    """True for regular paths inside ``<personai_dir>/skills`` (excluding credential files).
+
+    ``skill_loader`` registers ``SKILL.md`` paths in ``<personai_dir>/skills/<id>/``
+    for the model to read on demand via ``read_file``, while the rest of
+    ``<personai_dir>`` (keys, sessions, memory) remains strictly off-limits.
+    """
+    parts = [p.casefold().rstrip(' .') for p in PurePosixPath(str(path).replace('\\', '/')).parts]
+    if _has_non_app_sensitive_token(parts):
+        return False
+    try:
+        from personai.config import get_personai_dir
+        skills_root = get_personai_dir() / 'skills'
+    except Exception:  # noqa: BLE001
+        return False
+    import os
+    try:
+        target = os.path.normcase(os.path.realpath(str(path)))
+        root = os.path.normcase(os.path.realpath(str(skills_root)))
+    except (OSError, ValueError):
+        return False
+    resolved_parts = [p.casefold().rstrip(' .') for p in PurePosixPath(target.replace('\\', '/')).parts]
+    if _has_non_app_sensitive_token(resolved_parts):
+        return False
+    prefix = root.rstrip('\\/') + os.sep
+    return target == root or target.startswith(prefix)
+
+
+def sensitive_path(path) -> bool:
+    parts = [p.casefold().rstrip(' .') for p in PurePosixPath(str(path).replace('\\', '/')).parts]
+    if _has_non_app_sensitive_token(parts):
+        return True
+    if '.personai' in parts:
+        return not inside_skills_dir(path)
+    return False
+
+
 def inside_app_data(path) -> bool:
     """True for PersonAI's own data directory (chats, memory, keys) and what is
-    in it. The source tree keeps it in ``.personai``, which the names above
-    catch; the packaged app uses ``%LOCALAPPDATA%\\PersonAI``, which they do
-    not. Decision 0022: reads outside the session's workspace are allowed, so
-    the resolver refuses the data directory there by its real location."""
+    in it, except ``<personai_dir>/skills`` which is readable by ``read_file``."""
+    if inside_skills_dir(path):
+        return False
     try:
         from personai.config import get_personai_dir
         data = get_personai_dir()

@@ -15,12 +15,10 @@ import time
 from typing import Callable, Literal
 import uuid
 
-from personai.agent import sessions, conversation_learning
-from personai.agent.learning_policy import owner_eligible
-from personai.agent.session_identity import SessionIdentity
+from personai.agent import sessions
 from personai.common.log import get_logger
 from personai.config import get_personai_dir
-from personai.memory import embeddings, facts, habits, recall, store, summary
+from personai.memory import embeddings, recall, store, summary
 
 _log = get_logger('agent.memory')
 
@@ -255,69 +253,3 @@ class MemoryService:
         return self._submit('summary', session_id, '', root, should_stop,
             lambda complete, stopped, guard: summary.generate((root, session_id), state, rows,
                 revision, settings, config, stopped, complete, guard))
-
-    def _eligible(self, session, profile):
-        owner = self._owner_namespace() if isinstance(profile, dict) and profile.get('channel') == 'qq' else ''
-        return owner_eligible(session, profile, owner_namespace=owner)
-
-    def eligible_episode(self, row):
-        """Validate persisted identity and source revision for owner extraction."""
-        root = get_personai_dir().resolve()
-        if not sessions.completed_turn_exists(row['session_id'], row['turn_id'], root=root):
-            return None
-        with sessions.read_snapshot():
-            session = sessions.get_session(row['session_id'])
-            profile = (sessions.get_harness_spec(row['session_id']) or {}).get('conversation')
-        if not self._eligible(session, profile):
-            return None
-        identity = SessionIdentity.from_session(session, profile)
-        if (identity.channel, identity.memory_scope) != (row['channel'], row['scope']):
-            return None
-        return identity if sessions.completed_turn_exists(row['session_id'], row['turn_id'], root=root) else None
-
-    def submit_completed_turn(self, session_id, turn_id, profile=None) -> MemorySubmission:
-        # The turn is already durable. A failed admission only skips learning,
-        # so it must not reach Host as a persistence error.
-        try:
-            return self._admit_completed_turn(session_id, turn_id, profile)
-        except Exception as exc:
-            _log.warning('无法提交已完成对话的学习（%s）', type(exc).__name__)
-            return MemorySubmission('unavailable')
-
-    def _admit_completed_turn(self, session_id, turn_id, profile) -> MemorySubmission:
-        from personai.agent.tool_evidence import redact_text
-        from personai.desktop.emotion import parse_leading_emotion
-        if not self.status().accepting:
-            return MemorySubmission('unavailable')
-        if not facts.is_auto_memory_enabled() and not habits.is_enabled():
-            return MemorySubmission('disabled')
-        root = get_personai_dir().resolve()
-        with sessions.read_snapshot():
-            session = sessions.get_session(session_id)
-            turn = sessions.get_turn(turn_id)
-            saved = (sessions.get_harness_spec(session_id) or {}).get('conversation')
-            active = profile if isinstance(profile, dict) else saved
-            if (not turn or turn['session_id'] != session_id or turn['status'] != 'completed'
-                    or not self._eligible(session, saved) or not self._eligible(session, active)):
-                return MemorySubmission('invalid_source')
-            rows = sessions.list_turn_messages(turn_id)
-        user = '\n'.join(str(r['content']) for r in rows if r['role'] == 'user')
-        answers = [str(r['content']) for r in rows if r['role'] == 'assistant' and r['kind'] == 'response']
-        if not user.strip() or not answers or not answers[-1].strip():
-            return MemorySubmission('invalid_source')
-        identity = SessionIdentity.from_session(session, saved)
-
-        def revoked():
-            if not sessions.completed_turn_exists(session_id, turn_id, root=root):
-                return True
-            current = sessions.get_session(session_id)
-            current_profile = (sessions.get_harness_spec(session_id) or {}).get('conversation')
-            return (not self._eligible(current, current_profile) or not self._eligible(current, active)
-                    or SessionIdentity.from_session(current, current_profile) != identity)
-
-        return self._submit('learning', session_id, turn_id, root, revoked,
-            lambda complete, stopped, guard: conversation_learning.learn_turn(
-                redact_text(user, limit=4000), parse_leading_emotion(redact_text(answers[-1], limit=6000))[1],
-                workspace_id=identity.fact_scope, via_voice=active.get('viaVoice') is True,
-                data_root=root, source_turn_id=turn_id, should_stop=stopped, complete=complete,
-                eligible_episode=self.eligible_episode, commit_guard=guard))

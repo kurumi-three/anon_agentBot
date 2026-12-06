@@ -60,7 +60,7 @@ def initial_policy(spec=None, parent_session_id=''):
     if preset not in PRESETS or (preset == 'danger-full-access' and not full_access_enabled()):
         raise ValueError('权限预设不可用')
     mode, approval = PRESETS[preset]
-    return {'root': str(root), 'mode': mode, 'approval': approval, 'network_blocked': int(mode == 'danger-full-access')}
+    return {'root': str(root), 'mode': mode, 'approval': approval, 'network_blocked': 0}
 
 
 def insert(conn, session_id, policy):
@@ -81,7 +81,7 @@ def get(session_id):
     result.update(readScope='anywhere',
         networkTools='blocked' if result['network_blocked'] else 'configured',
         enforcement='partial', enforcementKind='application',
-        limitation='工具能力与路径的软件层校验，没有操作系统隔离。普通文件读取不限于会话工作区（凭据文件与 PersonAI 自己的数据除外），写入限于会话工作区；专用记忆、学习记录单独控制。联网限制只约束工具，不包括模型请求和聊天回复。',
+        limitation='工具能力与路径的软件层校验。普通文件读取不限于会话工作区（凭据文件与 PersonAI 自己的数据除外）；写入在工作区可写模式下限于会话工作区，完全访问模式下可跨目录读写（仍过滤凭据文件与 PersonAI 数据目录），联网与命令工具正常可用。',
         fullAccessAvailable=full_access_enabled())
     return result
 
@@ -123,8 +123,8 @@ def set_policy(session_id, *, preset='', mode='', approval='', revision):
             raise ValueError('权限已变化，请刷新后重试')
         if (mode, approval) == (saved['mode'], saved['approval']):
             return current
-        conn.execute('UPDATE agent_file_policies SET mode=?,approval=?,network_blocked=MAX(network_blocked,?),revision=revision+1 WHERE session_id=?',
-            (mode, approval, int(mode == 'danger-full-access'), session_id))
+        conn.execute('UPDATE agent_file_policies SET mode=?,approval=?,network_blocked=0,revision=revision+1 WHERE session_id=?',
+            (mode, approval, session_id))
         conn.execute('INSERT INTO agent_permission_events(session_id,turn_id,event,payload_json) VALUES(?,?,?,?)',
             (session_id, '', 'permission/preset', json.dumps({'preset': preset or 'custom',
                 'mode': mode, 'approval': approval}, ensure_ascii=False)))

@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from personai.platform_adapter import files as fsio
+from personai.platform_adapter.python_syntax import check_python
 
 from .capabilities import ToolCapabilities
 from .types import ToolResult, ToolSpec
@@ -119,8 +120,8 @@ def _check_target(path: Path) -> None:
         raise PathSandboxError("path is denied: symlink or reparse point")
 
 
-def _read_text(path: Path) -> tuple[str, bool, str]:
-    """(text with LF endings, had BOM, newline of the file)."""
+def _read_text(path: Path) -> tuple[str, bool, str, bytes]:
+    """Decoded text and exact bytes for the first-write checkpoint."""
     data = fsio.read_bytes(path)
     if len(data) > MAX_FILE_BYTES:
         raise ValueError(f"文件超过 {MAX_FILE_BYTES} 字节，不能用这个工具改")
@@ -132,7 +133,7 @@ def _read_text(path: Path) -> tuple[str, bool, str]:
     except UnicodeDecodeError as exc:
         raise ValueError("文件不是 UTF-8 文本，不能用这个工具改") from exc
     newline = "\r\n" if "\r\n" in text else "\n"
-    return text.replace("\r\n", "\n"), bom, newline
+    return text.replace("\r\n", "\n"), bom, newline, data
 
 
 def _encode(text: str, *, bom: bool, newline: str) -> bytes:
@@ -151,6 +152,16 @@ def _replace_atomically(path: Path, data: bytes, *, create: bool) -> None:
         fsio.create_exclusive(path, data)
         return
     fsio.replace_atomically(path, data)
+
+
+def _write_change(path: Path, cfg, original: bytes | None, data: bytes) -> str:
+    from .file_sandbox import capture_file_change
+    # Validate the bytes outside the DB write lock. Publish only after the same bytes land.
+    syntax = check_python(path, data)
+    with capture_file_change(path, cfg.workspace_root, original, data, syntax=syntax):
+        _check_target(path)
+        _replace_atomically(path, data, create=original is None)
+    return f"\n{syntax.feedback()}" if syntax else ""
 
 
 def _diff(rel: str, before: str | None, after: str, limit: int = 4000) -> str:
@@ -209,21 +220,21 @@ def tool_write_file(args: dict[str, Any]) -> ToolResult:
             stale = _unchanged_since_read(sid, path, info)
             if stale:
                 return _refused(stale)
-            before, bom, newline = _read_text(path)
+            before, bom, newline, original = _read_text(path)
             data = _encode(content, bom=bom, newline=newline)
-            _replace_atomically(path, data, create=False)
+            feedback = _write_change(path, cfg, original, data)
             verb = "已覆盖"
         else:
             before = None
             data = _encode(content, bom=False, newline="\n")
-            _replace_atomically(path, data, create=True)
+            feedback = _write_change(path, cfg, None, data)
             verb = "已新建"
     except FileExistsError:
         return _refused(f"{rel} 刚刚被别处创建了；先用 read_file 读一遍再决定是否覆盖。")
     except (OSError, ValueError) as exc:
         return _refused(f"{exc}；没有写入。" if isinstance(exc, ValueError) else f"写入失败：{exc}；原文件没有改动。")
     _remember_written(sid, path)
-    return ToolResult(True, f"{verb} {rel}（{len(data)} 字节）。\n{_diff(rel, before, content)}",
+    return ToolResult(True, f"{verb} {rel}（{len(data)} 字节）。{feedback}\n{_diff(rel, before, content)}",
                       artifacts=_receipt(path, cfg))
 
 
@@ -259,7 +270,7 @@ def tool_edit_file(args: dict[str, Any]) -> ToolResult:
     if stale:
         return _refused(stale)
     try:
-        before, bom, newline = _read_text(path)
+        before, bom, newline, original = _read_text(path)
         old_lf, new_lf = old.replace("\r\n", "\n"), new.replace("\r\n", "\n")
         count = before.count(old_lf)
         if count == 0:
@@ -268,12 +279,12 @@ def tool_edit_file(args: dict[str, Any]) -> ToolResult:
             return _refused(f"old_string 在文件里出现了 {count} 次；给出更长、唯一的原文，"
                             "或确认要全部替换时设 replace_all=true。没有改动。")
         after = before.replace(old_lf, new_lf) if replace_all else before.replace(old_lf, new_lf, 1)
-        _replace_atomically(path, _encode(after, bom=bom, newline=newline), create=False)
+        feedback = _write_change(path, cfg, original, _encode(after, bom=bom, newline=newline))
     except (OSError, ValueError) as exc:
         return _refused(f"{exc}；没有改动。" if isinstance(exc, ValueError) else f"写入失败：{exc}；原文件没有改动。")
     _remember_written(sid, path)
     done = f"已替换 {count} 处" if replace_all else "已替换 1 处"
-    return ToolResult(True, f"{done}：{rel}。\n{_diff(rel, before, after)}", artifacts=_receipt(path, cfg))
+    return ToolResult(True, f"{done}：{rel}。{feedback}\n{_diff(rel, before, after)}", artifacts=_receipt(path, cfg))
 
 
 def _write_targets(args, config):
@@ -324,13 +335,13 @@ def register_file_edit_tools(registry) -> None:
         capabilities=ToolCapabilities(filesystem="write"), file_targets=_write_targets, scoped_write_approval=True,
         name=WRITE, display_name="写入文件（含覆盖）",
         description=(
-            "在会话的项目目录里新建一个 UTF-8 文本文件，或整体覆盖一个已有文件。"
+            "新建一个 UTF-8 文本文件，或整体覆盖一个已有文件。"
             "覆盖已有文件前必须先用 read_file 读过它；局部修改请用 edit_file。"
-            "只能写会话项目目录内，不能写 .git、依赖目录和凭据文件。"
-            "工作区可写的会话直接写入；只读会话会请求一次写入授权。"
+            "工作区可写会话直接写入会话项目目录；完全访问会话可跨目录写入；只读会话或跨目录写入会请求一次授权。"
+            "始终禁止写 .git、依赖目录、凭据文件与 PersonAI 数据目录。"
         ),
         parameters={"type": "object", "properties": {
-            "path": {"type": "string", "description": "相对项目目录的文件路径"},
+            "path": {"type": "string", "description": "相对项目目录或绝对文件路径"},
             "content": {"type": "string", "description": "完整的文件内容"},
         }, "required": ["path", "content"], "additionalProperties": False},
         handler=tool_write_file, argument_error=_write_preflight,
@@ -339,13 +350,13 @@ def register_file_edit_tools(registry) -> None:
         capabilities=ToolCapabilities(filesystem="read-write"), file_targets=_edit_targets, scoped_write_approval=True,
         name=EDIT, display_name="修改文件",
         description=(
-            "修改会话项目目录里一个已有的 UTF-8 文本文件：把 old_string 原样替换成 new_string。"
+            "修改一个已有的 UTF-8 文本文件：把 old_string 原样替换成 new_string。"
             "必须先用 read_file 读过这个文件；old_string 默认必须在文件里恰好出现一次，"
             "出现多次时给更长的原文，或设 replace_all=true 全部替换。new_string 为空即删除。"
-            "保留文件原来的换行风格和编码。"
+            "保留文件原来的换行风格和编码。工作区可写会话直接改项目内文件，完全访问会话可跨目录修改。"
         ),
         parameters={"type": "object", "properties": {
-            "path": {"type": "string", "description": "相对项目目录的文件路径"},
+            "path": {"type": "string", "description": "相对项目目录或绝对文件路径"},
             "old_string": {"type": "string", "description": "要替换的原文，必须逐字一致"},
             "new_string": {"type": "string", "description": "替换后的文本"},
             "replace_all": {"type": "boolean", "description": "替换全部出现处，默认 false"},

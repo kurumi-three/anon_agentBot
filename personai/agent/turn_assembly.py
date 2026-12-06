@@ -80,9 +80,11 @@ class PreflightResult:
 @dataclass(frozen=True)
 class ToolLoopPlan:
     registry: "ToolRegistry"
-    max_rounds: int
+    max_rounds: Optional[int]
     parallel_searches: bool
     approval_available: bool
+    parallel_reads: bool = False
+    max_parallel_tool_calls: int = 2
 
 
 def no_preflight(messages: list, should_stop: Callable[[], bool]) -> PreflightResult:
@@ -102,6 +104,10 @@ class TurnAssembler(Protocol):
     def __call__(self, inp: AssemblyInput) -> TurnAssembly: ...
 
 
+def streams_tool_replies(conversation: Mapping[str, Any] | None) -> bool:
+    return (conversation or {}).get("channel") in ("pet", "desktop")
+
+
 def default_use_tools(inp: AssemblyInput) -> tuple[bool, str]:
     """Runtime override first, then the global switch and the target's capability."""
     if inp.tools_enabled is not None:
@@ -119,7 +125,8 @@ def default_assembler(inp: AssemblyInput) -> TurnAssembly:
 
     def tool_loop(tools_config: "ToolsConfig") -> ToolLoopPlan:
         return ToolLoopPlan(registry=inp.load_registry().copy(), max_rounds=tools_config.max_rounds,
-                            parallel_searches=False, approval_available=inp.approval_available)
+                            parallel_searches=False, approval_available=inp.approval_available,
+                            parallel_reads=True, max_parallel_tool_calls=4)
     return TurnAssembly(use_tools=use, tool_loop=tool_loop, reasons=(why,))
 
 
@@ -206,22 +213,25 @@ def _refused_editing_tools(registry, session_id: str) -> dict[str, str]:
 
 
 def _without_refused_owner_tools(result: TurnAssembly, session_id: str) -> TurnAssembly:
-    """Whatever the assembler, leave out owner process tools (the owner shell,
-    0009), the project-editing tools (0019) and the sandboxed command (0021)
-    that this session may not use,
-    so the model never sees them. The tools still refuse on their own; this
-    only trims the table."""
+    """Trim project-editing tools and command tools that this session may not
+    use so the model never sees them; execution still re-evaluates."""
     from dataclasses import replace
 
     inner = result.tool_loop
 
     def tool_loop(tools_config: "ToolsConfig") -> ToolLoopPlan:
         plan = inner(tools_config)
-        from personai.tools.policy_engine import refused_owner_tools, refused_sandboxed_tools
+        if plan.registry.get("get_recent_activity") is not None:
+            from personai.agent.activity import tool_get_recent_activity
+            from personai.tools.activity import recent_activity_spec
 
-        refused = refused_owner_tools(plan.registry, session_id)
+            registry = plan.registry.copy()
+            registry.register(recent_activity_spec(tool_get_recent_activity), replace=True)
+            plan = replace(plan, registry=registry)
+        from personai.tools.policy_engine import refused_command_tools
+
+        refused = refused_command_tools(plan.registry, session_id)
         refused.update(_refused_editing_tools(plan.registry, session_id))
-        refused.update(refused_sandboxed_tools(plan.registry, session_id))
         if not refused:
             return plan
         for name, why in refused.items():

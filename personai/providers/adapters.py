@@ -45,16 +45,37 @@ def _chunk_delta(obj: dict) -> str:
     return content if isinstance(content, str) else ""
 
 
+def _chunk_reasoning(obj: dict) -> str:
+    choices = obj.get("choices") or [{}]
+    first = choices[0] if isinstance(choices[0], dict) else {}
+    delta = first.get("delta")
+    if not isinstance(delta, dict):
+        return ""
+    reasoning = delta.get("reasoning_content")
+    if not isinstance(reasoning, str) and isinstance(delta.get("reasoning"), str):
+        reasoning = delta.get("reasoning")
+    return reasoning if isinstance(reasoning, str) else ""
+
+
 
 class ChatCompletionsDecoder:
     def __init__(self) -> None:
         self.usage = None
         self.done = False
         self.served = ''
+        self.reasoning_delta = ''
+        self._reasoning: list[str] = []
+
+    @property
+    def reasoning_text(self) -> str:
+        return ''.join(self._reasoning)
 
     def feed(self, value: dict) -> str:
         self.usage = _chunk_usage(value) or self.usage
         self.served = wire.served_model('openai', value) or self.served
+        self.reasoning_delta = _chunk_reasoning(value)
+        if self.reasoning_delta:
+            self._reasoning.append(self.reasoning_delta)
         return _chunk_delta(value)
 
 
@@ -100,14 +121,18 @@ class ChatCompletionsToolDecoder(ChatCompletionsDecoder):
     def __init__(self) -> None:
         super().__init__()
         self._calls: dict[int, _FunctionDelta] = {}
-        self._reasoning: list[str] = []
         self.finish_reason = ''
 
     def feed(self, value: dict) -> str:
         if value.get('error'):
             raise wire.ProviderResponseError('upstream_error')
-        text = super().feed(value)
         choices = value.get('choices') or []
+        if choices:
+            choice = choices[0]
+            delta = choice.get('delta') if isinstance(choice, dict) else None
+            if delta is not None and (not isinstance(delta, dict) or self.finish_reason and delta):
+                raise wire.ProviderResponseError('invalid_tool_stream')
+        text = super().feed(value)
         if not choices:
             return ''
         choice = choices[0]
@@ -123,9 +148,6 @@ class ChatCompletionsToolDecoder(ChatCompletionsDecoder):
                 if type(index) is not int or index < 0:
                     raise wire.ProviderResponseError('invalid_tool_stream')
                 self._calls.setdefault(index, _FunctionDelta()).append(item)
-        reasoning = delta.get('reasoning_content')
-        if isinstance(reasoning, str):
-            self._reasoning.append(reasoning)
         self.finish_reason = choice.get('finish_reason') or self.finish_reason
         return text
 

@@ -7,8 +7,10 @@ from personai.providers.provider_protocols import ProviderHTTPError
 from personai.providers.provider_transport import RequestCancelled, RequestDeadlineExceeded
 from personai.platform_adapter import network
 
+import itertools
 import json
 from copy import deepcopy
+from contextlib import nullcontext
 import re
 import time
 import uuid
@@ -17,6 +19,7 @@ from contextvars import ContextVar, copy_context
 from typing import Any, Callable, Optional
 
 from personai.common.log import get_logger
+from personai.common.execution_trace import timed_phase
 from .ask_user import ASK_USER_TOOL, QuestionTimedOut
 from .hooks import BeforeToolCallHooks, run_before_tool_call
 from .registry import ToolRegistry
@@ -27,8 +30,22 @@ _log = get_logger("tools.loop")
 CompleteFn = Callable[..., ChatCompletionResult]
 StreamFn = Callable[..., str]
 OnToolEvent = Callable[[dict[str, Any]], None]
+OnReasoningFn = Callable[[int, str, bool], None]
 RequestApprovalFn = Callable[[dict[str, Any]], dict[str, Any]]
 CheckpointFn = Callable[[], list[dict[str, Any]]]
+_SYNTAX_ACK = "Python 语法检查未通过。"
+_SYNTAX_KEEP = "按要求保留语法错误。"
+_SYNTAX_RETRY = (
+    "本轮文件写入仍有 Python 语法错误。按最新用户要求决定是否修复，错误位置见文件工具回执。"
+    "仅当用户要求原样交付错误示例时，最终回复第一行写“按要求保留语法错误。”。"
+    "无法继续修改时，第一行写“Python 语法检查未通过。”。下一行说明原因和已经完成的工作。"
+)
+
+_current_round: ContextVar[int] = ContextVar("personai_tool_round", default=0)
+
+
+def current_round() -> int:
+    return _current_round.get()
 
 
 class ToolEvidenceError(RuntimeError):
@@ -49,7 +66,12 @@ class ToolBudgetReached(RuntimeError):
         text = ("tool_context_limit: 下一次模型请求超过上下文预算，工具执行记录已保存，可继续处理。"
                 if context_limit else f"tool_round_limit: 本轮已完成 {rounds} 轮工具请求，进度已保存，可继续执行剩余部分。")
         super().__init__(text)
+        self.context_limit = context_limit
         self.messages = [dict(message) for message in messages]
+
+
+class ToolNoProgress(RuntimeError):
+    """Consecutive unsuccessful batches require a new instruction or manual retry."""
 
 
 class ToolReplyError(RuntimeError):
@@ -205,14 +227,12 @@ def build_tools_hint(registry: ToolRegistry) -> str:
             '你可以直接改这个项目的文件：edit_file 按原文替换一处（局部修改优先用它），'
             'write_file 新建文件或整体覆盖。改已有文件前必须先用 read_file 读过它，'
             '读过之后被别人改过也要重读；old_string 要逐字照抄 read_file 显示的原文（不含行号）。'
-            '用户要求实现或修改功能时直接改。项目里已经有测试的，同时补上或改好对应的测试，'
-            '沿用项目现有的测试框架和写法；项目没有测试就不要自己搭测试框架。'
-            '改完简要说明改了哪些文件、补了哪些测试；没有运行过的测试写明“未运行”。'
+            '需要补回归用例时，沿用项目现有测试框架和写法。'
         )
     if 'run_command' in names:
         lines.append(
-            '改完代码后用 run_command 在沙箱里运行项目的测试或检查命令，看结果再回答；不用先问用户。'
-            '沙箱拦下的操作（git commit、改项目外的文件等）不要绕路重试，告诉用户或改用 run_shell。'
+            '需要用命令验证时，优先选择项目中与本次改动相关的测试、构建或检查，核对实际执行结果。'
+            '工作区可写与完全访问会话在工作区内直接执行无需先问用户，只读会话或跨目录执行会由运行时自动发起确认。'
         )
     elif 'save_document' in names:
         lines.append(
@@ -229,10 +249,12 @@ def build_tools_hint(registry: ToolRegistry) -> str:
         web_capability = ("web_search 搜索、web_fetch 读网页正文。" if "web_fetch" in names else
                           "web_search 提供公开网页的标题、链接和摘要；本轮不能读取网页全文。")
         lines.append(
-            "你能联网：" + web_capability + "凡是时效性内容"
+            "你能联网：" + web_capability + "当本轮用户提出时效性问题"
             "（新闻、价格、天气、版本号、赛程）、超出你知识范围的事、或需要"
             "核实的事实，直接主动去查——不要等用户说「联网查一下」，也绝不要"
-            "无依据地声称自己无法上网；如果本轮权限快照禁止联网，必须遵守并说明限制。引用查到的内容时给出来源链接；查不到就如实说。"
+            "无依据地声称自己无法上网；如果本轮权限快照禁止联网，必须遵守并说明限制。"
+            "若本轮对方只是闲聊、发表情、贴图或转移话题，且未要求复查，不要对前面已经查过的话题无故重新搜索或重发旧结果。"
+            "引用查到的内容时给出来源链接；查不到就如实说。"
         )
     if "save_memory" in names:
         lines.append(
@@ -245,6 +267,20 @@ def build_tools_hint(registry: ToolRegistry) -> str:
         lines.append(
             "日期时间看提示词里的 [当前时间]；电脑状态（CPU/内存/电量）"
             "调 get_system_status。"
+        )
+    if "show_widget" in names:
+        lines.append(
+            "遇到天气实况与多日预报、数据图表、指标对比、日程时间轴或原理图解等适合视觉化呈现的问题，"
+            "可调用一次 show_widget 在回复下方生成自包含的 HTML/SVG 可视化卡片"
+            "（优先使用沙箱内置主题变量 var(--w-bg)、var(--w-surface)、var(--w-text)、"
+            "var(--w-muted)、var(--w-border)、var(--w-accent)）；"
+            "普通文字问答、闲聊或纯代码修改不要调用。"
+        )
+    if "present" in names:
+        lines.append(
+            "当用户要求创建、编写或产出一个具体文件（如脚本、网页、文档、配置或通过命令生成的文件）时，"
+            "写入完成后必须在最终回复前调用 present 声明该文件及简短说明，在正文中提路径不能替代 present；"
+            "若只是排查问题或顺手修改既有项目源码，无需调用 present（界面会自动汇总为本轮文件改动）。"
         )
     return "\n".join(lines)
 
@@ -284,6 +320,9 @@ def without_tool_loop_prompts(
         msg = dict(original)
         if msg.get("role") == "system":
             content = str(msg.get("content") or "")
+            if content == _SYNTAX_RETRY:
+                continue
+            content = content.removesuffix("\n\n" + _SYNTAX_RETRY)
             if content.startswith(_FINAL_ANSWER_MARKER):
                 continue
             content = content.split("\n\n" + _FINAL_ANSWER_MARKER, 1)[0]
@@ -371,9 +410,14 @@ def _final_answer(
     invoke: Callable[[list[dict[str, Any]]], Any], reason: str,
     on_delta: Optional[Callable[[str], None]],
     should_stop: Optional[Callable[[], bool]],
+    syntax_review: Optional[Callable[[], str]] = None,
 ) -> str:
     if should_stop and should_stop():
         return ""
+    if syntax_review and (report := syntax_review()):
+        if should_stop and should_stop():
+            return ""
+        raise ToolNoProgress(report)
     final_messages = without_tool_loop_prompts(messages, registry)
     instruction = _FINAL_ANSWER_MARKER + "\n" + reason + "\n" + _FINAL_ANSWER_RULES
     # Strict chat gateways allow system instructions only before conversation turns.
@@ -399,21 +443,28 @@ def run_tool_loop_with_fallback(
     complete_fn: CompleteFn,
     stream_fn: Optional[StreamFn],
     plain_stream: Callable[[list[dict[str, Any]]], str],
-    max_rounds: int,
+    max_rounds: Optional[int],
+    max_failed_rounds: int = 0,
     on_delta: Optional[Callable[[str], None]] = None,
     on_tool_event: Optional[OnToolEvent] = None,
+    command_output_preview: bool = False,
     request_approval: Optional[RequestApprovalFn] = None,
     should_stop: Optional[Callable[[], bool]] = None,
+    syntax_review: Optional[Callable[[], str]] = None,
     log_tag: str = "tools.loop",
     on_checkpoint: Optional[CheckpointFn] = None,
     on_tool_evidence: Optional[OnToolEvent] = None,
     pause_on_budget: bool = False,
     parallel_searches: bool = False,
+    parallel_reads: bool = False,
+    max_parallel_tool_calls: int = 2,
+    on_execution_event: Optional[OnToolEvent] = None,
     approval_available: Optional[bool] = None,
     tool_hooks: BeforeToolCallHooks | None = None,
     model_location: str = "unknown",
     stream_result_fn: Optional[CompleteFn] = None,
     on_response_reset: Optional[Callable[[], None]] = None,
+    on_reasoning: Optional[OnReasoningFn] = None,
 ) -> str:
     """工具环 + 统一兜底:chat_panel 与 chat_api runtime 共用的编排入口。
 
@@ -431,19 +482,26 @@ def run_tool_loop_with_fallback(
             complete_fn=complete_fn,
             stream_fn=stream_fn,
             max_rounds=max_rounds,
+            max_failed_rounds=max_failed_rounds,
             on_delta=on_delta,
             on_tool_event=on_tool_event,
+            command_output_preview=command_output_preview,
             request_approval=request_approval,
             should_stop=should_stop,
             on_checkpoint=on_checkpoint,
             on_tool_evidence=on_tool_evidence,
             pause_on_budget=pause_on_budget,
+            syntax_review=syntax_review,
             parallel_searches=parallel_searches,
+            parallel_reads=parallel_reads,
+            max_parallel_tool_calls=max_parallel_tool_calls,
+            on_execution_event=on_execution_event,
             approval_available=approval_available,
             tool_hooks=tool_hooks,
             model_location=model_location,
             stream_result_fn=stream_result_fn,
             on_response_reset=on_response_reset,
+            on_reasoning=on_reasoning,
         )
     except ToolLoopError as exc:
         if should_stop and should_stop():
@@ -454,7 +512,7 @@ def run_tool_loop_with_fallback(
             working.extend(on_checkpoint())
         return _final_answer(
             working, registry=registry, invoke=plain_stream, reason=str(exc),
-            on_delta=on_delta, should_stop=should_stop,
+            on_delta=on_delta, should_stop=should_stop, syntax_review=syntax_review,
         )
 
 
@@ -554,11 +612,17 @@ def _confirmation_payload(call: ToolCall, spec: Any, round_idx: int) -> dict[str
 
 
 def _tool_attempt(call, registry, round_idx, deferred, checkpoint, stopped,
-                  emit_tool, request_approval, on_tool_evidence, *, executor=None, skip_reason="", hooks=()):
+                  publish_tool, request_approval, on_tool_evidence, *, executor=None, skip_reason="", hooks=(),
+                  preview_output=False):
     from .file_sandbox import RESERVED, prepare_escalation, one_call, failure, current_policy
     from .approval import request as request_file_approval, ApprovalTarget
     identity = {"executionId": f"tool-{uuid.uuid4().hex}", "callId": call.id,
                 "name": call.name, "round": round_idx, "arguments": call.arguments}
+
+    def emit_tool(event):
+        if event.get("type") == "command_output":
+            event = {**event, "executionId": identity["executionId"], "arguments": identity["arguments"]}
+        publish_tool(event)
 
     def evidence(status, **fields):
         if on_tool_evidence:
@@ -620,7 +684,7 @@ def _tool_attempt(call, registry, round_idx, deferred, checkpoint, stopped,
         return denied(invalid)
     if escalation is None:
         return _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped,
-            emit_tool, request_approval, evidence, executor=executor, hook_notes=hook_notes)
+            emit_tool, request_approval, evidence, executor=executor, hook_notes=hook_notes, preview_output=preview_output)
     deferred.extend(checkpoint())
     if stopped():
         evidence('cancelled', executed=False, error='Cancelled before approval')
@@ -659,11 +723,11 @@ def _tool_attempt(call, registry, round_idx, deferred, checkpoint, stopped,
         return denied(failure(call, str(exc)))
     with one_call(escalation['requestedMode']):
         return _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped,
-            emit_tool, request_approval, evidence)
+            emit_tool, request_approval, evidence, preview_output=preview_output)
 
 
 def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped,
-                  emit_tool, request_approval, evidence, *, executor=None, hook_notes=()):
+                  emit_tool, request_approval, evidence, *, executor=None, hook_notes=(), preview_output=False):
     spec = registry.get(call.name)
     validation = registry.validate_arguments(call) if spec is not None else None
     is_question = spec is not None and spec.name == ASK_USER_TOOL
@@ -687,6 +751,15 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
                    'permissionCode': permission.code,
                    **({'outcome': 'unavailable'} if permission.code == 'approval-unavailable' else {})})
         return denial
+    if executor is not None and permission is not None and (
+        permission.outcome == PermissionOutcome.ASK or permission.required_mode
+    ):
+        result = ToolResult(False, '', '并行读取前权限已变化，操作未执行。请根据当前权限重新规划。',
+                            name=call.name, call_id=call.id)
+        evidence('skipped', executed=False, error=result.error)
+        emit_tool({'type': 'tool_call', 'status': 'error', 'name': call.name, 'callId': call.id,
+                   'round': round_idx, 'ok': False})
+        return result
     decision, response_content, interaction_id = "approve", "", ""
     approval_target = None
     remember = ''
@@ -808,7 +881,7 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
         else:
             with authorized_rule(permission if auto_write else None), one_call(permission.required_mode):
                 return _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint,
-                    stopped, emit_tool, request_approval, evidence, executor=executor)
+                    stopped, emit_tool, request_approval, evidence, executor=executor, preview_output=preview_output)
     else:
         evidence("running", executed=None)
         if stopped():
@@ -822,9 +895,16 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
         def execute():
             from personai.security.injection import turn_tainted
             started = time.perf_counter()
+            from personai.platform_adapter.processes import report_command_output
             from .approval import authorized_call
+
+            def preview(text: str) -> None:
+                if not stopped():
+                    emit_tool({"type": "command_output", "text": text})
+
             try:
-                with authorized_call(spec, permission):
+                output = report_command_output(preview) if preview_output else nullcontext()
+                with authorized_call(spec, permission), output:
                     result = registry.execute(call, should_stop=stopped)
             except QuestionTimedOut as exc:
                 evidence("failed", executed=True, error=str(exc))
@@ -841,21 +921,42 @@ def _tool_attempt_inner(call, registry, round_idx, deferred, checkpoint, stopped
     return finish(result, duration, executed, status)
 
 
-def _can_parallel_search(call: ToolCall, registry: ToolRegistry) -> bool:
+def _parallel_read_domain(call: ToolCall, registry: ToolRegistry, *, legacy_search: bool) -> str:
+    """Return a concurrency domain only for calls that can execute without approval.
+
+    Keep local data reads separate from network requests: reading outside the
+    workspace can revoke network access for the session during execution.
+    """
     from personai.security.injection import turn_tainted
+    from .policy_engine import get_policy_engine, PermissionOutcome
+
     spec = registry.get(call.name)
-    return bool(call.name == 'web_search' and spec is not None and not turn_tainted()
-                and not spec.requires_confirmation and not spec.strong_confirmation
-                and spec.argument_error is None and spec.confirmation_message is None)
+    if (spec is None or turn_tainted() or spec.requires_confirmation or spec.strong_confirmation
+            or spec.argument_error is not None or spec.confirmation_message is not None
+            or not (spec.parallel_read or legacy_search and call.name == 'web_search')):
+        return ''
+    caps = spec.capabilities
+    if (caps is None or caps.process or caps.desktop or caps.filesystem not in ('none', 'read')
+            or any(not item.endswith('.read') for item in caps.data)
+            or caps.network and (caps.filesystem != 'none' or caps.data)):
+        return ''
+    from .file_sandbox import RESERVED
+
+    if registry.validate_arguments(call) is not None or RESERVED.intersection(call.arguments):
+        return ''
+    decision = get_policy_engine().evaluate(call, spec)
+    if decision.outcome != PermissionOutcome.ALLOW or decision.required_mode:
+        return ''
+    return 'network' if caps.network else 'local'
 
 
-def _parallel_search_pair(calls, registry, round_idx, deferred, checkpoint, stopped,
+def _parallel_read_batch(calls, registry, round_idx, deferred, checkpoint, stopped,
                           emit_tool, request_approval, on_tool_evidence):
-    # Caller opts in only after pinning the group's builtin read-only handlers.
-    # A pair is planned before either result is exposed. No later batch starts
-    # until both outputs have been scanned in the original ContextVar context.
+    # Both handlers have explicit host contracts and independent inputs.
+    # The batch is planned before results are exposed. The next batch starts
+    # after these outputs have been scanned in the turn's original context.
     attempts, results, failure = [], [], None
-    with ThreadPoolExecutor(max_workers=2, thread_name_prefix='personai-search') as executor:
+    with ThreadPoolExecutor(max_workers=len(calls), thread_name_prefix='personai-read') as executor:
         try:
             for call in calls:
                 deferred.extend(checkpoint())
@@ -885,9 +986,12 @@ def run_tool_loop(
     registry: ToolRegistry,
     complete_fn: CompleteFn,
     stream_fn: Optional[StreamFn] = None,
-    max_rounds: int = 4,
+    max_rounds: Optional[int] = 4,
+    syntax_review: Optional[Callable[[], str]] = None,
+    max_failed_rounds: int = 0,
     on_delta: Optional[Callable[[str], None]] = None,
     on_tool_event: Optional[OnToolEvent] = None,
+    command_output_preview: bool = False,
     request_approval: Optional[RequestApprovalFn] = None,
     should_stop: Optional[Callable[[], bool]] = None,
     complete_kwargs: Optional[dict[str, Any]] = None,
@@ -896,11 +1000,15 @@ def run_tool_loop(
     on_tool_evidence: Optional[OnToolEvent] = None,
     pause_on_budget: bool = False,
     parallel_searches: bool = False,
+    parallel_reads: bool = False,
+    max_parallel_tool_calls: int = 2,
+    on_execution_event: Optional[OnToolEvent] = None,
     approval_available: Optional[bool] = None,
     tool_hooks: BeforeToolCallHooks | None = None,
     model_location: str = "unknown",
     stream_result_fn: Optional[CompleteFn] = None,
     on_response_reset: Optional[Callable[[], None]] = None,
+    on_reasoning: Optional[OnReasoningFn] = None,
 ) -> str:
     """Run tool rounds then return final assistant text.
 
@@ -910,9 +1018,9 @@ def run_tool_loop(
       earns one additional model round without another question. On exhaustion,
       a persistent runtime can pause; other callers finalize once without tools.
     - Mutates a shallow copy of messages; caller keeps original list intact.
-    - Optional group search pairs overlap only handlers, never approvals/events.
+    - Eligible read batches overlap handlers. Approvals and journaling stay on the turn thread.
     """
-    if max_rounds < 1:
+    if max_rounds is not None and max_rounds < 1:
         max_rounds = 1
     # 每轮清掉上一轮的污染标记：工具环整轮跑在同一上下文里，标记不该跨轮串味
     from personai.security.injection import reset_taint, MODEL_LOCATIONS
@@ -955,14 +1063,21 @@ def run_tool_loop(
     can_ask = registry.get(ASK_USER_TOOL) is not None
     continue_after_answer = False
     last_policy_snapshot = None
+    review_due = bool(syntax_review)
+    report = ""
+    syntax_reminded = False
     reason = "已达到本次工具请求轮数上限，但已经拿到的工具结果仍然有效。"
-    for round_idx in range(max_rounds + int(can_ask)):
-        after_budget = round_idx == max_rounds
+    failed_rounds = 0
+    round_indices = itertools.count() if max_rounds is None else range(max_rounds + int(can_ask))
+    for round_idx in round_indices:
+        _current_round.set(round_idx)
+        after_budget = max_rounds is not None and round_idx == max_rounds
         if after_budget and not continue_after_answer:
             break
         round_registry = registry.without({ASK_USER_TOOL}) if after_budget else registry
         incoming = checkpoint()
         if incoming:
+            failed_rounds = 0
             working = _without_legacy_advice(working)
             working.extend(incoming)
         if stopped():
@@ -973,18 +1088,35 @@ def run_tool_loop(
             working.append(snapshot)
             last_policy_snapshot = snapshot
         schemas, _ = round_registry.split_for_activation(activated)
-        preview = _ReplyPreview(on_delta, on_response_reset)
+        if syntax_review and (review_due or report):
+            report = syntax_review()
+            review_due = False
+        # Hold prose until validation when a known-broken file is still present.
+        preview = _ReplyPreview(on_delta, None if report else on_response_reset)
         invoke = stream_result_fn or complete_fn
         options = {**ckw, "tools": schemas, "tool_choice": "auto"}
         if stream_result_fn is not None:
             options["on_delta"] = preview.feed
+            if on_reasoning is not None:
+                options["on_reasoning"] = lambda chunk, r=round_idx: on_reasoning(r, chunk, False)
         try:
-            result = invoke(working, **options)
+            request_messages = working
+            if report and syntax_reminded:
+                request_messages = [dict(message) for message in working]
+                if request_messages and request_messages[0].get("role") == "system":
+                    request_messages[0]["content"] = str(request_messages[0].get("content") or "") + "\n\n" + _SYNTAX_RETRY
+                else:
+                    request_messages.insert(0, {"role": "system", "content": _SYNTAX_RETRY})
+            result = invoke(request_messages, **options)
         except (ToolEvidenceError, ToolBudgetReached):
             preview.clear()
+            if on_reasoning is not None:
+                on_reasoning(round_idx, "", True)
             raise
         except Exception as exc:  # noqa: BLE001
             preview.clear()
+            if on_reasoning is not None:
+                on_reasoning(round_idx, "", True)
             if isinstance(exc, (RequestCancelled, RequestDeadlineExceeded)) or network.is_transport_error(exc):
                 raise
             # A plain request cannot repair an unavailable/auth-failing/rate-limited endpoint.
@@ -998,14 +1130,24 @@ def run_tool_loop(
 
         incoming = checkpoint()
         if stopped():
+            if on_reasoning is not None:
+                on_reasoning(round_idx, "", True)
             return ""
         if incoming:
             preview.clear()
+            if on_reasoning is not None:
+                on_reasoning(round_idx, "", True)
             working = _without_legacy_advice(working)
             working.extend(incoming)
+            failed_rounds = 0
             # The plan was computed before the new requirement. Ask again
             # before executing any of its tool calls.
             continue
+
+        if on_reasoning is not None and isinstance(result, ChatCompletionResult):
+            settled_reasoning = str((result.raw_message or {}).get("reasoning_content") or "").strip()
+            if settled_reasoning:
+                on_reasoning(round_idx, settled_reasoning, True)
 
         if isinstance(result, ChatCompletionResult) and result.has_tool_calls:
             preview.clear()
@@ -1013,49 +1155,77 @@ def run_tool_loop(
             deferred: list[dict[str, Any]] = []
             question_index = next((index for index, call in enumerate(result.tool_calls)
                                    if call.name.strip() == ASK_USER_TOOL), None) if can_ask else None
+            any_success = False
             call_index = 0
             while call_index < len(result.tool_calls):
                 deferred.extend(checkpoint())
                 if stopped():
                     return ""
-                pair = result.tool_calls[call_index:call_index + 2]
-                hooks = tool_hooks.for_tool(pair[0].name) if tool_hooks else ()
-                if (question_index is None and parallel_searches and not deferred and not hooks and len(pair) == 2
-                        and all(_can_parallel_search(call, registry) for call in pair)
-                        and not (tool_hooks and tool_hooks.for_tool(pair[1].name))):
-                    batch = _parallel_search_pair(pair, registry, round_idx, deferred, checkpoint,
-                        stopped, emit_tool, request_approval, on_tool_evidence)
+                call = result.tool_calls[call_index]
+                hooks = tool_hooks.for_tool(call.name) if tool_hooks else ()
+                size = 1
+                if (question_index is None and not deferred and not hooks and max_parallel_tool_calls > 1
+                        and (parallel_reads or parallel_searches and call.name == 'web_search')
+                        and call_index + 1 < len(result.tool_calls)):
+                    domain = _parallel_read_domain(call, round_registry, legacy_search=parallel_searches)
+                    if domain:
+                        # Keep network pressure low and preserve the QQ search limit.
+                        limit = min(max_parallel_tool_calls, 2) if domain == 'network' else max_parallel_tool_calls
+                        for candidate in result.tool_calls[call_index + 1:call_index + limit]:
+                            if not parallel_reads and candidate.name != 'web_search':
+                                break
+                            if tool_hooks and tool_hooks.for_tool(candidate.name):
+                                break
+                            if _parallel_read_domain(candidate, round_registry, legacy_search=parallel_searches) != domain:
+                                break
+                            size += 1
+                if size > 1:
+                    calls = result.tool_calls[call_index:call_index + size]
+                    with timed_phase(on_execution_event, 'tools', should_stop=stopped, count=size, parallel=True):
+                        batch = _parallel_read_batch(calls, round_registry, round_idx, deferred, checkpoint,
+                            stopped, emit_tool, request_approval, on_tool_evidence)
                     for tool_result in batch:
                         if tool_result is None:
                             return ""
+                        any_success = any_success or tool_result.ok
                         working.append(tool_result.as_tool_message())
-                    call_index += 2
+                    if stopped():
+                        return ""
+                    call_index += size
                     continue
-                call = result.tool_calls[call_index]
                 skip_reason = ""
                 if question_index is not None:
                     if after_budget:
                         skip_reason = "回答后的最后一次工具请求不能再次提问；本批未执行。"
                     elif call_index != question_index:
                         skip_reason = "本批含有用户提问；此调用未执行，请根据回答重新规划。"
-                tool_result = _tool_attempt(
-                    call, round_registry, round_idx, deferred, checkpoint, stopped,
-                    emit_tool, request_approval, on_tool_evidence, skip_reason=skip_reason, hooks=hooks,
-                )
+                with timed_phase(on_execution_event, 'tools', should_stop=stopped, count=1, parallel=False):
+                    tool_result = _tool_attempt(
+                        call, round_registry, round_idx, deferred, checkpoint, stopped,
+                        emit_tool, request_approval, on_tool_evidence, skip_reason=skip_reason, hooks=hooks,
+                        preview_output=command_output_preview,
+                    )
                 if tool_result is None:
                     return ""
+                if tool_result.ok and call.name in {"write_file", "edit_file"}:
+                    review_due = True
                 if call_index == question_index and tool_result.ok:
-                    continue_after_answer = round_idx == max_rounds - 1
+                    continue_after_answer = max_rounds is not None and round_idx == max_rounds - 1
                 if call.name == ACTIVATE_TOOL and tool_result.ok:
                     # Sent in full from the next request on, not this one.
                     requested = str((call.arguments or {}).get("name") or "").strip()
                     if requested:
                         activated.add(requested)
+                any_success = any_success or tool_result.ok
                 working.append(tool_result.as_tool_message())
                 call_index += 1
             if deferred:
                 working = _without_legacy_advice(working)
                 working.extend(deferred)
+            failed_rounds = 0 if any_success or deferred else failed_rounds + 1
+            if max_failed_rounds and failed_rounds >= max_failed_rounds:
+                raise ToolNoProgress(f"tool_no_progress: 连续 {failed_rounds} 轮工具调用全部失败，已暂停。"
+                                     "请查看执行记录，修正原因后继续。")
             continue
 
         content = result.content if isinstance(result, ChatCompletionResult) else result
@@ -1068,6 +1238,22 @@ def run_tool_loop(
         except ToolReplyError as exc:
             preview.clear()
             raise ToolLoopError(str(exc), working) from exc
+        if report and syntax_review:
+            # The owner or a command may have fixed the file during the model request.
+            report = syntax_review()
+            if stopped():
+                return ""
+            if report:
+                first, _, explanation = final.partition("\n")
+                if first.strip() == _SYNTAX_ACK:
+                    raise ToolNoProgress(report + ("\n\n" + explanation.strip() if explanation.strip() else ""))
+                if first.strip() == _SYNTAX_KEEP:
+                    final = report + "\n\n" + final
+                elif not syntax_reminded and (max_rounds is None or round_idx + 1 < max_rounds):
+                    syntax_reminded = True
+                    continue
+                else:
+                    raise ToolNoProgress(report)
         preview.finish(final)
         return final
 
@@ -1075,7 +1261,7 @@ def run_tool_loop(
     if stopped():
         return ""
 
-    if pause_on_budget and reason == "已达到本次工具请求轮数上限，但已经拿到的工具结果仍然有效。":
+    if pause_on_budget and max_rounds is not None and reason == "已达到本次工具请求轮数上限，但已经拿到的工具结果仍然有效。":
         raise ToolBudgetReached(max_rounds, working)
 
     def invoke(final_messages):
@@ -1085,5 +1271,5 @@ def run_tool_loop(
 
     return _final_answer(
         working, registry=registry, invoke=invoke, reason=reason,
-        on_delta=on_delta, should_stop=should_stop,
+        on_delta=on_delta, should_stop=should_stop, syntax_review=syntax_review,
     )

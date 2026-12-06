@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Optional
 
 from personai.common.log import get_logger
+from personai.common.tokenize import tokenize
 
 _log = get_logger("study_index")
 
@@ -38,20 +39,7 @@ BM25_B = 0.75
 # 标题/来源行里的命中按这个倍数记 tf——标题命中比正文里顺带提到更有分量
 TITLE_TF_WEIGHT = 2
 
-_ASCII_RE = re.compile(r"[a-z0-9][a-z0-9+#.\-]*")
-_CJK_RE = re.compile(r"[一-鿿]+")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？!?；;\n])")
-
-# 问句里到处都有、不携带主题信息的二字片段，只从查询里剔除（文档侧保留）
-_QUERY_STOP_BIGRAMS = frozenset(
-    {
-        "什么", "怎么", "怎样", "如何", "为什", "么是", "是什", "哪些", "哪个",
-        "可以", "能不", "不能", "请问", "帮我", "一下", "这个", "那个", "的话",
-        "有没", "没有", "是不", "不是", "还是", "或者", "以及", "关于", "对于",
-        "告诉", "解释", "讲讲", "说说", "看看", "查查", "找找", "一个", "一道",
-        "这道", "那道", "题目", "问题",
-    }
-)
 
 
 @dataclass
@@ -69,29 +57,26 @@ class StudyChunk:
         self._title_lower = f"{self.title} {self.meta}".lower()
 
 
-def tokenize(text: str, *, for_query: bool = False) -> list[str]:
-    """ASCII 词（≥2 字符或纯数字）+ 中文二字滑窗；单个汉字块保留原字。"""
-    lowered = str(text or "").lower()
-    tokens: list[str] = []
-    for m in _ASCII_RE.finditer(lowered):
-        word = m.group().strip(".-")
-        if len(word) >= 2 or word.isdigit():
-            tokens.append(word)
-    for block in _CJK_RE.findall(lowered):
-        if len(block) == 1:
-            tokens.append(block)
-            continue
-        for i in range(len(block) - 1):
-            bigram = block[i : i + 2]
-            if for_query and bigram in _QUERY_STOP_BIGRAMS:
+def has_study_materials(root: Optional[Path] = None) -> bool:
+    """Return True when study/ holds at least one user Markdown note (ignoring top-level README.md)."""
+    if root is None:
+        from personai.config import get_app_root
+        root = get_app_root() / "study"
+    else:
+        root = Path(root)
+    if not root.is_dir():
+        return False
+    try:
+        for path in root.rglob("*.md"):
+            if not path.is_file():
                 continue
-            tokens.append(bigram)
-    if for_query:
-        seen: dict[str, None] = {}
-        for t in tokens:
-            seen.setdefault(t, None)
-        return list(seen)
-    return tokens
+            rel = path.relative_to(root).as_posix()
+            if rel.lower() == "readme.md":
+                continue
+            return True
+    except OSError:
+        return False
+    return False
 
 
 # ── 分块 ──

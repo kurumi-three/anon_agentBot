@@ -44,7 +44,9 @@ def fit(messages, tools, config, max_tokens, session_id, shortened):
             output = command_output.read(session_id, ref)
             if not output:
                 continue
-            preview = command_output.excerpt(output, ref)
+            preview = command_output.excerpt(
+                output, ref, tool_name=str(projected[index].get("name") or command_output.COMMAND),
+            )
             if len(preview) >= len(projected[index]["content"]):
                 continue
             shortened[ref] = preview

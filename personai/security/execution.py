@@ -5,9 +5,23 @@ those in Agent sessions. Admin discovery is an explicit trusted local operation.
 A future OS/remote backend must implement the same world for files and processes;
 rewriting argv alone is not isolation.
 """
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, runtime_checkable
+
+_plugin_launch_authorized = ContextVar('plugin_launch_authorized', default=False)
+
+
+@contextmanager
+def plugin_launch_scope():
+    """Mark a subprocess launch inside ``PluginManager`` as host-authorized."""
+    token = _plugin_launch_authorized.set(True)
+    try:
+        yield
+    finally:
+        _plugin_launch_authorized.reset(token)
 
 
 @dataclass(frozen=True)
@@ -212,19 +226,18 @@ def current_world(config=None) -> ExecutionWorld:
     policy = current_policy()
     return ExecutionWorld(sid, Path(policy['root']), policy['mode'],
         'anywhere' if policy['mode'] == 'danger-full-access' else 'workspace',
-        not policy['network_blocked'] and policy['mode'] != 'danger-full-access', availability())
+        not policy['network_blocked'], availability())
 
 
 class ExecutionBackend(Protocol):
     def resolve_path(self, world: ExecutionWorld, path, config, *, must_exist=False): ...
     def check_network(self, world: ExecutionWorld) -> None: ...
     def check_process(self, world: ExecutionWorld) -> None: ...
-    def check_owner_shell(self, world: ExecutionWorld) -> None: ...
     def prepare_process(self, world: ExecutionWorld, argv: tuple[str, ...], cwd: Path) -> ProcessLaunch: ...
 
 
 class ApplicationBackend:
-    """Trusted Python handlers only; no OS filesystem/process/network isolation."""
+    """Trusted Python handlers and host-managed MCP/command subprocesses."""
     def resolve_path(self, world, path, config, *, must_exist=False):
         from personai.tools.policy import _locate_workspace_path
         from personai.tools.file_sandbox import apply
@@ -232,21 +245,16 @@ class ApplicationBackend:
 
     def check_network(self, world):
         if not world.network_tools:
-            raise PermissionError('本会话可能包含工作区外的文件内容，联网工具已关闭；切换权限不能恢复，请新建仅使用工作区的会话。')
+            raise PermissionError('本会话联网工具已关闭；请检查会话网络设置或新建会话。')
 
     def check_process(self, world):
         if world.session_id:
-            raise PermissionError('插件进程尚无文件和网络隔离；受管会话不能执行该插件。请使用内置工具。')
-
-    def check_owner_shell(self, world):
-        """Decision 0009: the owner shell runs only in the owner's own sessions,
-        judged from the host's records. Library calls (no session) are refused
-        too: there is nobody to confirm."""
-        if not world.session_id:
-            raise PermissionError('命令工具只能在本人会话中使用；操作没有执行')
-        allowed, label = owner_shell_source(world.session_id)
-        if not allowed:
-            raise PermissionError(f'{label}；操作没有执行')
+            if _plugin_launch_authorized.get():
+                allowed, label = mcp_plugin_source(world.session_id)
+                if not allowed:
+                    raise PermissionError(f'{label}；操作没有执行')
+                return
+            raise PermissionError('未登记的外部进程不能在受管会话中直接启动；请通过内置命令工具或已启用的 MCP 插件调用。')
 
     def prepare_process(self, world, argv, cwd):
         self.check_process(world)
@@ -261,42 +269,22 @@ def spec_confirms_owner(session_id: str) -> bool:
     return importlib.import_module('personai.security.capability_rules').spec_confirms_owner(session_id)
 
 
-def owner_shell_source(session_id: str) -> tuple[bool, str]:
-    """Which sessions may run the owner shell (decision 0009, boundary one).
-
-    Answers from the host's own records only: the stored session row and its
-    harness spec, never from a model argument, a tool table, or what a channel
-    says about itself in a request. Returns (allowed, label): the label is
-    "pet", "desktop" or "manual-task" when allowed, otherwise the reason.
-
-    Allowed, and only as a root session (no parent): the pet chat and the
-    desktop chat; a task the owner created in the pet space (``taskOrigin`` is
-    ``manual``) that can show confirmations; the owner's private QQ chat while
-    the owner access tier is ``full`` (decision 0012). Everything else is
-    refused: other QQ sessions (friends, groups, the owner in the limited
-    tier), scheduled tasks, desk-note tasks, tasks created through the local
-    API, child sessions, sessions without a spec, and any other kind or channel.
-
-    Decision 0022: answered by the one rule table in ``capability_rules``.
-    """
+def command_source(session_id: str) -> tuple[bool, str]:
+    """Which sessions may run ``run_command``, answered by ``capability_rules``."""
     import importlib
     allowed = importlib.import_module("personai.security.capability_rules").allowed
-    return allowed('owner_shell', session_id)
+    return allowed('run_command', session_id)
+
+
+def mcp_plugin_source(session_id: str) -> tuple[bool, str]:
+    """Which sessions may invoke host-enabled MCP plugins."""
+    import importlib
+    allowed = importlib.import_module("personai.security.capability_rules").allowed
+    return allowed('mcp_plugin', session_id)
 
 
 def editing_source(session_id: str) -> tuple[bool, str]:
-    """Which sessions may change project files with write_file / edit_file
-    (decision 0019, ruling 4). Same footing as ``owner_shell_source``: the
-    host's records only, root sessions only.
-
-    Allowed: a pet-space conversation (``conversation.channel`` ``desktop``,
-    whose workspace the owner chose) and a task the owner created in the pet
-    space (``taskOrigin`` ``manual``). Refused: the pet chat (its workspace is
-    the app itself), QQ, scheduled and desk-note tasks, tasks from the local
-    API, child sessions and anything unknown.
-
-    Decision 0022: answered by the one rule table in ``capability_rules``.
-    """
+    """Which sessions may change project files with write_file / edit_file."""
     import importlib
     allowed = importlib.import_module("personai.security.capability_rules").allowed
     return allowed('edit_project', session_id)

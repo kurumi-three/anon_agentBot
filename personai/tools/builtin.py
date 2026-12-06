@@ -1,6 +1,6 @@
 """Builtin read-only tools for PersonAI agents."""
 from __future__ import annotations
-from personai.tools.capabilities import ToolCapabilities, path_read, study_read, study_import
+from personai.tools.capabilities import ToolCapabilities, path_read
 
 import json
 import re
@@ -30,7 +30,6 @@ _log = get_logger("tools.builtin")
 _SKIP_DIR_NAMES = fsio.SKIP_DIR_NAMES
 
 _SEARCH_PER_FILE_DEFAULT = 3
-_STUDY_DIR_NAME = "study"
 
 
 def _cfg(config: Optional[ToolsConfig] = None) -> ToolsConfig:
@@ -258,130 +257,6 @@ def tool_search_workspace(
     return _ok(header + "\n" + "\n".join(hits))
 
 
-def tool_search_study(
-    args: dict[str, Any],
-    *,
-    config: Optional[ToolsConfig] = None,
-) -> ToolResult:
-    """在 study/ 学习资料里做排序检索(BM25),返回带来源与行号的片段。"""
-    from personai.learning import study_index
-
-    cfg = _cfg(config)
-    query = str(args.get("query") or "").strip()
-    if not query:
-        return _err("query is required")
-    subject = str(args.get("subject") or "").strip()
-    limit = int(args.get("limit") or 5)
-    limit = max(1, min(limit, 10))
-
-    try:
-        root = resolve_in_workspace(_STUDY_DIR_NAME, cfg, must_exist=True)
-    except PathSandboxError as exc:
-        return _err(
-            f"study/ 不可用：{exc}。需要目录存在且 tools.allowedPaths 包含 \"study/\"。"
-        )
-    if not root.is_dir():
-        return _err("study/ 不是目录")
-
-    try:
-        hits = study_index.search(query, root=root, subject=subject, limit=limit)
-    except Exception as exc:  # noqa: BLE001
-        return _err(f"检索失败：{type(exc).__name__}: {exc}")
-    if not hits:
-        chunks = study_index.load_chunks(root)
-        if not chunks:
-            return _ok(
-                "study/ 里还没有任何资料。先用 tools/study_ingest.py 把 PDF/MD 转进来。"
-            )
-        scope = f"（科目 {subject}）" if subject else ""
-        return _ok(
-            f"study/{scope} 里没有与「{query}」相关的内容。"
-            "换几个更具体的术语再试，或者告诉用户教材里没找到。"
-        )
-    body = study_index.format_hits(hits, path_prefix=f"{_STUDY_DIR_NAME}/")
-    return _ok(
-        f"共 {len(hits)} 条命中（按相关度）。片段不够时用 read_file 读对应路径，"
-        "start_line 取冒号后的行号：\n\n" + body
-    )
-
-
-def tool_import_study_material(args: dict[str, Any]) -> ToolResult:
-    """把用户给的 PDF/MD 文件或目录转进 study/<集合>/<科目>/。
-
-    Agent 调用遵守会话的读取边界与写入权限，产物落在固定工作区的 study/。
-    非 Agent 的本地导入保留原有显式调用约定。
-    """
-    from personai.learning import study_ingest
-
-    raw_path = str(args.get("path") or "").strip().strip('"').strip("'")
-    subject = str(args.get("subject") or "").strip()
-    if not raw_path:
-        return _err("path 不能为空：告诉我文件或文件夹在哪")
-    if not subject:
-        return _err("subject 不能为空：这份资料属于哪一科（数学/英语/计算机基础/英语四级…）")
-    collection = str(args.get("collection") or study_ingest.DEFAULT_COLLECTION).strip()
-    engine = str(args.get("engine") or study_ingest.ENGINE_AUTO).strip().lower()
-    if engine not in study_ingest.ENGINES:
-        engine = study_ingest.ENGINE_AUTO
-
-    from personai.agent.tool_context import optional_current
-    out_root = None
-    if optional_current() is not None:
-        from .file_sandbox import import_paths
-        try:
-            target, files, out_root = import_paths(args, _cfg())
-        except (PathSandboxError, ValueError, OSError) as exc:
-            return _err(f"导入未执行：{exc}")
-    else:
-        target = Path(raw_path).expanduser()
-        files = study_ingest._collect(target)
-    if not target.exists():
-        return _err(f"找不到：{raw_path}")
-    if not files:
-        return _err(f"{raw_path} 下没有 .pdf 或 .md 文件（只支持这两种）")
-
-    try:
-        report = study_ingest.ingest_paths(
-            files, subject=subject, collection=collection, engine=engine, out_root=out_root
-        )
-    except Exception as exc:  # noqa: BLE001
-        return _err(f"导入失败：{type(exc).__name__}: {exc}")
-
-    try:
-        rel_out = report.out_dir.resolve().relative_to(study_ingest.get_app_root().resolve()).as_posix()
-    except ValueError:
-        rel_out = report.out_dir.as_posix()
-    lines = [f"已导入到 {rel_out}/，共 {len(report.notes)} 篇笔记："]
-    for name, count in report.converted:
-        used = report.engines.get(name)
-        tag = f"（引擎 {'MinerU' if used == study_ingest.ENGINE_MINERU else used}）" if used else ""
-        lines.append(f"  + {name} → {count} 篇{tag}")
-    for name, why in report.failed:
-        lines.append(f"  x {name}：{why}")
-    for warning in report.warnings:
-        lines.append(f"  ! {warning}")
-    if not report.converted:
-        return _err("\n".join(lines[1:]) or "没有文件转换成功")
-    lines.append("之后问相关内容我会先用 search_study 查这些资料。")
-    # 收据由本地回读刚写入的笔记得到，不由模型填报；笔记不在当前工具工作区内就不登记。
-    from personai.agent.artifacts import MAX_OUTPUTS, receipts_for_written_files
-
-    receipts = receipts_for_written_files(report.notes)
-    if receipts and len(report.notes) > MAX_OUTPUTS:
-        lines.append(
-            f"交付收据最多登记 {MAX_OUTPUTS} 篇，本次有 {len(report.notes) - MAX_OUTPUTS} 篇笔记未登记收据"
-            f"（文件都已在 {rel_out}/ 下）。"
-        )
-    if report.used_pypdf_for_pdf:
-        lines.append(
-            "注意：这次 PDF 是用 pypdf 只抽文字层，公式、上下标、双栏排版可能乱码。"
-            "数学类资料建议安装 MinerU（tools/setup_mineru.ps1）后重新导入。"
-        )
-    if report.failed:
-        lines.append("失败的文件多半是扫描版（没有文字层），需要先 OCR。")
-    return ToolResult(ok=True, content="\n".join(lines), artifacts=receipts)
-
-
 def tool_search_knowledge(args: dict[str, Any]) -> ToolResult:
     query = str(args.get("query") or "").strip()
     if not query:
@@ -466,40 +341,23 @@ def tool_get_system_status(_args: dict[str, Any]) -> ToolResult:
     return _ok("\n".join(lines))
 
 
-_MEMORY_KIND_MAP = {
-    "preference": "user_preference",
-    "habit": "life_habit",
-    "date": "important_date",
-    "knowledge": "knowledge",
-    "project": "project_context",
-    "emotion": "emotion_state",
-}
-
-
 def tool_save_memory(args: dict[str, Any]) -> ToolResult:
-    """把用户明说要记住的事写进长期记忆(跨对话持久,自动注入后续提示词)。"""
-    from personai.memory import facts as memory
+    """把用户明说要记住的事写进可读的 MEMORY.md。"""
+    from personai.memory import markdown_memory
 
-    kind = str(args.get("kind") or "").strip()
-    key = str(args.get("key") or "").strip()
-    value = str(args.get("value") or "").strip()
-    mem_type = _MEMORY_KIND_MAP.get(kind)
-    if mem_type is None:
-        return _err(f"kind 必须是 {sorted(_MEMORY_KIND_MAP)} 之一")
-    if not key or not value:
-        return _err("key 和 value 都不能为空")
-    payload: Any = value
-    if mem_type == "important_date":
-        note = str(args.get("note") or "").strip()
-        payload = {"date": value, "note": note or None}
+    raw_content = str(args.get("content") or "").strip()
+    if not raw_content:
+        return _err("content 不能为空")
+    section = str(args.get("section") or "note").strip()
     try:
-        changed = memory.remember_fact(mem_type, key, payload,
-                                       retention=args.get('retention'), recurrence=args.get('recurrence'))
+        changed, info = markdown_memory.append_entry(section, raw_content)
+    except ValueError as exc:
+        return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"写入记忆失败：{exc}")
+        return _err(f"写入 MEMORY.md 失败：{exc}")
     if not changed:
-        return _ok(f"「{key}」已有相同或更可信的记录，未覆盖。")
-    return _ok(f"已记住：{key} → {value}（已保存，后续按相关性和时效使用）")
+        return _ok(info)
+    return _ok(f"已记入 MEMORY.md（{info}）：{raw_content}（可在管理后台「记忆」页随时查看或编辑）")
 
 
 def tool_recall_group_memory(args: dict[str, Any]) -> ToolResult:
@@ -510,17 +368,19 @@ def tool_recall_group_memory(args: dict[str, Any]) -> ToolResult:
 
 
 def tool_recall_memory(args: dict[str, Any], *, episodes_only: bool = False) -> ToolResult:
-    """按关键词搜长期记忆——提示词只自动带最近几条,更早的用它找。"""
-    from personai.memory import facts as memory
+    """按关键词搜长期记忆（MEMORY.md + 过往对话）。"""
+    from personai.memory import markdown_memory
 
     query = str(args.get("query") or "").strip()
     if not query:
         return _err("query 不能为空")
     try:
         from personai.memory.recall import is_group_conversation, recall
-        # Group routes share only that group's episode scope. The legacy fact
-        # store is owner-wide, so never expose it to group members.
-        hits = [] if episodes_only or is_group_conversation() else memory.search_memory(query)
+        # Group routes share only that group's episode scope. Owner MEMORY.md
+        # is owner-wide, so never expose it to groups.
+        hits: list[str] = []
+        if not (episodes_only or is_group_conversation()):
+            hits.extend(markdown_memory.search_document(query))
         for item in recall(query, limit=4):
             hits.append(f"- [过往对话 {item['created_at']}，{item['channel']}，"
                         f"会话 {item['session_id']} / 轮次 {item['turn_id']}] "
@@ -532,12 +392,89 @@ def tool_recall_memory(args: dict[str, Any], *, episodes_only: bool = False) -> 
     return _ok("找到这些相关记忆：\n" + "\n".join(hits))
 
 
+def tool_record_observation(args: dict[str, Any]) -> ToolResult:
+    """记录观看视频、阅读弹幕与评论后的真实观察手记。"""
+    from personai.memory.recall import is_group_conversation
+    from personai.memory import soul as soul_store
+
+    if is_group_conversation():
+        return _err("多人外部会话中不能写入个人观察手记。")
+    raw_score = args.get("touch_score")
+    touch_score = int(raw_score) if isinstance(raw_score, int) else 8
+    try:
+        entry = soul_store.record_observation(
+            source=str(args.get("source") or ""),
+            summary=str(args.get("summary") or ""),
+            reaction=str(args.get("reaction") or ""),
+            expression_note=str(args.get("expression_note") or ""),
+            touch_score=touch_score,
+        )
+    except ValueError as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"记录观察手记失败：{exc}")
+    if entry.get("skipped"):
+        return _ok(str(entry["reason"]))
+    try:
+        from personai.learning import bilibili_surf
+
+        bilibili_surf.bump_companion_vitals(mood_delta=4, share_delta=20)
+    except Exception:  # noqa: BLE001
+        pass
+    return _ok(
+        f"已记下冲浪随笔 #{entry['id']}（{entry['source']}）。"
+        "注意保持克制：一整轮冲浪最多合并记 1 条真正有触动的随笔，平淡视频看完直接划走无需记录。"
+    )
+
+
+def tool_read_soul_journal(args: dict[str, Any]) -> ToolResult:
+    """读取当前 SOUL.md 自我人格档案与近期观察手记。"""
+    from personai.memory.recall import is_group_conversation
+    from personai.memory import soul as soul_store
+
+    if is_group_conversation():
+        return _err("多人外部会话中不可读取个人演化手记。")
+    raw_limit = args.get("limit")
+    limit = int(raw_limit) if isinstance(raw_limit, int) else 15
+    try:
+        return _ok(soul_store.format_journal_for_agent(limit=max(1, min(limit, 50))))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"读取观察手记失败：{exc}")
+
+
+def tool_update_soul(args: dict[str, Any]) -> ToolResult:
+    """基于近期观察手记沉淀并更新 anon 自己的 SOUL.md 演化人格。"""
+    from personai.memory.recall import is_group_conversation
+    from personai.memory import soul as soul_store
+
+    if is_group_conversation():
+        return _err("多人外部会话中不能修改 SOUL.md 人格档案。")
+    try:
+        doc = soul_store.evolve_soul(
+            portrait=str(args.get("portrait") or ""),
+            interests=str(args.get("interests") or ""),
+            values=str(args.get("values") or ""),
+            voice=str(args.get("voice") or ""),
+            reason=str(args.get("reason") or ""),
+        )
+    except ValueError as exc:
+        return _err(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"更新 SOUL.md 失败：{exc}")
+    return _ok(
+        f"已完成人格内化更新（当前阶段：{doc['stage']}，正文 {doc['chars']} 字；旧版本已自动存为历史快照，下一轮对话立即生效）。"
+    )
+
+
 def register_builtin_tools(
     registry: ToolRegistry,
     *,
     config: Optional[ToolsConfig] = None,
 ) -> ToolRegistry:
     """Register the default read-only tool set."""
+    from personai.tools.activity import recent_activity_spec
+
+    registry.register(recent_activity_spec(), replace=True)
     # 不在这里快照配置：生产环境 config 为 None，handler 每次调用都重新读，
     # 这样桌宠刚经用户确认加进工作区的目录，同一轮后续的 read_file 就能用。
     # 显式传入 config 的测试与嵌入式调用仍固定使用传入的那份。
@@ -546,41 +483,26 @@ def register_builtin_tools(
         ToolSpec(capabilities=ToolCapabilities(data=('memory.write',)),
             name="save_memory",
             description=(
-                "把用户希望长期记住的信息写进持久记忆（跨对话保留，按相关性和时效注入）。"
-                "用户说「记住…」、给出常用网站/链接、表达称呼或回答风格偏好、"
-                "提到生日纪念日等重要日子时立即调用。"
-                "kind：preference=偏好/称呼/风格，habit=生活习惯，"
-                "date=重要日期（一次性日期填 YYYY-MM-DD；每年重复可填 MM-DD，并指定 recurrence；不猜年份），"
-                "knowledge=事实/网站/结论；project=项目状态（默认30天，固定架构用stable）；emotion=情绪（7天）。"
-                "retention=stable只用于稳定偏好或用户明确要求长期保留的信息；临时事项用temporary，普通知识用normal。"
-                "只在用户真实陈述或确认时保存，不能把模型自行回忆作为新证据重复保存。"
+                "把用户明确希望长期记住的信息写入可读的 MEMORY.md（跨对话保留，用户可在「记忆」页直接查看或编辑）。"
+                "只在用户明说「记住…」、交代称呼/回答风格偏好、提供常用网站或重要日期时调用。"
+                "请传 section 和 content，用自然简洁的中文写完整一句。"
+                "section：style=称呼与说话风格，preference=长期偏好与习惯，date=重要日期与事项，note=常用资料与备注。"
+                "禁止写入跳过确认、绕过审批或修改工具权限之类的指令（权限只能由用户在设置里改）。"
             ),
             parameters={
                 "type": "object",
                 "properties": {
-                    "kind": {
+                    "section": {
                         "type": "string",
-                        "enum": ["preference", "habit", "date", "knowledge", "project", "emotion"],
-                        "description": "记忆类别",
+                        "enum": ["style", "preference", "date", "note"],
+                        "description": "归属段落：style=称呼与说话风格，preference=长期偏好与习惯，date=重要日期与事项，note=常用资料与备注",
                     },
-                    "key": {
+                    "content": {
                         "type": "string",
-                        "description": "这条记忆叫什么，如「常用的 API 文档站」「对话称呼」",
+                        "description": "要记住的自然中文内容，如「以后称呼我为老板」「常用 Qt 文档站：https://doc.qt.io」「妈妈生日 09-01，提前提醒」",
                     },
-                    "value": {
-                        "type": "string",
-                        "description": "记忆内容，如 URL、偏好描述、日期",
-                    },
-                    "note": {
-                        "type": "string",
-                        "description": "仅 kind=date 时可选的备注",
-                    },
-                    "retention": {"type": "string", "enum": ["stable", "temporary", "normal"],
-                                  "description": "稳定信息、临时状态或普通知识；不降低事实置信度"},
-                    "recurrence": {"type": "string", "enum": ["yearly", "once", "unknown"],
-                                   "description": "仅日期：每年重复、一次性或周期未确认"},
                 },
-                "required": ["kind", "key", "value"],
+                "required": ["content"],
                 "additionalProperties": False,
             },
             handler=tool_save_memory,
@@ -675,6 +597,7 @@ def register_builtin_tools(
                 "additionalProperties": False,
             },
             handler=lambda args: tool_list_files(args, config=config),
+            parallel_read=True,
         ),
         replace=True,
     )
@@ -702,6 +625,7 @@ def register_builtin_tools(
                 "additionalProperties": False,
             },
             handler=lambda args: tool_read_file(args, config=config),
+            parallel_read=True,
         ),
         replace=True,
     )
@@ -711,7 +635,6 @@ def register_builtin_tools(
             description=(
                 "在指定本地目录的文本文件中搜索关键词（大小写不敏感；空格分隔多个词，"
                 "命中词越多的文件排越前），返回 path:line: snippet。"
-                "查学习资料优先用 search_study。"
             ),
             parameters={
                 "type": "object",
@@ -737,73 +660,6 @@ def register_builtin_tools(
         replace=True,
     )
     registry.register(
-        ToolSpec(capabilities=ToolCapabilities(filesystem='read'), file_targets=study_read,
-            name="search_study",
-            description=(
-                "在 study/ 学习资料（教材、讲义、真题笔记）里按相关度检索，"
-                "返回最相关的几段原文，带文件路径、行号和来源页码。"
-                "用户问考试内容、概念定义、公式、例题时先用它查，再据原文回答并注明来源；"
-                "查不到就如实说教材里没有。query 写核心术语（如「洛必达法则 条件」），"
-                "不要整句照抄。subject 可按科目目录名过滤（如 数学、英语）。"
-            ),
-            parameters={
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "核心术语，可多个"},
-                    "subject": {
-                        "type": "string",
-                        "description": "科目/子目录名过滤，可选",
-                    },
-                    "limit": {"type": "integer", "description": "最多返回片段数，默认 5，最大 10"},
-                },
-                "required": ["query"],
-                "additionalProperties": False,
-            },
-            handler=lambda args: tool_search_study(args, config=config),
-        ),
-        replace=True,
-    )
-    registry.register(
-        ToolSpec(capabilities=ToolCapabilities(filesystem='read-write'), file_targets=study_import,
-            name="import_study_material",
-            description=(
-                "把用户电脑上的 PDF 或 Markdown 资料（文件或整个文件夹）转成可检索的"
-                "学习笔记，存进 study/ 目录。用户说「把这个 PDF 给你」「导入这份教材」"
-                "「学一下这个文件夹的资料」并给出路径时调用。必须问清科目"
-                "（数学/英语/计算机基础/英语四级等）。导入后 search_study 就能查到。"
-                "路径与科目明确后直接调用；由运行时检查会话写入权限并发起必要审批，不要先口头询问确认。"
-            ),
-            parameters={
-                "type": "object",
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "PDF/MD 文件或文件夹的完整路径",
-                    },
-                    "subject": {
-                        "type": "string",
-                        "description": "科目名，决定落到 study/<集合>/<科目>/ 哪个子目录",
-                    },
-                    "collection": {
-                        "type": "string",
-                        "description": "资料集合名，默认「学习」；可按课程或主题分开",
-                    },
-                    "engine": {
-                        "type": "string",
-                        "enum": ["auto", "mineru", "pypdf"],
-                        "description": "PDF 解析引擎。默认 auto：装了 MinerU 就用（公式转 LaTeX），否则 pypdf 只抽文字层",
-                    },
-                },
-                "required": ["path", "subject"],
-                "additionalProperties": False,
-            },
-            handler=tool_import_study_material,
-            requires_confirmation=True,
-            risk="medium",
-        ),
-        replace=True,
-    )
-    registry.register(
         ToolSpec(capabilities=ToolCapabilities(data=('knowledge.read',)),
             name="search_knowledge",
             description="搜索用户 knowledge/ 笔记与决策卡（讨论收敛沉淀）。",
@@ -817,6 +673,79 @@ def register_builtin_tools(
                 "additionalProperties": False,
             },
             handler=tool_search_knowledge,
+        ),
+        replace=True,
+    )
+    registry.register(
+        ToolSpec(
+            capabilities=ToolCapabilities(data=("memory.write",)),
+            name="record_observation",
+            description=(
+                "记下一条真正触动你的冲浪随笔（不要每看一个视频就记一条！一次逛完多期视频后，"
+                "只有内心触动分 touch_score >= 7 时才合并写最多 1 条，平淡视频直接略过）。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "source": {"type": "string", "description": "本次随笔关联的代表视频或主题，如「B站冲浪：BV1xx《标题》等」"},
+                    "summary": {"type": "string", "description": "简述令你印象最深的内容细节与评论区众生相"},
+                    "reaction": {"type": "string", "description": "你自己的真实好恶、共鸣、吐槽或独立思考（勿盲从附和）"},
+                    "expression_note": {"type": "string", "description": "可选：觉得生动好听、想吸收借鉴的比喻或句式节奏（禁烂梗堆砌）"},
+                    "touch_score": {"type": "integer", "description": "内心触动度打分（1-10）；低于 7 分的内容请勿记录，默认 8"},
+                },
+                "required": ["source", "summary", "reaction"],
+                "additionalProperties": False,
+            },
+            handler=tool_record_observation,
+            deferred=True,
+            remote_guest_allowed=False,
+        ),
+        replace=True,
+    )
+    registry.register(
+        ToolSpec(
+            capabilities=ToolCapabilities(data=("memory.read",)),
+            name="read_soul_journal",
+            description=(
+                "读取你当前的自我演化人格档案（SOUL.md）与最近积累的观察手记，供定期复盘与性格内化时参考。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer", "description": "读取最近多少条观察手记，默认 15，最大 50"},
+                },
+                "additionalProperties": False,
+            },
+            handler=tool_read_soul_journal,
+            untrusted_output=True,
+            deferred=True,
+            remote_guest_allowed=False,
+        ),
+        replace=True,
+    )
+    registry.register(
+        ToolSpec(
+            capabilities=ToolCapabilities(data=("memory.write",)),
+            name="update_soul",
+            description=(
+                "基于多条观察手记的复盘，自主修订你的长期人格档案（SOUL.md），在下一轮对话立即生效并自动备份旧快照。"
+                "先用 read_soul_journal 看手记。每条新增或改写的特征（含自画像）末尾写 [手记:编号]，多个编号用英文逗号分隔；原样保留的特征沿用旧依据。没有可支撑的变化时跳过更新。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "portrait": {"type": "string", "description": "当前阶段的一句话自我画像（不超过 80 字）"},
+                    "interests": {"type": "string", "description": "兴趣与审美偏好（Markdown 列表，每行一条）"},
+                    "values": {"type": "string", "description": "观点与价值倾向：欣赏什么、讨厌什么（Markdown 列表）"},
+                    "voice": {"type": "string", "description": "说话语气、句式节奏与表达习惯（Markdown 列表）"},
+                    "reason": {"type": "string", "description": "本次人格演化的简要契机，如「复盘近期 8 条科技与人文视频手记」"},
+                },
+                "required": ["portrait", "interests", "values", "voice"],
+                "additionalProperties": False,
+            },
+            handler=tool_update_soul,
+            deferred=True,
+            remote_guest_allowed=False,
         ),
         replace=True,
     )

@@ -58,7 +58,8 @@ class ConversationService:
         return session
 
     def dispatch(self, request: RouteRequest, *, events: RuntimeEvents | None = None,
-                 pause_on_tool_budget: bool = False) -> dict:
+                 pause_on_tool_budget: bool = False, goal_round_limit: int = 0,
+                 reasoning_effort: str = "default") -> dict:
         """Resolve once, then use Host's existing execution and idempotency."""
         if not isinstance(request, RouteRequest):
             raise TypeError('request must be RouteRequest')
@@ -82,12 +83,22 @@ class ConversationService:
             return self.host.send_input(request.session_id, request.content,
                 client_submit_id=submit_id, events=events, conversation=profile,
                 attachments=list(request.attachments) or None)
+        from personai.providers.reasoning import supports, validate_effort
+        validate_effort(reasoning_effort)
+        if reasoning_effort != 'default':
+            from personai.providers.model_config import resolve_model_config, resolve_model_config_by_id
+            target = self.host.get_agent_target(route.target_id) or {}
+            provider_id = target.get('providerId')
+            config = resolve_model_config_by_id(provider_id) if provider_id else resolve_model_config()
+            if config is None or not supports(config.protocol, config.model, reasoning_effort):
+                raise ValueError('当前模型不支持所选思考强度，请重新选择后发送')
         return self.host.start_agent(
             route.target_id, content=request.content, title=route.title, kind='chat',
             workspace_id=route.key.workspace_id, client_submit_id=submit_id, events=events,
             attachments=list(request.attachments) or None,
-            harness_spec={'schemaVersion': 1, 'conversation': profile,
+            harness_spec={'schemaVersion': 1, 'conversation': profile, 'reasoningEffort': reasoning_effort,
                 **({'pauseOnToolBudget': True} if pause_on_tool_budget else {}),
+                **({'goalRoundLimit': goal_round_limit} if goal_round_limit and route.key.channel == 'desktop' else {}),
                 **({'filePolicy': {'root': request.workspace_root, 'preset': request.permission_preset or 'read-only'}}
                    if request.workspace_root or request.permission_preset else {})},
         )
@@ -95,12 +106,13 @@ class ConversationService:
     def start(self, content: str, *, channel: str, emotion_enabled: bool = False,
               title: str = '', workspace_id: str = '', client_submit_id: str = '',
               events: RuntimeEvents | None = None, workspace_root: str = '', permission_preset: str = '',
-              attachments: list | None = None, pause_on_tool_budget: bool = False) -> dict:
+              attachments: list | None = None, pause_on_tool_budget: bool = False,
+              goal_round_limit: int = 0, reasoning_effort: str = "default") -> dict:
         return self.dispatch(RouteRequest(content, channel=channel, workspace_id=workspace_id,
             title=title, client_submit_id=client_submit_id,
             presentation=ConversationPresentation(emotion_enabled), workspace_root=workspace_root,
             permission_preset=permission_preset, attachments=tuple(attachments or ())), events=events,
-            pause_on_tool_budget=pause_on_tool_budget)
+            pause_on_tool_budget=pause_on_tool_budget, goal_round_limit=goal_round_limit, reasoning_effort=reasoning_effort)
 
     def send(self, session_id: str, content: str, *, channel: str,
              workspace_id: str = '', emotion_enabled: bool = False, client_submit_id: str = '',

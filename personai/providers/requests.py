@@ -23,8 +23,9 @@ def _observe_budget(messages, tools, config, max_tokens=None) -> None:
     """
     try:
         from personai.providers.budget import measure
+        effective_max = max_tokens if max_tokens is not None else getattr(config, 'max_tokens', None)
         report = measure(messages, tools, context_window=config.context_window,
-                         max_tokens=max_tokens, protocol=config.protocol)
+                         max_tokens=effective_max, protocol=config.protocol)
         _log.info('%s model=%s', report.as_log_line(), getattr(config, 'model', ''))
     except Exception:  # noqa: BLE001
         _log.debug('request budget measurement failed', exc_info=True)
@@ -218,6 +219,8 @@ def _parse_tool_calls(message: dict) -> list:
 def _completion_result(message: dict, finish_reason: str):
     from personai.tools.types import ChatCompletionResult
 
+    if not message.get('reasoning_content') and isinstance(message.get('reasoning'), str) and message['reasoning']:
+        message = {**message, 'reasoning_content': message['reasoning']}
     content = message.get('content')
     content = '' if content is None else str(content)
     tool_calls = _parse_tool_calls(message)
@@ -337,6 +340,7 @@ def stream_chat(
     config: ModelConfig,
     adapter: ProviderAdapter,
     on_delta=None,
+    on_reasoning=None,
     should_stop=None,
     max_tokens: Optional[int] = None,
     timeout: float = 30.0,
@@ -344,7 +348,7 @@ def stream_chat(
 ) -> str:
     """Stream text and return the full reply."""
     return stream_chat_result(messages, config=config, adapter=adapter, on_delta=on_delta,
-                              should_stop=should_stop, max_tokens=max_tokens,
+                              on_reasoning=on_reasoning, should_stop=should_stop, max_tokens=max_tokens,
                               timeout=timeout, retries=retries).content
 
 
@@ -354,6 +358,7 @@ def stream_chat_result(
     config: ModelConfig,
     adapter: ProviderAdapter,
     on_delta=None,
+    on_reasoning=None,
     should_stop=None,
     max_tokens: Optional[int] = None,
     timeout: float = 30.0,
@@ -465,6 +470,9 @@ def stream_chat_result(
                         delta = decoder.feed(obj)
                         usage_raw = decoder.usage
                         done = decoder.done
+                        reasoning_delta = getattr(decoder, "reasoning_delta", "")
+                        if reasoning_delta and on_reasoning:
+                            on_reasoning(reasoning_delta)
                         if delta:
                             collected.append(delta)
                             if on_delta:
@@ -475,9 +483,15 @@ def stream_chat_result(
                 raise RuntimeError("Provider stream ended before completion")
             text = "".join(collected)
             cancelled = cancelled or bool(should_stop and should_stop())
+            reasoning_text = getattr(decoder, "reasoning_text", "")
+            plain_raw = (
+                {"role": "assistant", "content": text, "reasoning_content": reasoning_text}
+                if reasoning_text else None
+            )
             result = (
                 _completion_result(tool_decoder.complete(text), tool_decoder.finish_reason)
-                if tool_decoder is not None and not cancelled else ChatCompletionResult(content=text)
+                if tool_decoder is not None and not cancelled
+                else ChatCompletionResult(content=text, raw_message=plain_raw)
             )
             _record_usage(cfg, usage_raw, messages=messages, output_text=text, streamed=True,
                           tools=tools, tool_calls=result.tool_calls,

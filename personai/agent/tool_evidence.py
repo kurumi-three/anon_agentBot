@@ -10,33 +10,13 @@ from typing import Any
 
 from personai.agent import sessions as agent_sessions, turn_journal
 from personai.common import event_bus
+from personai.common.redaction import redact_text
 from personai.tools.hooks import sanitize_hook_records
 
 _ACTIVE = {"pending", "waiting", "running"}
 _TERMINAL = {"completed", "failed", "rejected", "skipped", "cancelled", "interrupted"}
-_CREDENTIAL = r"(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|secret(?:[_-]?key)?|private[_-]?key|authorization|cookie)"
-_PAIR = re.compile(r"(?i)([\x22']?" + _CREDENTIAL + r"[\x22']?\s*[:=]\s*)(?:\x22[^\x22]*\x22|'[^']*'|[^\s,;}&]+)")
 _KEYS = re.compile(r"(?i)(apikey|token|password|passwd|secret|authorization|cookie|privatekey|credential)")
-_PAYLOAD = {"content", "body", "text", "prompt", "data", "base64", "bytes", "image", "filecontent"}
-
-
-def _clip(value: str, limit: int) -> str:
-    return value if len(value) <= limit else value[:limit] + "…[truncated]"
-
-
-def redact_text(value: Any, *, secrets: tuple[str, ...] = (), limit: int | None = 1600, preserve_lines: bool = False) -> str:
-    text = str(value or "")
-    for secret in secrets:
-        if secret:
-            text = text.replace(secret, "[REDACTED]")
-    text = re.sub(r"-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*PRIVATE KEY-----|$)",
-                  lambda m: "[REDACTED PRIVATE KEY]" + ("\n" * m[0].count("\n") if preserve_lines else ""), text, flags=re.S)
-    text = re.sub(r"(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+", "[REDACTED AUTH]", text)
-    text = re.sub(r"(?i)((?:https?|mysql|postgres(?:ql)?|redis|mongodb(?:\+srv)?)(?:\+[a-z0-9]+)?://)[^\s/@]+:[^\s/@]+@", r"\1[REDACTED]@", text)
-    text = re.sub(r"\bsk-[A-Za-z0-9_-]{8,}", "[REDACTED KEY]", text)
-    text = re.sub(r"(?i)data:[^\s,]+;base64,[A-Za-z0-9+/=]+", "[OMITTED DATA]", text)
-    text = _PAIR.sub(lambda m: m[1] + "[REDACTED]" + ("\n" * (m[0].count("\n") - m[1].count("\n")) if preserve_lines else ""), text)
-    return text if limit is None else _clip(text, limit)
+_PAYLOAD = {"content", "body", "text", "prompt", "data", "base64", "bytes", "image", "filecontent", "html"}
 
 
 def sanitize_arguments(value: Any, *, secrets: tuple[str, ...] = (), depth: int = 0) -> Any:
@@ -144,9 +124,13 @@ def record(session_id: str, turn_id: str, event: dict, *, command_output: str = 
               data["round"], status, json.dumps(data["arguments"], ensure_ascii=False),
               data["resultSummary"], data["error"], data["executed"], data["durationMs"],
               now, now, now if status in _TERMINAL else None))
+        fingerprint = event.get('_callFingerprint')
+        if isinstance(fingerprint, str) and re.fullmatch('[a-f0-9]{64}', fingerprint):
+            conn.execute("INSERT OR IGNORE INTO agent_tool_fingerprints VALUES (?, ?)",
+                         (data['executionId'], fingerprint))
         row = conn.execute("SELECT * FROM agent_tool_executions WHERE id=?", (data["executionId"],)).fetchone()
-        if command_output and status in {"completed", "failed"} and data["executed"] and data["name"] == "run_command":
-            conn.execute("INSERT INTO agent_command_outputs(execution_id, output) VALUES (?, ?)",
+        if command_output and status in {"completed", "failed"} and data["executed"] and data["name"] != "read_command_output":
+            conn.execute("INSERT OR IGNORE INTO agent_command_outputs(execution_id, output) VALUES (?, ?)",
                          (row["id"], command_output))
         turn_journal.record_tool(conn, row, first=existing is None, terminal=status in _TERMINAL,
                                  hooks=data.get("hookDecisions"))
@@ -193,3 +177,99 @@ def settle(session_id: str, *, turn_id: str = "", reason: str = "interrupted") -
             "error": ("运行已结束，工具结果未确认；可能已经产生操作，请核实后再重试。"
                       if uncertain else "调用未执行，运行已结束：" + reason),
         })
+
+
+def record_thought(
+    session_id: str, turn_id: str, round_number: int, content: str, *, secrets: tuple[str, ...] = (),
+) -> dict | None:
+    safe = redact_text(content, secrets=secrets, limit=12000, preserve_lines=True).strip()
+    if not safe or not session_id or not turn_id:
+        return None
+    round_no = max(0, int(round_number or 0))
+    now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    with agent_sessions._write_lock, agent_sessions._connect() as conn:
+        turn = conn.execute("SELECT session_id FROM agent_turns WHERE id=?", (turn_id,)).fetchone()
+        if turn is None or turn["session_id"] != session_id:
+            return None
+        conn.execute(
+            """INSERT INTO agent_turn_thoughts (turn_id, session_id, round_number, content, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(turn_id, round_number) DO UPDATE SET
+                   content=excluded.content, updated_at=excluded.updated_at""",
+            (turn_id, session_id, round_no, safe, now, now),
+        )
+        row = conn.execute(
+            "SELECT * FROM agent_turn_thoughts WHERE turn_id=? AND round_number=?",
+            (turn_id, round_no),
+        ).fetchone()
+    if row is None:
+        return None
+    item = dict(row)
+    event_bus.publish(
+        "agent.thought.updated",
+        {"sessionId": session_id, "turnId": turn_id, "thought": item},
+        source="tool_evidence",
+    )
+    return item
+
+
+@agent_sessions.read_snapshot()
+def thoughts_for_session(session_id: str, *, limit: int = 300) -> list[dict]:
+    size = max(1, min(int(limit), 500))
+    with agent_sessions._connect() as conn:
+        rows = conn.execute(
+            """SELECT * FROM agent_turn_thoughts WHERE session_id=?
+               ORDER BY created_at DESC, round_number DESC LIMIT ?""",
+            (session_id, size),
+        ).fetchall()
+    return [dict(row) for row in reversed(rows)]
+
+
+def record_widget(
+    session_id: str,
+    turn_id: str,
+    *,
+    widget_id: str,
+    round_number: int = 0,
+    title: str,
+    html: str,
+    secrets: tuple[str, ...] = (),
+) -> dict | None:
+    safe_title = redact_text(title, secrets=secrets, limit=80).strip() or "可视化卡片"
+    safe_html = redact_text(html, secrets=secrets, limit=60000, preserve_lines=True).strip()
+    if not safe_html or not session_id or not turn_id or not widget_id:
+        return None
+    round_no = max(0, int(round_number or 0))
+    now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    with agent_sessions._write_lock, agent_sessions._connect() as conn:
+        turn = conn.execute("SELECT session_id FROM agent_turns WHERE id=?", (turn_id,)).fetchone()
+        if turn is None or turn["session_id"] != session_id:
+            return None
+        conn.execute(
+            """INSERT INTO agent_turn_widgets (id, session_id, turn_id, round_number, title, html, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET title=excluded.title, html=excluded.html""",
+            (str(widget_id)[:100], session_id, turn_id, round_no, safe_title, safe_html, now),
+        )
+        row = conn.execute("SELECT * FROM agent_turn_widgets WHERE id=?", (str(widget_id)[:100],)).fetchone()
+    if row is None:
+        return None
+    item = dict(row)
+    event_bus.publish(
+        "agent.widget.updated",
+        {"sessionId": session_id, "turnId": turn_id, "widget": item},
+        source="tool_evidence",
+    )
+    return item
+
+
+@agent_sessions.read_snapshot()
+def widgets_for_session(session_id: str, *, limit: int = 100) -> list[dict]:
+    size = max(1, min(int(limit), 200))
+    with agent_sessions._connect() as conn:
+        rows = conn.execute(
+            """SELECT * FROM agent_turn_widgets WHERE session_id=?
+               ORDER BY created_at DESC, rowid DESC LIMIT ?""",
+            (session_id, size),
+        ).fetchall()
+    return [dict(row) for row in reversed(rows)]

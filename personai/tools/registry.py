@@ -28,6 +28,15 @@ class ToolRegistry:
         if not isinstance(spec.capabilities, ToolCapabilities):
             raise ValueError(f'tool {name} must explicitly declare capabilities')
         spec.capabilities.validate()
+        if type(spec.parallel_read) is not bool:
+            raise ValueError(f'tool {name} has an invalid parallel_read flag')
+        caps = spec.capabilities
+        if spec.parallel_read and (
+            caps.filesystem not in ('none', 'read') or caps.process or caps.desktop
+            or any(not item.endswith('.read') for item in caps.data)
+            or (caps.network and (caps.filesystem != 'none' or caps.data))
+        ):
+            raise ValueError(f'tool {name} cannot declare parallel reads with these capabilities')
         if file_tool(spec) != callable(spec.file_targets):
             raise ValueError(f'tool {name} must declare matching filesystem targets')
         properties = spec.parameters.get('properties', {}) if isinstance(spec.parameters, dict) else {}
@@ -159,7 +168,7 @@ class ToolRegistry:
             from .file_sandbox import RESERVED
             from .policy_engine import get_policy_engine, PermissionOutcome
             from .approval import authorization_active, is_authorized, consume_authorization
-            from personai.agent.tool_context import optional_current
+            from personai.agent.tool_context import optional_current, recovery_refusal
             decision = get_policy_engine().evaluate(call, spec)
             if decision.outcome == PermissionOutcome.DENY:
                 return decision.rejection(call)
@@ -178,6 +187,9 @@ class ToolRegistry:
             if authorization_active() and not consume_authorization(spec, decision):
                 return ToolResult(False, '', '本次操作授权已失效或已使用，操作没有执行',
                                   name=name, call_id=call.id)
+            refusal = recovery_refusal(call, spec)
+            if refusal:
+                return ToolResult(False, '', refusal, name=name, call_id=call.id)
             handler_executed = True
             result = (spec.cancellable_handler(args, should_stop or (lambda: False))
                       if spec.cancellable_handler else spec.handler(args))
@@ -344,20 +356,12 @@ def get_default_registry() -> ToolRegistry:
         register_document_tool(reg)
         from .file_edit import register_file_edit_tools
         register_file_edit_tools(reg)
-        from personai.tools.delivery import register_delivery_tools
-        register_delivery_tools(reg)
         try:
             import importlib
 
-            # Imported by name so the registry does not depend on the shell
-            # module (it stays outside the tools/agent import cycle).
-            importlib.import_module("personai.tools.shell").maybe_register_shell_tool(reg)
-        except Exception:  # noqa: BLE001
-            _log.warning("命令工具注册失败", exc_info=True)
-        try:
             importlib.import_module("personai.tools.command").maybe_register_command_tool(reg)
         except Exception:  # noqa: BLE001
-            _log.warning("沙箱命令工具注册失败", exc_info=True)
+            _log.warning("命令工具注册失败", exc_info=True)
         try:
             from .web import maybe_register_web_tools
 

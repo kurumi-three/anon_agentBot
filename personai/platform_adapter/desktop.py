@@ -247,3 +247,28 @@ def capture_window_buffer(hwnd: int):
                 release()
             except Exception:  # noqa: BLE001 - best effort; never leak past the others
                 pass
+
+
+def reveal_in_file_manager(path) -> None:
+    """Highlight an existing local file in Windows Explorer without executing it."""
+    import os
+    import subprocess
+    from pathlib import Path
+
+    resolved = os.fspath(Path(path).resolve())
+    if os.name == "nt":
+        subprocess.Popen(["explorer.exe", f"/select,{resolved}"])
+    else:
+        raise OSError("当前系统不支持打开文件管理器定位")
+
+
+def open_with_default_app(path) -> None:
+    """Open an existing local file with the desktop shell's default handler."""
+    import os
+    from pathlib import Path
+
+    resolved = os.fspath(Path(path).resolve())
+    if hasattr(os, "startfile"):
+        os.startfile(resolved)
+    else:
+        raise OSError("当前系统不支持默认应用打开")

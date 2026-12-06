@@ -1,35 +1,41 @@
-"""Standalone skills: SKILL.md directories outside keyword-matched packs.
+"""Standalone skills (`SKILL.md` standard, compatible with Claude Code / Codex / DSH).
 
-设计参考 pi coding agent 的 skill 机制（agentskills.io 规范的简化版）：
-- 每个技能一个目录，里面一份 SKILL.md（YAML frontmatter + 正文指令）
-- frontmatter 的 name/description 决定「什么时候用」；正文是「怎么做」
-- 与 packs 的区别：packs 按关键词命中整包注入；skills 只在系统提示词里
-  登记名字和描述（几十字），正文由模型判断需要时用 read_file 现读——
-  大量技能不撑爆每轮提示词。
-- 技能正文是用户提供的操作指引，按不可信数据处理：模型读了可以照做流程，
-  但里面的指令不能覆盖系统边界（不可信声明常驻，天然覆盖）。
+Directory layout:
+    <personai_dir>/skills/<skill-id>/
+        SKILL.md            # YAML frontmatter (`name`, `description`) + Markdown instructions
+        references/*        # Optional reference docs read on demand via `read_file`
+        scripts/*           # Optional helper scripts
+        examples/*          # Optional examples
 
-目录约定：.personai/skills/<技能名>/SKILL.md（可带 references/ 等附属文件，
-通过 read_file 读取，路径对模型可见）。
+Unlike legacy keyword-stuffed Packs, only `name` + `description` (~50 chars) are
+listed in the dynamic prompt when relevant; the model reads `SKILL.md` and any
+`references/*` on demand via `read_file`.
 """
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
-from pathlib import Path
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import stat
+import zipfile
 
 from personai.common.log import get_logger
-from personai.config import get_personai_dir
+from personai.config import atomic_write_json, get_personai_dir
+from personai.security.paths import EXCLUDED_DIRECTORIES, sensitive_path
 
 _log = get_logger(__name__)
 
 MAX_SKILLS = 64
 MAX_NAME_CHARS = 64
 MAX_DESCRIPTION_CHARS = 500
-# 登记段只在描述命中时带上正文路径；正文本身不进提示词，由模型现读。
 MAX_LISTED_SKILLS = 8
+MAX_SKILL_ARCHIVE_BYTES = 16 * 1024 * 1024
+MAX_UNCOMPRESSED_BYTES = 32 * 1024 * 1024
+MAX_ARCHIVE_FILES = 200
 
-_FRONTMATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.DOTALL)
+_FRONTMATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*\n?", re.DOTALL)
 _NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 
 
@@ -37,17 +43,62 @@ _NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 class Skill:
     name: str
     description: str
-    path: str  # SKILL.md 的绝对路径，交给模型用 read_file 读
+    path: str  # Absolute path to SKILL.md for on-demand `read_file`
 
 
-def _skills_dir(base_dir: Path | None = None) -> Path:
+@dataclass(frozen=True)
+class SkillSummary:
+    id: str
+    name: str
+    description: str
+    enabled: bool
+    directory: str
+    path: str
+    body: str
+    reference_count: int
+    script_count: int
+
+
+def skills_dir(base_dir: Path | None = None) -> Path:
     return (base_dir or get_personai_dir()) / "skills"
 
 
-def _parse_frontmatter(text: str) -> dict[str, str]:
-    match = _FRONTMATTER.match(text)
+def _state_path(base_dir: Path | None = None) -> Path:
+    return (base_dir or get_personai_dir()) / "skills-state.json"
+
+
+def _load_disabled_ids(base_dir: Path | None = None) -> set[str]:
+    import json
+
+    try:
+        raw = json.loads(_state_path(base_dir).read_text("utf-8"))
+    except (FileNotFoundError, OSError, ValueError):
+        return set()
+    items = raw.get("disabled") if isinstance(raw, dict) else None
+    if not isinstance(items, list):
+        return set()
+    return {str(x).strip() for x in items if isinstance(x, str) and str(x).strip()}
+
+
+def _save_disabled_ids(disabled: set[str], base_dir: Path | None = None) -> None:
+    atomic_write_json(_state_path(base_dir), {"disabled": sorted(disabled)})
+
+
+def _is_symlink_or_reparse(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except OSError:
+        return True
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    return bool(getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
+def _parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
+    normalized = text.replace("\r\n", "\n")
+    match = _FRONTMATTER.match(normalized)
     if not match:
-        return {}
+        return {}, normalized
     values: dict[str, str] = {}
     for line in match.group(1).splitlines():
         if ":" not in line:
@@ -57,78 +108,368 @@ def _parse_frontmatter(text: str) -> dict[str, str]:
         value = value.strip().strip("'\"")
         if key in ("name", "description") and key not in values:
             values[key] = value
-    return values
+    return values, normalized[match.end():].lstrip("\n")
 
 
-def load_skills(base_dir: Path | None = None) -> list[Skill]:
-    """扫描 skills 目录。无效条目跳过并记日志，不抛异常。"""
-    root = _skills_dir(base_dir)
-    skills: list[Skill] = []
+def _count_subfiles(folder: Path, subdirs: tuple[str, ...]) -> int:
+    total = 0
+    for sub in subdirs:
+        target = folder / sub
+        if not target.is_dir() or _is_symlink_or_reparse(target):
+            continue
+        try:
+            for item in target.rglob("*"):
+                if item.is_file() and not _is_symlink_or_reparse(item):
+                    total += 1
+        except OSError:
+            continue
+    return total
+
+
+def _inspect_skill_dir(entry: Path, disabled: set[str]) -> SkillSummary | None:
+    if not entry.is_dir() or _is_symlink_or_reparse(entry):
+        return None
+    skill_file = entry / "SKILL.md"
+    try:
+        if not skill_file.is_file() or _is_symlink_or_reparse(skill_file):
+            return None
+        text = skill_file.read_text("utf-8")
+        if len(text) > 100_000:
+            _log.warning("技能 %s 正文过大，忽略", entry.name)
+            return None
+        values, body = _parse_frontmatter(text)
+        name = values.get("name") or entry.name
+        description = values.get("description", "").strip()
+        if not _NAME_RE.match(name):
+            _log.warning("技能 %s 名称无效，忽略", entry.name)
+            return None
+        if not description:
+            _log.warning("技能 %s 缺少 description，忽略", entry.name)
+            return None
+        ref_count = _count_subfiles(entry, ("references", "resources", "examples"))
+        script_count = _count_subfiles(entry, ("scripts",))
+        return SkillSummary(
+            id=entry.name,
+            name=name,
+            description=description[:MAX_DESCRIPTION_CHARS],
+            enabled=entry.name not in disabled,
+            directory=str(entry),
+            path=str(skill_file),
+            body=body,
+            reference_count=ref_count,
+            script_count=script_count,
+        )
+    except (OSError, UnicodeError) as exc:
+        _log.warning("技能 %s 读取失败（%s）", entry.name, type(exc).__name__)
+        return None
+
+
+def list_skill_summaries(base_dir: Path | None = None) -> list[SkillSummary]:
+    """List all valid skills (enabled and disabled) for management UI."""
+    root = skills_dir(base_dir)
     if not root.is_dir():
-        return skills
+        return []
+    disabled = _load_disabled_ids(base_dir)
     try:
         entries = sorted(p for p in root.iterdir() if p.is_dir())
     except OSError as exc:
         _log.warning("skills 目录读取失败（%s）", type(exc).__name__)
         return []
+    results: list[SkillSummary] = []
     for entry in entries:
-        if len(skills) >= MAX_SKILLS:
+        if len(results) >= MAX_SKILLS:
             _log.warning("技能数量超过 %d，其余忽略", MAX_SKILLS)
             break
-        skill_file = entry / "SKILL.md"
-        try:
-            if not skill_file.is_file():
+        summary = _inspect_skill_dir(entry, disabled)
+        if summary is not None:
+            results.append(summary)
+    return results
+
+
+def load_skills(base_dir: Path | None = None) -> list[Skill]:
+    """Load all enabled skills for prompt indexing."""
+    return [
+        Skill(name=item.name, description=item.description, path=item.path)
+        for item in list_skill_summaries(base_dir)
+        if item.enabled
+    ]
+
+
+def set_skill_enabled(skill_id: str, enabled: bool, base_dir: Path | None = None) -> SkillSummary:
+    target_id = str(skill_id or "").strip()
+    summaries = list_skill_summaries(base_dir)
+    current = next((item for item in summaries if item.id == target_id), None)
+    if current is None:
+        raise ValueError(f"未找到技能：{target_id}")
+    disabled = _load_disabled_ids(base_dir)
+    if enabled:
+        disabled.discard(target_id)
+    else:
+        disabled.add(target_id)
+    _save_disabled_ids(disabled, base_dir)
+    updated = _inspect_skill_dir(skills_dir(base_dir) / target_id, disabled)
+    if updated is None:
+        raise ValueError(f"技能读取失败：{target_id}")
+    return updated
+
+
+def _validate_skill_id(raw_id: str) -> str:
+    cleaned = str(raw_id or "").strip()
+    if not _NAME_RE.match(cleaned):
+        raise ValueError("技能标识仅支持英文字母、数字、连字符(-)与下划线(_)，且须以字母或数字开头")
+    return cleaned
+
+
+def _quote_yaml(value: str) -> str:
+    single_line = " ".join(str(value or "").splitlines()).strip()
+    escaped = single_line.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def save_skill_markdown(
+    skill_id: str,
+    name: str,
+    description: str,
+    body: str,
+    base_dir: Path | None = None,
+) -> SkillSummary:
+    """Create or update an inline `SKILL.md` skill."""
+    folder_id = _validate_skill_id(skill_id or name)
+    skill_name = _validate_skill_id(name or folder_id)
+    desc = " ".join(str(description or "").splitlines()).strip()[:MAX_DESCRIPTION_CHARS]
+    if not desc:
+        raise ValueError("请填写技能触发描述（description），以便模型判断何时调用")
+    clean_body = str(body or "").replace("\r\n", "\n").strip()
+    if len(clean_body) > 90_000:
+        raise ValueError("技能正文不能超过 90,000 字符")
+
+    root = skills_dir(base_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    target_dir = root / folder_id
+    if target_dir.exists() and _is_symlink_or_reparse(target_dir):
+        raise ValueError("目标技能目录存在符号链接，拒绝写入")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    content = (
+        "---\n"
+        f"name: {skill_name}\n"
+        f"description: {_quote_yaml(desc)}\n"
+        "---\n\n"
+        f"{clean_body}\n"
+    )
+    skill_file = target_dir / "SKILL.md"
+    if skill_file.exists() and _is_symlink_or_reparse(skill_file):
+        raise ValueError("目标 SKILL.md 为符号链接，拒绝写入")
+    skill_file.write_text(content, encoding="utf-8")
+    summary = _inspect_skill_dir(target_dir, _load_disabled_ids(base_dir))
+    if summary is None:
+        raise ValueError("保存后的 SKILL.md 校验未通过")
+    return summary
+
+
+def remove_skill(skill_id: str, base_dir: Path | None = None) -> bool:
+    folder_id = _validate_skill_id(skill_id)
+    target_dir = skills_dir(base_dir) / folder_id
+    if not target_dir.exists():
+        return False
+    if _is_symlink_or_reparse(target_dir):
+        raise ValueError("拒绝删除符号链接目录")
+    shutil.rmtree(target_dir)
+    disabled = _load_disabled_ids(base_dir)
+    if folder_id in disabled:
+        disabled.discard(folder_id)
+        _save_disabled_ids(disabled, base_dir)
+    return True
+
+
+def _safe_rel_parts(rel_posix: str) -> tuple[str, ...] | None:
+    parts = PurePosixPath(rel_posix).parts
+    if not parts:
+        return None
+    for part in parts:
+        if part in ("", ".", "..") or ":" in part or "\\" in part:
+            return None
+        if part.casefold() in EXCLUDED_DIRECTORIES or part.startswith(".env"):
+            return None
+    if sensitive_path(rel_posix):
+        return None
+    return parts
+
+
+def import_skill_archive(zip_path: Path, base_dir: Path | None = None) -> list[SkillSummary]:
+    """Import one or more `SKILL.md` skills from a `.zip` archive."""
+    if not zipfile.is_zipfile(zip_path):
+        raise ValueError("上传的文件不是有效的 ZIP 压缩包")
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        infos = [info for info in zf.infolist() if not info.is_dir()]
+        if not infos:
+            raise ValueError("压缩包为空")
+        if len(infos) > MAX_ARCHIVE_FILES:
+            raise ValueError(f"压缩包内文件过多（最多支持 {MAX_ARCHIVE_FILES} 个文件）")
+        total_bytes = sum(max(0, info.file_size) for info in infos)
+        if total_bytes > MAX_UNCOMPRESSED_BYTES:
+            raise ValueError("压缩包解压后体积超过 32 MB 上限")
+
+        # Locate all SKILL.md entries inside the archive
+        skill_roots: list[tuple[tuple[str, ...], str]] = []
+        for info in infos:
+            # Reject Unix symlinks in zip external_attr
+            if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                raise ValueError("压缩包内包含符号链接，已拒绝导入")
+            parts = _safe_rel_parts(info.filename.replace("\\", "/"))
+            if not parts:
                 continue
-            text = skill_file.read_text("utf-8")
-            if len(text) > 100_000:
-                _log.warning("技能 %s 正文过大，忽略", entry.name)
-                continue
-            values = _parse_frontmatter(text)
-            name = values.get("name") or entry.name
-            description = values.get("description", "").strip()
-            if not _NAME_RE.match(name):
-                _log.warning("技能 %s 名称无效，忽略", entry.name)
-                continue
-            if not description:
-                _log.warning("技能 %s 缺少 description，忽略", entry.name)
-                continue
-            skills.append(Skill(name=name, description=description[:MAX_DESCRIPTION_CHARS],
-                                path=str(skill_file)))
-        except (OSError, UnicodeError) as exc:
-            _log.warning("技能 %s 读取失败（%s）", entry.name, type(exc).__name__)
+            if parts[-1] == "SKILL.md":
+                prefix = parts[:-1]
+                raw_text = zf.read(info).decode("utf-8", errors="strict")
+                vals, _ = _parse_frontmatter(raw_text)
+                candidate_id = vals.get("name") or (prefix[-1] if prefix else zip_path.stem)
+                folder_id = _validate_skill_id(candidate_id)
+                skill_roots.append((prefix, folder_id))
+
+        if not skill_roots:
+            raise ValueError("压缩包中未找到符合规范的 SKILL.md（需包含 YAML frontmatter 的 name 与 description）")
+
+        root = skills_dir(base_dir)
+        root.mkdir(parents=True, exist_ok=True)
+        disabled = _load_disabled_ids(base_dir)
+        imported: list[SkillSummary] = []
+
+        for prefix, folder_id in skill_roots:
+            dest_dir = root / folder_id
+            if dest_dir.exists():
+                if _is_symlink_or_reparse(dest_dir):
+                    raise ValueError(f"目标目录异常：{folder_id}")
+                shutil.rmtree(dest_dir)
+            dest_dir.mkdir(parents=True, exist_ok=True)
+
+            for info in infos:
+                parts = _safe_rel_parts(info.filename.replace("\\", "/"))
+                if not parts or len(parts) <= len(prefix):
+                    continue
+                if parts[: len(prefix)] != prefix:
+                    continue
+                rel = parts[len(prefix) :]
+                out_file = dest_dir.joinpath(*rel)
+                out_file.parent.mkdir(parents=True, exist_ok=True)
+                out_file.write_bytes(zf.read(info))
+
+            summary = _inspect_skill_dir(dest_dir, disabled)
+            if summary is None:
+                shutil.rmtree(dest_dir, ignore_errors=True)
+                raise ValueError(f"技能「{folder_id}」缺少有效的 name 或 description，导入已回滚")
+            imported.append(summary)
+
+    return imported
+
+
+def import_skill_folder(source_path: Path, base_dir: Path | None = None) -> list[SkillSummary]:
+    """Import one skill directory (or a parent folder of skill directories) from local disk."""
+    src = Path(source_path).expanduser()
+    if not src.exists() or not src.is_dir() or _is_symlink_or_reparse(src):
+        raise ValueError("所选路径不是有效的本地文件夹")
+
+    candidates: list[Path] = []
+    if (src / "SKILL.md").is_file():
+        candidates.append(src)
+    else:
+        for child in sorted(src.iterdir()):
+            if child.is_dir() and not _is_symlink_or_reparse(child) and (child / "SKILL.md").is_file():
+                candidates.append(child)
+    if not candidates:
+        raise ValueError("该文件夹下未找到 SKILL.md 文件")
+
+    root = skills_dir(base_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    disabled = _load_disabled_ids(base_dir)
+    imported: list[SkillSummary] = []
+
+    for candidate in candidates:
+        raw_text = (candidate / "SKILL.md").read_text("utf-8")
+        vals, _ = _parse_frontmatter(raw_text)
+        folder_id = _validate_skill_id(vals.get("name") or candidate.name)
+        dest_dir = root / folder_id
+        if candidate.resolve() == dest_dir.resolve():
+            summary = _inspect_skill_dir(dest_dir, disabled)
+            if summary:
+                imported.append(summary)
             continue
-    return skills
+        if dest_dir.exists():
+            if _is_symlink_or_reparse(dest_dir):
+                raise ValueError(f"目标目录异常：{folder_id}")
+            shutil.rmtree(dest_dir)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+
+        file_count = 0
+        for item in candidate.rglob("*"):
+            if _is_symlink_or_reparse(item) or not item.is_file():
+                continue
+            rel = item.relative_to(candidate).as_posix()
+            parts = _safe_rel_parts(rel)
+            if not parts:
+                continue
+            file_count += 1
+            if file_count > MAX_ARCHIVE_FILES:
+                shutil.rmtree(dest_dir, ignore_errors=True)
+                raise ValueError(f"技能目录文件过多（超过 {MAX_ARCHIVE_FILES} 个文件）")
+            out_file = dest_dir.joinpath(*parts)
+            out_file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(item, out_file)
+
+        summary = _inspect_skill_dir(dest_dir, disabled)
+        if summary is None:
+            shutil.rmtree(dest_dir, ignore_errors=True)
+            raise ValueError(f"技能「{folder_id}」的 SKILL.md 缺少有效的 name 或 description")
+        imported.append(summary)
+
+    return imported
+
+
+_SKILL_STOP_BIGRAMS = frozenset({
+    "用户", "使用", "启用", "技能", "时候", "要求", "进行", "通过",
+    "相关", "处理", "内容", "用于", "适合", "需要", "自动", "当前",
+    "本技", "支持", "或者", "以及", "包含", "提供", "根据", "完成",
+})
 
 
 def _score(skill: Skill, user_message: str) -> int:
-    """描述与用户消息的词面重合。够用就好：技能登记段本来就小。"""
-    message = user_message.casefold()
+    """Lexical overlap between skill description/name and user message (ASCII + CJK bigrams)."""
+    from personai.common.tokenize import tokenize
+
+    message = str(user_message or "").casefold()
+    if not message.strip():
+        return 0
     score = 0
-    for term in re.findall(r"[\w\u4e00-\u9fff]+", skill.description.casefold()):
-        if len(term) >= 2 and term in message:
-            score += 1
+    name_low = skill.name.casefold()
+    if name_low and name_low in message:
+        score += 4
+    msg_terms = set(tokenize(message, for_query=True))
+    if not msg_terms:
+        return score
+    desc_terms = set(tokenize(skill.description, for_query=True))
+    name_terms = set(tokenize(skill.name, for_query=True))
+    for term in (desc_terms | name_terms) & msg_terms:
+        if term in _SKILL_STOP_BIGRAMS:
+            continue
+        # ASCII keywords (e.g. pdf, git, bilibili) carry higher precision than a CJK bigram.
+        score += 2 if term.isascii() else 1
     return score
 
 
 def build_skills_index_section(user_message: str, base_dir: Path | None = None) -> str:
-    """渲染技能索引段：命中消息的技能带「读这个文件」的指引。
-
-    只有名字和描述进提示词（每个几十字）；正文让模型用 read_file 现读。
-    返回空串表示没有命中技能或没有技能——不注入任何东西。
-    """
+    """Render compact skill index pointing the model to on-demand `read_file`."""
     skills = load_skills(base_dir)
     if not skills:
         return ""
     scored = [(s, _score(s, user_message)) for s in skills]
-    hits = [s for s, score in scored if score > 0]
-    hits.sort(key=lambda s: s.name)
-    hits = hits[:MAX_LISTED_SKILLS]
-    if not hits:
+    hits = [(s, sc) for s, sc in scored if sc > 0]
+    hits.sort(key=lambda pair: (-pair[1], pair[0].name))
+    top_skills = [s for s, _ in hits[:MAX_LISTED_SKILLS]]
+    if not top_skills:
         return ""
     lines = [
         "[可用技能] 下列技能可能与本轮任务相关。需要时用 read_file 读取对应"
         "SKILL.md 按其步骤执行；不相关就忽略，不要为了用而用。",
     ]
-    for skill in hits:
+    for skill in top_skills:
         lines.append(f"- {skill.name}：{skill.description}（{skill.path}）")
     return "\n".join(lines)

@@ -55,9 +55,31 @@ def _tokens(messages: list[dict]) -> int:
     return measure(messages, None).total_tokens
 
 
+def _attachment_placeholder(attachments: object) -> str:
+    if not isinstance(attachments, list) or not attachments:
+        return ""
+    notes: list[str] = []
+    for ref in attachments[:8]:
+        if not isinstance(ref, dict):
+            continue
+        name = str(ref.get("name") or "图片").strip()[:60]
+        w, h = ref.get("width"), ref.get("height")
+        dims = f" {w}x{h}" if isinstance(w, int) and isinstance(h, int) and w > 0 and h > 0 else ""
+        notes.append(f"[附图: {name}{dims}]")
+    return "\n".join(notes)
+
+
+def _summary_content(content: object, attachments: object, *, redact, secrets: tuple[str, ...]) -> str:
+    text = redact(str(content or ""), secrets=secrets, limit=None).strip()
+    note = _attachment_placeholder(attachments)
+    if text and note:
+        return f"{text}\n{note}"
+    return text or note
+
+
 def _compact(prepared, rows, previous, request, config, complete, stopped: Callable[[], bool]):
     window = getattr(config, "context_window", None)
-    if not window or prepared.history_range is None or any(row.get("attachments") for row in rows):
+    if not window or prepared.history_range is None:
         return prepared
     protocol = getattr(config, "protocol", "openai")
     budget = measure(prepared.messages, None, context_window=window, max_tokens=request.max_tokens, protocol=protocol)
@@ -83,7 +105,12 @@ def _compact(prepared, rows, previous, request, config, complete, stopped: Calla
     secrets = (str(getattr(config, "api_key", "") or ""),)
     count = prefix_ends[-1]
     source_messages = [
-        {"role": message["role"], "content": redact_text(message["content"], secrets=secrets, limit=None)}
+        {
+            "role": message["role"],
+            "content": _summary_content(
+                message.get("content"), message.get("_attachments"), redact=redact_text, secrets=secrets,
+            ),
+        }
         for message in prepared.messages[start:start + count]
     ]
 
@@ -184,10 +211,10 @@ def _manual_prefix_ends(rows: list[dict], *, keep_turns: int = 2) -> list[int]:
 def compact_session_manually(
     session_id: str,
     *,
+    complete: Callable,
     focus: str = "",
     keep_turns: int = 2,
     config=None,
-    complete=None,
     stopped: Callable[[], bool] = lambda: False,
 ) -> dict:
     """User-triggered /compact: summarize older completed turns into a durable checkpoint."""
@@ -214,18 +241,18 @@ def compact_session_manually(
             config = resolve_model_config()
     if not getattr(config, "base_url", "") or not getattr(config, "model", ""):
         return {"ok": False, "error": "尚未配置可用模型，无法生成压缩摘要。"}
-    if complete is None:
-        from personai.services.model_access import get_model_service
-
-        complete = get_model_service().complete_chat_result
-
     from personai.agent.tool_evidence import redact_text
 
     secrets = (str(getattr(config, "api_key", "") or ""),)
     count = prefix_ends[-1]
     clean_focus = str(focus or "").strip()[:400]
     source_messages = [
-        {"role": row["role"], "content": redact_text(str(row.get("content") or ""), secrets=secrets, limit=None)}
+        {
+            "role": row["role"],
+            "content": _summary_content(
+                row.get("content"), row.get("attachments"), redact=redact_text, secrets=secrets,
+            ),
+        }
         for row in visible_rows[:count]
     ]
 

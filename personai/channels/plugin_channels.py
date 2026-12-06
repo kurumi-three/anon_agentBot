@@ -48,6 +48,8 @@ class PluginChannel:
     assembler: Optional[Callable[[object], object]] = None
     # () -> the tool names a friend may use, for the friend prompt line.
     friend_tools: Optional[Callable[[], tuple]] = None
+    # (scope: str) -> live capability status line for owner/group/desktop prompts.
+    prompt_note: Optional[Callable[[str], str]] = None
 
 
 _channels: dict[str, PluginChannel] = {}
@@ -125,6 +127,18 @@ def friend_tools(name: str) -> tuple:
     except Exception:  # noqa: BLE001
         return ()
     return tuple(str(item) for item in value) if isinstance(value, (tuple, list)) else ()
+
+
+def prompt_note(name: str, scope: str = "") -> str:
+    """Live capability note contributed by a running plugin channel, or ""."""
+    channel = registered(name)
+    if channel is None or channel.prompt_note is None:
+        return ""
+    try:
+        value = channel.prompt_note(scope)
+    except Exception:  # noqa: BLE001
+        return ""
+    return str(value).strip() if isinstance(value, str) else ""
 
 
 def owner_candidate(session_id: str) -> bool:

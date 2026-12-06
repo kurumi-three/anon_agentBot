@@ -81,6 +81,9 @@ SENSITIVE_TOOLS: frozenset[str] = frozenset({
     "recall_memory",
     "study_trending_project",
     "save_memory",
+    "record_observation",
+    "update_soul",
+    "bili_post_comment",
 })
 
 _DEFANG = "【已拦截的疑似注入片段】"

@@ -15,19 +15,16 @@ class PromptParts:
 
 class PromptService:
     def build(self, user_message, profile=None):
-        if profile:
-            return PromptParts(build_conversation_prompt(user_message, profile),
-                               build_conversation_context(user_message, profile))
-        from personai.prompts.prompt_builder import build_prompt_parts
-        from personai.prompts.assistant_identity import task_clause
-        stable, dynamic = build_prompt_parts(user_message=user_message)
-        return PromptParts(stable + '\n\n' + task_clause(), dynamic)
+        profile = profile or {}
+        return PromptParts(build_conversation_prompt(user_message, profile),
+                           build_conversation_context(user_message, profile))
 
 
 def build_conversation_prompt(user_message: str, profile: dict) -> str:
     """**system 提示词（稳定段）**。
 
-    只含每轮字节不变的段：角色、渠道语境、对话习惯、不可信内容声明。
+    工作台（desktop）与无渠道的委托使用简短 Harness 身份。
+    pet、QQ 等陪聊渠道使用角色提示词；长期记忆与不可信内容声明按原策略加载。
     这才是应该放 system 的东西——提供方按字节前缀缓存，这段不变，长会话
     就只有尾巴付全价。
 
@@ -35,7 +32,7 @@ def build_conversation_prompt(user_message: str, profile: dict) -> str:
     ``build_conversation_context`` 落消息尾巴，不能放这里：
     实测同一会话的缓存命中率在 2% 和 98% 之间横跳，就是这么来的。
 
-    渠道语境从会话档案透传：QQ 轮次知道自己在手机私聊里，桌面轮次零变化。
+    渠道语境从会话档案透传；旧档案缺少 channel 时按 Harness 处理。
     senderId 非空表示受限远程身份；工具按独立白名单过滤，不注入主人记忆。
     """
     from personai.prompts import prompt_builder
@@ -43,7 +40,8 @@ def build_conversation_prompt(user_message: str, profile: dict) -> str:
     sender = str((profile or {}).get("senderId") or "")
     if channel == 'qq' and profile.get('groupId'):
         sender = 'group:' + str(profile['groupId'])
-    return prompt_builder._static_sections(None, channel, sender)
+    return prompt_builder._static_sections(None, channel, sender,
+                                           harness=channel in {"", "desktop"})
 
 
 def build_conversation_context(user_message: str, profile: dict) -> str:

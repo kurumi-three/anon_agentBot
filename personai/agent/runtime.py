@@ -71,12 +71,19 @@ class RuntimeRequest:
     pause_on_tool_budget: bool = False
     approval_available: bool = True
     question_available: bool = False
+    widget_available: bool = False
     identity: Optional[SessionIdentity] = None
     context_builder: Optional[Callable[..., Any]] = field(default=None, repr=False, compare=False)
 
     context_compaction: bool = False
     tool_output_budget: bool = False
     preserve_history: bool = False
+    command_output_preview: bool = False
+    workbench: bool = False
+    subagents: Any = field(default=None, repr=False, compare=False)
+    delegation: Any = field(default=None, repr=False, compare=False)
+    command_jobs: Any = field(default=None, repr=False, compare=False)
+    reasoning_effort: str = "default"
 
     def prepare_context(self, messages=None, *, config=None, should_stop=lambda: False):
         builder = self.context_builder
@@ -96,8 +103,10 @@ class RuntimeEvents:
 
     on_started: Optional[Callable[[], None]] = None
     on_delta: Optional[Callable[[str], None]] = None
+    on_reasoning: Optional[Callable[[int, str, bool], None]] = None
     on_message: Optional[Callable[[str], None]] = None
     on_interaction: Optional[Callable[[dict[str, Any]], None]] = None
+    on_widget: Optional[Callable[[dict[str, Any]], Optional[dict[str, Any]]]] = None
     on_error: Optional[Callable[[str], None]] = None
     on_finished: Optional[Callable[[str], None]] = None
     # Runtime-owned provider/session identity, e.g. an external CLI thread id.
@@ -107,6 +116,9 @@ class RuntimeEvents:
     on_tool_evidence: Optional[Callable[[dict[str, Any]], Optional[str]]] = None
     # One logical model call (including any provider failover) in a host turn.
     on_step_start: Optional[Callable[[], None]] = None
+    # Diagnostic phase timings, persisted by Host with the owning turn identity.
+    on_execution_event: Optional[Callable[[dict[str, Any]], None]] = None
+    on_tool_round_limit: Optional[Callable[[], None]] = None
 
 
 @runtime_checkable

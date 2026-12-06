@@ -19,7 +19,7 @@ STALE_STATUSES = {"failed", "cancelled", "interrupted"}
 # Runtimes that only live inside this process. Anything else may be an external
 # execution that outlived us, so its whole session tree is left alone.
 LOCAL_RUNTIME_KINDS = {"", "chat_api", "coding_cli"}
-INTERRUPTED_NOTICE = "启动恢复：上次应用运行未完成收尾，本地执行连接已不可恢复。会话标记为已中断，原讨论记录保留；未自动重试。"
+INTERRUPTED_NOTICE = "启动恢复：上次应用运行未完成收尾，本地执行连接已不可恢复。会话标记为已中断，原讨论记录和工具回执已保留。启动后将核对工作台任务的接续条件。"
 
 
 def recover_stale_sessions(
@@ -61,6 +61,9 @@ def recover_stale_sessions(
             continue
         turns = store.list_active_turns(session_id)
         turn_ids = [str(turn.get("id") or "") for turn in turns if str(turn.get("id") or "")]
+        if store is agent_sessions and local_only and terminal_status == 'interrupted' and turn_ids:
+            from personai.agent.startup_continuation import enqueue
+            enqueue(session, turn_ids[-1])
         if store is agent_sessions:
             from personai.agent import tool_evidence
             tool_evidence.settle(session_id, reason="runtime_lost")

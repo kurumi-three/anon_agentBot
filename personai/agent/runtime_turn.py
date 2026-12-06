@@ -31,9 +31,7 @@ def _safe_callback(callback: Optional[Callable[..., Any]], *args: Any) -> None:
 class RuntimeTurn:
     """Event sink and settlement for one launched runtime turn.
 
-    host is the owning AgentHost; the turn uses only its store, memory service,
-    append_message, _track_runtime_interaction, _is_current_runtime and
-    unregister_runtime.
+    AgentHost owns the active runtime and admits any follow-up after settlement.
     """
 
     def __init__(
@@ -45,6 +43,7 @@ class RuntimeTurn:
         turn: dict,
         token: str,
         downstream: Optional[RuntimeEvents],
+        goal_armed: bool = False,
     ) -> None:
         self._host = host
         self.session_id = str(session.get("id") or "")
@@ -62,6 +61,9 @@ class RuntimeTurn:
         self._closed = False
         self._message = False
         self._error = False
+        self._tool_round_limit = False
+        self._successful_tool = False
+        self._goal_armed = goal_armed
 
     # —— helpers ——
 
@@ -98,12 +100,16 @@ class RuntimeTurn:
         return RuntimeEvents(
             on_started=self.on_started,
             on_delta=self.on_delta,
+            on_reasoning=self.on_reasoning,
             on_message=self.on_message,
             on_interaction=self.on_interaction,
+            on_widget=self.on_widget,
             on_tool_evidence=self.on_tool_evidence,
             on_step_start=self.on_step_start,
+            on_execution_event=self.on_execution_event,
             on_error=self.on_error,
             on_finished=self.finalize,
+            on_tool_round_limit=self.on_tool_round_limit,
             on_provider_session_id=self.on_provider_session_id,
         )
 
@@ -123,6 +129,40 @@ class RuntimeTurn:
             return
         self._publish("agent.runtime.delta", text=value)
         _safe_callback(self.downstream.on_delta, value)
+
+    def on_reasoning(self, round_number: int, text: str, settled: bool = False) -> None:
+        round_no = max(0, int(round_number or 0))
+        value = str(text or "")
+        with self._lock:
+            if self._closed or not self.is_current():
+                return
+            if settled:
+                if value.strip() and self._host._store is agent_sessions:
+                    from personai.agent import tool_evidence
+                    tool_evidence.record_thought(self.session_id, self.turn_id, round_no, value)
+                elif not value.strip():
+                    self._publish("agent.runtime.reasoning", round=round_no, text="", reset=True)
+            elif value:
+                self._publish("agent.runtime.reasoning", round=round_no, text=value)
+        _safe_callback(self.downstream.on_reasoning, round_no, value, settled)
+
+    def on_widget(self, widget: dict[str, Any]) -> dict[str, Any] | None:
+        with self._lock:
+            if self._closed or not self.is_current() or self._host._store is not agent_sessions:
+                return None
+            from personai.agent import tool_evidence
+            recorded = tool_evidence.record_widget(
+                self.session_id,
+                self.turn_id,
+                widget_id=str(widget.get("id") or ""),
+                round_number=int(widget.get("round") or 0),
+                title=str(widget.get("title") or ""),
+                html=str(widget.get("html") or ""),
+                secrets=tuple(widget.get("secrets") or ()),
+            )
+        if recorded is not None:
+            _safe_callback(self.downstream.on_widget, recorded)
+        return recorded
 
     def on_message(self, text: str) -> None:
         value = str(text or "")
@@ -153,6 +193,12 @@ class RuntimeTurn:
         if not self.is_current():
             return
         event = dict(interaction or {})
+        if event.get("type") == "command_output":
+            with self._lock:
+                if self._closed:
+                    return
+            self._publish("agent.tool.output", executionId=event["executionId"], text=event["text"])
+            return
         answer = event.pop("answer", "") if event.get("type") == "question" else ""
         payload = self._host._track_runtime_interaction(
             event,
@@ -190,6 +236,18 @@ class RuntimeTurn:
                 agent_sessions.record_step_start(self.turn_id)
         _safe_callback(self.downstream.on_step_start)
 
+    def on_execution_event(self, event: dict[str, Any]) -> None:
+        with self._lock:
+            if self._closed or not self.is_current():
+                return
+            if self._host._store is agent_sessions:
+                public = agent_sessions.record_execution_event(self.turn_id, event)
+            else:
+                return
+        if public is not None:
+            self._publish('agent.runtime.execution', event=public)
+            _safe_callback(self.downstream.on_execution_event, public)
+
     def on_tool_evidence(self, evidence: dict[str, Any]) -> str | None:
         # Serialize with settlement so a late callback cannot insert a new
         # running row after cancellation or a replacement turn.
@@ -200,10 +258,18 @@ class RuntimeTurn:
             public = {key: value for key, value in evidence.items() if key != "_commandOutput"}
             if self._host._store is agent_sessions:
                 from personai.agent import tool_evidence
-                tool_evidence.record(self.session_id, self.turn_id, public, command_output=output)
+                recorded = tool_evidence.record(self.session_id, self.turn_id, public, command_output=output)
+                if self._goal_armed and recorded["status"] == "completed" and recorded["executed"] is True:
+                    self._successful_tool = True
             ref = public["executionId"] if output and self._host._store is agent_sessions else None
+            public.pop("_callFingerprint", None)
         _safe_callback(self.downstream.on_tool_evidence, public)
         return ref
+
+    def on_tool_round_limit(self) -> None:
+        with self._lock:
+            if not self._closed and self.is_current():
+                self._tool_round_limit = True
 
     def on_error(self, message: str) -> None:
         value = str(message or "runtime failed")
@@ -258,7 +324,9 @@ class RuntimeTurn:
             except Exception as exc:  # Evidence cleanup must not strand the session.
                 persistence_error = str(exc)
         try:
-            if missing_message and store is agent_sessions:
+            if normalized == "interrupted" and self._tool_round_limit and store is agent_sessions:
+                store.finish_turn(self.turn_id, normalized, reason="tool_round_limit")
+            elif missing_message and store is agent_sessions:
                 store.finish_turn(self.turn_id, normalized, reason="missing_final_message")
             else:
                 store.finish_turn(self.turn_id, normalized)
@@ -269,14 +337,18 @@ class RuntimeTurn:
             if normalized == "completed" and not persistence_error and store is agent_sessions:
                 from personai.memory.recall import capture_completed_turn
                 capture_completed_turn(self.session_id, self.turn_id, self.conversation)
-                if self.conversation:
-                    host.memory_service.submit_completed_turn(self.session_id, self.turn_id, self.conversation)
         except Exception as exc:  # noqa: BLE001
             persistence_error = str(exc)
         finally:
             host.unregister_runtime(self.session_id, token=self.token)
         self._publish("agent.runtime.finished", status=normalized, persistenceError=persistence_error)
         _safe_callback(self.downstream.on_finished, normalized)
+        if self._goal_armed:
+            host._finish_goal_turn(
+                self.session_id, self.turn_id,
+                continue_goal=(normalized == "interrupted" and self._tool_round_limit
+                               and self._successful_tool and not persistence_error),
+            )
 
     def fail_launch(self, value: str) -> None:
         """The adapter could not create a handle: no binding exists yet, settle directly."""
