@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import type { TaskBridgeClient } from '../bridge';
 import type { ChatModelSelection, ChatModelsReply } from '../bridge/types';
+import { PopoverSelect } from '../components/PopoverSelect';
 import './model-switcher.css';
+import { ReasoningSelector } from './ReasoningSelector';
+import type { ReasoningEffort } from '../lib/reasoning';
 
-type Props = { bridge: TaskBridgeClient | null; onMessage: (message: string) => void; onSettings: () => void };
+type Props = { bridge: TaskBridgeClient | null; onMessage: (message: string) => void; onSettings: () => void; sessionId?: string; reasoningDraft?: ReasoningEffort; onReasoningDraft?: (value: ReasoningEffort) => void; reasoningDisabled?: boolean };
 
 /** One default selection shared by the workbench, pet and QQ. */
-export function ModelSwitcher({ bridge, onMessage, onSettings }: Props) {
+export function ModelSwitcher({ bridge, onMessage, onSettings, sessionId, reasoningDraft, onReasoningDraft, reasoningDisabled }: Props) {
   const [selection, setSelection] = useState<ChatModelSelection | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -55,15 +58,38 @@ export function ModelSwitcher({ bridge, onMessage, onSettings }: Props) {
   const current = selection?.current;
   const hasChoices = Boolean(selection?.choices.length);
   const value = selection?.choices.some(p => p.id === selection.selectedProviderId) ? selection.selectedProviderId : '';
+  const placeholderText = current
+    ? `${current.name} · ${current.model}`
+    : selection
+      ? '请先添加聊天模型'
+      : error
+        ? '模型读取失败'
+        : '读取模型…';
   return <div className="model-switcher">
-    <label title="切换默认聊天模型，桌宠与 QQ 同步生效；正在生成的回复和单独指定模型的帮手继续使用原模型。">
-      <span>{busy ? '切换中…' : '默认模型'}</span>
-      <select aria-label="快捷切换默认聊天模型" value={value} disabled={!bridge || busy || !hasChoices}
-        onFocus={() => void refresh()} onChange={event => void select(event.target.value)}>
-        {!value && <option value="">{current ? `${current.name} / ${current.model}` : selection ? '请先添加聊天模型' : error ? '模型读取失败' : '读取模型…'}</option>}
-        {selection?.choices.map(p => <option key={p.id} value={p.id}>{p.name || p.id} / {p.model}</option>)}
-      </select>
-    </label>
+    <div className="model-switcher-field" title="切换默认聊天模型，桌宠与 QQ 同步生效；正在生成的回复和单独指定模型的帮手继续使用原模型。">
+      <span className="model-switcher-caption">{busy ? '切换中…' : '默认模型'}</span>
+      <PopoverSelect
+        compact
+        ariaLabel="快捷切换默认聊天模型"
+        placeholder={placeholderText}
+        searchPlaceholder="搜索模型…"
+        value={value}
+        disabled={!bridge || busy || !hasChoices}
+        minMenuWidth={280}
+        maxMenuWidth={420}
+        onOpen={() => void refresh()}
+        options={(selection?.choices || []).map(p => ({
+          value: p.id,
+          label: p.name || p.id,
+          sublabel: p.model,
+          dot: 'ready',
+        }))}
+        onChange={nextId => void select(nextId)}
+      />
+    </div>
+    {onReasoningDraft && <ReasoningSelector bridge={bridge} sessionId={sessionId || ''}
+      modelRevision={selection?.revision || ''} draft={reasoningDraft || 'default'} onDraft={onReasoningDraft}
+      disabled={reasoningDisabled || busy} onMessage={onMessage} />}
     {error && <button type="button" className="toolbar-btn tiny" title={error} onClick={() => void refresh()} disabled={busy}>重试</button>}
     {!hasChoices && selection && <button type="button" className="toolbar-btn tiny" onClick={onSettings}>模型设置</button>}
     {error && <span className="model-switcher-error" role="alert">{error}</span>}

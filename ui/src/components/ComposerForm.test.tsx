@@ -8,7 +8,8 @@ import type { SlashCommandsReply } from '../bridge/types';
 const cleanup: Array<() => void> = [];
 afterEach(() => act(() => { for (const fn of cleanup.splice(0)) fn(); }));
 
-function mount(slashCommands: SlashCommandLookup, onCompact?: (focus: string) => Promise<{ ok: boolean; message?: string; error?: string }>) {
+function mount(slashCommands: SlashCommandLookup, onCompact?: (focus: string) => Promise<{ ok: boolean; message?: string; error?: string }>,
+  onPlan?: (text: string, runtimeKind?: string) => Promise<boolean>, hasImages = false) {
   const node = document.body.appendChild(document.createElement('div'));
   const root = createRoot(node);
   const onSend = vi.fn();
@@ -18,7 +19,7 @@ function mount(slashCommands: SlashCommandLookup, onCompact?: (focus: string) =>
     onSend, onChange,
     render: (value: string, key = 'one') => act(() => root.render(<ComposerForm key={key}
       value={value} onChange={onChange} onSend={onSend} slashCommands={slashCommands} onCompact={onCompact}
-      disabled={false} hasImages={false} sendLabel="Send" inputLabel="Message" placeholder="" status="Running" />)),
+      disabled={false} onPlan={onPlan} hasImages={hasImages} sendLabel="Send" inputLabel="Message" placeholder="" status="Running" />)),
     submit: () => act(() => {
       node.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     }),
@@ -26,6 +27,33 @@ function mount(slashCommands: SlashCommandLookup, onCompact?: (focus: string) =>
     value: () => node.querySelector('textarea')!.value,
   };
 }
+
+it('creates a reviewed text delegation from the plus menu or /plan and never sends it as chat', async () => {
+  const create = vi.fn(async () => true);
+  const ui = mount(async () => ({ kind: 'catalog', names: ['plan'], directory: '' }), undefined, create);
+  ui.render('整理读我');
+  await act(async () => ui.node.querySelector<HTMLButtonElement>('.slash-help')!.click());
+  const items = [...ui.node.querySelectorAll<HTMLButtonElement>('[role=option]')].filter(b => b.textContent?.includes('/plan'));
+  expect(items).toHaveLength(1);
+  act(() => items[0].click());
+  expect(ui.onChange).toHaveBeenCalledWith('/plan 整理读我');
+  ui.render('/plan 整理读我\n保留示例');
+  expect(ui.value()).toBe('整理读我\n保留示例');
+  await ui.submit();
+  expect(create).toHaveBeenCalledWith('整理读我\n保留示例');
+  expect(ui.onChange).toHaveBeenLastCalledWith('');
+  expect(ui.onSend).not.toHaveBeenCalled();
+});
+
+it('keeps attachments and instructions when planning cannot accept images', async () => {
+  const create = vi.fn(async () => true);
+  const ui = mount(async () => ({ kind: 'catalog', names: [], directory: '' }), undefined, create, true);
+  ui.render('/plan 整理图片');
+  await ui.submit();
+  expect(ui.node.querySelector('[role=alert]')?.textContent).toContain('附件');
+  expect(create).not.toHaveBeenCalled();
+  expect(ui.onChange).not.toHaveBeenCalled();
+});
 
 it('retains an edited draft when a template read finishes late', async () => {
   let done!: (reply: SlashCommandsReply) => void;
@@ -138,4 +166,22 @@ it('exposes /compact in palette and runs manual compaction with optional focus',
   expect(onCompact).toHaveBeenCalledWith('保留接口改动');
   expect(ui.onSend).not.toHaveBeenCalled();
   expect(ui.node.querySelector('.slash-feedback')?.textContent).toContain('已压缩较早的 4 条消息');
+});
+
+it('toggles plan mode from the bottom bar pill and switches segmented runner to codex_cli', async () => {
+  const create = vi.fn(async () => true);
+  const ui = mount(async () => ({ kind: 'catalog', names: [], directory: '' }), undefined, create);
+  ui.render('重构登录模块');
+  const toggleBtn = ui.node.querySelector<HTMLButtonElement>('.plan-toggle')!;
+  expect(toggleBtn).not.toBeNull();
+  act(() => toggleBtn.click());
+  expect(ui.onChange).toHaveBeenCalledWith('/plan 重构登录模块');
+
+  ui.render('/plan 重构登录模块');
+  expect(ui.node.querySelector('form.composer-form')?.classList.contains('is-planning')).toBe(true);
+  const tabs = [...ui.node.querySelectorAll<HTMLButtonElement>('.plan-runner-tab')];
+  expect(tabs.map(b => b.textContent)).toEqual(['内置', 'Codex']);
+  act(() => tabs[1].click());
+  await ui.submit();
+  expect(create).toHaveBeenCalledWith('重构登录模块', 'codex_cli');
 });

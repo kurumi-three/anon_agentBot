@@ -60,10 +60,37 @@ describe('running chat reply: the send button stops it', () => {
     expect(html).toContain('<textarea');
   });
 
-  it('turns back into send once something is typed, to add a request', () => {
-    const html = chat('running', '再补充一点');
-    expect(html).toContain('>发送<');
-    expect(html).not.toContain('>■<');
+  it('turns into busy send label once something is typed, following busySendMode', () => {
+    const queueHtml = chat('running', '再补充一点');
+    expect(queueHtml).toContain('>排队发送<');
+    expect(queueHtml).not.toContain('>■<');
+
+    const steerHtml = chat('running', '立刻改方案', { busySendMode: 'steer' });
+    expect(steerHtml).toContain('>插话发送<');
+    expect(steerHtml).not.toContain('>■<');
+  });
+
+  it('renders QueueDock and steer-all placeholder when queued messages exist', () => {
+    const html = chat('running', '', {
+      queuedCommands: [{
+        id: 'cmd-1',
+        session_id: 's-1',
+        command_type: 'append_instruction',
+        target_agent_id: 'coordinator',
+        content: '顺便补一下单测',
+        status: 'pending',
+        delivery: 'queue',
+        client_submit_id: 'sub-1',
+        result: {},
+        error: '',
+        created_at: '',
+        updated_at: '',
+      }],
+      onUpdateQueue: async () => true,
+    });
+    expect(html).toContain('data-queue-dock');
+    expect(html).toContain('顺便补一下单测');
+    expect(html).toContain('Ctrl+Enter 插话发送全部排队消息');
   });
 
   it('shows the stop progress', () => {
@@ -118,5 +145,50 @@ describe('legacy task input', () => {
     expect(html).toContain('my-project');
     expect(html).toContain('默认权限');
     expect(html).not.toContain('<select');
+  });
+
+  it('shows a one-click continue bar when paused on tool_budget and hides it otherwise', () => {
+    const noop = () => {};
+    const pausedHtml = renderToStaticMarkup(createElement(Composer, {
+      mode: 'continue',
+      card: {
+        id: 's-budget', kind: 'chat', status: 'interrupted', errorReason: 'tool_budget',
+        latestTurnId: 't-2', agent_target_id: 'pet', participants: [],
+      } as unknown as AgentSessionCard,
+      discussionDraft: '', onDiscussionDraft: noop, onSendInstruction: noop, onTogglePause: noop,
+      controlBusy: null, pendingControlCount: 0,
+      continueDraft: '', onContinueDraft: noop, onContinue: noop, continueBusy: false,
+      onContinueBudget: noop,
+      retryBusy: false,
+    }));
+    expect(pausedHtml).toContain('composer-budget-bar');
+    expect(pausedHtml).toContain('本轮已用完工具步数');
+    expect(pausedHtml).toContain('继续执行');
+
+    const busyHtml = renderToStaticMarkup(createElement(Composer, {
+      mode: 'continue',
+      card: {
+        id: 's-budget', kind: 'chat', status: 'interrupted', errorReason: 'tool_budget',
+        latestTurnId: 't-2', agent_target_id: 'pet', participants: [],
+      } as unknown as AgentSessionCard,
+      discussionDraft: '', onDiscussionDraft: noop, onSendInstruction: noop, onTogglePause: noop,
+      controlBusy: null, pendingControlCount: 0,
+      continueDraft: '', onContinueDraft: noop, onContinue: noop, continueBusy: false,
+      onContinueBudget: noop,
+      retryBusy: true,
+    }));
+    expect(busyHtml).toContain('正在继续…');
+
+    const completedHtml = renderToStaticMarkup(createElement(Composer, {
+      mode: 'continue',
+      card: {
+        id: 's-done', kind: 'chat', status: 'completed', errorReason: null, participants: [],
+      } as unknown as AgentSessionCard,
+      discussionDraft: '', onDiscussionDraft: noop, onSendInstruction: noop, onTogglePause: noop,
+      controlBusy: null, pendingControlCount: 0,
+      continueDraft: '', onContinueDraft: noop, onContinue: noop, continueBusy: false,
+      onContinueBudget: noop,
+    }));
+    expect(completedHtml).not.toContain('composer-budget-bar');
   });
 });

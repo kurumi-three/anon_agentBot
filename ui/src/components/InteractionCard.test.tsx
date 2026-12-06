@@ -7,14 +7,13 @@ import { emptyLiveRuns, runtimeEventReducer } from '../lib/derive';
 import type { AgentPendingInteraction, AgentSessionCard } from '../types';
 import type { StageSync } from '../lib/stage';
 
-// Text the tool loop sends for run_shell (personai/tools/shell.py confirmation_message + notes).
+// Text the tool loop sends for run_command (personai/tools/command.py confirmation_message + notes).
 const SHELL_MESSAGE = [
-  '这条命令将以你的系统用户身份运行：可以读写你能访问的所有文件、可以联网，执行后无法撤销。',
+  '将以当前系统用户身份运行以下 PowerShell 命令（执行后无法自动撤销，仅允许这一次）：',
   '命令：',
   'Write-Output "a <b> & c"; Get-Date',
   '工作目录：E:\\work',
   'Shell：C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
-  '最长 60 秒，错误输出会并入结果。仅允许这一次。',
   '',
   '去向：这个操作返回的文本会加入对话。',
 ].join('\n');
@@ -29,7 +28,7 @@ function waiting(fields: Partial<AgentPendingInteraction> = {}): AgentPendingInt
   return {interactionId:'confirm-1',sessionId:'s1',turnId:'t1',targetId:'pet',parentSessionId:'',
     rootSessionId:'s1',type:'confirmation',status:'waiting',title:'允许执行PowerShell 命令？',
     message:SHELL_MESSAGE,risk:'high',
-    action:{kind:'tool_call',name:'run_shell',label:'PowerShell 命令',
+    action:{kind:'tool_call',name:'run_command',label:'PowerShell 命令',
       arguments:{command:'Write-Output "a <b> & c"; Get-Date'}},createdAt:'',...fields};
 }
 
@@ -84,7 +83,7 @@ describe('confirmation card in the chat', () => {
       type: 'agent.runtime.interaction',
       payload: {sessionId:'s1',turnId:'t1',interaction:{type:'confirmation',status:'waiting',interactionId:'confirm-1',
         title:'允许执行PowerShell 命令？',message:SHELL_MESSAGE,risk:'high',notes:['去向：这个操作返回的文本会加入对话。'],
-        action:{kind:'tool_call',name:'run_shell',label:'PowerShell 命令',arguments:{command:'Get-Date'}}}},
+        action:{kind:'tool_call',name:'run_command',label:'PowerShell 命令',arguments:{command:'Get-Date'}}}},
     } as never);
     const run = runs.bySession.s1;
     expect(run.interactionText).toBe(SHELL_MESSAGE);
@@ -103,9 +102,8 @@ describe('details panel while a confirmation is waiting', () => {
       card, stage, coordinator:{id:'pet',name:'aono'}, members:[], helpers:[], agentTargets:[], resources:[],
       knowledge:[], openKnowledgeId:null, onToggleKnowledge:()=>{}, onRemoveKnowledge:()=>{}, knowledgeBusyId:null,
       latestErrorMessage:'', rawError:'', onDeleteSession:()=>{}, deleteBusy:false, controllerUnavailable:false,
-      waitingInteraction: waiting(), onRetryAsTask:()=>{}, retryBusy:false, evaluation:null, evaluationHistory:[],
-      deliverable:'', evaluationBusy:null, onBeginEvaluation:()=>{}, onSubmitEvaluation:()=>{}, onRework:()=>{},
-      onAutoReview:()=>{}, canControl:true, controlBusy:null, onRetryAgent:()=>{}, onPickMember:()=>{},
+      waitingInteraction: waiting(), onRetryAsTask:()=>{}, retryBusy:false,
+      canControl:true, controlBusy:null, onRetryAgent:()=>{}, onPickMember:()=>{},
       profileHelper:null, profileSessions:[], onCloseProfile:()=>{}, onPickSession:()=>{}, bridgeReady:true,
     }));
     expect(html).toContain('左侧对话');

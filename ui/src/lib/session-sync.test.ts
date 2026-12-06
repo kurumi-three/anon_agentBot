@@ -9,11 +9,16 @@ import { eventChangesSessionDetail, mergeSessionUpdates } from './session-sync';
 describe('detail event scope', () => {
   const event = (type: string, payload: Record<string, unknown>) => ({ type, payload, id: 'e', timestamp: '', source: 'test' });
   it('ignores other sessions and data with an incremental channel', () => {
-    for (const type of ['agent.runtime.delta', 'agent.message.created', 'agent.tool.updated', 'agent.artifact.updated']) {
+    for (const type of ['agent.runtime.delta', 'agent.message.created', 'agent.tool.updated', 'agent.tool.output', 'agent.artifact.updated']) {
       expect(eventChangesSessionDetail(event(type, { sessionId: 'session-1' }), 'session-1', detail())).toBe(false);
     }
     expect(eventChangesSessionDetail(event('agent.turn.finished', { sessionId: 'other' }), 'session-1', detail())).toBe(false);
     expect(eventChangesSessionDetail(event('agent.turn.finished', {}), null, null)).toBe(false);
+  });
+  it('reloads the selected detail on bridge recovery even when its status did not change', () => {
+    expect(eventChangesSessionDetail(event('bridge.resync', {}), 'session-1', detail())).toBe(true);
+    expect(eventChangesSessionDetail(event('bridge.resync', {}), 'session-2', null)).toBe(true);
+    expect(eventChangesSessionDetail(event('bridge.resync', {}), null, detail())).toBe(false);
   });
   it('refreshes confirmations, completion and child session changes', () => {
     expect(eventChangesSessionDetail(event('agent.runtime.interaction', {

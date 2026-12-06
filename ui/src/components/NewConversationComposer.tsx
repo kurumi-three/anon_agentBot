@@ -1,4 +1,4 @@
-import { ComposerForm, type SlashCommandLookup } from './ComposerForm';
+import { ComposerForm, type PlanAction, type SlashCommandLookup } from './ComposerForm';
 import { PermissionPopover, WorkspacePopover } from './ComposerControls';
 import type { FilePolicy, WorkspaceItem } from '../types';
 import type { PendingImage } from '../lib/image-paste';
@@ -20,10 +20,11 @@ export function NewConversationComposer(props: {
   onPreset: (preset: string) => void;
   onSaveDefaultPreset?: (preset: FilePolicy['mode']) => Promise<void> | void;
   onSelectWorkspace?: (path: string) => Promise<void> | void;
+  onWorkspaceInstructions?: (workspaceId?: string) => void;
   onChooseWorkspace: () => void;
   onCreateWorkspace?: (name: string, parentDir?: string) => Promise<{ ok: boolean; error?: string } | void>;
   onPickWorkspaceParent?: () => Promise<string | undefined>;
-  onCreateTask: () => void;
+  onPlan: PlanAction;
   slashCommands?: SlashCommandLookup;
   images?: PendingImage[];
   imageError?: string;
@@ -40,7 +41,7 @@ export function NewConversationComposer(props: {
     <ComposerForm value={props.draft} onChange={props.onDraft} onSend={props.onSend} disabled={disabled}
       inputLabel="新对话内容" placeholder="输入消息，或粘贴图片…" focusKey={props.focusKey}
       sendLabel={props.busy ? '发送中…' : '发送'} hasImages={Boolean(props.images?.length)}
-      onPasteImage={props.onPasteImage} slashCommands={props.slashCommands} status="当前还没有会话。" />
+      onPasteImage={props.onPasteImage} slashCommands={props.slashCommands} canStartGoal onPlan={props.onPlan} status="当前还没有会话。" />
     <div className="new-chat-toolbar">
       <div className="new-chat-actions">
         {props.workspace && <WorkspacePopover
@@ -51,6 +52,7 @@ export function NewConversationComposer(props: {
           disabled={disabled}
           onSelectWorkspace={props.onSelectWorkspace}
           onChooseWorkspace={props.onChooseWorkspace}
+        onWorkspaceInstructions={props.onWorkspaceInstructions}
           onCreateWorkspace={props.onCreateWorkspace}
           onPickParent={props.onPickWorkspaceParent}
           onUseReadOnlyChat={() => props.onPreset('read-only')}
@@ -62,12 +64,11 @@ export function NewConversationComposer(props: {
           onSaveAsDefault={props.onSaveDefaultPreset}
           onChangePreset={preset => props.onPreset(preset)}
         />
-        <button type="button" className="new-chat-task" disabled={disabled} onClick={props.onCreateTask}>创建任务计划</button>
       </div>
       <span className="composer-shortcut">Enter 发送 · Shift + Enter 换行 · 输入 / 调用命令 · 可直接粘贴图片</span>
     </div>
     {showFullAccessWarning && <div className="file-policy-warning" role="note">
-      {policy?.limitation} 完全文件访问仍过滤凭据，并永久关闭本会话联网工具；需要联网时请新建会话。
+      {policy?.limitation}
     </div>}
   </footer>;
 }

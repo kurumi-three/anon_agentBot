@@ -60,18 +60,30 @@ const COMPACT_COMMAND: CommandItem = {
   badge: '即时',
 };
 
+const GOAL_COMMAND: CommandItem = {
+  name: 'goal',
+  group: 'builtin',
+  description: '开始一个可以自动续跑的任务',
+  badge: '内置',
+};
+
+const PLAN_COMMAND: CommandItem = { name: 'plan', group: 'builtin', description: '先出方案，批准后执行', badge: '计划' };
+
+export type PlanAction = (instruction: string, runtimeKind?: string) => Promise<boolean>;
 export type CompactAction = (focus: string) => Promise<{ ok: boolean; message?: string; error?: string }>;
 
 export function ComposerForm({
-  value, onChange, onSend, disabled, hasImages, sendLabel, inputLabel, placeholder,
-  focusKey = 0, onPasteImage, stopButton, slashCommands, status, onCompact,
+  value, onChange, onSend, onAlternateSend, disabled, hasImages, sendLabel, sendTitle, inputLabel, placeholder,
+  focusKey = 0, onPasteImage, stopButton, slashCommands, status, onCompact, onPlan, canStartGoal = false,
 }: {
   value: string;
   onChange: (value: string) => void;
   onSend: () => void;
+  onAlternateSend?: () => void;
   disabled: boolean;
   hasImages: boolean;
   sendLabel: string;
+  sendTitle?: string;
   inputLabel: string;
   placeholder: string;
   focusKey?: number;
@@ -80,6 +92,8 @@ export function ComposerForm({
   slashCommands?: SlashCommandLookup;
   status: string;
   onCompact?: CompactAction;
+  onPlan?: PlanAction;
+  canStartGoal?: boolean;
 }) {
   const anchor = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -88,13 +102,16 @@ export function ComposerForm({
   const expanded = useRef<string | null>(null);
   const latestSend = useRef(onSend);
   const [reading, setReading] = useState(false);
+  const [planRunner, setPlanRunner] = useState<'chat_api' | 'codex_cli'>('chat_api');
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [paletteMode, setPaletteMode] = useState<PaletteMode>('closed');
   const [activeIndex, setActiveIndex] = useState(0);
   const [copiedDir, setCopiedDir] = useState(false);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
-  const canSend = Boolean(value.trim()) || hasImages;
+  const planDraft = /^\/plan\s([\s\S]*)$/.exec(value)?.[1];
+  const planning = Boolean(onPlan) && planDraft !== undefined;
+  const canSend = planning ? !!planDraft?.trim() : Boolean(value.trim()) || hasImages;
 
   useEffect(() => {
     if (focusKey > 0 && !disabled) input.current?.focus();
@@ -115,8 +132,14 @@ export function ComposerForm({
     && (paletteMode === 'button' || slashPrefix(value) !== null);
 
   const items = useMemo<CommandItem[]>(() => {
-    const builtins = onCompact ? [...BUILTIN_COMMANDS, COMPACT_COMMAND] : BUILTIN_COMMANDS;
-    const templates: CommandItem[] = (catalog?.names || []).map(name => ({
+    const builtins = [
+      ...BUILTIN_COMMANDS,
+      ...(onCompact ? [COMPACT_COMMAND] : []),
+      ...(onPlan ? [PLAN_COMMAND] : []),
+      ...(canStartGoal ? [GOAL_COMMAND] : []),
+    ];
+    const names = (catalog?.names || []).filter(name => name !== 'plan' && (!canStartGoal || name !== GOAL_COMMAND.name));
+    const templates: CommandItem[] = names.map(name => ({
       name,
       group: 'template',
       description: name === 'review' ? '展开审查模板，例如 /review 权限' : '展开自定义模板（支持 $ARGUMENTS）',
@@ -131,7 +154,7 @@ export function ComposerForm({
       const bStarts = b.name.startsWith(filter) ? 0 : 1;
       return aStarts - bStarts;
     });
-  }, [catalog, filter, onCompact]);
+  }, [catalog, filter, onCompact, onPlan, canStartGoal]);
 
   const safeIndex = items.length ? Math.min(activeIndex, items.length - 1) : 0;
 
@@ -206,6 +229,13 @@ export function ComposerForm({
   }
 
   function selectCommand(item: CommandItem) {
+    if (item.name === 'plan') {
+      onChange('/plan ' + (planning ? planDraft : slashPrefix(value) !== null ? '' : value));
+      setPaletteMode('closed');
+      setFeedback(null);
+      input.current?.focus();
+      return;
+    }
     if (item.name === 'status') {
       setPaletteMode('closed');
       setFeedback({ kind: 'status' });
@@ -305,8 +335,36 @@ export function ComposerForm({
 
   const submit = () => {
     if (disabled || lookup.current || !canSend) return;
+    if (/^\/plan(?:\s|$)/.test(value)) {
+      setPaletteMode('closed');
+      if (!onPlan) {
+        setFeedback({ kind: 'error', text: '请在新对话或空闲的桌宠聊天中发起计划。' });
+        return;
+      }
+      const instruction = (planDraft || '').trim();
+      if (instruction === 'off' || instruction === '/plan off') { onChange(''); setFeedback(null); return; }
+      if (!instruction) { selectCommand(PLAN_COMMAND); return; }
+      if (hasImages) {
+        setFeedback({ kind: 'error', text: '当前委托计划只接收文字。请移除附件后生成方案，或退出计划模式发送图片。' });
+        return;
+      }
+      lookup.current = true;
+      setReading(true);
+      setFeedback(null);
+      const editor = input.current;
+      const planPromise = planRunner === 'codex_cli' ? onPlan(instruction, 'codex_cli') : onPlan(instruction);
+      void planPromise.then(created => {
+        if (created && editor && input.current === editor && editor.value === planDraft) onChange('');
+      }).catch(error => {
+        if (input.current === editor) setFeedback({ kind: 'error', text: error instanceof Error ? error.message : '未能提交计划。' });
+      }).finally(() => {
+        lookup.current = false;
+        if (input.current) setReading(false);
+      });
+      return;
+    }
     const command = slashCommands && expanded.current !== value ? invocation(value) : null;
-    if (command) void run(command, true);
+    if (command && !(canStartGoal && command.name === GOAL_COMMAND.name)) void run(command, true);
     else send();
   };
 
@@ -400,9 +458,10 @@ export function ComposerForm({
       <button type="button" className="tool-chip slash-close" aria-label="关闭命令反馈"
         onClick={() => setFeedback(null)}>关闭</button>
     </section>}
-    <form className="composer-form" aria-busy={reading || undefined} onSubmit={event => { event.preventDefault(); submit(); }}>
-      <textarea ref={input} value={value} aria-label={inputLabel} placeholder={placeholder} disabled={disabled}
-        onChange={event => handleInputChange(event.target.value)}
+    <form className={'composer-form' + (planning ? ' is-planning' : '')} aria-busy={reading || undefined} onSubmit={event => { event.preventDefault(); submit(); }}>
+      <textarea ref={input} value={planning ? planDraft : value} aria-label={inputLabel}
+        placeholder={planning ? '描述任务目标，先生成方案供你审阅…' : placeholder} disabled={disabled || (planning && reading)}
+        onChange={event => handleInputChange(planning ? '/plan ' + event.target.value : event.target.value)}
         onPaste={event => { if (onPasteImage?.(event)) event.preventDefault(); }}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -439,17 +498,71 @@ export function ComposerForm({
           }
           if (event.key === 'Enter' && !event.shiftKey) {
             event.preventDefault();
-            submit();
+            if ((event.ctrlKey || event.metaKey) && onAlternateSend && !/^\/plan(?:\s|$)/.test(value)) {
+              onAlternateSend();
+            } else {
+              submit();
+            }
           }
         }} />
-      <div className="composer-form-actions">
-        {slashCommands && <button type="button" className={'tool-chip slash-help' + (paletteOpen ? ' active' : '')}
-          aria-label="查看斜杠命令" aria-expanded={paletteOpen}
-          title="输入 / 或点击打开命令菜单"
-          onClick={handleTogglePalette} disabled={disabled || reading}>/ 命令</button>}
-        {stopButton || <button className="toolbar-btn primary send-btn" type="submit" disabled={disabled || reading || !canSend}>
-          {reading ? '读取中…' : sendLabel}
-        </button>}
+      <div className="composer-form-bar">
+        <div className="composer-form-tools">
+          {slashCommands && <button type="button" className={'composer-icon-btn slash-help' + (paletteOpen ? ' active' : '')}
+            aria-label="查看斜杠命令" aria-expanded={paletteOpen}
+            title="输入 / 或点击打开命令菜单"
+            onClick={handleTogglePalette} disabled={disabled || reading}>
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+              <path d="M8 3.2v9.6M3.2 8h9.6" />
+            </svg>
+          </button>}
+          {!planning && onPlan && <button type="button" className="composer-mode-pill plan-toggle" aria-label="开启计划模式"
+            title="先生成方案，你批准后再执行 (/plan)"
+            disabled={disabled || reading} onClick={() => { onChange(value ? `/plan ${value}` : '/plan '); setFeedback(null); input.current?.focus(); }}>
+            <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="2.5" y="2.2" width="11" height="11.6" rx="2.2" />
+              <path d="M5.3 5.8h5.4M5.3 8.5h5.4M5.3 11.2h3.2" />
+            </svg>
+            <span>计划</span>
+          </button>}
+          {planning && <>
+            <button type="button" className="composer-mode-pill plan-toggle active" aria-label="退出计划模式"
+              title="点击退出计划模式"
+              disabled={reading} onClick={() => { onChange(planDraft || ''); setFeedback(null); input.current?.focus(); }}>
+              <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="2.5" y="2.2" width="11" height="11.6" rx="2.2" />
+                <path d="M5.3 5.8h5.4M5.3 8.5h5.4M5.3 11.2h3.2" />
+              </svg>
+              <span>计划模式</span>
+              <span className="composer-mode-close" aria-hidden="true">×</span>
+            </button>
+            <div className="plan-runner-segmented" role="group" aria-label="计划执行器">
+              <button
+                type="button"
+                className={'plan-runner-tab' + (planRunner === 'chat_api' ? ' active' : '')}
+                aria-pressed={planRunner === 'chat_api'}
+                disabled={reading}
+                title="使用内置 Harness 执行批准后的方案"
+                onClick={() => setPlanRunner('chat_api')}
+              >内置</button>
+              <button
+                type="button"
+                className={'plan-runner-tab' + (planRunner === 'codex_cli' ? ' active' : '')}
+                aria-pressed={planRunner === 'codex_cli'}
+                disabled={reading}
+                title="交给外部 Codex CLI 执行批准后的方案"
+                onClick={() => setPlanRunner('codex_cli')}
+              >Codex</button>
+            </div>
+          </>}
+        </div>
+        <div className="composer-form-actions">
+          {stopButton || <button className="toolbar-btn primary send-btn" type="submit" title={sendTitle} disabled={disabled || reading || !canSend}>
+            <svg className="send-btn-icon" viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M8 12.8V3.5M4.2 7.2 8 3.4l3.8 3.8" />
+            </svg>
+            <span className="send-btn-label">{reading ? (planning ? '提交中…' : '读取中…') : planning ? '生成方案' : sendLabel}</span>
+          </button>}
+        </div>
       </div>
     </form>
   </div>;

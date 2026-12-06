@@ -1,4 +1,5 @@
-import type {AgentEvent, BalancesReply, SessionInputResponse, Snapshot} from '../types';
+import type { TurnChangeResult } from '../types';
+import type {AgentEvent, BalancesReply, DiscussionControlResponse, SessionInputResponse, Snapshot} from '../types';
 
 import type {
   ToolExecutionPage,
@@ -11,10 +12,17 @@ import type {
   WorkspaceParentReply,
   CompactSessionReply,
   FilePolicyReply,
+  ScheduledJobsReply,
+  RunScheduledJobReply,
+  CompanionLifeReply,
+  CompanionActionReply,
+  CompanionStoryboardReply,
 } from '../types';
 
 import type {NativeBridge, NativeCallback, TaskBridgeClient, UploadImageReply, MessageImageReply, SettingsReply, ChatModelsReply, SlashCommandsReply} from './types';
+import type { ReasoningReply } from '../lib/reasoning';
 import {parseSnapshot, parseJson, parseSessionDetail} from './parse';
+import type { TurnDiagnostics, DiagnosticsExport } from '../lib/diagnostics';
 
 export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBridgeClient {
   type NativeArgument = string | number | boolean;
@@ -129,26 +137,28 @@ export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBri
     } catch { done({ ok: false, reason: 'unavailable', cards: [] }); }
   });
 
-  const modelCall = (method: 'chatModels' | 'selectChatModel', ...args: string[]) =>
-    new Promise<ChatModelsReply>(resolve => {
+  const modelCall = <T extends ChatModelsReply | ReasoningReply>(method: 'chatModels' | 'selectChatModel' | 'sessionReasoning' | 'setSessionReasoning', ...args: NativeArgument[]) =>
+    new Promise<T>(resolve => {
       let settled = false;
-      const done = (reply: ChatModelsReply) => {
+      const done = (reply: T | { ok: false; error: string }) => {
         if (settled) return;
-        settled = true; window.clearTimeout(timer); resolve(reply);
+        settled = true; window.clearTimeout(timer); resolve(reply as T);
       };
       const timer = window.setTimeout(() => done({ ok: false, error: '模型配置响应超时，请重新读取后确认。' }), 10000);
       try {
         const fn = nativeBridge[method];
         if (!fn) { done({ ok: false, error: '当前桌面端不支持快捷切换，请重启程序。' }); return; }
-        (fn as (...values: Array<string | NativeCallback>) => void).call(nativeBridge, ...args,
-          payload => done(parseJson<ChatModelsReply>(payload, { ok: false, error: '模型配置响应无效。' })));
+        (fn as (...values: Array<NativeArgument | NativeCallback>) => void).call(nativeBridge, ...args,
+          payload => done(parseJson<T>(payload, { ok: false, error: '模型配置响应无效。' } as T)));
       } catch { done({ ok: false, error: '无法连接模型设置，请重试。' }); }
     });
 
   return {
     native,
-    chatModels: () => modelCall('chatModels'),
-    selectChatModel: (providerId, revision) => modelCall('selectChatModel', providerId, revision),
+    sessionReasoning: sessionId => modelCall<ReasoningReply>('sessionReasoning', sessionId),
+    setSessionReasoning: (sessionId, effort, revision) => modelCall<ReasoningReply>('setSessionReasoning', sessionId, effort, revision),
+    chatModels: () => modelCall<ChatModelsReply>('chatModels'),
+    selectChatModel: (providerId, revision) => modelCall<ChatModelsReply>('selectChatModel', providerId, revision),
     subscribeChatModels: listener => {
       const signal = nativeBridge.chatModelsChanged;
       const handler: NativeCallback = payload => listener(parseJson<ChatModelsReply>(payload, { ok: false }));
@@ -195,7 +205,11 @@ export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBri
       try {
         open(page, requestId, payload => {
           const reply = parseReply(payload);
-          if (!reply?.ok) done({ ok: false, reason: reply?.reason || '无法打开设置。' });
+          if (reply?.ok && typeof reply.url === 'string' && reply.url) {
+            done({ ok: true, url: reply.url });
+          } else if (!reply?.ok) {
+            done({ ok: false, reason: reply?.reason || '无法打开设置。' });
+          }
         });
       } catch { done({ ok: false, reason: '无法打开设置，请重新启动桌宠后重试。' }); }
     }),
@@ -215,7 +229,48 @@ export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBri
     artifactEvidence: (sessionId, artifactId) => callJson<ToolExecution | null>('artifactEvidence', null, sessionId, artifactId),
     verifyArtifact: (sessionId, artifactId) => artifactJob<ArtifactCheck>('verifyArtifact', sessionId, artifactId),
     artifactContent: (sessionId, artifactId) => artifactJob<ArtifactContent>('artifactContent', sessionId, artifactId),
+    openArtifact: (sessionId, artifactId, mode) => new Promise<ArtifactCheck>((resolve) => {
+      const fn = nativeBridge.openArtifact;
+      const signal = nativeBridge.artifactChecked;
+      if (!fn || !signal) {
+        resolve({ ok: false, reason: 'check_unavailable' });
+        return;
+      }
+      const requestId = `open-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      let settled = false;
+      const done = (result: ArtifactCheck) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        signal.disconnect?.(handler);
+        resolve(result);
+      };
+      const handler: NativeCallback = (payload) => {
+        const value = parseJson<ArtifactCheck & { requestId?: string; sessionId?: string }>(payload, { ok: false });
+        if (value.requestId === requestId && value.sessionId === sessionId) done(value);
+      };
+      const timer = window.setTimeout(() => done({ ok: false, reason: 'check_timeout' }), 15000);
+      signal.connect(handler);
+      try {
+        fn(sessionId, artifactId, mode, requestId, (payload) => {
+          const ack = parseJson<ArtifactCheck>(payload, { ok: false });
+          if (!ack.ok) done(ack);
+        });
+      } catch {
+        done({ ok: false, reason: 'check_unavailable' });
+      }
+    }),
     snapshot: () => call('snapshot'),
+    stopCommandJob: (sessionId, jobId) => nativeBridge.stopCommandJob
+      ? callJson<boolean>('stopCommandJob', false, sessionId, jobId) : Promise.resolve(false),
+    turnFileChanges: (sessionId, turnId, fileId = 0) =>
+      callJson<TurnChangeResult>('turnFileChanges', { ok: false }, sessionId, turnId, fileId),
+    undoTurnFiles: (sessionId, turnId) =>
+      callJson<TurnChangeResult>('undoTurnFiles', { ok: false }, sessionId, turnId),
+    turnDiagnostics: (sessionId, turnId) =>
+      callJson<TurnDiagnostics | null>('turnDiagnostics', null, sessionId, turnId),
+    exportTurnDiagnostics: (sessionId, turnId) =>
+      callJson<DiagnosticsExport>('exportTurnDiagnostics', { ok: false, error: '请重启桌面端后重试' }, sessionId, turnId),
     toolExecutions: (sessionId, before = 0, limit = 100) =>
       callJson<ToolExecutionPage | null>('toolExecutions', null, sessionId, before, limit),
     subscribe,
@@ -265,7 +320,19 @@ export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBri
         content,
         clientSubmitId,
       ),
-    continueSessionWithAttachments: (sessionId, content, clientSubmitId, attachments) => {
+    continueSessionWithAttachments: (sessionId, content, clientSubmitId, attachments, delivery = 'queue') => {
+      const fnWithDelivery = nativeBridge.continueSessionWithAttachmentsDelivery;
+      if (fnWithDelivery) {
+        return callJson<SessionInputResponse>(
+          'continueSessionWithAttachmentsDelivery',
+          { result: { ok: false, reason: 'invalid_response', sessionId }, snapshot: parseSnapshot('{}') },
+          sessionId,
+          content,
+          clientSubmitId,
+          JSON.stringify(attachments || []),
+          delivery,
+        );
+      }
       // Never silently discard images when paired with an older desktop.
       const fn = nativeBridge.continueSessionWithAttachments;
       if (!fn) {
@@ -281,6 +348,22 @@ export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBri
         content,
         clientSubmitId,
         JSON.stringify(attachments || []),
+      );
+    },
+    updateQueuedInstruction: (sessionId, commandId, action, content = '') => {
+      if (!nativeBridge.updateQueuedInstruction) {
+        return Promise.resolve({
+          result: { ok: false, reason: 'controller_unavailable', sessionId, commandId },
+          snapshot: parseSnapshot('{}'),
+        });
+      }
+      return callJson<DiscussionControlResponse>(
+        'updateQueuedInstruction',
+        { result: { ok: false, reason: 'invalid_response', sessionId, commandId }, snapshot: parseSnapshot('{}') },
+        sessionId,
+        commandId,
+        action,
+        content,
       );
     },
     respondInteraction: (
@@ -442,7 +525,13 @@ export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBri
       if (!fn) { resolve({ ok: false, error: '当前桌面端不支持选择存放目录，请重启程序' }); return; }
       fn((payload) => resolve(parseJson<WorkspaceParentReply>(payload, { ok: false })));
     }),
-    startChat: (text, root, preset, attachments) => {
+    startChat: (text, root, preset, attachments, reasoningEffort = 'default') => {
+      if (nativeBridge.sendChatWithOptions) {
+        return callJson<ConfirmedTaskResponse>('sendChatWithOptions',
+          { result: { ok: false, error: '发送失败' }, snapshot: parseSnapshot('{}') },
+          text, root, preset, JSON.stringify(attachments || []), reasoningEffort);
+      }
+      if (reasoningEffort !== 'default') return Promise.reject(new Error('当前桌面端不支持思考强度，请重启程序'));
       // Image sends require the attachment-aware slot.
       const withAttachments = nativeBridge.sendChatWithPolicyAttachments;
       if (attachments?.length && !withAttachments) return Promise.reject(new Error('当前桌面端不支持图片发送，请重启程序'));
@@ -489,6 +578,18 @@ export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBri
     stopTask: (taskId) => call('stopTask', taskId),
     removeTask: (taskId) => call('removeTask', taskId),
     deleteSession: (sessionId) => callJson('deleteSession', { ok: false, error: '未知错误', snapshot: parseSnapshot('{}') }, sessionId),
+    renameSession: (sessionId, title) =>
+      nativeBridge.renameSession
+        ? callJson('renameSession', { ok: false, error: '重命名失败', snapshot: parseSnapshot('{}') }, sessionId, title)
+        : Promise.resolve({ ok: false, error: '当前环境不支持重命名', snapshot: parseSnapshot('{}') }),
+    archiveSession: (sessionId, archived = true) =>
+      nativeBridge.archiveSession
+        ? callJson('archiveSession', { ok: false, error: '归档失败', snapshot: parseSnapshot('{}') }, sessionId, archived)
+        : Promise.resolve({ ok: false, error: '当前环境不支持归档', snapshot: parseSnapshot('{}') }),
+    openWorkspaceFolder: (path) =>
+      nativeBridge.openWorkspaceFolder
+        ? callJson('openWorkspaceFolder', { ok: false, error: '打开文件夹失败' }, path)
+        : Promise.resolve({ ok: false, error: '当前为网页模式，已复制目录路径' }),
     attachHelperToTask: (memberId, taskId) => call('attachHelperToTask', memberId, taskId),
     addHelper: () => call('addHelper'),
     editHelper: (memberId) => call('editHelper', memberId),
@@ -497,28 +598,6 @@ export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBri
     dashboardStats: (days) => callJson('dashboardStats', { ok: false, stats: null }, days),
     usageStats: (days) => callJson('usageStats', { ok: false, stats: null }, days),
     providerBalances: (refresh) => balances(refresh),
-    beginEvaluation: (sessionId, criteria) =>
-      callJson(
-        'beginEvaluation',
-        {
-          result: { ok: false, reason: 'invalid_response', sessionId },
-          snapshot: parseSnapshot('{}'),
-        },
-        sessionId,
-        JSON.stringify(criteria),
-      ),
-    submitEvaluation: (sessionId, status, results, summary) =>
-      callJson(
-        'submitEvaluation',
-        {
-          result: { ok: false, reason: 'invalid_response', sessionId },
-          snapshot: parseSnapshot('{}'),
-        },
-        sessionId,
-        status,
-        JSON.stringify(results),
-        summary,
-      ),
     reworkRequest: (sessionId, note) =>
       callJson('reworkRequest', { ok: false, reason: 'invalid_response', sessionId }, sessionId, note),
     createReworkTask: (sessionId, note) =>
@@ -531,14 +610,52 @@ export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBri
         sessionId,
         note,
       ),
-    autoReview: (sessionId) =>
-      callJson(
-        'autoReview',
-        {
-          result: { ok: false, reason: 'invalid_response', sessionId },
-          snapshot: parseSnapshot('{}'),
-        },
-        sessionId,
+    scheduledJobs: () =>
+      callJson<ScheduledJobsReply>('scheduledJobs', { ok: false, jobs: [], error: '当前桌面端不支持定时委托，请重启程序' }),
+    saveScheduledJob: (draft) =>
+      callJson<ScheduledJobsReply>(
+        'saveScheduledJob',
+        { ok: false, jobs: [], error: '保存定时委托失败' },
+        JSON.stringify(draft),
+      ),
+    toggleScheduledJob: (jobId, enabled) =>
+      callJson<ScheduledJobsReply>(
+        'toggleScheduledJob',
+        { ok: false, jobs: [], error: '更新定时委托失败' },
+        jobId,
+        enabled,
+      ),
+    removeScheduledJob: (jobId) =>
+      callJson<ScheduledJobsReply>(
+        'removeScheduledJob',
+        { ok: false, jobs: [], error: '删除定时委托失败' },
+        jobId,
+      ),
+    runScheduledJobNow: (jobId) =>
+      callJson<RunScheduledJobReply>(
+        'runScheduledJobNow',
+        { ok: false, error: '触发定时委托失败' },
+        jobId,
+      ),
+    companionLife: () =>
+      callJson<CompanionLifeReply>('companionLife', { ok: false, error: '当前桌面端尚未更新日常观察舱接口，请重启程序' }),
+    triggerBiliSurfNow: () =>
+      callJson<CompanionActionReply>('triggerBiliSurfNow', { ok: false, error: '触发自主冲浪失败' }),
+    enableAutoBiliSurf: (everyMinutes = 180) =>
+      callJson<CompanionActionReply>('enableAutoBiliSurf', { ok: false, error: '开启自动冲浪失败' }, everyMinutes),
+    actCompanionComment: (commentId, action) =>
+      callJson<CompanionActionReply>('actCompanionComment', { ok: false, error: '操作评论记录失败' }, commentId, action),
+    deleteCompanionObservation: (obsId) =>
+      callJson<CompanionActionReply>('deleteCompanionObservation', { ok: false, error: '删除随笔失败' }, obsId),
+    writeCompanionDiaryNow: () =>
+      callJson<CompanionActionReply>('writeCompanionDiaryNow', { ok: false, error: '触发写日记失败' }),
+    companionStoryboard: (bvid) =>
+      callJson<CompanionStoryboardReply>('companionStoryboard', { ok: false, error: '读取分镜图失败' }, bvid),
+    saveCompanionLifeSettings: (patch) =>
+      callJson<CompanionActionReply>(
+        'saveCompanionLifeSettings',
+        { ok: false, error: '保存作息与互动设置失败' },
+        JSON.stringify(patch),
       ),
   };
 }

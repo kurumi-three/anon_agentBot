@@ -58,20 +58,18 @@ export function axisTicks(maxValue: number, count = 4): number[] {
   return ticks;
 }
 
-/** 通过率。分母为 0 时返回 null，由界面显示「—」而不是误导性的 0%。 */
-export function acceptanceRate(stats: DashboardStats | null): number | null {
-  const evaluations = stats?.evaluations;
-  if (!evaluations) return null;
-  const decided = evaluations.accepted + evaluations.rejected;
-  if (decided <= 0) return null;
-  return evaluations.accepted / decided;
-}
-
 /** 工具失败率。无调用时返回 null。 */
 export function toolFailureRate(stats: DashboardStats | null): number | null {
   const totals = stats?.totals;
   if (!totals || totals.toolCalls <= 0) return null;
   return totals.toolFailures / totals.toolCalls;
+}
+
+/** 工具成功率。无调用时返回 null，由界面显示「—」而不是误导性的 0%。 */
+export function toolSuccessRate(stats: DashboardStats | null): number | null {
+  const failureRate = toolFailureRate(stats);
+  if (failureRate === null) return null;
+  return Math.max(0, 1 - failureRate);
 }
 
 /** 百分比显示。null → 「—」，避免把「没有数据」渲染成 0%。 */

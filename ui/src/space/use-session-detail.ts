@@ -43,6 +43,7 @@ export function useSessionDetail(
       return;
     }
     let disposed = false;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
     setDetailLoading(true);
     void bridge
       .sessionDetail(selectedSessionId)
@@ -55,11 +56,13 @@ export function useSessionDetail(
       })
       .catch(() => {
         if (disposed) return;
-        setDetail(null);
+        setDetail(current => current?.session.id === selectedSessionId ? current : null);
         setDetailLoading(false);
+        retryTimer = setTimeout(() => setDetailRevision(value => value + 1), 1000);
       });
     return () => {
       disposed = true;
+      clearTimeout(retryTimer);
     };
   }, [
     conversationVisible,
@@ -77,9 +80,6 @@ export function useSessionDetail(
     focusedCard?.pendingCommandCount,
     focusedCard?.pendingInteractionCount,
     focusedCard?.controllable,
-    focusedCard?.evaluation?.id,
-    focusedCard?.evaluation?.status,
-    focusedCard?.evaluation?.stale,
     detailRevision,
   ]);
 

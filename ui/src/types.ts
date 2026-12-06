@@ -98,6 +98,8 @@ export type Task = {
   runtimeKind?: string;
   workspaceRoot?: string;
   filePreset?: string;
+  sessionId?: string;
+  origin?: string;
 };
 
 export type AgentTargetCapabilities = {
@@ -161,61 +163,6 @@ export type AgentSessionRecord = {
   completed_at?: string | null;
 };
 
-// 独立验收记录：与执行状态分开。stale = 会话在这次判定之后又产生了新产出。
-export type EvaluationStatus = 'evaluating' | 'accepted' | 'rejected' | 'blocked' | string;
-
-export type EvaluationCriterion = {
-  id: string;
-  label: string;
-  required: boolean;
-};
-
-export type EvaluationResult = {
-  id?: string;
-  label?: string;
-  passed?: boolean;
-  note?: string;
-  [key: string]: unknown;
-};
-
-export type SessionEvaluation = {
-  id: string;
-  session_id: string;
-  status: EvaluationStatus;
-  criteria: EvaluationCriterion[];
-  results: EvaluationResult[];
-  summary: string;
-  evaluator_id: string;
-  execution_version: number;
-  execution_completed_at: string;
-  created_at: string;
-  updated_at: string;
-  completed_at?: string | null;
-  currentVersion?: number;
-  stale?: boolean;
-};
-
-// 卡片上的验收显示态：pending=待验收，stale=旧结论已过期，其余同记录状态。
-export type AcceptanceState =
-  | ''
-  | 'pending'
-  | 'evaluating'
-  | 'accepted'
-  | 'rejected'
-  | 'blocked'
-  | 'stale';
-
-export type EvaluationResponse = {
-  result: {
-    ok: boolean;
-    reason: string;
-    sessionId: string;
-    executionStatus?: string;
-    evaluation?: SessionEvaluation | null;
-  };
-  snapshot: Snapshot;
-};
-
 export type ReworkRequest = {
   taskContract?: TaskContract;
   ok: boolean;
@@ -224,7 +171,6 @@ export type ReworkRequest = {
   title?: string;
   desc?: string;
   memberIds?: string[];
-  evaluationStatus?: string;
   taskId?: string;
 };
 
@@ -236,6 +182,8 @@ export type ReworkResponse = {
 export type AgentSessionCard = AgentSessionRecord & {
   /** Saved chat channel ("desktop", "qq", …); empty for tasks and discussions. */
   channel?: string;
+  /** Origin recorded on the harness spec ("manual", "scheduler", "desk", …). */
+  taskOrigin?: string;
   error?: string;
   errorReason?: 'provider_error' | 'network_error' | 'agent_error' | 'execution_error' | 'tool_budget' | 'tool_protocol' | 'question_timeout' | null;
   participants: AgentSessionParticipant[];
@@ -255,7 +203,6 @@ export type AgentSessionCard = AgentSessionRecord & {
   pendingCommandCount?: number;
   pendingInteractionCount?: number;
   controllable?: boolean;
-  evaluation?: SessionEvaluation | null;
 };
 
 export type AttachmentRefJson = {
@@ -277,6 +224,13 @@ export type AgentSessionMessage = {
   created_at: string;
 };
 
+export type DurationEstimate = {
+  turnId: string;
+  lowerMs: number;
+  upperMs: number;
+  sampleCount: number;
+};
+
 export type AgentSessionTurn = {
   retry_of_turn_id?: string;
   id: string;
@@ -288,6 +242,10 @@ export type AgentSessionTurn = {
   completed_at?: string | null;
 };
 
+export type BusySendMode = 'queue' | 'steer';
+
+export type QueueAction = 'edit' | 'remove' | 'steer';
+
 export type AgentSessionCommand = {
   id: string;
   session_id: string;
@@ -295,6 +253,8 @@ export type AgentSessionCommand = {
   target_agent_id: string;
   content: string;
   status: string;
+  delivery?: BusySendMode;
+  attachments?: AttachmentRefJson[];
   client_submit_id: string;
   result: Record<string, unknown>;
   error: string;
@@ -402,8 +362,9 @@ export type ArtifactVerification = {
 };
 export type Artifact = {
   id: string; sequence: number; session_id: string; execution_id: string;
+  turn_id?: string; tool_name?: string; presented?: boolean;
   workspace_root: string; path: string; sha256: string; size_bytes: number;
-  mtime_ns: number; created_at: string; verification: ArtifactVerification;
+  mtime_ns: number; created_at: string; description?: string; verification: ArtifactVerification;
 };
 export type ArtifactPage = {
   sessionId: string; items: Artifact[]; total: number; hasMore: boolean; nextBefore: number;
@@ -413,15 +374,55 @@ export type ArtifactContent = ArtifactCheck & {
   text?: string; truncated?: boolean; totalChars?: number; decodeErrors?: boolean;
 };
 
+export type CommandJob = { id: string; turnId: string; status: string; output: string };
+
+export type TurnThought = {
+  turn_id: string;
+  session_id: string;
+  round_number: number;
+  content: string;
+  created_at?: string;
+  updated_at?: string;
+  streaming?: boolean;
+};
+
+export type TurnWidget = {
+  id: string;
+  session_id: string;
+  turn_id: string;
+  round_number: number;
+  title: string;
+  html: string;
+  created_at: string;
+};
+
 export type ToolExecutionPage = {
   sessionId: string;
+  jobs?: CommandJob[];
+  thoughts?: TurnThought[];
+  widgets?: TurnWidget[];
   items: ToolExecution[];
   total: number;
   hasMore: boolean;
   nextBefore: number;
 };
 
+export type TurnFileChange = {
+  id: number; path: string; state: 'applied' | 'restoring' | 'undone';
+  created: number; uncertain: number; mixed: number;
+  syntaxStatus?: 'passed' | 'error' | 'unavailable' | null;
+  syntaxLine?: number | null; syntaxMessage?: string | null;
+};
+
+export type TurnChangeResult = {
+  ok: boolean; files?: TurnFileChange[]; settled?: boolean; diff?: string;
+  error?: string; conflicts?: string[];
+};
+
 export type AgentSessionDetail = {
+  fileChangeCounts?: Record<string, number>;
+  durationEstimate?: DurationEstimate | null;
+  compactionSummary?: string;
   filePolicy?: FilePolicy | null;
   filePolicyError?: string;
   harnessSpec?: { objective?: string; taskContract?: TaskContract; approvedPlan?: ApprovedPlan } | null;
@@ -429,8 +430,6 @@ export type AgentSessionDetail = {
   session: AgentSessionRecord;
   cancellable?: boolean;
   controllable?: boolean;
-  evaluation?: SessionEvaluation | null;
-  evaluationHistory?: SessionEvaluation[];
   participants: AgentSessionParticipant[];
   turns: AgentSessionTurn[];
   commands: AgentSessionCommand[];
@@ -553,7 +552,6 @@ export type KnowledgeCard = {
 export type WorkspaceFact = {
   sessionId: string;
   status: AgentSessionStatus;
-  acceptance?: AcceptanceState;
   active: boolean;
   terminal: boolean;
   needsAttention: boolean;
@@ -571,7 +569,6 @@ export type WorkspaceArtifact = {
   title?: string;
   topic?: string;
   status?: AgentSessionStatus;
-  acceptance?: AcceptanceState;
   participants?: AgentSessionParticipant[];
   participantCount?: number;
   messageCount?: number;
@@ -605,7 +602,7 @@ export type WorkspaceSnapshot = {
  *  也不持有预设表、不重算派生色，避免两边各有一套真相。 */
 export type ThemeState = {
   presetId: string;
-  /** "Light" | "Dark" | "Auto"（与 qfluentwidgets 的字面量一致） */
+  /** "Light" | "Dark" | "Auto" */
   mode: string;
   /** mode 已解析后的结果；Auto 的判定只在 Python 侧做一次。 */
   dark: boolean;
@@ -636,6 +633,7 @@ export type Snapshot = {
   workspace?: WorkspaceSnapshot;
   knowledge?: KnowledgeCard[];
   theme?: ThemeState;
+  busySendMode?: BusySendMode;
 };
 
 export type Selection =
@@ -661,14 +659,6 @@ export type StatsToolRow = {
   avgDurationMs: number | null;
 };
 
-export type StatsEvaluations = {
-  accepted: number;
-  rejected: number;
-  blocked: number;
-  evaluating: number;
-  total: number;
-};
-
 export type DashboardStats = {
   generatedAt: string;
   days: number;
@@ -677,11 +667,9 @@ export type DashboardStats = {
     messages: number;
     toolCalls: number;
     toolFailures: number;
-    evaluations: number;
   };
   series: StatsDayBucket[];
   tools: StatsToolRow[];
-  evaluations: StatsEvaluations;
 };
 
 /** dashboardStats 的原始回包；stats 为 null 表示后端聚合失败。 */
@@ -771,4 +759,212 @@ export type UsageStatsReply = {
   ok: boolean;
   reason?: string;
   stats: UsageStats | null;
+};
+
+export type ScheduleKind = 'daily' | 'weekly' | 'interval';
+export type ScheduledActionKind = 'task' | 'notify' | 'diary' | 'github_trending' | 'github_study';
+
+export type ScheduledTrigger = {
+  kind: ScheduleKind;
+  at?: string;
+  weekday?: number;
+  everyMinutes?: number;
+};
+
+export type ScheduledAction = {
+  kind: ScheduledActionKind;
+  title?: string;
+  body?: string;
+  desc?: string;
+  memberIds?: string[];
+  days?: number;
+  minStars?: number;
+  count?: number;
+  language?: string;
+  speak?: boolean;
+};
+
+export type ScheduledJob = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  schedule: ScheduledTrigger;
+  action: ScheduledAction;
+  lastRunAt: string;
+  nextRunAt?: string;
+  createdAt: string;
+};
+
+export type ScheduledJobDraft = {
+  id?: string;
+  name: string;
+  enabled?: boolean;
+  schedule: ScheduledTrigger;
+  action: ScheduledAction;
+};
+
+export type ScheduledJobsReply = {
+  ok: boolean;
+  jobs: ScheduledJob[];
+  job?: ScheduledJob;
+  error?: string;
+};
+
+export type RunScheduledJobReply = {
+  ok: boolean;
+  kind?: ScheduledActionKind;
+  jobs?: ScheduledJob[];
+  taskId?: string;
+  sessionId?: string;
+  started?: boolean;
+  message?: string;
+  error?: string;
+  snapshot?: Snapshot;
+};
+
+export type CompanionSoulHistoryItem = {
+  id: string;
+  createdAt: string;
+  reason: string;
+  portrait: string;
+  chars: number;
+  preview: string;
+};
+
+export type CompanionObservationItem = {
+  id: string;
+  createdAt: string;
+  source: string;
+  summary: string;
+  reaction: string;
+  expressionNote: string;
+  score?: number;
+};
+
+export type CompanionCommentItem = {
+  id: string;
+  createdAt: string;
+  bvid: string;
+  message: string;
+  score: number;
+  status: 'draft' | 'posted';
+  rpid?: string;
+};
+
+export type CompanionTimelineItem = {
+  id: string;
+  kind: 'video' | 'observation' | 'dynamic';
+  timestamp: string;
+  bvid?: string;
+  url?: string;
+  title: string;
+  author?: string;
+  cover?: string;
+  duration?: string;
+  views?: number;
+  likes?: number;
+  hasStoryboard?: boolean;
+  visualSummary?: string;
+  danmakuHotspots?: string[];
+  myActions?: string[];
+  dynamicText?: string;
+  observations: CompanionObservationItem[];
+  comments: CompanionCommentItem[];
+};
+
+export type CompanionDiaryItem = {
+  day: string;
+  path?: string;
+  content: string;
+};
+
+export type CompanionBioClock = {
+  enabled: boolean;
+  activeStart: string;
+  activeEnd: string;
+  minIntervalMinutes: number;
+  maxIntervalMinutes: number;
+  maxDailySurfs: number;
+  todaySurfCount: number;
+  nextSurfAt: string;
+  lastSurfAt: string;
+  deferredReason: string;
+  isSleepingNow: boolean;
+};
+
+export type CompanionLifeSettingsPatch = {
+  commentMode?: 'auto' | 'draft';
+  maxDailyComments?: number;
+  preferredTopics?: string;
+  bioEnabled?: boolean;
+  activeStart?: string;
+  activeEnd?: string;
+  minIntervalMinutes?: number;
+  maxIntervalMinutes?: number;
+  maxDailySurfs?: number;
+  rerollNext?: boolean;
+};
+
+export type CompanionLifeReply = {
+  ok: boolean;
+  error?: string;
+  assistant?: {
+    name: string;
+    active: boolean;
+    stage: string;
+    soulPreview: string;
+    soulContent: string;
+    historyCount: number;
+    history: CompanionSoulHistoryItem[];
+  };
+  vitals?: {
+    isSurfing: boolean;
+    activeSessionId: string;
+    activeSessionTitle: string;
+    surfJobId: string;
+    surfJobEnabled: boolean;
+    nextSurfAt: string;
+    lastSurfAt: string;
+    bioClock?: CompanionBioClock;
+    mood: number;
+    moodLabel: string;
+    shareUrge: number;
+    shareLabel: string;
+    hasSessdata: boolean;
+    sessdataSource: string;
+    hasBiliJct: boolean;
+    commentMode: 'draft' | 'auto' | string;
+    preferredTopics: string;
+    seenCount: number;
+    todayWatchedCount: number;
+    todayObservationCount: number;
+    todayPostedCount: number;
+    draftCommentCount: number;
+    maxDailyComments: number;
+  };
+  timeline?: CompanionTimelineItem[];
+  diaries?: CompanionDiaryItem[];
+  todayLogicalDay?: string;
+  hasTodayDiary?: boolean;
+};
+
+export type CompanionActionReply = {
+  ok: boolean;
+  alreadyRunning?: boolean;
+  started?: boolean;
+  written?: boolean;
+  day?: string;
+  taskId?: string;
+  sessionId?: string;
+  message?: string;
+  error?: string;
+  life?: CompanionLifeReply;
+  snapshot?: Snapshot;
+};
+
+export type CompanionStoryboardReply = {
+  ok: boolean;
+  bvid?: string;
+  dataUrl?: string;
+  error?: string;
 };

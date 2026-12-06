@@ -16,8 +16,9 @@
 | `use-session-detail.ts` | 当前会话详情、增量消息、结构变化后的刷新 | 仅会话布局激活详情同步；切换范围时丢弃迟到结果并清理旧订阅 |
 | `use-session-view.ts` | 从会话、事件与快照派生展示数据 | 不发送桥接命令 |
 | `use-task-actions.ts` | 创建、启动、停止、删除任务及计划审批 | 统一处理忙碌状态、重复提交与结果未确认提示 |
-| `ModelSwitcher.tsx` | 默认聊天模型快捷选择 | 通过 `chatModels` / `selectChatModel` 与 `chatModelsChanged` 同步，丢弃迟到响应，卸载时退订 |
-| `use-settings.ts`、`SettingsOverlay.tsx` | 请求设置地址、显示加载状态与设置 iframe | 新请求或关闭操作取消旧请求的等待，旧结果不能重新打开设置 |
+| `ModelSwitcher.tsx` | 默认聊天模型快捷选择与会话思考入口 | 通过 `chatModels` / `selectChatModel` 与 `chatModelsChanged` 同步，丢弃迟到响应，卸载时退订 |
+| `ReasoningSelector.tsx` | 当前会话的思考强度 | 通过 `sessionReasoning` / `setSessionReasoning` 读取能力与带版本写入，切换会话或模型后丢弃迟到响应，新对话由首次发送保存选择 |
+| `use-settings.ts`、`SettingsOverlay.tsx` | 请求设置地址、预热并保留设置 iframe、管理跨 iframe 焦点 | 新请求或关闭操作取消旧请求的等待，旧结果不能重新打开设置。关闭后 iframe 为 inert 并恢复原焦点，打开时隔离背景焦点。向设置页发送可见性消息，隐藏时暂停状态轮询并取消应用识别 |
 | `ConversationLayout.tsx`、`WorkspaceHeader.tsx` | 会话主体、详情面板与顶栏布局 | 接收属性和回调，不创建独立业务生命周期 |
 | `tool-display.ts`、`builtin-tools.ts` | 工具活动的名称、分类与副标题 | 独立于页面注册表，只影响展示 |
 
@@ -155,3 +156,6 @@ disposeSettings();
 
 运行命令与入口见 [前端说明](../../README.md)，目录规则见
 [开发与协作规范](../../../docs/development-standards.md)。
+
+
+HTTP 桥接在连接恢复或服务端要求重同步时发送本地 `bridge.resync` 事件。当前会话通过 `use-session-detail.ts` 重新读取详情，`use-runtime-events.ts` 清理过期流式状态，执行记录组件重新查询工具、思考记录和后台命令。快照刷新采用单请求与版本检查，失败重试和最后一个订阅退出时的清理归 HTTP 桥接管理。会话详情请求失败会保留当前会话记录并重试，切换会话或卸载会清理重试定时器。

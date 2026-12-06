@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { AdminClient } from './api';
 import { QQEmojiClassifier, QQEmojiReadiness } from './QQEmojiTools';
 import { Modal, Notice, Pager, ResourceStatus, useResource } from './common';
+import { confirmAction } from '../components/ConfirmDialog';
 
 export type Emoji = { id: string; name: string; mediaType: string; bytes: number; frames: number; emotions: string[]; tags: string[]; enabled: boolean; description?: string; labelSource?: string };
 type SyncResult = { total: number; processed: number; imported: number; duplicates: number; failed: number; remaining: number; note: string; errors: string[] };
@@ -112,7 +113,14 @@ export function QQEmojiLibrary({ client, settingsRevision = '', settingsDirty = 
     } finally { if (mounted.current) setBusy(false); }
   };
   const remove = async (item: Emoji) => {
-    if (!data || busy || !window.confirm('删除表情“' + item.name + '”？尚未发送的该表情也会停止发送。')) return;
+    if (!data || busy) return;
+    const ok = await confirmAction({
+      title: `删除表情「${item.name}」？`,
+      description: '尚未发送的该表情也会停止发送。',
+      confirmLabel: '删除',
+      tone: 'danger',
+    });
+    if (!ok) return;
     setBusy(true); setFeedback('');
     try { publish(await client.request<Catalog>(path + '/' + item.id, 'DELETE', { revision: data.revision })); setFeedback('表情已删除'); }
     catch (e) { setFailed(true); setFeedback(e instanceof Error ? e.message : '删除失败'); }

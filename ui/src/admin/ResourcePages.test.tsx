@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AdminClient } from './api';
-import { BackupPage, DiagnosticsPage, PacksPage, ProjectsPage } from './ResourcePages';
+import { BackupPage, DiagnosticsPage, PacksPage, SkillsPage } from './ResourcePages';
 
 const fixture = vi.hoisted(() => ({ values: {} as Record<string, unknown> }));
 vi.mock('./common', async importOriginal => ({
@@ -16,13 +16,6 @@ const client = new AdminClient('test-only');
 
 describe('resource pages present human-readable controls', () => {
   beforeEach(() => { fixture.values = {}; });
-
-  it('shows project name, current status and actions without dumping records', () => {
-    fixture.values['/resources/projects'] = { revision: 'secret-revision', items: [{ id: 'p1', name: '项目甲', path: 'E:/project', createdAt: '', is_active: true }] };
-    const html = renderToStaticMarkup(<ProjectsPage client={client} />);
-    expect(html).toContain('项目甲'); expect(html).toContain('当前项目'); expect(html).toContain('移除登记');
-    expect(html).not.toContain('secret-revision'); expect(html).not.toContain('json-view');
-  });
 
   it('shows pack counts and enable controls', () => {
     fixture.values['/resources/packs'] = { revision: 'secret-revision', items: [{ id: 'p', name: '资料包', description: '用途说明', version: '1', enabled: false, keywords: ['写作'], directory: 'writing', knowledge_count: 3, skill_count: 2 }] };
@@ -64,10 +57,38 @@ describe('resource pages present human-readable controls', () => {
   });
 
   it('gives useful empty states', () => {
-    fixture.values['/resources/projects'] = { items: [], revision: '' };
     fixture.values['/resources/packs'] = { items: [], revision: '' };
-    expect(renderToStaticMarkup(<ProjectsPage client={client} />)).toContain('还没有项目');
     expect(renderToStaticMarkup(<PacksPage client={client} />)).toContain('还没有本地知识包');
+    fixture.values['/resources/skills'] = { items: [], skillsDir: 'E:/data/skills', revision: '' };
+    const emptySkills = renderToStaticMarkup(<SkillsPage client={client} />);
+    expect(emptySkills).toContain('还没有安装任何 SKILL.md 技能');
+    expect(emptySkills).toContain('E:/data/skills');
+  });
 
+  it('renders SKILL.md items with reference counts and lifecycle controls', () => {
+    fixture.values['/resources/skills'] = {
+      revision: 'rev-skills',
+      skillsDir: 'E:/data/skills',
+      items: [
+        {
+          id: 'pdf-tools',
+          name: 'pdf-tools',
+          description: '提取 PDF 文本和表格',
+          enabled: true,
+          directory: 'E:/data/skills/pdf-tools',
+          path: 'E:/data/skills/pdf-tools/SKILL.md',
+          body: '## 步骤\n1. 读取文件',
+          reference_count: 2,
+          script_count: 1,
+        },
+      ],
+    };
+    const html = renderToStaticMarkup(<SkillsPage client={client} />);
+    expect(html).toContain('pdf-tools');
+    expect(html).toContain('2 份参考资料');
+    expect(html).toContain('1 个脚本');
+    expect(html).toContain('导入 ZIP 技能包');
+    expect(html).toContain('新建 SKILL.md');
+    expect(html).toContain('>停用</button>');
   });
 });

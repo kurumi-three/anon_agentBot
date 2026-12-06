@@ -1,46 +1,741 @@
-.market-summary p { margin: 8px 0 0; }
-.plugin-toolbar { flex-wrap: wrap; }
-.plugin-toolbar > select { width: auto; min-width: 110px; }
-.plugin-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 18px; }
-.plugin-card { display: flex; flex-direction: column; gap: 14px; margin-bottom: 0; min-width: 0; }
-.plugin-card:hover { border-color: var(--input-border); box-shadow: var(--card-shadow-hover); }
-.plugin-card p { margin-bottom: 0; line-height: 1.65; overflow-wrap: anywhere; }
-.plugin-card .form-actions { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border); flex-wrap: wrap; }
-.plugin-card-title { display: flex; gap: 12px; align-items: center; }
-.plugin-card-title h2 { margin: 0 0 4px; }
-.plugin-icon {
-  display: grid; place-items: center; width: 42px; height: 42px; flex-shrink: 0;
-  border-radius: 12px; background: var(--accent-soft); color: var(--accent);
-  border: 1px solid var(--border); font-size: 20px; font-weight: 600;
+/* ══ Native DeepSeek Harness (DSH) Plugins Settings Surface 1:1 ══
+ * Mirrors:
+ * - PluginsSettingsSection.module.css (unboxed max-width 760px section + underline tabs)
+ * - PluginCard.module.css (clean 16px hairline cards, stacked title/desc, single footer)
+ * - fields.module.css (hairline-divided vertical fields & crisp switch rows)
+ * - PluginInventorySettingsTab.module.css (2-column compact cards + dl facts)
+ */
+
+.dsh-plugins-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 780px;
+  color: var(--ink);
 }
-.plugin-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+.dsh-plugins-heading-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dsh-plugins-heading-block h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.dsh-plugins-intro {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+/* Underline tabs */
+.dsh-plugin-tabs {
+  display: flex;
+  align-items: flex-end;
+  gap: 22px;
+  border-bottom: 1px solid var(--border);
+  margin-top: 2px;
+}
+
+.dsh-plugin-tab {
+  position: relative;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  padding: 7px 1px 9px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.dsh-plugin-tab:hover:not(:disabled),
+.dsh-plugin-tab[data-active="true"] {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink);
+}
+
+.dsh-plugin-tab[data-active="true"] {
+  font-weight: 600;
+}
+
+.dsh-plugin-tab[data-active="true"]::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--ink);
+}
+
+.dsh-plugin-tabpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+  padding-top: 2px;
+}
+
+/* Unboxed group header (no outer .panel box!) */
+.dsh-plugin-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dsh-mcp-group {
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.dsh-group-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.dsh-group-bar-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dsh-group-bar-title h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.dsh-group-bar-title span {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.dsh-group-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Minimal DSH Ghost / Pill Buttons */
+.dsh-ghost-btn {
+  min-height: 28px;
+  padding: 3px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--secondary);
+  font-size: 12.5px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.dsh-ghost-btn:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--input-border);
+  background: var(--subtle);
+}
+
+.dsh-ghost-btn.primary {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--surface);
+}
+
+.dsh-ghost-btn.primary:hover:not(:disabled) {
+  opacity: 0.88;
+}
+
+.dsh-ghost-btn.subtle-danger {
+  color: var(--muted);
+  border-color: transparent;
+}
+
+.dsh-ghost-btn.subtle-danger:hover:not(:disabled) {
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-color: transparent;
+}
+
+/* ══ DSH PluginCard (`PluginCard.module.css`) ══ */
+.dsh-pcard-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dsh-pcard {
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  transition: border-color .16s ease, background-color .16s ease, box-shadow .16s ease;
+}
+
+.dsh-pcard:hover {
+  border-color: var(--input-border);
+}
+
+.dsh-pcard.is-open {
+  border-color: var(--input-border);
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.05);
+}
+
+.dsh-pcard-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 16px;
+}
+
+.dsh-pcard-head-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dsh-pcard-head-main.is-clickable {
+  cursor: pointer;
+}
+
+.dsh-pcard-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dsh-pcard-name {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.dsh-pcard-desc {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.dsh-pcard-trailing {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.dsh-pcard-disclosure {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--subtle);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.dsh-pcard-disclosure:hover:not(:disabled) {
+  border-color: var(--input-border);
+}
+
+.dsh-pcard-disclosure svg {
+  color: var(--muted);
+  transition: transform .16s ease;
+}
+
+.dsh-pcard-disclosure.is-open svg {
+  transform: rotate(180deg);
+}
+
+.dsh-pcard-notes {
+  display: grid;
+  gap: 6px;
+  margin: 0 16px 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+
+.dsh-pcard-notes p {
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.dsh-pcard-body {
+  margin: 0 16px;
+  padding: 4px 0 12px;
+  border-top: 1px solid var(--border);
+}
+
+/* ══ Inside DSH Card Form (`fields.module.css` + `PluginCard.module.css`) ══ */
+.dsh-card-form {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.dsh-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 0;
+}
+
+.dsh-field + .dsh-field {
+  border-top: 1px solid var(--border);
+}
+
+.dsh-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dsh-field-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dsh-field-label {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--ink);
+  margin: 0;
+}
+
+.dsh-field-control input[type="text"],
+.dsh-field-control input[type="password"],
+.dsh-field-control input[type="number"] {
+  width: 100%;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--input-border);
+  background: var(--subtle);
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.dsh-field-control textarea {
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--input-border);
+  background: var(--subtle);
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.dsh-field-control input:focus,
+.dsh-field-control textarea:focus {
+  background: var(--surface);
+  border-color: var(--accent);
+  outline: none;
+}
+
+.dsh-field-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+/* Borderless clean disclosure folds inside DSH Card */
+.dsh-card-fold {
+  border-top: 1px solid var(--border);
+  padding: 10px 0 2px;
+  margin: 0;
+}
+
+.dsh-card-fold > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--secondary);
+  padding: 4px 0;
+  user-select: none;
+}
+
+.dsh-card-fold > summary:hover {
+  color: var(--ink);
+}
+
+.dsh-card-fold-body {
+  padding-top: 4px;
+}
+
+/* Single bottom footer inside DSH Card (`PluginCard.module.css` .footer) */
+.dsh-pcard-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 0 2px;
+  margin-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.dsh-pcard-footer-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.dsh-link-btn {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.dsh-link-btn:hover {
+  text-decoration: underline;
+  background: transparent;
+}
+
+.dsh-pcard-footer-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.dsh-discard-btn,
+.dsh-save-btn {
+  min-height: 30px;
+  padding: 5px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.dsh-discard-btn {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--secondary);
+}
+
+.dsh-discard-btn:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--input-border);
+}
+
+.dsh-save-btn {
+  border: 1px solid var(--ink);
+  background: var(--ink);
+  color: var(--surface);
+  font-weight: 500;
+}
+
+.dsh-discard-btn:disabled,
+.dsh-save-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.dsh-empty-line {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.dsh-available-drawer {
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+
+.dsh-available-drawer > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--secondary);
+  user-select: none;
+}
+
+.dsh-available-drawer[open] > summary {
+  margin-bottom: 10px;
+}
+
+/* ══ DSH 2-Column Plugin Inventory (`PluginInventorySettingsTab.module.css`) ══ */
+.dsh-inv-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  color: var(--muted);
+}
+
+.dsh-inv-search > svg {
+  position: absolute;
+  left: 12px;
+  pointer-events: none;
+}
+
+.dsh-inv-search input {
+  width: 100%;
+  height: 36px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0 14px 0 36px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.dsh-inv-search input:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.dsh-inv-catalog {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.dsh-inv-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dsh-inv-group + .dsh-inv-group {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+}
+
+.dsh-inv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dsh-inv-card {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.dsh-inv-card[data-open="true"] {
+  border-color: var(--input-border);
+  box-shadow: 0 3px 12px rgba(15, 23, 42, 0.05);
+}
+
+.dsh-inv-card-btn,
+.dsh-inv-card-static {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  width: 100%;
+  min-height: 54px;
+  border: 0;
+  padding: 12px 14px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+.dsh-inv-card-btn {
+  cursor: pointer;
+}
+
+.dsh-inv-card-btn:hover,
+.dsh-inv-card[data-open="true"] > .dsh-inv-card-btn {
+  background: var(--subtle);
+}
+
+.dsh-inv-main-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.dsh-inv-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-inv-id {
+  display: block;
+  color: var(--muted);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  line-height: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-inv-static-desc {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--secondary);
+  line-height: 1.45;
+}
+
+.dsh-inv-trailing {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.dsh-inv-card[data-open="true"] .dsh-inv-trailing svg {
+  transform: rotate(180deg);
+}
+
+.dsh-inv-details {
+  border-top: 1px solid var(--border);
+  padding: 10px 14px 12px;
+  background: var(--subtle);
+}
+
+.dsh-inv-facts {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 6px 10px;
+  margin: 0;
+}
+
+.dsh-inv-facts div {
+  display: contents;
+}
+
+.dsh-inv-facts dt {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 18px;
+}
+
+.dsh-inv-facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* Status capsules & helper tags */
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--secondary);
+  background: var(--subtle);
+  border: 1px solid transparent;
+}
+
+.status-badge.good {
+  color: var(--success);
+  background: var(--success-bg);
+}
+
+.status-badge.warn {
+  color: var(--warning);
+  background: var(--warning-bg);
+}
+
+.status-badge.bad {
+  color: var(--danger);
+  background: var(--danger-bg);
+}
+
+.status-badge.dev-tag {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.plugin-live-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.plugin-status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+.plugin-status-dot.good { background: var(--success); }
+.plugin-status-dot.warn { background: var(--warning); }
+.plugin-status-dot.bad { background: var(--danger); }
+
+.plugin-tags { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 .plugin-tags span {
   display: inline-flex; align-items: center; gap: 5px;
   color: var(--secondary); background: var(--subtle);
-  border: 1px solid var(--border); border-radius: 6px;
-  font-size: 11px; padding: 3px 8px;
+  border-radius: 6px; font-size: 11px; padding: 2px 7px;
 }
-.plugin-tags span.live {
-  color: var(--success); background: var(--success-bg); border-color: transparent; font-weight: 500;
-}
-.plugin-tags span.warn-tag {
-  color: var(--warning); background: var(--warning-bg); border-color: transparent; font-weight: 500;
-}
-.plugin-tags span.dev-tag {
-  color: var(--accent); background: var(--accent-soft); border-color: transparent; font-weight: 500;
-}
-.plugin-live-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .plugin-config-field { display: grid; gap: 6px; }
 .plugin-config-label { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .plugin-required { font-style: normal; font-size: 11px; color: var(--danger); }
 .plugin-secret-badge { font-size: 11px; color: var(--success); background: var(--success-bg); padding: 1px 6px; border-radius: 5px; font-weight: 500; }
-.plugin-clear-secret { font-size: 12px; color: var(--muted); font-weight: 400; }
-.editor { max-height: calc(100vh - 32px); overflow-y: auto; }
-/* Official plugins (decision 0014): a warm warning tone for restart and environment notices. */
-.official-plugins .plugin-grid { margin-top: 12px; }
-.status-badge.warn { color: var(--warning); background: var(--warning-bg); }
-.official-warning { color: var(--warning); font-size: 13px; }
-.plugin-section-title { margin: 26px 0 14px; }
-
+.plugin-clear-secret { font-size: 12px; color: var(--muted); }
+.official-warning { color: var(--warning); font-size: 12.5px; margin: 4px 0 0; }
 .plugin-tool { display: grid; gap: 8px; }
 .plugin-tool p { margin: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 680px) {
+  .dsh-pcard-header-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .dsh-pcard-trailing {
+    justify-content: flex-end;
+  }
+  .dsh-inv-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

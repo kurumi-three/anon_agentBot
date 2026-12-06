@@ -9,9 +9,8 @@
 import type { ReactNode } from 'react';
 import type { AgentSessionCard, Snapshot } from '../types';
 import type { TaskBridgeClient } from '../bridge';
-import { Dashboard } from '../components/Dashboard';
+import { CompanionLifePage } from '../components/CompanionLifePage';
 import { TasksPage } from '../components/TasksPage';
-import { UsagePage } from '../components/UsagePage';
 import { spacePages } from './pages';
 import { createSpaceRegistry, type SpaceRegistry } from './registry';
 
@@ -22,20 +21,21 @@ export interface SpacePagesContext {
   snapshot: Snapshot;
   sessions: AgentSessionCard[];
   attentionCount: number;
-  reviewCount: number;
   /** 聚焦主输入框（概览页的「新对话」入口）。 */
   focusComposer: () => void;
   /** 选中并跟随某个会话；由外壳决定是否切到工作台。 */
   openSession: (id: string) => void;
   openAttention: () => void;
-  openReview: () => void;
   navigate: (page: string) => void;
   startTask: (id: string) => void;
   stopTask: (id: string) => void;
   removeTask: (id: string) => void;
   openTaskDialog: () => void;
-  /** 打开管理后台（默认分区）。 */
-  openSettings: () => void;
+  taskComposer?: ReactNode;
+  applySnapshot?: (snapshot: Snapshot) => Snapshot;
+  setMessage?: (message: string) => void;
+  /** 打开管理后台（可选指定目标分区，如 'soul' 或 'models'）。 */
+  openSettings: (page?: string) => void;
 }
 
 export function registerBuiltinPages(registry: SpaceRegistry<SpacePagesContext>): void {
@@ -56,17 +56,41 @@ export function registerBuiltinPages(registry: SpaceRegistry<SpacePagesContext>)
     title: spacePages.tasks.title,
     description: spacePages.tasks.description,
     icon: 'tasks',
-    group: 'primary',
-    order: 20,
+    group: 'secondary',
+    order: 10,
     badge: 'tasks',
-    render: (context) => (
+    render: (context) => context.taskComposer || (
       <TasksPage
+        bridge={context.bridge}
         tasks={context.snapshot.tasks}
         ready={Boolean(context.bridge)}
         onStart={context.startTask}
         onStop={context.stopTask}
         onRemove={context.removeTask}
         onCreate={context.openTaskDialog}
+        onOpenSession={context.openSession}
+        onApplySnapshot={context.applySnapshot}
+        onNotice={context.setMessage}
+      />
+    ),
+  });
+
+  registry.registerPage({
+    id: 'life',
+    title: spacePages.life.title,
+    description: spacePages.life.description,
+    icon: 'life',
+    group: 'more',
+    order: 10,
+    render: (context) => (
+      <CompanionLifePage
+        bridge={context.bridge}
+        assistantName={context.snapshot.assistant?.name || 'anon'}
+        ready={Boolean(context.bridge)}
+        onOpenSession={context.openSession}
+        onOpenSettings={(page) => context.openSettings(page)}
+        onApplySnapshot={context.applySnapshot}
+        onNotice={context.setMessage}
       />
     ),
   });
@@ -76,49 +100,14 @@ export function registerBuiltinPages(registry: SpaceRegistry<SpacePagesContext>)
     title: spacePages.archive.title,
     description: spacePages.archive.description,
     icon: 'archive',
-    group: 'secondary',
-    order: 10,
+    group: 'more',
+    order: 20,
     layout: 'conversation',
     render: context => context.conversation,
   });
 
-  registry.registerPage({
-    id: 'dashboard',
-    title: spacePages.dashboard.title,
-    description: spacePages.dashboard.description,
-    icon: 'dashboard',
-    group: 'more',
-    order: 10,
-    render: (context) => (
-      <Dashboard
-        bridge={context.bridge}
-        snapshot={context.snapshot}
-        sessions={context.sessions}
-        attentionCount={context.attentionCount}
-        reviewCount={context.reviewCount}
-        onCreate={context.focusComposer}
-        onSession={context.openSession}
-        onAttention={context.openAttention}
-        onReview={context.openReview}
-        onTasks={() => context.navigate('tasks')}
-        onArchive={() => context.navigate('archive')}
-      />
-    ),
-  });
-
-  registry.registerPage({
-    id: 'usage',
-    title: spacePages.usage.title,
-    description: spacePages.usage.description,
-    icon: 'usage',
-    group: 'more',
-    order: 20,
-    render: (context) => (
-      <UsagePage bridge={context.bridge} onOpenSettings={context.openSettings} />
-    ),
-  });
-
-  // 设置分区：第一个注册的成为侧栏「设置」的落点，与改造前一致。
+  // 设置分区：第一个注册的成为侧栏「设置」的落点（默认进通用设置）。
+  registry.registerSettingsSection({ id: 'general', title: '通用设置', adminPage: 'general' });
   registry.registerSettingsSection({ id: 'models', title: '模型配置', adminPage: 'models' });
   registry.registerSettingsSection({ id: 'speech', title: '语音', adminPage: 'speech' });
   registry.registerSettingsSection({ id: 'vision', title: '视觉', adminPage: 'vision' });

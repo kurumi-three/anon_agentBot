@@ -1,13 +1,24 @@
 import { BackupRestore } from './BackupRestore';
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import type { AdminClient } from './api';
 import { ActionStatus, useAdminAction } from './actions';
-import { Empty, Modal, Notice, ResourceStatus, useResource } from './common';
+import { Empty, Notice, ResourceStatus, useResource } from './common';
 import './resources.css';
 import { serviceErrorText, serviceStateText } from './serviceStatus';
 
-type Project = { id: string; name: string; path: string; is_active: boolean; createdAt: string };
 type Pack = { id: string; name: string; description: string; version: string; enabled: boolean; keywords: string[]; directory: string; knowledge_count: number; skill_count: number };
+type SkillItem = {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  directory: string;
+  path: string;
+  body: string;
+  reference_count: number;
+  script_count: number;
+};
+type SkillListing = { items: SkillItem[]; skillsDir?: string; revision: string };
 type Listing<T> = { items: T[]; revision: string };
 type Service = { state?: string; enabled?: boolean; running?: boolean; paused?: boolean; error?: string | null; lastError?: string | null; exists?: boolean; updated_at?: string | null; consecutiveFailures?: number; retryDelaySeconds?: number; nextRetryAt?: string | null };
 type Watcher = { enabled: boolean; config_error?: string | null; effective_watch_dirs?: string[]; interval_seconds?: number; runtime: Service; context: { exists: boolean; error?: string | null; captured_at?: string | null; age_seconds?: number | null; changed_files_count?: number; active_file?: string | null; summary?: string | null } };
@@ -23,20 +34,279 @@ function Badge({ children, tone = '' }: { children: ReactNode; tone?: string }) 
 function Detail({ label, children }: { label: string; children: ReactNode }) { return <div className="resource-detail"><dt>{label}</dt><dd>{children || '暂无'}</dd></div>; }
 function date(value?: string | null) { if (!value) return '暂无记录'; const parsed = new Date(value); return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString('zh-CN'); }
 
-export function ProjectsPage({ client }: { client: AdminClient }) {
-  const resource = useResource<Listing<Project>>(client, '/resources/projects');
-  const action = useAdminAction(client, 'projects', resource.reload);
-  const [adding, setAdding] = useState(false);
-  const [name, setName] = useState('');
-  const [path, setPath] = useState('');
-  const [removing, setRemoving] = useState<Project | null>(null);
-  return <>
-    <Heading title="项目" description="登记项目目录，选择桌宠当前关注的项目。"><button disabled={action.busy} onClick={resource.reload}>刷新</button><button className="primary" disabled={action.busy || !resource.data} onClick={() => setAdding(true)}>登记项目</button></Heading>
-    <ResourceStatus {...resource} /><ActionStatus action={action} />
-    {resource.data && <section className="panel" data-resource="projects"><h2>已登记项目 · {resource.data.items.length}</h2>{resource.data.items.length ? resource.data.items.map(item => <article className="resource-row" key={item.id}><div className="resource-main"><h3>{item.name} {item.is_active && <Badge tone="good">当前项目</Badge>}</h3><p className="resource-path">{item.path}</p><small className="muted">登记于 {date(item.createdAt)}</small></div><div className="resource-actions"><button disabled={action.busy || item.is_active} onClick={() => void action.run({ action: 'project.activate', id: item.id, revision: resource.data!.revision }, '切换项目')}>{item.is_active ? '正在关注' : '设为当前项目'}</button><button className="danger" disabled={action.busy} onClick={() => setRemoving(item)}>移除登记</button></div></article>) : <Empty>还没有项目。登记目录后，桌宠可跟随项目切换工作上下文。</Empty>}</section>}
-    {adding && <Modal title="登记项目" onClose={() => setAdding(false)}><form className="form-stack" onSubmit={async e => { e.preventDefault(); if (await action.run({ action: 'project.add', path: path.trim(), name: name.trim(), revision: resource.data!.revision }, '登记项目')) { setAdding(false); setName(''); setPath(''); } }}><label>项目名称（可选）<input value={name} maxLength={200} onChange={e => setName(e.target.value)} placeholder="留空使用文件夹名称" /></label><label>项目目录<input required value={path} maxLength={4000} onChange={e => setPath(e.target.value)} placeholder="例如 E:\MyProject" /></label><p className="muted">填写本机已有的文件夹。用于编码委托时，请选择 Git 仓库根目录。</p><ActionStatus action={action} /><div className="form-actions"><button type="button" onClick={() => setAdding(false)}>取消</button><button className="primary" disabled={action.busy || !path.trim()}>登记</button></div></form></Modal>}
-    {removing && <Modal title="移除项目登记" onClose={() => setRemoving(null)}><p>移除“{removing.name}”的登记？项目文件会保留。</p>{removing.is_active && <p className="muted">当前项目将自动切换到剩余列表的第一个项目。</p>}<div className="form-actions"><button onClick={() => setRemoving(null)}>取消</button><button className="danger" disabled={action.busy} onClick={async () => { if (await action.run({ action: 'project.remove', id: removing.id, revision: resource.data!.revision }, '移除登记')) setRemoving(null); }}>移除登记</button></div><ActionStatus action={action} /></Modal>}
-  </>;
+export function SkillsPage({ client }: { client: AdminClient }) {
+  const resource = useResource<SkillListing>(client, '/resources/skills');
+  const action = useAdminAction(client, 'skills', resource.reload);
+  const [query, setQuery] = useState('');
+  const [folderPath, setFolderPath] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const [uploadNotice, setUploadNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const [editor, setEditor] = useState<{ id: string; description: string; body: string; isEdit?: boolean } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const items =
+    resource.data?.items.filter(item =>
+      `${item.id} ${item.name} ${item.description}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
+    ) || [];
+
+  const handleUploadZip = async (file: File | undefined) => {
+    if (!file || uploading) return;
+    setUploading(true);
+    setUploadNotice(null);
+    try {
+      const res = await client.upload<{ message?: string }>('/skills/import', file);
+      setUploadNotice({ text: res.message || '技能压缩包已导入。' });
+      resource.reload();
+    } catch (error) {
+      setUploadNotice({
+        text: error instanceof Error ? error.message : '导入技能压缩包失败',
+        error: true,
+      });
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleImportFolder = async () => {
+    const clean = folderPath.trim();
+    if (!clean || action.busy) return;
+    setUploadNotice(null);
+    await action.run(
+      { action: 'skill.import_folder', path: clean, revision: resource.data?.revision || '' },
+      '从文件夹导入技能',
+    );
+    setFolderPath('');
+  };
+
+  const handleSaveEditor = async () => {
+    if (!editor || action.busy) return;
+    setUploadNotice(null);
+    const ok = await action.run(
+      {
+        action: 'skill.save',
+        id: editor.id.trim(),
+        name: editor.id.trim(),
+        description: editor.description.trim(),
+        text: editor.body,
+        revision: resource.data?.revision || '',
+      },
+      editor.isEdit ? '更新技能' : '创建技能',
+    );
+    if (ok !== false) setEditor(null);
+  };
+
+  const busy = action.busy || uploading;
+
+  return (
+    <>
+      <Heading
+        title="技能 (Skills)"
+        description="兼容 Claude Code、Codex 与 DeepSeek Harness 的标准 SKILL.md 技能体系：对话时只按相关度注入一行简短描述，模型按需通过 read_file 读取完整步骤与附属参考资料。"
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".zip,application/zip"
+          hidden
+          onChange={e => void handleUploadZip(e.target.files?.[0])}
+        />
+        <button type="button" disabled={busy} onClick={() => fileInputRef.current?.click()}>
+          {uploading ? '导入中…' : '导入 ZIP 技能包'}
+        </button>
+        <button
+          type="button"
+          className="primary"
+          disabled={busy}
+          onClick={() =>
+            setEditor({
+              id: '',
+              description: '',
+              body: '## 适用场景\n\n说明何时使用该技能。\n\n## 执行步骤\n\n1. 第一步…\n2. 第二步…\n',
+              isEdit: false,
+            })
+          }
+        >
+          新建 SKILL.md
+        </button>
+        <button type="button" disabled={busy} onClick={resource.reload}>
+          刷新
+        </button>
+      </Heading>
+
+      <ResourceStatus {...resource} />
+      <ActionStatus action={action} />
+      {uploadNotice && <Notice error={uploadNotice.error}>{uploadNotice.text}</Notice>}
+
+      {editor && (
+        <section className="panel skill-editor-panel" aria-label={editor.isEdit ? '编辑技能' : '新建技能'}>
+          <div className="panel-heading">
+            <h2>{editor.isEdit ? `编辑技能：${editor.id}` : '新建标准 SKILL.md 技能'}</h2>
+            <button type="button" disabled={busy} onClick={() => setEditor(null)}>
+              关闭
+            </button>
+          </div>
+          <div className="skill-editor-grid">
+            <label>
+              <span>技能标识（英文/数字/连字符）</span>
+              <input
+                type="text"
+                value={editor.id}
+                disabled={busy || Boolean(editor.isEdit)}
+                placeholder="例如：code-review 或 api-doc-writer"
+                onChange={e => setEditor({ ...editor, id: e.target.value })}
+              />
+            </label>
+            <label>
+              <span>触发描述（description · 决定模型何时启用本技能）</span>
+              <input
+                type="text"
+                value={editor.description}
+                disabled={busy}
+                maxLength={500}
+                placeholder="例如：审查代码改动并输出潜在缺陷清单。当用户要求 Code Review 或检查 PR 时使用。"
+                onChange={e => setEditor({ ...editor, description: e.target.value })}
+              />
+            </label>
+          </div>
+          <label className="skill-editor-body">
+            <span>SKILL.md 正文指令（Markdown，模型命中后按需 read_file 读取）</span>
+            <textarea
+              rows={8}
+              value={editor.body}
+              disabled={busy}
+              onChange={e => setEditor({ ...editor, body: e.target.value })}
+            />
+          </label>
+          <div className="skill-editor-actions">
+            <button type="button" disabled={busy} onClick={() => setEditor(null)}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={busy || !editor.id.trim() || !editor.description.trim()}
+              onClick={() => void handleSaveEditor()}
+            >
+              保存技能
+            </button>
+          </div>
+        </section>
+      )}
+
+      <div className="toolbar skill-toolbar">
+        <input
+          aria-label="搜索技能"
+          placeholder="搜索技能名称或触发描述…"
+          value={query}
+          onChange={e => setQuery(e.target.value)}
+        />
+        <div className="skill-folder-import">
+          <input
+            aria-label="本地技能目录路径"
+            placeholder="粘贴含 SKILL.md 的本地目录路径直接导入…"
+            value={folderPath}
+            disabled={busy}
+            onChange={e => setFolderPath(e.target.value)}
+          />
+          <button type="button" disabled={busy || !folderPath.trim()} onClick={() => void handleImportFolder()}>
+            目录导入
+          </button>
+        </div>
+      </div>
+
+      {resource.data && (
+        <section className="panel" data-resource="skills">
+          <h2>已安装技能 · {resource.data.items.length}</h2>
+          {items.length ? (
+            items.map(item => (
+              <article className="resource-row" key={item.id}>
+                <div className="resource-main">
+                  <h3>
+                    {item.name}{' '}
+                    {item.id !== item.name && <code className="skill-id-code">{item.id}</code>}{' '}
+                    <Badge tone={item.enabled ? 'good' : ''}>{item.enabled ? '已启用' : '已停用'}</Badge>
+                  </h3>
+                  <p>{item.description}</p>
+                  <p className="muted">
+                    标准 SKILL.md
+                    {item.reference_count > 0 ? ` · ${item.reference_count} 份参考资料` : ''}
+                    {item.script_count > 0 ? ` · ${item.script_count} 个脚本` : ''}
+                  </p>
+                  <details className="resource-extra">
+                    <summary>查看指令预览与路径</summary>
+                    <p className="resource-path">{item.path}</p>
+                    {item.body && <pre className="skill-body-preview">{item.body.slice(0, 800)}{item.body.length > 800 ? '\n…' : ''}</pre>}
+                  </details>
+                </div>
+                <div className="resource-actions">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      setEditor({
+                        id: item.id,
+                        description: item.description,
+                        body: item.body,
+                        isEdit: true,
+                      })
+                    }
+                  >
+                    编辑
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className={item.enabled ? '' : 'primary'}
+                    onClick={() =>
+                      void action.run(
+                        {
+                          action: 'skill.toggle',
+                          id: item.id,
+                          enabled: !item.enabled,
+                          revision: resource.data!.revision,
+                        },
+                        item.enabled ? '停用技能' : '启用技能',
+                      )
+                    }
+                  >
+                    {item.enabled ? '停用' : '启用'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void action.run(
+                        {
+                          action: 'skill.delete',
+                          id: item.id,
+                          revision: resource.data!.revision,
+                        },
+                        '删除技能',
+                      )
+                    }
+                  >
+                    删除
+                  </button>
+                </div>
+              </article>
+            ))
+          ) : (
+            <Empty>
+              {query
+                ? '没有匹配的技能。'
+                : '还没有安装任何 SKILL.md 技能。可点击右上角「导入 ZIP 技能包」「新建 SKILL.md」，或将开源技能目录放入下方文件夹。'}
+            </Empty>
+          )}
+          {resource.data.skillsDir && (
+            <p className="muted skill-dir-foot">
+              技能存放目录：<code className="resource-path">{resource.data.skillsDir}</code>
+            </p>
+          )}
+        </section>
+      )}
+    </>
+  );
 }
 
 export function PacksPage({ client }: { client: AdminClient }) {
@@ -92,5 +362,5 @@ function WatcherCard({ title, watcher }: { title: string; watcher: Watcher }) {
 export function DiagnosticsPage({ client }: { client: AdminClient }) {
   const resource = useResource<Diagnostics>(client, '/resources/diagnostics');
   const data = resource.data;
-  return <><Heading title="服务状态" description="查看后台服务是否正常，定位配置错误、连接问题和重试情况。"><button onClick={resource.reload}>刷新状态</button></Heading><ResourceStatus {...resource} />{data && <div data-resource="diagnostics"><div className="two-columns"><section className="panel"><div className="panel-heading"><h2>本机管理服务</h2><ServiceBadge service={data.agentApi} /></div><ServiceError message={data.agentApi.error} /><dl className="resource-details"><Detail label="访问地址">{data.agentApi.host}:{data.agentApi.port}</Detail><Detail label="局域网访问">{data.agentApi.allowLan ? '允许' : '未开放'}</Detail></dl></section>{(data.pluginCards || []).map(card => <section key={card.owner} className="panel" data-plugin-card={card.owner}><div className="panel-heading"><h2>{card.title}</h2><ServiceBadge service={card.status} /></div><ServiceError message={card.status.error} own={card.statusText} /><p className="muted">详细活动可在“日志”中查看。</p><div className="row-actions"><button type="button" onClick={() => window.dispatchEvent(new CustomEvent('personai:admin-navigate', { detail: card.page }))}>打开设置</button></div></section>)}<section className="panel"><div className="panel-heading"><h2>记忆服务</h2><ServiceBadge service={data.memory} /></div><ServiceError message={data.memory.error} /><dl className="resource-details"><Detail label="接收新任务">{data.memory.accepting ? '是' : '否'}</Detail><Detail label="进行中的任务">{String(data.memory.activeJobs)}</Detail><Detail label="最近失败">{data.memory.recentFailures ? `${data.memory.recentFailures} 次（${data.memory.lastFailure}）` : '无'}</Detail></dl></section>{data.optionalPlugins && <section className="panel"><h2>可选插件</h2><dl className="resource-details">{data.optionalPlugins.map(plugin => <Detail key={plugin.id} label={plugin.name}>{!plugin.installed ? '未安装' : serviceStateText(plugin.lifecycle.state) || plugin.lifecycle.state}{plugin.lifecycle.error ? '（' + plugin.lifecycle.error + '）' : ''}</Detail>)}</dl><p className="muted">内置功能之外可单独安装、卸载的官方插件，在“插件市场”管理；各自的开关在插件声明的设置位置。</p></section>}<WatcherCard title="项目文件监听" watcher={data.code_watcher} /><WatcherCard title="屏幕感知" watcher={data.vision_watcher} /></div><section className="panel"><h2>当前项目</h2>{data.active_workspace.configured ? <><h3>{data.active_workspace.name} <Badge tone={data.active_workspace.exists ? 'good' : 'bad'}>{data.active_workspace.exists ? '目录可用' : '目录不存在'}</Badge></h3><p className="resource-path">{data.active_workspace.path}</p></> : <p className="muted">尚未登记项目，可在“工作区 → 项目”中添加。</p>}<details className="resource-extra"><summary>数据保存位置</summary><p className="resource-path">{data.data_dir}</p></details></section></div>}</>;
+  return <><Heading title="服务状态" description="查看后台服务是否正常，定位配置错误、连接问题和重试情况。"><button onClick={resource.reload}>刷新状态</button></Heading><ResourceStatus {...resource} />{data && <div data-resource="diagnostics"><div className="two-columns"><section className="panel"><div className="panel-heading"><h2>本机管理服务</h2><ServiceBadge service={data.agentApi} /></div><ServiceError message={data.agentApi.error} /><dl className="resource-details"><Detail label="访问地址">{data.agentApi.host}:{data.agentApi.port}</Detail><Detail label="局域网访问">{data.agentApi.allowLan ? '允许' : '未开放'}</Detail></dl></section>{(data.pluginCards || []).map(card => <section key={card.owner} className="panel" data-plugin-card={card.owner}><div className="panel-heading"><h2>{card.title}</h2><ServiceBadge service={card.status} /></div><ServiceError message={card.status.error} own={card.statusText} /><p className="muted">详细活动可在“日志”中查看。</p><div className="row-actions"><button type="button" onClick={() => window.dispatchEvent(new CustomEvent('personai:admin-navigate', { detail: card.page }))}>打开设置</button></div></section>)}<section className="panel"><div className="panel-heading"><h2>记忆服务</h2><ServiceBadge service={data.memory} /></div><ServiceError message={data.memory.error} /><dl className="resource-details"><Detail label="接收新任务">{data.memory.accepting ? '是' : '否'}</Detail><Detail label="进行中的任务">{String(data.memory.activeJobs)}</Detail><Detail label="最近失败">{data.memory.recentFailures ? `${data.memory.recentFailures} 次（${data.memory.lastFailure}）` : '无'}</Detail></dl></section>{data.optionalPlugins && <section className="panel"><h2>可选插件</h2><dl className="resource-details">{data.optionalPlugins.map(plugin => <Detail key={plugin.id} label={plugin.name}>{!plugin.installed ? '未安装' : serviceStateText(plugin.lifecycle.state) || plugin.lifecycle.state}{plugin.lifecycle.error ? '（' + plugin.lifecycle.error + '）' : ''}</Detail>)}</dl><p className="muted">内置功能之外可单独安装、卸载的官方扩展，在“插件 → 插件与 MCP”管理；各自的开关在插件声明的设置位置。</p></section>}<WatcherCard title="项目文件监听" watcher={data.code_watcher} /><WatcherCard title="屏幕感知" watcher={data.vision_watcher} /></div><section className="panel"><h2>当前项目</h2>{data.active_workspace.configured ? <><h3>{data.active_workspace.name} <Badge tone={data.active_workspace.exists ? 'good' : 'bad'}>{data.active_workspace.exists ? '目录可用' : '目录不存在'}</Badge></h3><p className="resource-path">{data.active_workspace.path}</p></> : <p className="muted">尚未选择项目目录，可在聊天框左下角的工作空间浮层中添加或切换。</p>}<details className="resource-extra"><summary>数据保存位置</summary><p className="resource-path">{data.data_dir}</p></details></section></div>}</>;
 }

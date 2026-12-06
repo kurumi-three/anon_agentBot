@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SessionList } from './SessionList';
 import { NewConversationComposer } from './NewConversationComposer';
-import { acceptanceState, sessionKindLabel } from '../lib/derive';
+import { sessionKindLabel } from '../lib/derive';
 import type { AgentSessionCard } from '../types';
 
 const noop = () => undefined;
@@ -66,9 +66,11 @@ describe('new conversation composer', () => {
 
   it('keeps navigation and search in the sidebar, with the message form in the main area', () => {
     expect(render()).toContain('搜索任务或记录');
+    expect(render({ embedded: true })).not.toContain('pane-search');
+    expect(render({ embedded: true, scope: 'archive', archiveOpen: true })).not.toContain('搜索档案');
     expect(render()).not.toContain('<textarea');
     expect(renderComposer()).toContain('aria-label="新对话内容"');
-    expect(renderComposer()).toContain('创建任务计划');
+    expect(renderComposer()).not.toContain('创建任务计划');
   });
 
   it('preserves a draft and displays send failures next to the input', () => {
@@ -114,9 +116,101 @@ describe('chat sessions are not delegations', () => {
     expect(sessionKindLabel('chat')).toBe('日常对话');
     expect(sessionKindLabel('task')).toBe('任务');
   });
+});
 
-  it('never asks for acceptance on a chat session', () => {
-    expect(acceptanceState({ status: 'completed', kind: 'chat' } as never)).toBe('');
-    expect(acceptanceState({ status: 'completed', kind: 'task' } as never)).toBe('pending');
+describe('workspace grouped session tree and bottom batch delete dock', () => {
+  it('groups sessions under workspace folders with hover quick actions', () => {
+    const s1 = {
+      id: 's1',
+      workspace_id: 'ws-demo',
+      status: 'completed',
+      kind: 'chat',
+      title: '对比 Deepseek harness 结构',
+      topic: '',
+      participants: [],
+      updated_at: '2026-11-30T20:00:00Z',
+    } as unknown as AgentSessionCard;
+    const html = render({
+      embedded: true,
+      workspaces: [{ id: 'ws-demo', name: 'demo-workspace', path: '/workspace/demo-workspace', isActive: true }],
+      visibleArchivedSessions: [s1],
+      focusedSessionId: 's1',
+    });
+    expect(html).toContain('空间 (1)');
+    expect(html).toContain('demo-workspace');
+    expect(html).toContain('对比 Deepseek harness 结构');
+    expect(html).toContain('更多操作：对比 Deepseek harness 结构');
+    expect(html).toContain('置顶：对比 Deepseek harness 结构');
+  });
+
+  it('renders sticky bottom select-all and batch delete dock when bulk mode is active', () => {
+    const s1 = {
+      id: 's1',
+      workspace_id: 'ws-1',
+      status: 'completed',
+      kind: 'chat',
+      title: '测试会话一',
+      topic: '',
+      participants: [],
+      updated_at: '2026-11-30T20:00:00Z',
+    } as unknown as AgentSessionCard;
+    const s2 = {
+      id: 's2',
+      workspace_id: 'ws-1',
+      status: 'completed',
+      kind: 'chat',
+      title: '测试会话二',
+      topic: '',
+      participants: [],
+      updated_at: '2026-11-30T19:00:00Z',
+    } as unknown as AgentSessionCard;
+    const html = render({
+      embedded: true,
+      archiveBulkMode: true,
+      visibleArchivedSessions: [s1, s2],
+      selectedArchiveIds: new Set(['s1']),
+      onArchiveSelected: noop,
+    });
+    expect(html).toContain('ws-bulk-dock');
+    expect(html).toContain('全选');
+    expect(html).toContain('删除 (1)');
+    expect(html).toContain('归档');
+    expect(html).toContain('选择会话：测试会话一');
+  });
+
+  it('separates legacy 桌面聊天 sessions into a dedicated collapsible drawer apart from workspace sessions', () => {
+    const wb = {
+      id: 'wb-1',
+      workspace_id: 'ws-demo',
+      status: 'completed',
+      kind: 'chat',
+      channel: 'desktop',
+      title: '工作台新对话',
+      topic: '',
+      participants: [],
+      updated_at: '2026-12-05T19:00:00Z',
+    } as unknown as AgentSessionCard;
+    const legacy = {
+      id: 'desk-1',
+      workspace_id: 'ws-demo',
+      status: 'completed',
+      kind: 'chat',
+      channel: 'desktop',
+      title: '桌面聊天 · 回顾一下历史',
+      topic: '',
+      participants: [],
+      updated_at: '2026-12-05T18:00:00Z',
+    } as unknown as AgentSessionCard;
+    const html = render({
+      embedded: true,
+      workspaces: [{ id: 'ws-demo', name: 'demo-workspace', path: '/workspace/demo-workspace', isActive: true }],
+      visibleArchivedSessions: [wb, legacy],
+      focusedSessionId: 'wb-1',
+    });
+    expect(html).toContain('demo-workspace');
+    expect(html).toContain('工作台新对话');
+    expect(html).toContain('桌面聊天 · 1');
+    expect(html).toContain('回顾一下历史');
+    expect(html).not.toContain('>桌面聊天 · 回顾一下历史<');
   });
 });

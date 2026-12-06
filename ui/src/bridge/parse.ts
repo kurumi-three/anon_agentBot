@@ -36,6 +36,7 @@ export function parseSnapshot(payload: string): Snapshot {
       // 新增快照字段时务必同时加到 ParseSnapshot 的白名单里，否则
       // 后端下发正常、前端却永远拿到 undefined。
       theme: parsed.theme,
+      busySendMode: parsed.busySendMode === 'steer' ? 'steer' : 'queue',
     };
   } catch {
     return {

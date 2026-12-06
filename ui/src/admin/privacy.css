@@ -1,0 +1,25 @@
+.capture-status { display: flex; align-items: center; gap: 12px; margin: 16px 0; }
+.capture-status strong, .capture-status small { display: block; }
+.capture-status small { color: var(--muted); margin-top: 3px; }
+.capture-status-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
+.capture-status-dot.running { background: var(--success); }
+.capture-status-dot.paused { background: var(--warning); }
+.capture-status-dot.error { background: var(--danger); }
+.privacy-applications { width: 100%; }
+.privacy-excluded-list { list-style: none; padding: 0; margin: 0 0 16px; }
+.privacy-app-row { display: flex; align-items: center; gap: 12px; padding: 12px 0; }
+.privacy-app-row + .privacy-app-row { border-top: 1px solid var(--border); }
+.privacy-app-name { min-width: 0; flex: 1; }
+.privacy-app-name strong, .privacy-app-name small { display: block; overflow-wrap: anywhere; }
+.privacy-app-name strong { font-weight: 500; }
+.privacy-app-name small { color: var(--muted); margin-top: 3px; }
+.privacy-picker-actions { display: flex; gap: 10px; margin: 16px 0; }
+.privacy-picker-actions input { min-width: 0; flex: 1; }
+.privacy-app-list { max-height: 38vh; overflow-y: auto; }
+.privacy-foreground { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
+.privacy-foreground > button { margin-left: 8px; }
+.privacy-advanced { margin-top: 20px; }
+.privacy-advanced summary { cursor: pointer; color: var(--muted); }
+.privacy-advanced label { display: block; margin: 14px 0 8px; }
+.privacy-advanced textarea { width: 100%; box-sizing: border-box; }
+.privacy-advanced p { font-size: 13px; line-height: 1.7; }

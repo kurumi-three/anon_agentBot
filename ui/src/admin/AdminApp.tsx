@@ -1,51 +1,98 @@
+import { CaptureStatusPanel } from './PrivacyControls';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AdminClient } from './api';
 import { UsagePage, LogsPage } from './Reports';
-import { MemoryPage, PendingMemoryPanel } from './MemoryPage';
+import { ConversationsMemoryPanel, MarkdownMemoryPage, WorkspaceInstructionsPanel } from './MemoryPage';
 import { SettingsPage } from './SettingsPage';
+import { VectorModelPage } from './VectorModelPage';
+import { DecisionModelPage } from './DecisionModelPage';
 import { PluginsPage } from './PluginsPage';
 import { ConfigPage } from './ManagementPages';
-import { AutomationOverview } from './AutomationOverview';
-import { ProjectsPage, PacksPage, BackupPage, DiagnosticsPage } from './ResourcePages';
+import { GeneralSettingsPage } from './GeneralSettingsPage';
+import { ArchivedSessionsPage } from './ArchivedSessionsPage';
+import { Live2DLibrary } from './Live2DLibrary';
+import { SoulPage } from './SoulPage';
+import { SkillsPage, BackupPage, DiagnosticsPage } from './ResourcePages';
+import { prefetchResource } from './common';
 import { resolvePage, sectionFor, withPluginPages, type PluginPage } from './navigation';
 import { BrandMark, Icon, type IconName } from './icons';
 import { useAdminTheme, type AdminTheme } from './appearance';
 import { useWheelSelectGuard } from './wheel-guard';
+import { ConfirmHost } from '../components/ConfirmDialog';
 import './admin.css';
 
 const configPages: Record<string, { title: string; description: string }> = {
-  appearance: { title: '外观与形象', description: '选择主题配色、明暗模式与桌宠 Live2D 形象。' },
   speech: { title: '语音交互', description: '管理语音输入、唤醒词与回复朗读；底层声学参数已折入高级设置。' },
 };
+
+function PetAppearancePage({ client, onNavigate }: { client: AdminClient; onNavigate: (page: string) => void }) {
+  const [sync, setSync] = useState(0);
+  return <>
+    <div className="panel-heading">
+      <div>
+        <h1>桌宠形象</h1>
+        <p className="muted">管理本地 Live2D 角色模型、舞台尺寸与换装配件，切换即时生效。</p>
+      </div>
+    </div>
+    <Live2DLibrary client={client} onChanged={() => setSync(n => n + 1)} />
+    <div className="subpage-inline-entry">
+      <button type="button" onClick={() => onNavigate('soul')}>人格演化与自我成长（SOUL.md）→</button>
+    </div>
+    <details className="general-advanced-details">
+      <summary>渲染模式、帧率与库外模型路径（高级）</summary>
+      <ConfigPage
+        client={client}
+        section="appearance"
+        title="渲染与立绘高级参数"
+        description="切换工作台 GPU 显卡加速（Direct3D 11）/ CPU 软渲染、调整 Live2D 渲染帧率档位，或直接指定库外的 .model3.json 路径。"
+        embedded
+        hideLive2D
+        hideFields={['uiTheme.presetId', 'uiTheme.mode', 'companionLive2DEnabled']}
+        reloadSignal={sync}
+      />
+    </details>
+  </>;
+}
 
 export function AdminApp({ token, logout }: { token: string; logout: () => void }) {
   // 滚轮悬停未聚焦的 select 不得改值（详见 wheel-guard.ts）。
   useWheelSelectGuard();
   const client = useMemo(() => new AdminClient(token, logout), [token, logout]);
-  // Pages installed official plugins declare (decision 0017), read once: an
-  // install or uninstall takes effect after a restart (0014).
+  // Pages installed official plugins declare (decision 0017); refreshed when
+  // extensions are installed or uninstalled so removed pages disappear immediately.
   const [pluginPages, setPluginPages] = useState<PluginPage[]>([]);
   const nav = useMemo(() => withPluginPages(pluginPages), [pluginPages]);
   const requestedPage = useRef(new URLSearchParams(window.location.search).get('page'));
+  const [isEmbedded] = useState(() => new URLSearchParams(window.location.search).get('embed') === '1');
   const [page, setPage] = useState(() => resolvePage(requestedPage.current));
   const [navOpen, setNavOpen] = useState(() => window.innerWidth > 760);
   const [narrow, setNarrow] = useState(() => window.innerWidth <= 760);
-  useEffect(() => {
-    let active = true;
-    client.request<{ items: PluginPage[] }>('/pages').then(data => {
-      if (!active) return;
+  const reloadPluginPages = useCallback((initial = false, signal?: { active: boolean }) => {
+    void client.request<{ items: PluginPage[] }>('/pages').then(data => {
+      if (signal && !signal.active) return;
       const pages = data.items || [];
       setPluginPages(pages);
-      // A plugin page asked for in the URL (or by the desktop) before the list arrived.
-      const wanted = requestedPage.current;
-      if (wanted && pages.some(item => item.id === wanted)) {
-        setPage(wanted);
+      if (initial) {
+        // A plugin page asked for in the URL (or by the desktop) before the list arrived.
+        const wanted = requestedPage.current;
+        if (wanted && pages.some(item => item.id === wanted)) {
+          setPage(wanted);
+          return;
+        }
       }
+      setPage(current => {
+        const nextNav = withPluginPages(pages);
+        return nextNav.some(item => item.pages.some(entry => entry.id === current)) ? current : 'plugins';
+      });
     }).catch(() => undefined);
-    return () => { active = false; };
   }, [client]);
+  useEffect(() => {
+    const signal = { active: true };
+    reloadPluginPages(true, signal);
+    return () => { signal.active = false; };
+  }, [reloadPluginPages]);
   const [query, setQuery] = useState('');
-  const [automationSync, setAutomationSync] = useState(0);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const navRef = useRef<HTMLElement>(null);
@@ -53,14 +100,20 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
   const toggleRef = useRef<HTMLButtonElement>(null);
   const { theme, changeTheme } = useAdminTheme();
   const section = sectionFor(page, nav);
+  const currentPage = section.pages.find(item => item.id === page);
+  const parentPage = currentPage?.parent ? section.pages.find(item => item.id === currentPage.parent) : undefined;
+  const activeTab = currentPage?.parent || page;
+  const tabs = section.pages.filter(item => !item.parent);
+  const navDataRef = useRef(nav);
+  navDataRef.current = nav;
   const navigate = useCallback((next: string) => {
     requestedPage.current = next;
-    const resolved = resolvePage(next, nav);
+    const resolved = resolvePage(next, navDataRef.current);
     setPage(resolved); setQuery('');
     if (window.innerWidth <= 760) setNavOpen(false);
-  }, [nav]);
+  }, []);
   const searchResults = nav.flatMap(group => group.pages
-    .filter(item => (group.label + item.label).includes(query.trim()))
+    .filter(item => (group.label + item.label + (item.keywords || '')).toLowerCase().includes(query.trim().toLowerCase()))
     .map(item => ({ ...item, group })));
 
   useEffect(() => {
@@ -92,54 +145,132 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
     };
   }, [narrow, navOpen]);
   useEffect(() => {
+    let refreshTimer = 0;
     const fromDesktop = (event: Event) => {
       const next = (event as CustomEvent<unknown>).detail;
       if (typeof next === 'string') navigate(next);
     };
+    const fromParent = (event: MessageEvent) => {
+      if (!isEmbedded || event.source !== window.parent || !event.data || typeof event.data !== 'object') return;
+      if (event.data.type === 'personai:settings-visibility') {
+        document.documentElement.dataset.settingsVisible = String(event.data.visible === true);
+        window.dispatchEvent(new Event('personai:admin-visibility'));
+      }
+      if (event.data.type === 'personai:focus-settings') {
+        const surface = document.querySelector('dialog[open]') || document;
+        const controls = Array.from(surface.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], summary, [tabindex="0"]'))
+          .filter(element => element.getClientRects().length > 0 && !element.closest('[inert], [hidden]'));
+        const target = event.data.edge === 'last' ? controls[controls.length - 1] : controls[0];
+        (target || mainRef.current)?.focus();
+      }
+      if (event.data.type === 'personai:navigate') {
+        const nextPage = typeof event.data.page === 'string' && event.data.page ? event.data.page : '';
+        const workspaceId = typeof event.data.workspaceId === 'string' ? event.data.workspaceId : '';
+        const url = new URL(window.location.href);
+        if (workspaceId) url.searchParams.set('workspaceId', workspaceId);
+        else url.searchParams.delete('workspaceId');
+        window.history.replaceState({}, '', url.pathname + url.search);
+        if (nextPage) navigate(nextPage);
+        if (event.data.reopen) {
+          window.clearTimeout(refreshTimer);
+          refreshTimer = window.setTimeout(() => {
+            const active = document.activeElement;
+            const editing = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement;
+            if (!editing) window.dispatchEvent(new Event('personai:admin-soft-refresh'));
+          }, 180);
+        }
+      }
+    };
     window.addEventListener('personai:admin-navigate', fromDesktop);
-    return () => window.removeEventListener('personai:admin-navigate', fromDesktop);
-  }, [navigate]);
+    window.addEventListener('message', fromParent);
+    return () => {
+      window.clearTimeout(refreshTimer);
+      window.removeEventListener('personai:admin-navigate', fromDesktop);
+      window.removeEventListener('message', fromParent);
+    };
+  }, [navigate, isEmbedded]);
+  useEffect(() => {
+    if (!isEmbedded || (typeof window !== 'undefined' && 'happyDOM' in window)) return;
+    const timer = window.setTimeout(() => {
+      for (const path of ['/config/appearance', '/config/execution', '/config/behavior', '/models', '/models/fallback', '/appearance/live2d']) {
+        prefetchResource(client, path);
+      }
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [client, isEmbedded]);
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (isEmbedded && event.key === 'Tab' && !document.querySelector('dialog[open]')) {
+        const controls = Array.from(document.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], summary, [tabindex="0"]'))
+          .filter(element => element.getClientRects().length > 0 && !element.closest('[inert], [hidden]'));
+        const edge = event.shiftKey ? controls[0] : controls[controls.length - 1];
+        if (!edge || document.activeElement === edge) {
+          event.preventDefault();
+          window.parent.postMessage({ type: 'personai:focus-settings-close' }, '*');
+          return;
+        }
+      }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !document.querySelector('dialog[open]')) {
         event.preventDefault(); setNavOpen(true);
         window.requestAnimationFrame(() => { searchRef.current?.focus(); searchRef.current?.select(); });
       }
-      if (event.key === 'Escape' && window.innerWidth <= 760) setNavOpen(false);
+      if (event.key === 'Escape' && window.innerWidth <= 760 && navOpen) {
+        setNavOpen(false);
+        return;
+      }
+      if (isEmbedded && event.key === 'Escape' && !event.repeat && !document.querySelector('dialog[open]')) {
+        event.preventDefault();
+        window.parent.postMessage({ type: 'personai:close-settings' }, '*');
+      }
     };
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
-  }, []);
+  }, [isEmbedded, navOpen]);
   useEffect(() => {
     const url = new URL(window.location.href);
     url.searchParams.set('page', page);
+    if (page !== 'workspace-instructions') url.searchParams.delete('workspaceId');
     window.history.replaceState({}, '', url.pathname + url.search);
     document.title = (sectionFor(page, nav).pages.find(item => item.id === page)?.label || '管理后台') + ' · PersonAI';
-    mainRef.current?.scrollTo({ top: 0 });
   }, [page, nav]);
+  useEffect(() => {
+    mainRef.current?.scrollTo({ top: 0 });
+  }, [page]);
 
   const config = configPages[page];
   const pluginPage = pluginPages.find(item => item.id === page);
-  const body = page === 'settings' ? <SettingsPage client={client} />
-    : page === 'usage' ? <UsagePage client={client} />
+  const body = page === 'general' ? <GeneralSettingsPage client={client} onNavigate={navigate} />
     : page === 'execution' ? <>
-      <AutomationOverview client={client} onNavigate={navigate} onPresetApplied={() => setAutomationSync(n => n + 1)} />
-      <ConfigPage client={client} section="execution" title="执行与默认策略" description="配置默认工作区、自动验收策略与已保存的目录写入授权。" embedded />
-      <ConfigPage client={client} section="behavior" title="主动巡检与通知" description="控制书桌笺巡检与系统桌面通知。" embedded reloadSignal={automationSync} />
+      <ConfigPage client={client} section="execution" title="执行与授权" description="管理任务的工作目录和已保存的目录授权。" hideFields={['tools.defaultPermissionPreset']} />
+      <div className="subpage-inline-entry">
+        <button type="button" onClick={() => navigate('workspace-instructions')}>查看工作区指令 →</button>
+      </div>
     </>
-    : page === 'memories' ? <><PendingMemoryPanel client={client} /><MemoryPage client={client} /></>
-    : page === 'memory-behavior' ? <>
-      <ConfigPage client={client} section="memory" title="自动抽取与习惯学习" description="控制模型自动提取长期事实候选，以及桌宠是否学习对话习惯。" />
-      <ConfigPage client={client} section="recall" title="过往对话召回" description="控制历史片段保存、关键词或向量语义检索。" embedded />
-      <ConfigPage client={client} section="conversation-memory" title="长对话自动压缩" description="整理当前会话较早内容以减少上下文压力；原始对话完整保留。" embedded />
+    : page === 'workspace-instructions' ? <WorkspaceInstructionsPanel client={client} />
+    : page === 'settings' ? <SettingsPage client={client} onNavigate={navigate} />
+    : page === 'vector-model' ? <VectorModelPage client={client} />
+    : page === 'decision-model' ? <DecisionModelPage client={client} />
+    : page === 'usage' ? <UsagePage client={client} />
+    : page === 'memories' ? <MarkdownMemoryPage client={client} onNavigate={navigate} />
+    : page === 'memory-behavior' ? <ConversationsMemoryPanel client={client} onSettings={() => navigate('recall')} />
+    : page === 'conversation-memory' ? <ConfigPage client={client} section={page} title="长对话自动压缩" description="整理当前会话较早的内容，原始对话完整保留。" />
+    : page === 'recall' ? <>
+      <ConfigPage client={client} section={page} title="保存与召回" description="选择是否保存过往对话，以及是否在回答时引用相关片段。" />
+      <div className="subpage-inline-entry">
+        <button type="button" onClick={() => navigate('vector-model')}>前往「模型 → 向量模型」配置语义向量检索 →</button>
+      </div>
     </>
+    : page === 'appearance' ? <PetAppearancePage client={client} onNavigate={navigate} />
+    : page === 'soul' ? <SoulPage client={client} onNavigate={navigate} />
     : page === 'vision' ? <>
+      <CaptureStatusPanel client={client} />
       <ConfigPage client={client} section="vision" title="视觉与屏幕感知" description="配置看图模型与可选的后台屏幕感知。" />
       <ConfigPage client={client} section="privacy" title="隐私与免打扰" description="设置全屏应用时的桌宠免打扰与截图排除应用。" embedded />
     </>
-    : page === 'packs' ? <PacksPage client={client} />
-    : page === 'plugins' ? <PluginsPage client={client} pluginPages={pluginPages} onNavigate={navigate} />
-    : page === 'projects' ? <ProjectsPage client={client} />
+    : page === 'skills' ? <SkillsPage client={client} />
+    : page === 'plugins' ? <PluginsPage client={client} pluginPages={pluginPages} onNavigate={navigate} onPagesChanged={() => reloadPluginPages(false)} />
+    : page === 'archived-sessions' ? <ArchivedSessionsPage client={client} />
     : page === 'diagnostics' ? <DiagnosticsPage client={client} />
     : page === 'logs' ? <LogsPage client={client} />
     : page === 'data' ? <BackupPage client={client} />
@@ -147,12 +278,16 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
     : pluginPage ? <ConfigPage client={client} section={pluginPage.settings} title={pluginPage.title} description={pluginPage.description}
         panels={pluginPage.panels} statusText={pluginPage.statusText} /> : null;
 
-  return <div className={'admin-shell' + (navOpen ? ' nav-open' : '')}>
+  return <div className={'admin-shell' + (navOpen ? ' nav-open' : '') + (isEmbedded ? ' is-embedded' : '')}>
     <a className="skip-link" href="#admin-content">跳到页面内容</a>
-    <aside ref={navRef} className="admin-nav" id="admin-navigation" aria-label="后台导航" role={narrow && navOpen ? 'dialog' : undefined} aria-modal={narrow && navOpen ? true : undefined}>
-      <div className="brand"><BrandMark /><div>PersonAI<small>个人助手 · 管理后台</small></div><button className="icon-button mobile-close" aria-label="关闭导航" onClick={() => setNavOpen(false)}><Icon name="close" /></button></div>
+    <aside ref={navRef} className="admin-nav" id="admin-navigation" aria-label="设置导航" role={narrow && navOpen ? 'dialog' : undefined} aria-modal={narrow && navOpen ? true : undefined}>
+      <div className="brand">
+        {!isEmbedded && <BrandMark />}
+        <div>{isEmbedded ? '设置' : <>PersonAI<small>偏好与服务设置</small></>}</div>
+        <button className="icon-button mobile-close" aria-label="关闭导航" onClick={() => setNavOpen(false)}><Icon name="close" /></button>
+      </div>
       <div className="nav-search" role="search" aria-label="设置页面搜索">
-        <Icon name="search" size={16} />
+        <Icon name="search" size={15} />
         <input ref={searchRef} aria-label="查找设置" aria-keyshortcuts="Control+k Meta+k" placeholder="查找设置…" autoComplete="off" spellCheck={false} value={query}
           onChange={event => setQuery(event.target.value)}
           onKeyDown={event => {
@@ -169,33 +304,67 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
         </span>
       </div>
       <nav aria-label="主要功能">
-        <div className="nav-caption">{query.trim() ? '查找结果' : '设置中心'}</div>
-        {query.trim() ? <div className="nav-results">{searchResults.map(item => <button key={item.id} className={'nav-result' + (page === item.id ? ' active' : '')} aria-current={page === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><Icon name={item.group.id as IconName} /><span>{item.label}<small>{item.group.label}</small></span><Icon name="chevron" size={14} /></button>)}{!searchResults.length && <p className="nav-empty">没有找到相关设置</p>}</div> : nav.map(item => {
-          const active = section.id === item.id;
-          return <div className="nav-group" key={item.id}>
-            <button data-section={item.id} className={'nav-section flat' + (active ? ' active' : '')}
-              aria-current={active ? 'page' : undefined}
-              onClick={() => navigate(active ? page : item.pages[0].id)}>
-              <Icon name={item.id as IconName} />
-              <span>{item.label}</span>
-              {active && <span className="nav-current-dot" />}
-            </button>
-          </div>;
-        })}
+        {query.trim() ? <div className="nav-results">{searchResults.map(item => <button key={item.id} className={'nav-result' + (page === item.id ? ' active' : '')} aria-current={page === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><Icon name={item.group.id as IconName} /><span>{item.label}<small>{item.group.label}</small></span><Icon name="chevron" size={14} /></button>)}{!searchResults.length && <p className="nav-empty">没有找到相关设置</p>}</div> : (() => {
+          const coreNav = nav.filter(item => !item.advanced);
+          const advNav = nav.filter(item => item.advanced);
+          const showAdv = advancedOpen || advNav.some(item => section.id === item.id);
+          const renderItem = (item: typeof nav[number]) => {
+            const active = section.id === item.id;
+            return <div className="nav-group" key={item.id}>
+              <button data-section={item.id} className={'nav-section flat' + (active ? ' active' : '')}
+                aria-current={active ? 'page' : undefined}
+                onClick={() => navigate(active ? page : item.pages[0].id)}>
+                <Icon name={item.id as IconName} size={16} />
+                <span>{item.label}</span>
+              </button>
+            </div>;
+          };
+          return <>
+            {coreNav.map(renderItem)}
+            {advNav.length > 0 && <div className="nav-advanced-wrap">
+              <button
+                type="button"
+                className={'nav-section nav-advanced-toggle' + (showAdv ? ' open' : '')}
+                aria-expanded={showAdv}
+                onClick={() => setAdvancedOpen(open => !open)}
+              >
+                <span>高级设置</span>
+                <Icon name="chevron" size={14} />
+              </button>
+              {showAdv && advNav.map(renderItem)}
+            </div>}
+          </>;
+        })()}
       </nav>
-      <div className="nav-footer"><div className="nav-environment"><Icon name="monitor" size={16} /><span>本机管理空间<small>配置你的日常工作伙伴</small></span></div><div className="nav-footer-actions"><ThemePicker theme={theme} onChange={changeTheme} /><button className="icon-button" title="退出登录" aria-label="退出登录" onClick={logout}><Icon name="logout" size={17} /></button></div></div>
+      {!isEmbedded && <div className="nav-footer">
+        <div className="nav-footer-actions">
+          <ThemePicker theme={theme} onChange={changeTheme} />
+          <button className="icon-button" title="退出登录" aria-label="退出登录" onClick={logout}><Icon name="logout" size={16} /></button>
+        </div>
+      </div>}
     </aside>
     {navOpen && <button className="nav-scrim" aria-label="关闭导航菜单" onClick={() => setNavOpen(false)} tabIndex={-1} />}
-    <div ref={workspaceRef} className="admin-workspace"><header className="admin-topbar"><button ref={toggleRef} className="icon-button" aria-label={navOpen ? '收起侧栏' : '展开侧栏'} aria-expanded={navOpen} aria-controls="admin-navigation" onClick={() => setNavOpen(value => !value)}><Icon name="sidebar" /></button><div className="breadcrumb"><span>管理后台</span><Icon name="chevron" size={13} />{section.pages.length > 1 && <><span>{section.label}</span><Icon name="chevron" size={13} /></>}<strong>{section.pages.find(item => item.id === page)?.label}</strong></div><span className="topbar-caption">PERSONAL WORKSPACE</span></header>
-      <main ref={mainRef} className="admin-main" id="admin-content" tabIndex={-1}><div className="admin-content">
-        {section.pages.length > 1 && <div className="section-tabs" role="tablist" aria-label={section.label + '子页面'}>
-          {section.pages.map(child => <button key={child.id} type="button" role="tab" data-page={child.id}
-            aria-selected={page === child.id}
-            className={'section-tab' + (page === child.id ? ' active' : '')}
-            onClick={() => navigate(child.id)}>{child.label}</button>)}
-        </div>}
-        <div key={page} id={'panel-' + page} data-admin-page={page}>{body}</div><footer className="content-footer"><BrandMark /><span>PersonAI · 让工作与生活，井然有序。</span></footer></div></main>
+    <div ref={workspaceRef} className="admin-workspace">
+      <header className="admin-mobile-bar">
+        <button ref={toggleRef} className="icon-button" aria-label={navOpen ? '收起侧栏' : '展开侧栏'} aria-expanded={navOpen} aria-controls="admin-navigation" onClick={() => setNavOpen(value => !value)}><Icon name="sidebar" /></button>
+        <strong>{currentPage?.label || section.label}</strong>
+      </header>
+      <main ref={mainRef} className="admin-main" id="admin-content" tabIndex={-1}>
+        <div className="admin-content">
+          {tabs.length > 1 && <div className="section-tabs" role="tablist" aria-label={section.label + '子页面'}>
+            {tabs.map(child => <button key={child.id} type="button" role="tab" data-page={child.id}
+              aria-selected={activeTab === child.id}
+              className={'section-tab' + (activeTab === child.id ? ' active' : '')}
+              onClick={() => navigate(child.id)}>{child.label}</button>)}
+          </div>}
+          {parentPage && <div className="subpage-back">
+            <button type="button" className="subpage-back-btn" onClick={() => navigate(parentPage.id)}>← 返回{parentPage.label}</button>
+          </div>}
+          <div key={page} id={'panel-' + page} data-admin-page={page}>{body}</div>
+        </div>
+      </main>
     </div>
+    <ConfirmHost />
   </div>;
 }
 

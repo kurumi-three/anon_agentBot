@@ -75,6 +75,21 @@ describe('settings requests', () => {
     expect((await h.client.openSettings('speech', controller.signal)).ok).toBe(false);
     expect(h.requests).toHaveLength(1);
   });
+  it('resolves immediately when openSettings returns a warm synchronous url in its callback', async () => {
+    const h = settingsHarness();
+    const pending = h.client.openSettings('models');
+    h.requests[0].callback(JSON.stringify({
+      ok: true,
+      requestId: h.requests[0].id,
+      url: 'http://127.0.0.1:18790/admin/embed?page=settings#token=warm',
+    }));
+    expect(await pending).toEqual({
+      ok: true,
+      url: 'http://127.0.0.1:18790/admin/embed?page=settings#token=warm',
+    });
+    expect(h.ready.size + h.failed.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
 
 describe('task bridge connection', () => {

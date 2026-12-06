@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  acceptanceRate,
   axisLabels,
   axisTicks,
   formatDuration,
@@ -11,6 +10,7 @@ import {
   toAreaPath,
   toPath,
   toolFailureRate,
+  toolSuccessRate,
 } from './stats';
 import type { DashboardStats } from '../types';
 
@@ -18,14 +18,13 @@ function makeStats(overrides: Partial<DashboardStats> = {}): DashboardStats {
   return {
     generatedAt: '2026-09-23T10:00:00+08:00',
     days: 3,
-    totals: { sessions: 2, messages: 6, toolCalls: 4, toolFailures: 1, evaluations: 2 },
+    totals: { sessions: 2, messages: 6, toolCalls: 4, toolFailures: 1 },
     series: [
       { day: '2026-09-21', sessions: 0, messages: 0, toolCalls: 0, toolFailures: 0 },
       { day: '2026-09-22', sessions: 1, messages: 2, toolCalls: 4, toolFailures: 1 },
       { day: '2026-09-23', sessions: 1, messages: 4, toolCalls: 0, toolFailures: 0 },
     ],
     tools: [],
-    evaluations: { accepted: 2, rejected: 0, blocked: 0, evaluating: 0, total: 2 },
     ...overrides,
   };
 }
@@ -98,40 +97,19 @@ describe('axisTicks', () => {
   });
 });
 
-describe('acceptanceRate', () => {
-  it('已定论时给出通过率', () => {
-    expect(acceptanceRate(makeStats())).toBe(1);
-  });
-
-  it('没有已定论的验收返回 null（而非 0%）', () => {
-    const stats = makeStats({
-      evaluations: { accepted: 0, rejected: 0, blocked: 0, evaluating: 3, total: 3 },
-    });
-    expect(acceptanceRate(stats)).toBeNull();
-  });
-
-  it('stats 为 null 时返回 null', () => {
-    expect(acceptanceRate(null)).toBeNull();
-  });
-
-  it('blocked 不计入分母', () => {
-    const stats = makeStats({
-      evaluations: { accepted: 1, rejected: 1, blocked: 5, evaluating: 0, total: 7 },
-    });
-    expect(acceptanceRate(stats)).toBe(0.5);
-  });
-});
-
-describe('toolFailureRate', () => {
-  it('按调用数算失败率', () => {
+describe('toolFailureRate / toolSuccessRate', () => {
+  it('按调用数算失败率和成功率', () => {
     expect(toolFailureRate(makeStats())).toBe(0.25);
+    expect(toolSuccessRate(makeStats())).toBe(0.75);
   });
 
-  it('没有调用时返回 null', () => {
+  it('没有调用或 stats 为 null 时返回 null', () => {
     const stats = makeStats({
-      totals: { sessions: 0, messages: 0, toolCalls: 0, toolFailures: 0, evaluations: 0 },
+      totals: { sessions: 0, messages: 0, toolCalls: 0, toolFailures: 0 },
     });
     expect(toolFailureRate(stats)).toBeNull();
+    expect(toolSuccessRate(stats)).toBeNull();
+    expect(toolSuccessRate(null)).toBeNull();
   });
 });
 

@@ -135,7 +135,7 @@ describe('ComposerControls', () => {
     />));
     const disabledFull = node.querySelector<HTMLInputElement>('input[aria-label="允许完全访问"]')!;
     expect(disabledFull.disabled).toBe(true);
-    expect(node.textContent).toContain('自动化与执行');
+    expect(node.textContent).toContain('通用设置');
 
     const defaultBtn = node.querySelector<HTMLButtonElement>('.permission-default-btn')!;
     expect(defaultBtn.textContent).toContain('设为新对话默认权限');

@@ -3,6 +3,7 @@
 
 import type {
   AgentSessionCard,
+  DurationEstimate,
   AttachmentRefJson,
   AgentSessionDetail,
   AgentTarget,
@@ -46,10 +47,12 @@ export type ChatMemberItem = {
   failed: boolean;
   toolText: string;
   internal: boolean;
+  turnId?: string;
   // A live reply: when its turn started, and what it is doing right now
   // ("思考中", "正在运行命令…", "等待你确认"), shown above the text.
   startedAt?: string;
   activity?: string;
+  durationEstimate?: DurationEstimate;
 };
 
 export type ChatActivityItem = {
@@ -71,7 +74,7 @@ export type ChatItem =
   | { type: 'mine'; id: string; text: string; time: string; sessionId?: string; attachments?: AttachmentRefJson[]; turnId?: string }
   | { type: 'system'; id: string; text: string; time: string }
   | ChatActivityItem
-  | { type: 'summary'; id: string; sections: SummarySection[]; raw: string; time: string }
+  | { type: 'summary'; id: string; sections: SummarySection[]; raw: string; time: string; turnId?: string }
   | { type: 'error'; id: string; text: string; time: string; turnId?: string; raw?: string; budget?: boolean };
 
 const TIME_GAP_MS = 5 * 60 * 1000;
@@ -177,6 +180,7 @@ export function buildChatItems(args: {
       durableItems.push({
         type: 'summary',
         id: m.id,
+        ...(m.turn_id ? { turnId: m.turn_id } : {}),
         sections: parseSummary(content),
         raw: content,
         time: m.created_at,
@@ -187,7 +191,7 @@ export function buildChatItems(args: {
         id: m.id,
         turnId: m.turn_id || '',
         raw: content.slice(0, 1600),
-        budget: content.startsWith('tool_round_limit:') || content.startsWith('tool_context_limit:'),
+        budget: ['tool_round_limit:', 'tool_context_limit:', 'tool_no_progress:'].some(prefix => content.startsWith(prefix)),
         text: friendlySessionError(content),
         time: m.created_at,
       });
@@ -197,6 +201,7 @@ export function buildChatItems(args: {
         ...(m.attachments?.length ? { sessionId: m.session_id, attachments: m.attachments } : {}) });
     } else if (m.kind === 'speaker' && m.agent_id) {
       durableItems.push({
+        ...(m.turn_id ? { turnId: m.turn_id } : {}),
         type: 'member',
         id: m.id,
         agentId: m.agent_id,
@@ -226,6 +231,7 @@ export function buildChatItems(args: {
         failed: m.status === 'failed',
         toolText: '',
         internal: !singleAgent || m.session_id !== detail.session.id,
+        ...(m.turn_id && m.kind === 'response' ? { turnId: m.turn_id } : {}),
       });
     } else if (content) {
       durableItems.push({ type: 'system', id: m.id, text: content, time: m.created_at });
@@ -427,8 +433,11 @@ export function buildChatItems(args: {
       failed: false,
       toolText: run.toolText || '',
       internal: !singleAgent || run.sessionId !== detail.session.id,
+      ...(run.turnId ? { turnId: run.turnId } : {}),
       startedAt: turnStarts.get(run.turnId) || promptTimes.get(run.turnId) || '',
       activity,
+      durationEstimate: run.status === 'running' && run.turnId === detail.durationEstimate?.turnId
+        ? detail.durationEstimate : undefined,
     });
   }
 

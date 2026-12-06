@@ -10,17 +10,34 @@ const deliveryLabels: Record<string, string> = { pending: '等待发送', sendin
 export function QQEmojiReadiness({ client, refreshKey, unsaved }: { client: AdminClient; refreshKey: string; unsaved: boolean }) {
   const [data, setData] = useState<Readiness | null>(null);
   const [error, setError] = useState('');
+  const lastJsonRef = useRef('');
   useEffect(() => {
     let active = true;
     const load = async () => {
-      if (document.visibilityState === 'hidden') return;
-      try { const value = await client.request<Readiness>(path + '/status'); if (active) { setData(value); setError(''); } }
-      catch (e) { if (active) setError(e instanceof Error ? e.message : '无法读取表情发送状态'); }
+      if (document.visibilityState === 'hidden' || document.documentElement.dataset.settingsVisible === 'false') return;
+      try {
+        const value = await client.request<Readiness>(path + '/status');
+        if (!active) return;
+        const nextJson = JSON.stringify(value);
+        if (nextJson !== lastJsonRef.current) {
+          lastJsonRef.current = nextJson;
+          setData(value);
+        }
+        setError(prev => (prev ? '' : prev));
+      } catch (e) {
+        if (active) setError(e instanceof Error ? e.message : '无法读取表情发送状态');
+      }
     };
     void load();
-    const timer = setInterval(() => void load(), 5000);
+    const timer = setInterval(() => void load(), 10000);
     document.addEventListener('visibilitychange', load);
-    return () => { active = false; clearInterval(timer); document.removeEventListener('visibilitychange', load); };
+    window.addEventListener('personai:admin-visibility', load);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', load);
+      window.removeEventListener('personai:admin-visibility', load);
+    };
   }, [client, refreshKey]);
   return <div className="qq-emoji-readiness" aria-label="表情发送状态">
     {unsaved && <Notice>上方设置尚未保存。这里显示的是已保存并实际生效的配置。</Notice>}

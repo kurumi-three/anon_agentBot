@@ -877,3 +877,22 @@ describe('history continuation paging', () => {
     await expect(loadFollowUpSource({ ...bridge, sessionUpdates: async () => ({ ...page, sessionId: 'other' }) }, 's1')).rejects.toThrow('未读取完整');
   });
 });
+
+
+it('passes estimates only to the matching running turn and hides them during approval', () => {
+  const detail = detailOf([]);
+  detail.durationEstimate = { turnId: 'estimate-turn', lowerMs: 20000, upperMs: 40000, sampleCount: 5 };
+  const liveRuns: LiveRuns = { revision: 1, bySession: { s1: {
+    sessionId: 's1', turnId: 'estimate-turn', targetId: 't1', parentSessionId: '', rootSessionId: 's1',
+    status: 'running', thinking: true, text: '', interactionText: '', interactionId: '',
+    interactionTitle: '', interactionRisk: '', interactionAction: {}, toolText: '', messageId: 'live', revision: 1,
+  } } };
+  const stream = () => buildChatItems({ detail, card: baseCard, liveRuns, agentTargets, helpers })
+    .find(item => item.type === 'member' && item.streaming);
+  expect(stream()).toMatchObject({ durationEstimate: detail.durationEstimate });
+  liveRuns.bySession.s1.status = 'waiting';
+  expect(stream()).toMatchObject({ activity: '等待你确认', durationEstimate: undefined });
+  liveRuns.bySession.s1.status = 'running';
+  liveRuns.bySession.s1.turnId = 'different-turn';
+  expect(stream()).toMatchObject({ durationEstimate: undefined });
+});

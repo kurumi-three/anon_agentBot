@@ -11,7 +11,7 @@ vi.mock('./common', async importOriginal => ({
 const client = new AdminClient('test-only');
 
 const base: OfficialPlugin = {
-  id: 'builtin.gal', title: 'Gal 陪玩', version: '0.3.0', installed: true, onDisk: true, bundled: true,
+  id: 'builtin.gal', title: '游戏陪玩', version: '0.3.0', installed: true, onDisk: true, bundled: true,
   archive: 'personai-plugin-gal-0.3.0.zip', load: 'loaded', reason: '', source: 'installed', restartPending: false,
   lifecycle: { state: 'running', error: '' }, warnings: [], data: [],
 };
@@ -36,14 +36,16 @@ describe('official plugin cards', () => {
     expect(html).toContain('>卸载</button>');
   });
 
-  it('offers install for a shipped package and the local-file route otherwise', () => {
+  it('collapses uninstalled extensions under available details with install and local-file options', () => {
     fixture.values['/resources/official-plugins'] = { items: [
       { ...base, id: 'builtin.qq', title: 'QQ 连接', installed: false, onDisk: false, load: 'not-installed', lifecycle: { state: 'disabled', error: '' } },
       { ...base, installed: false, onDisk: false, bundled: false, load: 'not-installed', lifecycle: { state: 'disabled', error: '' } }] };
     const html = renderToStaticMarkup(<OfficialPlugins client={client} />);
+    expect(html).toContain('当前没有已安装的功能扩展');
+    expect(html).toContain('可安装的功能扩展（2 个）');
     expect(html).toContain('>安装</button>');
     expect(html).toContain('从本地文件安装');
-    expect(html).toContain('本程序没有随附这个插件包');
+    expect(html).toContain('本程序没有随附这个扩展包');
   });
 
   it('offers deleting kept data only after uninstall', () => {
@@ -96,9 +98,10 @@ describe('official plugin cards', () => {
       { ...base, id: 'builtin.qq', title: 'QQ 连接', restartPending: true },
     ] };
     const html = renderToStaticMarkup(<OfficialPlugins client={client} pluginPages={[
-      { id: 'gal', owner: 'builtin.gal', group: 'system', label: 'Gal 陪玩', title: 'Gal 陪玩', description: '', settings: 'gal', panels: [], statusText: {} },
+      { id: 'gal', owner: 'builtin.gal', group: 'system', label: '游戏陪玩', title: '游戏陪玩', description: '', settings: 'gal', panels: [], statusText: {} },
       { id: 'qq', owner: 'builtin.qq', group: 'system', label: '外部连接', title: '外部连接 · QQ', description: '', settings: 'qq', panels: [], statusText: {} },
     ]} />);
     expect(html.match(/>配置<\/button>/g)).toHaveLength(1);
+    expect(html).not.toContain('data-plugin-config');
   });
 });

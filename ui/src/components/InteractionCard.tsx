@@ -21,7 +21,7 @@ export function InteractionCard({ interaction, busy, bridgeReady, onRespond }: {
       <span className={`risk-chip ${interaction.risk || 'medium'}`}>
         {interaction.risk === 'high' ? '高风险' : interaction.risk === 'low' ? '低风险' : '需审查'}
       </span>
-      <span className="interaction-action">{label}{target && interaction.action.name !== 'run_shell' ? ` · ${String(target)}` : ''}</span>
+      <span className="interaction-action">{label}{target && interaction.action.name !== 'run_command' ? ` · ${String(target)}` : ''}</span>
     </div>
     {interaction.action.name === 'save_document' && <details className="eval-artifact-links">
       <summary>查看待保存文档（deliverables 目录，仅新建）</summary>

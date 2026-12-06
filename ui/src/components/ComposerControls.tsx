@@ -73,6 +73,7 @@ export function WorkspacePopover(props: {
   readOnlyMode?: boolean;
   disabled?: boolean;
   onSelectWorkspace?: (path: string) => Promise<void> | void;
+  onWorkspaceInstructions?: (workspaceId?: string) => void;
   onChooseWorkspace: () => Promise<unknown> | void;
   onCreateWorkspace?: (name: string, parentDir?: string) => Promise<{ ok: boolean; error?: string } | void>;
   onPickParent?: () => Promise<string | undefined>;
@@ -240,6 +241,10 @@ export function WorkspacePopover(props: {
             <FolderIcon />
             <span>打开本地文件夹</span>
           </button>
+          {props.onWorkspaceInstructions && <button type="button" className="workspace-popover-action"
+            onClick={() => { close(); props.onWorkspaceInstructions?.(props.workspaces?.find(ws => normPath(ws.path) === normPath(props.workspace.root))?.id); }}>
+            查看工作区指令
+          </button>}
           {props.onUseReadOnlyChat && <button
             type="button"
             className={'workspace-popover-action' + (props.readOnlyMode ? ' active' : '')}
@@ -321,10 +326,10 @@ export function PermissionPopover(props: {
   const isDefault = props.defaultPreset ? props.defaultPreset === mode : false;
 
   const summary = isFull
-    ? '当前已开启完全访问：允许本机目录读写并免确认自动执行，本会话联网工具已关闭以防数据外泄。'
+    ? '当前已开启完全访问：允许跨目录读写与命令免确认自动执行（仍保护敏感凭据与 PersonAI 数据），联网工具正常可用。'
     : isReadOnly
-      ? '当前为仅只读模式：禁止向工作区写入或修改文件，适合纯聊天与只读审阅。'
-      : '当前为默认权限，工作区内可读可写（软件层边界校验），修改或写入文件前会按规则请求你的允许。';
+      ? '当前为仅只读模式：禁止直接写入文件，执行命令或写入需经你确认。'
+      : '当前为默认权限：工作区内可读可写并可直接运行命令；跨目录操作会请求你的确认。';
 
   return <div className="composer-popover-anchor" ref={anchorRef}>
     <button
@@ -347,7 +352,7 @@ export function PermissionPopover(props: {
       <label className={'permission-popover-row' + (!canFullAccess && !isFull ? ' disabled' : '')}>
         <span className="permission-popover-label">
           <strong>允许完全访问</strong>
-          {!canFullAccess && !isFull && <small>需先在管理后台「自动化与执行」中开启</small>}
+          {!canFullAccess && !isFull && <small>可在管理后台「通用设置 → 权限」中开启</small>}
         </span>
         <input
           type="checkbox"

@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ApprovedPlan, Task } from '../types';
+import { MessageContent } from './MessageContent';
 
 export const planStatusLabel = (status: string) => ({
   pending: '待生成计划', generating: '正在生成计划', review: '待审核计划',
@@ -11,7 +12,7 @@ export function ApprovedPlanPanel({ plan }: { plan?: ApprovedPlan }) {
   if (!plan) return null;
   return <details className="task-contract-panel approved-plan">
     <summary>执行前批准的计划 · 第 {plan.revision} 版</summary>
-    <div className="task-contract-body"><pre className="plan-content">{plan.content}</pre>
+    <div className="task-contract-body"><div className="plan-content"><MessageContent text={plan.content} /></div>
       <small>批准时间：{plan.approvedAt}。计划批准不替代工具授权。</small></div>
   </details>;
 }
@@ -22,28 +23,33 @@ export function PlanReviewDialog(props: {
 }) {
   const { task, busy, error, onClose, onAction } = props;
   const [feedback, setFeedback] = useState('');
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const previous = document.activeElement;
+    panel.current?.focus();
+    return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
+  }, []);
   const p = task.planReview!;
   const claimed = p.status === 'launching' || p.status === 'executing';
   const generating = p.status === 'generating';
   const retry = ['pending', 'error', 'cancelled', 'interrupted', 'stale'].includes(p.status);
-  return <div className="dialog-mask" onClick={onClose}>
-    <div className="dialog plan-dialog" role="dialog" aria-modal="true" aria-label="执行前计划审核"
-      onClick={(event) => event.stopPropagation()}>
+  return <aside className="dialog plan-dialog" ref={panel} tabIndex={-1} aria-label="执行前计划审核"
+    onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); onClose(); } }}>
       <div className="dialog-head"><span>计划审核 · {task.title || '未命名委托'}</span>
         <button className="row-action" onClick={onClose}>关闭</button></div>
       <strong>{planStatusLabel(p.status)} · 第 {p.revision} 版</strong>
       <small>这里只规划，不执行工具。批准后才启动委托，需要授权的操作仍会单独询问。</small>
-      {generating && <p role="status">桌宠正在拟定计划，可以关闭窗口稍后从任务计划查看。</p>}
+      {generating && <p role="status">桌宠正在拟定计划，可以稍后从「更多 → 委托」重新打开。</p>}
       {p.status === 'interrupted' && <p>上次生成被进程退出打断，没有开始执行。请重新生成。</p>}
       {p.status === 'stale' && <p>任务要求已变化，请重新生成后审核，旧计划不能批准。</p>}
       {claimed && <p>该批准已交给执行入口，不能重复批准。请在工作台或全部记录核实结果；若启动时退出了程序，也不会自动重放任务。</p>}
       {p.feedback && <details><summary>本版修改意见</summary><p>{p.feedback}</p></details>}
-      {p.content && <pre className="plan-content" tabIndex={0}>{p.content}</pre>}
+      {p.content && <div className="plan-content" tabIndex={0}><MessageContent text={p.content} /></div>}
       {!!p.history?.length && <details><summary>历史计划（{p.history.length}）</summary>
         <div className="plan-history">{p.history.map((old) => <details key={old.revision}>
           <summary>第 {old.revision} 版 · {planStatusLabel(old.status)}</summary>
           {old.feedback && <p>修改意见：{old.feedback}</p>}
-          <pre className="plan-content">{old.content || old.error || '无有效计划'}</pre>
+          <div className="plan-content"><MessageContent text={old.content || old.error || '无有效计划'} /></div>
         </details>)}</div>
       </details>}
       {(p.error || error) && <p role="alert" className="warn-copy">{error || p.error}</p>}
@@ -62,6 +68,5 @@ export function PlanReviewDialog(props: {
         {!claimed && p.status !== 'cancelled' && <button className="toolbar-btn" disabled={busy}
           onClick={() => onAction('cancel', '')}>取消规划</button>}
       </div>
-    </div>
-  </div>;
+  </aside>;
 }

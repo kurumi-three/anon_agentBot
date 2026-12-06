@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentSessionCard, WorkspaceSnapshot } from '../types';
-import { channelGroupLabel, selectWorkspace, workspaceAttentionLabel } from './workspace';
+import {
+  channelGroupLabel,
+  isLegacyDesktopChatSession,
+  selectWorkspace,
+  stripLegacyDesktopChatPrefix,
+  workspaceAttentionLabel,
+} from './workspace';
 
 const card = (id: string, status = 'running') => ({
   id, status, kind: 'discussion', latestVersion: 1,
@@ -73,26 +79,37 @@ describe('workspace projection', () => {
     expect(channelGroupLabel(view.channels)).toBe('QQ 聊天');
   });
 
-  it('lists completed sessions awaiting acceptance, including stale verdicts', () => {
-    const verdict = (status: string, stale: boolean) => ({
-      id: 'e', session_id: 's', status, criteria: [], results: [], summary: '',
-      evaluator_id: '', execution_version: 1, execution_completed_at: '',
-      created_at: '', updated_at: '', stale,
-    });
+  it('isolates autonomous Bilibili surf sessions out of Workbench running, archive, and attention', () => {
     const view = selectWorkspace([
-      card('fresh', 'completed'),
-      { ...card('judged', 'completed'), evaluation: verdict('accepted', false) },
-      { ...card('rerun', 'completed'), evaluation: verdict('accepted', true) },
-      { ...card('failed', 'failed'), evaluation: verdict('rejected', false) },
-      card('live'),
+      card('work-chat'),
+      { ...card('bili-new', 'completed'), kind: 'task', workspace_id: 'companion-life:bili-surf', title: 'B站自主逛片观察与学习总结' },
+      { ...card('bili-legacy', 'failed'), kind: 'task', title: 'B站自主逛片观察与学习总结' },
     ]);
-    expect(view.awaitingAcceptance.map((item) => item.id)).toEqual(['fresh', 'rerun']);
-    expect(view.facts.get('judged')?.acceptance).toBe('accepted');
-    expect(view.facts.get('rerun')?.acceptance).toBe('stale');
-    expect(view.facts.get('failed')?.acceptance).toBe('');
-    expect(view.facts.get('live')?.acceptance).toBe('');
-    // 验收不改变归档/运行归属，也不算「需要处理」的告警。
-    expect(view.archive.map((item) => item.id)).toEqual(['fresh', 'judged', 'rerun', 'failed']);
-    expect(view.attention.map((item) => item.id)).toEqual(['failed']);
+    expect(view.running.map((item) => item.id)).toEqual(['work-chat']);
+    expect(view.archive).toHaveLength(0);
+    expect(view.attention).toHaveLength(0);
+  });
+
+  it('isolates daily scheduled task sessions out of Workbench running, archive, and attention', () => {
+    const view = selectWorkspace([
+      card('work-chat'),
+      { ...card('sched-new', 'running'), kind: 'task', workspace_id: 'scheduler:job-1', taskOrigin: 'scheduler', title: '每日项目早报' },
+      { ...card('sched-legacy', 'completed'), kind: 'task', workspace_id: 'task-old-1', taskOrigin: 'scheduler', title: '每日人格内化沉淀' },
+      { ...card('sched-failed', 'failed'), kind: 'task', workspace_id: 'scheduler:job-2', taskOrigin: 'scheduler', title: '每日巡检' },
+    ]);
+    expect(view.running.map((item) => item.id)).toEqual(['work-chat']);
+    expect(view.archive).toHaveLength(0);
+    expect(view.attention).toHaveLength(0);
+  });
+
+  it('classifies legacy 桌面聊天 prefixed chats separately from workbench chats and tasks', () => {
+    const legacy = { ...card('old-desk', 'completed'), kind: 'chat', channel: 'desktop', title: '桌面聊天 · 回顾一下今天' };
+    const freshWorkbench = { ...card('new-wb', 'completed'), kind: 'chat', channel: 'desktop', title: '帮我看看这个仓库' };
+    const task = { ...card('t1', 'completed'), kind: 'task', title: 'Add a settings export' };
+    expect(isLegacyDesktopChatSession(legacy)).toBe(true);
+    expect(isLegacyDesktopChatSession(freshWorkbench)).toBe(false);
+    expect(isLegacyDesktopChatSession(task)).toBe(false);
+    expect(stripLegacyDesktopChatPrefix('桌面聊天 · 回顾一下今天')).toBe('回顾一下今天');
+    expect(stripLegacyDesktopChatPrefix('普通标题')).toBe('普通标题');
   });
 });

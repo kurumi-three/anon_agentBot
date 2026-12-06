@@ -1,5 +1,4 @@
 import { useSpaceConnection } from './space/use-connection';
-import { useSettings } from './space/use-settings';
 import { useSpacePages } from './space/use-pages';
 import { useRuntimeEvents } from './space/use-runtime-events';
 import { useSessionDetail } from './space/use-session-detail';
@@ -7,8 +6,9 @@ import { useSessionView } from './space/use-session-view';
 import { useTaskActions } from './space/use-task-actions';
 import { ConversationLayout } from './space/ConversationLayout';
 import { WorkspaceHeader } from './space/WorkspaceHeader';
+import type { ReasoningEffort } from './lib/reasoning';
 import { ModelSwitcher } from './space/ModelSwitcher';
-import { SettingsOverlay } from './space/SettingsOverlay';
+import { SettingsHost, type SettingsHostHandle } from './space/SettingsOverlay';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   InteractionDecision,
@@ -20,7 +20,6 @@ import type {
 import {
   clientSubmitId,
   discussionControlMessage,
-  evaluationActionMessage,
   sessionActionMessage,
   sessionIsActive,
 } from './lib/derive';
@@ -45,17 +44,19 @@ import { Composer } from './components/Composer';
 import { NewConversationComposer } from './components/NewConversationComposer';
 import { useImagePaste } from './lib/image-paste';
 import { MemberRail } from './components/MemberRail';
-import { TaskComposerDialog } from './components/TaskComposerDialog';
 import { ApprovedPlanPanel, PlanReviewDialog } from './components/PlanReviewDialog';
+import { ConfirmHost, confirmAction } from './components/ConfirmDialog';
 import { TaskContractPanel } from './components/TaskContractPanel';
 import { ArtifactPanel } from './components/ArtifactPanel';
 import { useArtifacts } from './lib/artifacts';
-import type { EvaluationVerdict } from './components/EvaluationPanel';
 
 export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> } = {}) {
   const [message, setMessage] = useState('连接中…');
   const { bridge, snapshot, applySnapshot, runAction, onThemeChange } = useSpaceConnection(setMessage);
-  const { settingsUrl, settingsLoading, openSettings, closeSettings } = useSettings(bridge, setMessage);
+  const settingsRef = useRef<SettingsHostHandle | null>(null);
+  const openSettings = useCallback((page: string, workspaceId?: string) => {
+    settingsRef.current?.openSettings(page, workspaceId);
+  }, []);
   const [builtinRegistry] = useState(createBuiltinSpaceRegistry);
   const spaceRegistry = registry ?? builtinRegistry;
   const { view, setView, currentPage, pages: spacePageList } = useSpacePages(spaceRegistry);
@@ -110,6 +111,7 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
   const imagePaste = useImagePaste(bridge);
   // 新对话保留独立草稿，首次发送时创建 chat 会话。
   const [chatDraft, setChatDraft] = useState('');
+  const [reasoningDraft, setReasoningDraft] = useState<ReasoningEffort>('default');
   const [chatBusy, setChatBusy] = useState(false);
   const [chatError, setChatError] = useState('');
   const [composerFocusKey, setComposerFocusKey] = useState(0);
@@ -126,7 +128,6 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
   };
   const [readState, setReadState] = useState(loadSessionReadState);
   const [interactionBusy, setInteractionBusy] = useState<InteractionDecision | null>(null);
-  const [evaluationBusy, setEvaluationBusy] = useState<string | null>(null);
 
   const sessions = archiveList.catalog;
   useEffect(() => {
@@ -169,7 +170,6 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
   const runningSessions = workspace.running;
   const archivedSessions = workspace.archive;
   const attentionSessions = workspace.attention;
-  const awaitingAcceptance = workspace.awaitingAcceptance;
   const waitingAttentionSession = attentionSessions.find(
     (session) => sessionIsActive(session.status),
   ) || null;
@@ -207,8 +207,8 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
     if (autoFocusId && sessions.some((s) => s.id === autoFocusId)) {
       return autoFocusId;
     }
-    return sessions[0]?.id || null;
-  }, [pinnedSessionId, autoFocusId, followLatest, sessions, newConversation]);
+    return runningSessions[0]?.id || archivedSessions[0]?.id || workspace.channels[0]?.id || null;
+  }, [pinnedSessionId, autoFocusId, followLatest, sessions, newConversation, runningSessions, archivedSessions, workspace.channels]);
 
   const focusedCard = useMemo(
     () => sessions.find((s) => s.id === focusedSessionId) || null,
@@ -234,7 +234,7 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
     setDiscussionDraft('');
   }, [focusedSessionId]);
 
-  const { stageState, chatItems, members, selectedHelper, selectedHelperSessions, latestErrorMessage, waitingInteraction, pendingInteractionKey, canContinueFocusedSession, focusedMultiAgentActive, focusedDetail, focusedEvaluation, focusedEvaluationHistory, focusedDeliverable, focusedControllerAvailable, pendingControlCount, composerMode } = useSessionView({
+  const { stageState, chatItems, members, selectedHelper, selectedHelperSessions, latestErrorMessage, waitingInteraction, pendingInteractionKey, canContinueFocusedSession, focusedMultiAgentActive, focusedDetail, focusedControllerAvailable, pendingControlCount, queuedCommands, composerMode } = useSessionView({
     detail, focusedCard, agentTargets, liveRuns, snapshot, selection, sessions,
   });
   // The confirmation card is in the chat itself (InteractionCard), so the
@@ -258,7 +258,12 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
   // ── 会话动作 ──
   const deleteSession = useCallback(async (sessionId: string) => {
     if (!bridge || deleteBusyId) return;
-    const confirmed = window.confirm('确定删除这条会话记录吗？\n\n完整讨论记录、消息和轮次将一并删除，且无法恢复。');
+    const confirmed = await confirmAction({
+      title: '删除这条会话记录？',
+      description: '完整讨论记录、消息和轮次将一并删除，且无法恢复。',
+      confirmLabel: '删除',
+      tone: 'danger',
+    });
     if (!confirmed) return;
     setDeleteBusyId(sessionId);
     try {
@@ -282,9 +287,12 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
   const deleteSelectedSessions = useCallback(async (sessionIds: string[]) => {
     if (!bridge || deleteBusyId || !sessionIds.length) return;
     const ids = Array.from(new Set(sessionIds));
-    const confirmed = window.confirm(
-      `确定删除选中的 ${ids.length} 条会话记录吗？\n\n完整讨论记录、消息和轮次将一并删除，且无法恢复。运行中的会话不会被删除。`,
-    );
+    const confirmed = await confirmAction({
+      title: `删除选中的 ${ids.length} 条会话记录？`,
+      description: '完整讨论记录、消息和轮次将一并删除，且无法恢复。运行中的会话不会被删除。',
+      confirmLabel: `删除 ${ids.length} 条`,
+      tone: 'danger',
+    });
     if (!confirmed) return;
     setDeleteBusyId('__bulk__');
     try {
@@ -300,6 +308,93 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
       setDeleteBusyId(null);
     }
   }, [applySnapshot, archiveList, bridge, deleteBusyId]);
+
+  const renameSession = useCallback(async (sessionId: string, title: string) => {
+    const clean = title.trim();
+    if (!bridge?.renameSession || !clean) return;
+    try {
+      const result = await bridge.renameSession(sessionId, clean);
+      applySnapshot(result.snapshot);
+      if (!result.ok) {
+        setMessage(result.error || '重命名失败');
+        return;
+      }
+      setDetail((current) =>
+        current?.session.id === sessionId
+          ? { ...current, session: { ...current.session, title: clean } }
+          : current,
+      );
+      archiveList.refresh();
+      setMessage('会话已重命名');
+    } catch {
+      setMessage('重命名请求失败，请稍后重试。');
+    }
+  }, [applySnapshot, archiveList, bridge]);
+
+  const archiveSession = useCallback(async (sessionId: string) => {
+    if (!bridge?.archiveSession || deleteBusyId) return;
+    try {
+      const result = await bridge.archiveSession(sessionId, true);
+      applySnapshot(result.snapshot);
+      if (!result.ok) {
+        setMessage(result.error || '归档失败');
+        return;
+      }
+      archiveList.markDeleted(sessionId);
+      setPinnedSessionId((id) => (id === sessionId ? null : id));
+      setDetail((current) => (current?.session.id === sessionId ? null : current));
+      setMessage('会话已归档（可在设置中查看或恢复）');
+    } catch {
+      setMessage('归档请求失败，请稍后重试。');
+    }
+  }, [applySnapshot, archiveList, bridge, deleteBusyId]);
+
+  const archiveSelectedSessions = useCallback(async (sessionIds: string[]) => {
+    if (!bridge?.archiveSession || deleteBusyId || !sessionIds.length) return;
+    const ids = Array.from(new Set(sessionIds));
+    setDeleteBusyId('__bulk__');
+    let archivedCount = 0;
+    let lastSnap: typeof snapshot | null = null;
+    try {
+      for (const id of ids) {
+        try {
+          const res = await bridge.archiveSession(id, true);
+          lastSnap = res.snapshot;
+          if (res.ok) {
+            archivedCount += 1;
+            archiveList.markDeleted(id);
+          }
+        } catch {
+          // continue
+        }
+      }
+      if (lastSnap) applySnapshot(lastSnap);
+      if (archivedCount) {
+        setPinnedSessionId((id) => (id && ids.includes(id) ? null : id));
+        setDetail((current) => (current && ids.includes(current.session.id) ? null : current));
+      }
+      archiveList.clearSelected();
+      archiveList.setBulkMode(false);
+      setMessage(archivedCount ? `已归档 ${archivedCount} 条会话` : '未归档任何会话');
+    } finally {
+      setDeleteBusyId(null);
+    }
+  }, [applySnapshot, archiveList, bridge, deleteBusyId]);
+
+  const openSessionFolder = useCallback(async (folderPath: string) => {
+    const clean = folderPath.trim();
+    if (!clean) return;
+    if (bridge?.native && bridge.openWorkspaceFolder) {
+      const res = await bridge.openWorkspaceFolder(clean);
+      if (res.ok) return;
+    }
+    try {
+      await navigator.clipboard.writeText(clean);
+      setMessage(`已复制工作区路径：${clean}`);
+    } catch {
+      setMessage(`工作区目录：${clean}`);
+    }
+  }, [bridge]);
 
 
 
@@ -388,7 +483,17 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
       archiveList.refresh();
     }
   }, [archiveList, spaceRegistry, setView]);
-  useEffect(() => bridge?.subscribeWorkspaceNavigation(page => navigate(page)), [bridge, navigate]);
+  // Subscribing consumes a pending desktop navigation request. Keep the subscription
+  // stable across workspace refreshes so closing settings cannot replay that request.
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
+  useEffect(() => bridge?.subscribeWorkspaceNavigation(page => {
+    if (page.startsWith('settings:')) {
+      void openSettings(page.slice(9) || 'general');
+      return;
+    }
+    navigateRef.current(page);
+  }), [bridge, openSettings]);
   const toggleArchive = useCallback(() => {
     if (view !== 'archive') navigate('archive');
     else archiveList.setOpen(open => !open);
@@ -516,7 +621,7 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
         applySnapshot(next);
         const task = next.tasks.find(item => item.id === response.result.taskId);
         if (task?.status === 'error') {
-          setView('tasks'); setMessage('后续任务已保存，但启动失败，请在任务计划中查看。');
+          setView('tasks'); setMessage('后续任务已保存，但启动失败，请在委托列表中查看。');
           return;
         }
         setView('workspace'); setNewConversation(false); setFollowLatest(true); setPinnedSessionId(null); setSelection(null);
@@ -524,8 +629,8 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
       }
     } catch {
       const error = created
-        ? '后续任务已保存，启动结果未确认。请在任务计划中核实，避免重复创建。'
-        : '提交结果未确认，请查看任务计划后再重试；补充要求已保留。';
+        ? '后续任务已保存，启动结果未确认。请在委托列表中核实，避免重复创建。'
+        : '提交结果未确认，请查看委托列表后再重试；补充要求已保留。';
       setContinueError(error); setMessage(error);
       if (created) setView('tasks');
     } finally {
@@ -534,7 +639,7 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
     }
   }, [applySnapshot, bridge, canContinueFocusedSession, continueDraft, focusedCard, imagePaste]);
 
-  const appendDiscussionInstruction = useCallback(async () => {
+  const appendDiscussionInstruction = useCallback(async (delivery: 'queue' | 'steer' = 'queue') => {
     if (!bridge || !focusedCard || controlBusy) return;
     const content = discussionDraft.trim();
     const attachments = imagePaste.refs;
@@ -550,16 +655,20 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
       }
       setContinueError('');
       const response = ['chat', 'agent', 'task'].includes(focusedCard.kind)
-        ? await bridge.continueSessionWithAttachments(focusedCard.id, content, clientSubmitId(), attachments)
+        ? await bridge.continueSessionWithAttachments(focusedCard.id, content, clientSubmitId(), attachments, delivery)
         : await bridge.appendDiscussionInstruction(focusedCard.id, content, 'coordinator', clientSubmitId());
       applySnapshot(response.snapshot);
-      setMessage(discussionControlMessage(response.result.reason));
       if (response.result.ok) {
+        setMessage(delivery === 'steer' ? '已插话发送，将在下一检查点立即应用' : discussionControlMessage(response.result.reason));
         setDiscussionDraft('');
         imagePaste.clear();
         setPinnedSessionId(focusedCard.id);
         setDetailRevision((value) => value + 1);
-      } else setContinueError(discussionControlMessage(response.result.reason));
+      } else {
+        const text = discussionControlMessage(response.result.reason);
+        setMessage(text);
+        setContinueError(text);
+      }
     } catch {
       setContinueError('发送失败，文字与图片已保留，请重试');
       setMessage('追加要求失败，请稍后重试');
@@ -574,6 +683,34 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
     focusedCard,
     imagePaste,
   ]);
+
+  const updateQueuedInstruction = useCallback(async (
+    commandId: string,
+    action: 'edit' | 'remove' | 'steer',
+    content = '',
+  ): Promise<boolean> => {
+    if (!bridge || !focusedCard) return false;
+    try {
+      const response = await bridge.updateQueuedInstruction(focusedCard.id, commandId, action, content);
+      applySnapshot(response.snapshot);
+      setMessage(discussionControlMessage(response.result.reason));
+      if (response.result.ok) {
+        setDetailRevision((value) => value + 1);
+        return true;
+      }
+      setContinueError(discussionControlMessage(response.result.reason));
+      return false;
+    } catch {
+      const fallback = action === 'edit'
+        ? '编辑失败：这条消息可能已经开始发送。'
+        : action === 'remove'
+          ? '删除失败：这条消息可能已经开始发送。'
+          : '插话发送失败，请重试。';
+      setContinueError(fallback);
+      setMessage(fallback);
+      return false;
+    }
+  }, [applySnapshot, bridge, focusedCard]);
 
   const toggleDiscussionPause = useCallback(async () => {
     if (!bridge || !focusedCard || controlBusy) return;
@@ -682,116 +819,13 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
         return;
       }
       applySnapshot(response.snapshot);
-      setMessage('已把这场记录放回任务计划，确认后即可重新开始');
+      setMessage('已把这场记录放回委托列表，确认后即可重新开始');
     } catch {
-      setMessage('创建结果未确认，请先查看任务计划，避免重复创建。');
+      setMessage('创建结果未确认，请先查看委托列表，避免重复创建。');
     } finally {
       setRetryBusyId(null);
     }
   }, [applySnapshot, bridge, focusedCard, retryBusyId, snapshot.helpers, snapshot.tasks]);
-
-  // ── 验收：开始 → 逐条核对 → 通过/未通过/受阻 → (未通过时)带意见返工 ──
-  const beginEvaluation = useCallback(
-    async (criteria: string[]) => {
-      if (!bridge || !focusedCard || evaluationBusy) return;
-      setEvaluationBusy('begin');
-      try {
-        const response = await bridge.beginEvaluation(focusedCard.id, criteria);
-        applySnapshot(response.snapshot);
-        setMessage(evaluationActionMessage(response.result.reason));
-        if (response.result.ok) {
-          setPinnedSessionId(focusedCard.id);
-          setDetailRevision((value) => value + 1);
-        }
-      } catch {
-        setMessage('开始验收失败，请稍后重试');
-      } finally {
-        setEvaluationBusy(null);
-      }
-    },
-    [applySnapshot, bridge, evaluationBusy, focusedCard],
-  );
-
-  const submitEvaluation = useCallback(
-    async (
-      verdict: EvaluationVerdict,
-      results: Array<Record<string, unknown>>,
-      summary: string,
-    ) => {
-      if (!bridge || !focusedCard || evaluationBusy) return;
-      setEvaluationBusy(verdict);
-      try {
-        const response = await bridge.submitEvaluation(
-          focusedCard.id,
-          verdict,
-          results,
-          summary,
-        );
-        applySnapshot(response.snapshot);
-        setMessage(evaluationActionMessage(response.result.reason));
-        if (response.result.ok || response.result.reason === 'evaluation_stale') {
-          setDetailRevision((value) => value + 1);
-        }
-      } catch {
-        setMessage('记录验收结论失败，请稍后重试');
-      } finally {
-        setEvaluationBusy(null);
-      }
-    },
-    [applySnapshot, bridge, evaluationBusy, focusedCard],
-  );
-
-  const reworkFromEvaluation = useCallback(
-    async (note: string) => {
-      if (!bridge || !focusedCard || evaluationBusy) return;
-      setEvaluationBusy('rework');
-      try {
-        const response = await bridge.createReworkTask(focusedCard.id, note);
-        applySnapshot(response.snapshot);
-        setMessage(evaluationActionMessage(response.result.reason));
-      } catch {
-        setMessage('生成返工委托失败，请稍后重试');
-      } finally {
-        setEvaluationBusy(null);
-      }
-    },
-    [applySnapshot, bridge, evaluationBusy, focusedCard],
-  );
-
-  const autoReview = useCallback(async () => {
-    if (!bridge || !focusedCard || evaluationBusy) return;
-    setEvaluationBusy('auto');
-    try {
-      const response = await bridge.autoReview(focusedCard.id);
-      applySnapshot(response.snapshot);
-      setMessage(evaluationActionMessage(response.result.reason));
-      if (response.result.ok) {
-        setPinnedSessionId(focusedCard.id);
-        setDetailRevision((value) => value + 1);
-      }
-    } catch {
-      setMessage('提交自动验收失败，请稍后重试');
-    } finally {
-      setEvaluationBusy(null);
-    }
-  }, [applySnapshot, bridge, evaluationBusy, focusedCard]);
-
-  const openAwaitingAcceptance = useCallback(() => {
-    setView('archive');
-    setDetailsOpen(true);
-    const target = awaitingAcceptance[0];
-    if (target) {
-      setFollowLatest(false);
-      setNewConversation(false);
-      setPinnedSessionId(target.id);
-      setSelectedSessionId(target.id);
-      setSelection(null);
-    }
-    archiveList.setOpen(true);
-    archiveList.refresh();
-    archiveList.setStatus('acceptance:pending');
-    setMessage('已按「待验收」筛选全部记录');
-  }, [archiveList, awaitingAcceptance, setDetailsOpen]);
 
   const pickHelper = useCallback((id: string) => {
     setSelection((current) =>
@@ -855,6 +889,7 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
   const focusComposer = useCallback(() => {
     chatNavigationRevision.current += 1;
     setNewConversation(true);
+    setReasoningDraft('default');
     const nextPolicy = toolWorkspace
       ? buildDraftPolicy(toolWorkspace.root, defaultFilePreset, toolWorkspace.fullAccessAvailable)
       : null;
@@ -883,7 +918,7 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
     setChatError('');
     try {
       const response = await bridge.startChat(
-        text, newFilePolicy?.root || toolWorkspace?.root || '', newFilePreset, attachments,
+        text, newFilePolicy?.root || toolWorkspace?.root || '', newFilePreset, attachments, reasoningDraft,
       );
       applySnapshot(response.snapshot);
       if (!response.result.ok || !response.result.taskId) {
@@ -906,7 +941,7 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
       chatSendLock.current = false;
       setChatBusy(false);
     }
-  }, [applySnapshot, bridge, chatDraft, imagePaste, newFilePolicy?.root, newFilePreset, toolWorkspace?.root]);
+  }, [applySnapshot, bridge, chatDraft, reasoningDraft, imagePaste, newFilePolicy?.root, newFilePreset, toolWorkspace?.root]);
 
   // 工作区（工具读文件的边界）：进会话前就该看得见，否则用户会把越界报错理解成「文件不存在」。
   const newFilePresetRef = useRef(newFilePreset);
@@ -921,12 +956,6 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
   useEffect(() => {
     refreshWorkspaceInfo(true);
   }, [refreshWorkspaceInfo]);
-
-  const prevSettingsUrlRef = useRef(settingsUrl);
-  useEffect(() => {
-    if (prevSettingsUrlRef.current && !settingsUrl) refreshWorkspaceInfo(true);
-    prevSettingsUrlRef.current = settingsUrl;
-  }, [refreshWorkspaceInfo, settingsUrl]);
 
   const chooseWorkspace = useCallback(async () => {
     if (!bridge) return;
@@ -1084,6 +1113,16 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
   const canStop = Boolean(
     focusedCard && focusedActive && focusedCard.cancellable !== false,
   );
+  const canContinueBudget = Boolean(
+    focusedCard
+    && focusedCard.errorReason === 'tool_budget'
+    && ['failed', 'interrupted', 'cancelled'].includes(focusedCard.status)
+    && focusedCard.agent_target_id
+    && ['agent', 'task', 'chat'].includes(focusedCard.kind),
+  );
+
+  const tasksNeedingAttention = snapshot.tasks.filter(task => task.status === 'error' ||
+    ['review', 'interrupted', 'stale', 'error'].includes(task.planReview?.status || ''));
 
   const conversationBody = <ConversationLayout
     empty={!focusedCard} detailsOpen={detailsOpen} onCloseDetails={() => setDetailsOpen(false)}
@@ -1091,8 +1130,12 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
           sessionStatus={focusedCard?.status || ''} turns={focusedDetail?.turns || []} assistantName={assistant.name}>
           {turnRecords => <ChatView
               loadImage={bridge?.messageImage}
+              bridge={bridge}
+              artifacts={artifacts.page}
               turnRecords={turnRecords}
-              deliveryPanel={focusedCard && <ArtifactPanel key={`artifacts-${focusedCard.id}`} bridge={bridge} {...artifacts} />}
+              fileChangeCounts={focusedDetail?.fileChangeCounts}
+              compactionSummary={focusedCard && focusedDetail?.session.id === focusedCard.id ? focusedDetail.compactionSummary : undefined}
+              deliveryPanel={focusedCard ? (anchoredTurnIds => <ArtifactPanel key={`artifacts-${focusedCard.id}`} bridge={bridge} {...artifacts} excludeTurnIds={anchoredTurnIds} />) : null}
               card={focusedCard}
               items={chatItems}
               waitingInteraction={waitingInteraction}
@@ -1135,9 +1178,11 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
             onSaveDefaultPreset={saveDefaultFilePreset}
             onSelectWorkspace={path => void selectWorkspacePath(path)}
             onChooseWorkspace={() => void chooseWorkspace()}
+            onWorkspaceInstructions={id => void openSettings('workspace-instructions', id)}
             onCreateWorkspace={createNewWorkspace}
             onPickWorkspaceParent={pickWorkspaceParent}
-            onCreateTask={openTaskDialog}
+            onPlan={(instruction, runtimeKind) => submitTaskDialog(instruction.split('\n')[0].slice(0, 60), instruction, {}, true,
+              runtimeKind || 'chat_api', newFilePolicy?.root || toolWorkspace?.root || '', newFilePreset)}
             images={imagePaste.images} imageError={imagePaste.error}
             onPasteImage={imagePaste.paste} onRemoveImage={imagePaste.remove}
           /> : <Composer
@@ -1145,15 +1190,20 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
             card={focusedCard} slashCommands={bridge?.slashCommands} waitingFor={waitingInteraction?.type}
             discussionDraft={discussionDraft}
             onDiscussionDraft={setDiscussionDraft}
-            onSendInstruction={() => void appendDiscussionInstruction()}
+            onSendInstruction={delivery => void appendDiscussionInstruction(delivery)}
             onTogglePause={() => void toggleDiscussionPause()}
             onStop={canStop ? () => void cancelSession(focusedCard.id) : undefined}
             stopBusy={cancelBusyId === focusedCard.id}
             controlBusy={controlBusy}
             pendingControlCount={pendingControlCount}
+            queuedCommands={queuedCommands}
+            busySendMode={snapshot.busySendMode || 'queue'}
+            onUpdateQueue={updateQueuedInstruction}
             continueDraft={continueDraft}
             onContinueDraft={setContinueDraft}
             onContinue={() => void continueSession()}
+            onContinueBudget={canContinueBudget ? () => void retryInSession(focusedCard.latestTurnId || '') : undefined}
+            retryBusy={retryBusyId === focusedCard.id}
             continueBusy={continueBusy}
             error={continueError}
             filePolicy={focusedDetail?.filePolicy}
@@ -1169,8 +1219,15 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
             defaultWorkspaceParent={defaultWorkspaceParent}
             onSelectWorkspace={path => void changeSessionWorkspacePath(path)}
             onChooseWorkspace={() => void chooseSessionWorkspace()}
+            onWorkspaceInstructions={id => void openSettings('workspace-instructions', id)}
             onCreateWorkspace={createSessionWorkspace}
             onPickWorkspaceParent={pickWorkspaceParent}
+            onPlan={focusedDetail && focusedDetail.session.id === focusedCard.id && focusedDetail.filePolicy
+              ? (instruction, runtimeKind) => {
+                const followUp = buildFollowUpTask(focusedDetail, instruction);
+                return submitTaskDialog(instruction.split('\n')[0].slice(0, 60), followUp.desc, followUp.contract, true,
+                  runtimeKind || 'chat_api', focusedDetail.filePolicy!.root, focusedDetail.filePolicy!.mode);
+              } : undefined}
             onCompact={compactFocusedSession}
             bridgeReady={Boolean(bridge)}
             images={imagePaste.images} imageError={imagePaste.error}
@@ -1211,18 +1268,6 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
           waitingInteraction={waitingInteraction}
           onRetryAsTask={() => void retryAsTask()}
           retryBusy={retryBusyId === focusedCard?.id}
-          evaluation={focusedEvaluation}
-          taskContract={focusedDetail?.harnessSpec?.taskContract}
-          artifacts={artifacts.page.items}
-          evaluationHistory={focusedEvaluationHistory}
-          deliverable={focusedDeliverable}
-          evaluationBusy={evaluationBusy}
-          onBeginEvaluation={(criteria) => void beginEvaluation(criteria)}
-          onSubmitEvaluation={(verdict, results, summary) =>
-            void submitEvaluation(verdict, results, summary)
-          }
-          onRework={(note) => void reworkFromEvaluation(note)}
-          onAutoReview={() => void autoReview()}
           canControl={focusedControllerAvailable}
           controlBusy={controlBusy}
           onRetryAgent={(agentId) => void retryDiscussionAgent(agentId)}
@@ -1240,93 +1285,131 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
     conversation: conversationBody,
     bridge, snapshot, sessions,
     attentionCount: attentionSessions.length,
-    reviewCount: awaitingAcceptance.length,
     focusComposer,
     openSession: id => { pinSession(id); setView('workspace'); },
     openAttention,
-    openReview: openAwaitingAcceptance,
     navigate,
     startTask: id => void startTask(id),
     stopTask: id => void stopTask(id),
     removeTask: id => void removeTask(id),
-    openTaskDialog,
-    openSettings: () => void openSettings(spaceRegistry.defaultSettingsPage()),
+    openTaskDialog: focusComposer,
+    applySnapshot,
+    setMessage,
+    openSettings: (targetPage?: string) => void openSettings(targetPage || 'models'),
   };
   // 每个内置页面都经过同一注册入口；空主体不会落回会话。
   const currentPageBody = currentPage?.render?.(pageContext) ?? null;
 
   const sessionNavigation = (
     <SessionList
-          scope={view === 'archive' ? 'archive' : 'workspace'}
-          embedded
-          bridgeReady={Boolean(bridge)}
-          query={query}
-          onQuery={setQuery}
-          runningSessions={runningSessions}
-          channelSessions={workspace.channels}
-          visibleArchivedSessions={view === 'archive' ? visibleArchivedSessions : query.trim() ? archivedSessions : archivedSessions.slice(0, 8)}
-          selectedArchiveIds={archiveList.selectedIds}
-          archiveBulkMode={archiveList.bulkMode}
-          onToggleArchiveSelection={archiveList.toggleSelected}
-          onSelectAllArchived={() => archiveList.selectVisible(filteredArchivedSessions.map((session) => session.id))}
-          onEnterBulkDelete={(id) => {
-            navigate('archive');
-            archiveList.setBulkMode(true);
-            archiveList.setOpen(true);
-            if (!archiveList.selectedIds.has(id)) archiveList.toggleSelected(id);
-          }}
-          onExitBulkDelete={() => {
-            archiveList.setBulkMode(false);
-            archiveList.clearSelected();
-          }}
-          onDeleteSelected={() => void deleteSelectedSessions(Array.from(archiveList.selectedIds))}
-          bulkDeleteBusy={deleteBusyId === '__bulk__'}
-          archivedTotal={archivedSessions.length}
-          filteredTotal={view === 'archive' ? filteredArchivedSessions.length : archivedSessions.length}
-          focusedSessionId={focusedSessionId}
-          unreadBySession={unreadBySession}
-          workspaceArtifacts={workspace.artifacts}
-          workspaceFacts={workspace.facts}
-          attentionSessions={attentionSessions}
-          onPickSession={id => { pinSession(id); if (!conversationVisible) setView('workspace'); if (window.innerWidth < 800) setNavCollapsed(true); }}
-          onDeleteSession={(id) => void deleteSession(id)}
-          archiveOpen={archiveList.open}
-          onToggleArchive={toggleArchive}
-          archiveQuery={archiveList.query}
-          onArchiveQuery={archiveList.setQuery}
-          archiveStatus={archiveList.status}
-          onArchiveStatus={archiveList.setStatus}
-          archiveKind={archiveList.kind}
-          onArchiveKind={archiveList.setKind}
-          archiveLoading={archiveList.loading}
-          onRefreshArchive={archiveList.refresh}
-          tasks={snapshot.tasks}
-          onStartTask={(id) => void startTask(id)}
-          onStopTask={(id) => void stopTask(id)}
-          onRemoveTask={(id) => void removeTask(id)}
-          assistantName={assistant.name}
-          onOpenComposer={() => openTaskDialog()}
-
-        />
+      onSearchConversations={() => void openSettings('memory-behavior')}
+      scope={view === 'archive' ? 'archive' : 'workspace'}
+      embedded
+      bridgeReady={Boolean(bridge)}
+      workspaces={workspaces}
+      query={query}
+      onQuery={setQuery}
+      runningSessions={runningSessions}
+      channelSessions={workspace.channels}
+      visibleArchivedSessions={view === 'archive' ? visibleArchivedSessions : query.trim() ? archivedSessions : archivedSessions.slice(0, 40)}
+      selectedArchiveIds={archiveList.selectedIds}
+      archiveBulkMode={archiveList.bulkMode}
+      onToggleArchiveSelection={archiveList.toggleSelected}
+      onSelectAllArchived={(ids) =>
+        archiveList.selectVisible(ids && ids.length ? ids : filteredArchivedSessions.map((session) => session.id))
+      }
+      onEnterBulkDelete={(id) => {
+        archiveList.setBulkMode(true);
+        archiveList.setOpen(true);
+        if (!archiveList.selectedIds.has(id)) archiveList.toggleSelected(id);
+      }}
+      onStartBulkMode={() => {
+        archiveList.setBulkMode(true);
+        archiveList.setOpen(true);
+      }}
+      onExitBulkDelete={() => {
+        archiveList.setBulkMode(false);
+        archiveList.clearSelected();
+      }}
+      onDeleteSelected={() => void deleteSelectedSessions(Array.from(archiveList.selectedIds))}
+      onArchiveSelected={() => void archiveSelectedSessions(Array.from(archiveList.selectedIds))}
+      bulkDeleteBusy={deleteBusyId === '__bulk__'}
+      archivedTotal={archivedSessions.length}
+      filteredTotal={filteredArchivedSessions.length}
+      focusedSessionId={focusedSessionId}
+      unreadBySession={unreadBySession}
+      workspaceArtifacts={workspace.artifacts}
+      workspaceFacts={workspace.facts}
+      attentionSessions={attentionSessions}
+      onPickSession={id => { pinSession(id); if (!conversationVisible) setView('workspace'); if (window.innerWidth < 800) setNavCollapsed(true); }}
+      onDeleteSession={(id) => void deleteSession(id)}
+      onRenameSession={(id, title) => void renameSession(id, title)}
+      onArchiveSession={(id) => void archiveSession(id)}
+      onOpenFolder={(folderPath) => void openSessionFolder(folderPath)}
+      onNotify={setMessage}
+      archiveOpen={archiveList.open}
+      onToggleArchive={toggleArchive}
+      archiveQuery={archiveList.query}
+      onArchiveQuery={archiveList.setQuery}
+      archiveStatus={archiveList.status}
+      onArchiveStatus={archiveList.setStatus}
+      archiveKind={archiveList.kind}
+      onArchiveKind={archiveList.setKind}
+      archiveLoading={archiveList.loading}
+      onRefreshArchive={archiveList.refresh}
+      tasks={snapshot.tasks}
+      onStartTask={(id) => void startTask(id)}
+      onStopTask={(id) => void stopTask(id)}
+      onRemoveTask={(id) => void removeTask(id)}
+      assistantName={assistant.name}
+      onOpenComposer={() => focusComposer()}
+    />
   );
 
   return (
     <div className={`app-shell space-shell${navCollapsed ? ' nav-collapsed' : ''}`}>
-      <SpaceNav pages={spacePageList} settingsPage={spaceRegistry.defaultSettingsPage()} page={view} collapsed={navCollapsed} onNavigate={page => { navigate(page); if (page === 'archive' || page === 'workspace') setNavCollapsed(false); }} onSettings={openSettings} onCreate={focusComposer}
-        assistantName={assistant.name} connected={Boolean(bridge?.native)} preview={Boolean(bridge && !bridge.native)}
-        counts={{ running: runningSessions.length, tasks: snapshot.tasks.filter(task => task.status !== 'done').length,
-          archived: Math.max(0, snapshot.agentSessions.counts.total - snapshot.agentSessions.counts.running) }}>{sessionNavigation}</SpaceNav>
+      <SpaceNav
+        pages={spacePageList}
+        settingsPage={spaceRegistry.defaultSettingsPage()}
+        page={view}
+        collapsed={navCollapsed}
+        onNavigate={page => { navigate(page); if (page === 'archive' || page === 'workspace') setNavCollapsed(false); }}
+        onSettings={openSettings}
+        onCreate={focusComposer}
+        searchQuery={query}
+        onSearchQuery={setQuery}
+        onSearchMemory={() => void openSettings('memory-behavior')}
+        onExpandNav={() => setNavCollapsed(false)}
+        assistantName={assistant.name}
+        connected={Boolean(bridge?.native)}
+        preview={Boolean(bridge && !bridge.native)}
+        counts={{
+          running: runningSessions.length,
+          tasks: snapshot.tasks.filter(task => task.status !== 'done').length,
+          archived: Math.max(0, snapshot.agentSessions.counts.total - snapshot.agentSessions.counts.running),
+        }}
+      >
+        {sessionNavigation}
+      </SpaceNav>
       <div className="space-main">
-      <SettingsOverlay settingsUrl={settingsUrl} settingsLoading={settingsLoading} closeSettings={closeSettings} />
+      <SettingsHost
+        ref={settingsRef}
+        bridge={bridge}
+        setMessage={setMessage}
+        dark={Boolean(snapshot.theme?.dark)}
+        defaultPage={spaceRegistry.defaultSettingsPage()}
+        onClosed={() => refreshWorkspaceInfo(true)}
+      />
       <WorkspaceHeader title={currentPage?.title ?? '桌宠空间'} description={currentPage?.description ?? ''}
         navCollapsed={navCollapsed} onToggleNav={() => setNavCollapsed(value => !value)}
         theme={snapshot.theme} ready={Boolean(bridge)} onThemeChange={onThemeChange} message={message}>
-        <ModelSwitcher bridge={bridge} onMessage={setMessage} onSettings={() => void openSettings('models')} />
-        {!conversationVisible && awaitingAcceptance.length > 0 && (
-          <button className="topbar-stat review" onClick={openAwaitingAcceptance}>
-            ☑ {awaitingAcceptance.length} 场待验收
-          </button>
-        )}
+        <ModelSwitcher bridge={bridge} onMessage={setMessage} onSettings={() => void openSettings('models')}
+          sessionId={focusedCard?.id || ''} reasoningDraft={reasoningDraft} onReasoningDraft={setReasoningDraft} reasoningDisabled={chatBusy} />
+        {tasksNeedingAttention.length > 0 && <button className="topbar-stat attention" onClick={() => {
+          const planned = tasksNeedingAttention.find(item => item.planReview);
+          if (planned) void startTask(planned.id);
+          else { setView('workspace'); setNavCollapsed(false); }
+        }}>{tasksNeedingAttention.length} 项方案待处理</button>}
         {attentionSessions.length > 0 && (
           <button className="topbar-stat attention" onClick={openAttention}>
             ⚠ {attentionSessions.length} 场需处理
@@ -1342,17 +1425,7 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
 
       {planTask && <PlanReviewDialog key={`${planTask.id}-${planTask.planReview?.revision}`} task={planTask}
         busy={planBusy} error={planError} onClose={() => setPlanTaskId(null)} onAction={(action, feedback) => void reviewPlan(action, feedback)} />}
-      <TaskComposerDialog
-        open={taskDialogOpen}
-        assistantName={assistant.name}
-        busy={taskDialogBusy}
-        error={taskDialogError}
-        onClose={() => setTaskDialogOpen(false)}
-        workspaceRoot={toolWorkspace?.root}
-        onChooseWorkspace={chooseWorkspace}
-        onSubmit={(title, desc, contract, planFirst, runtimeKind, workspaceRoot, filePreset) =>
-          void submitTaskDialog(title, desc, contract, planFirst, runtimeKind, workspaceRoot, filePreset)}
-      />
+      <ConfirmHost />
     </div>
   );
 }

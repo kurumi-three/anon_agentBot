@@ -1,0 +1,360 @@
+import { useRef, useState } from 'react';
+import { PopoverSelect } from '../components/PopoverSelect';
+import { updateConfig } from './resources';
+import type { AdminClient } from './api';
+import { Modal, Notice, useResource } from './common';
+import { Icon } from './icons';
+
+type Choice = string | { id: string; label: string };
+type FieldMeta = { key: string; label: string; choices?: Choice[] };
+type ConfigSnap = { revision: string; fields: FieldMeta[]; values: Record<string, unknown>; applyHint?: string };
+type ResourceHandle<T> = { data?: T; reload: () => void; setData: (value: T) => void };
+
+const FULL_ACCESS_PRESET = 'danger-full-access';
+
+const fallbackModeOptions = [
+  { id: 'Auto', label: '跟随系统' },
+  { id: 'Light', label: '浅色' },
+  { id: 'Dark', label: '深色' },
+];
+
+const permissionOptions = [
+  { id: 'read-only', label: '仅可查看（只读）' },
+  { id: 'workspace-write', label: '工作区内修改（默认）' },
+  { id: FULL_ACCESS_PRESET, label: '完全访问' },
+];
+
+const busySendOptions = [
+  { id: 'queue', label: '排队发送' },
+  { id: 'steer', label: '插话发送' },
+];
+
+export function isLoopbackHost(hostname?: string): boolean {
+  const host = (hostname ?? (typeof window !== 'undefined' ? window.location.hostname : '')).trim().toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+}
+
+function fieldChoices(snap: ConfigSnap | undefined, key: string): Array<{ id: string; label: string }> {
+  const raw = snap?.fields.find(item => item.key === key)?.choices || [];
+  return raw.map(choice => (typeof choice === 'string' ? { id: choice, label: choice } : choice));
+}
+
+export function GeneralSettingsPage({
+  client,
+  onNavigate,
+}: {
+  client: AdminClient;
+  onNavigate?: (page: string) => void;
+}) {
+  const appearanceCfg = useResource<ConfigSnap>(client, '/config/appearance');
+  const executionCfg = useResource<ConfigSnap>(client, '/config/execution');
+  const behaviorCfg = useResource<ConfigSnap>(client, '/config/behavior');
+
+  const pendingKeys = useRef(new Set<string>());
+  const [pending, setPending] = useState<Record<string, Record<string, unknown>>>({});
+  const [openingFile, setOpeningFile] = useState(false);
+  const [notices, setNotices] = useState<Record<string, { message: string; error: boolean }>>({});
+
+  const [confirmingFullAccess, setConfirmingFullAccess] = useState(false);
+  const [riskAcknowledged, setRiskAcknowledged] = useState(false);
+
+  const showNotice = (message: string, error = false, key = 'file') => {
+    setNotices(previous => {
+      const next = { ...previous };
+      delete next[key];
+      return { ...next, [key]: { message, error } };
+    });
+  };
+
+  const patchSection = async (
+    key: string,
+    section: 'appearance' | 'execution' | 'behavior',
+    resource: ResourceHandle<ConfigSnap>,
+    patch: Record<string, unknown>,
+    successText: string,
+  ) => {
+    if (!resource.data || pendingKeys.current.has(key)) return;
+    pendingKeys.current.add(key);
+    setPending(previous => ({ ...previous, [key]: patch }));
+    showNotice('', false, key);
+    try {
+      await updateConfig<ConfigSnap>(client, '/config/' + section, patch);
+      showNotice(successText, false, key);
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : '保存设置失败，请重试。', true, key);
+    } finally {
+      pendingKeys.current.delete(key);
+      setPending(previous => { const next = { ...previous }; delete next[key]; return next; });
+    }
+  };
+
+  const handlePermissionChange = (nextPreset: string) => {
+    const current = String((pendingValues['tools.defaultPermissionPreset'] ?? executionCfg.data?.values?.['tools.defaultPermissionPreset']) || 'workspace-write');
+    if (nextPreset === current) return;
+    if (nextPreset === FULL_ACCESS_PRESET) {
+      setRiskAcknowledged(false);
+      setConfirmingFullAccess(true);
+      return;
+    }
+    const label = permissionOptions.find(item => item.id === nextPreset)?.label || nextPreset;
+    void patchSection(
+      'permission',
+      'execution',
+      executionCfg,
+      { 'tools.defaultPermissionPreset': nextPreset },
+      `新会话默认权限已设为「${label}」。`,
+    );
+  };
+
+  const confirmFullAccess = async () => {
+    if (!riskAcknowledged) return;
+    setConfirmingFullAccess(false);
+    setRiskAcknowledged(false);
+    await patchSection(
+      'permission',
+      'execution',
+      executionCfg,
+      {
+        'tools.defaultPermissionPreset': FULL_ACCESS_PRESET,
+        'tools.allowFullAccess': true,
+      },
+      '已启用完全访问作为新会话默认权限。',
+    );
+  };
+
+  const openConfigFile = async () => {
+    if (openingFile) return;
+    setOpeningFile(true);
+    showNotice('');
+    try {
+      const result = await client.request<{ opened: boolean; path?: string }>('/config/open-file', 'POST');
+      showNotice(result.path ? `已在本地编辑器打开配置文件：${result.path}` : '已在本地编辑器打开配置文件。');
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : '无法打开配置文件。', true);
+    } finally {
+      setOpeningFile(false);
+    }
+  };
+
+  const pendingValues = Object.assign({}, ...Object.values(pending));
+  const modeChoices = fieldChoices(appearanceCfg.data, 'uiTheme.mode');
+  const presetChoices = fieldChoices(appearanceCfg.data, 'uiTheme.presetId');
+  const currentMode = String((pendingValues['uiTheme.mode'] ?? appearanceCfg.data?.values?.['uiTheme.mode']) || 'Auto');
+  const currentPreset = String((pendingValues['uiTheme.presetId'] ?? appearanceCfg.data?.values?.['uiTheme.presetId']) || 'personai');
+  const currentPermission = String((pendingValues['tools.defaultPermissionPreset'] ?? executionCfg.data?.values?.['tools.defaultPermissionPreset']) || 'workspace-write');
+  const currentBusySendMode = String((pendingValues['composer.busySendMode'] ?? behaviorCfg.data?.values?.['composer.busySendMode']) || 'queue');
+  const deskNotesOn = Boolean((pendingValues['deskNotes.enabled'] ?? behaviorCfg.data?.values?.['deskNotes.enabled']));
+  const notificationsOn = Boolean((pendingValues['notifications.enabled'] ?? behaviorCfg.data?.values?.['notifications.enabled']));
+  const canOpenConfig = isLoopbackHost();
+  const errors = Object.values(notices).filter(notice => notice.error && notice.message);
+  const feedback = errors.length ? errors.map(notice => notice.message).join('；')
+    : Object.keys(pending).length ? '正在保存设置…'
+    : Object.values(notices).filter(notice => notice.message).slice(-1)[0]?.message || '';
+
+  return <div className="general-settings-page">
+    <div className="panel-heading">
+      <h1>日常偏好</h1>
+      {canOpenConfig && <div className="row-actions">
+        <button type="button" disabled={openingFile} onClick={() => void openConfigFile()}>
+          <Icon name="file" size={15} />
+          {openingFile ? '打开中…' : '打开配置文件'}
+        </button>
+      </div>}
+    </div>
+
+    <div className="general-settings-feedback" role={errors.length ? 'alert' : 'status'} aria-atomic="true">
+      {feedback && <Notice error={errors.length > 0}>{feedback}</Notice>}
+    </div>
+
+    <section className="panel dsh-general-panel" aria-label="通用偏好">
+      <div className="dsh-setting-row">
+        <div className="dsh-setting-copy">
+          <label htmlFor="general-permission-preset">新会话默认权限</label>
+          <small className="muted">新建会话时使用。当前会话的权限可在聊天框切换。</small>
+        </div>
+        <div className="dsh-setting-control">
+          <PopoverSelect
+            id="general-permission-preset"
+            ariaLabel="新会话默认权限"
+            className="dsh-select-box"
+            searchable={false}
+            value={currentPermission}
+            disabled={!executionCfg.data || !!pending['permission']}
+            options={permissionOptions.map(option => ({ value: option.id, label: option.label }))}
+            onChange={next => handlePermissionChange(next)}
+          />
+        </div>
+      </div>
+
+      <div className="dsh-setting-row">
+        <div className="dsh-setting-copy">
+          <label htmlFor="general-busy-send-mode">繁忙时的发送行为</label>
+          <small className="muted">智能体运行时 Enter 键和发送按钮的行为；Ctrl/Cmd + Enter 使用另一行为</small>
+        </div>
+        <div className="dsh-setting-control">
+          <PopoverSelect
+            id="general-busy-send-mode"
+            ariaLabel="繁忙时的发送行为"
+            className="dsh-select-box"
+            searchable={false}
+            value={currentBusySendMode}
+            disabled={!behaviorCfg.data || !!pending['busy-send-mode']}
+            options={busySendOptions.map(option => ({ value: option.id, label: option.label }))}
+            onChange={next => {
+              const label = busySendOptions.find(item => item.id === next)?.label || next;
+              void patchSection(
+                'busy-send-mode',
+                'behavior',
+                behaviorCfg,
+                { 'composer.busySendMode': next },
+                `繁忙时的发送行为已设为「${label}」。`,
+              );
+            }}
+          />
+        </div>
+      </div>
+
+      <div className="dsh-setting-row">
+        <div className="dsh-setting-copy">
+          <label htmlFor="general-theme-mode">外观</label>
+          <small className="muted">控制桌宠空间的明暗显示模式</small>
+        </div>
+        <div className="dsh-setting-control">
+          <PopoverSelect
+            id="general-theme-mode"
+            ariaLabel="外观"
+            className="dsh-select-box"
+            searchable={false}
+            value={currentMode}
+            disabled={!appearanceCfg.data || !!pending['theme-mode']}
+            options={(modeChoices.length ? modeChoices : fallbackModeOptions).map(option => ({
+              value: option.id,
+              label: option.label,
+            }))}
+            onChange={next => void patchSection(
+              'theme-mode',
+              'appearance',
+              appearanceCfg,
+              { 'uiTheme.mode': next },
+              '外观模式已更新。',
+            )}
+          />
+        </div>
+      </div>
+    </section>
+
+    <details className="general-advanced-details">
+      <summary>桌宠配色、便签与通知</summary>
+      <div className="dsh-setting-row">
+        <div className="dsh-setting-copy">
+          <label htmlFor="general-theme-preset">主题配色</label>
+          <small className="muted">选择桌宠空间的界面强调色</small>
+        </div>
+        <div className="dsh-setting-control">
+          <PopoverSelect
+            id="general-theme-preset"
+            ariaLabel="主题配色"
+            className="dsh-select-box"
+            searchable={false}
+            value={currentPreset}
+            disabled={!appearanceCfg.data || !!pending['theme-preset'] || !presetChoices.length}
+            options={(presetChoices.length ? presetChoices : [{ id: currentPreset, label: currentPreset }]).map(option => ({
+              value: option.id,
+              label: option.label,
+            }))}
+            onChange={next => void patchSection(
+              'theme-preset',
+              'appearance',
+              appearanceCfg,
+              { 'uiTheme.presetId': next },
+              '主题配色已更新。',
+            )}
+          />
+        </div>
+      </div>
+
+      <div className="dsh-setting-row">
+        <div className="dsh-setting-copy">
+          <label htmlFor="general-desk-notes">书桌笺巡检</label>
+          <small className="muted">把便签放入 .personai/desk/ 后，桌宠会自动创建并启动任务。</small>
+        </div>
+        <div className="dsh-setting-control">
+          <input
+            id="general-desk-notes"
+            className="toggle"
+            type="checkbox"
+            role="switch"
+            checked={deskNotesOn}
+            disabled={!behaviorCfg.data || !!pending['desk-notes']}
+            onChange={event => void patchSection(
+              'desk-notes',
+              'behavior',
+              behaviorCfg,
+              { 'deskNotes.enabled': event.target.checked },
+              event.target.checked ? '已开启书桌笺巡检。' : '已关闭书桌笺巡检。',
+            )}
+          />
+        </div>
+      </div>
+
+      <div className="dsh-setting-row">
+        <div className="dsh-setting-copy">
+          <label htmlFor="general-notifications">系统通知</label>
+          <small className="muted">接收定时任务和自动验收的桌面提醒。</small>
+        </div>
+        <div className="dsh-setting-control">
+          <input
+            id="general-notifications"
+            className="toggle"
+            type="checkbox"
+            role="switch"
+            checked={notificationsOn}
+            disabled={!behaviorCfg.data || !!pending['notifications']}
+            onChange={event => void patchSection(
+              'notifications',
+              'behavior',
+              behaviorCfg,
+              { 'notifications.enabled': event.target.checked },
+              event.target.checked ? '已开启系统通知。' : '已关闭系统通知。',
+            )}
+          />
+        </div>
+      </div>
+      {onNavigate && (
+        <div className="subpage-inline-entry">
+          <button type="button" onClick={() => onNavigate('execution')}>
+            高级运行环境与工作目录设置 →
+          </button>
+        </div>
+      )}
+    </details>
+
+    {confirmingFullAccess && <Modal
+      title="确认启用完全访问？"
+      onClose={() => { setConfirmingFullAccess(false); setRiskAcknowledged(false); }}
+    >
+      <p className="risk-modal-copy">
+        启用完全访问后，会话将免除逐次人工确认，允许读写工作区外的文件并直接执行命令（仍过滤敏感凭据与 PersonAI 自身数据目录），联网与 MCP 工具保持可用。仅建议在你信任自动化任务时使用。
+      </p>
+      <label className="check risk-acknowledge">
+        <input
+          type="checkbox"
+          checked={riskAcknowledged}
+          onChange={event => setRiskAcknowledged(event.target.checked)}
+        />
+        <span>我已了解风险，并愿意继续</span>
+      </label>
+      <div className="form-actions">
+        <button type="button" onClick={() => { setConfirmingFullAccess(false); setRiskAcknowledged(false); }}>取消</button>
+        <button
+          type="button"
+          className="danger"
+          disabled={!riskAcknowledged || !!pending['permission']}
+          onClick={() => void confirmFullAccess()}
+        >
+          启用完全访问
+        </button>
+      </div>
+    </Modal>}
+  </div>;
+}

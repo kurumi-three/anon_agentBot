@@ -1,5 +1,5 @@
 import type { AgentSessionCard, WorkspaceArtifact, WorkspaceFact, WorkspaceSnapshot } from '../types';
-import { acceptanceState, sessionIsActive } from './derive';
+import { sessionIsActive } from './derive';
 
 const attentionLabels: Record<string, string> = {
   failed: '执行失败',
@@ -21,11 +21,49 @@ export function workspaceAttentionLabel(reasons: string[]): string {
 }
 
 const channelLabels: Record<string, string> = { qq: 'QQ' };
+const LEGACY_DESKTOP_CHAT_PREFIX = /^桌面聊天\s*[·•:\-：]\s*/;
 
 /** Chats from outside channels (QQ, …): listed apart from project work. The
  * host already leaves the pet chat out of the pet space. */
 export function isChannelSession(session: AgentSessionCard): boolean {
   return Boolean(session.channel) && !['desktop', 'pet'].includes(session.channel || '');
+}
+
+/** Legacy `桌面聊天 · ...` sessions: grouped in their own collapsible drawer
+ * so they stay separate from active workbench conversations and tasks. */
+export function isLegacyDesktopChatSession(session: AgentSessionCard): boolean {
+  if (isChannelSession(session) || isBackgroundAutoSession(session)) return false;
+  const title = String(session.title || '').trim();
+  return (
+    (session.kind === 'chat' || session.channel === 'desktop') &&
+    LEGACY_DESKTOP_CHAT_PREFIX.test(title)
+  );
+}
+
+export function stripLegacyDesktopChatPrefix(title: string): string {
+  const clean = String(title || '').replace(LEGACY_DESKTOP_CHAT_PREFIX, '').trim();
+  return clean || title;
+}
+
+/** Background autonomous Companion Life sessions (e.g. Bilibili surfing):
+ * belong to the `观察日常` page rather than cluttering Workbench chat/task lists. */
+export function isCompanionSurfSession(session: AgentSessionCard): boolean {
+  const ws = String(session.workspace_id || '');
+  if (ws.startsWith('companion-life:')) return true;
+  const title = String(session.title || session.topic || '');
+  return session.kind === 'task' && title.includes('B站自主逛片观察与学习总结');
+}
+
+/** Background scheduled task sessions (daily / recurring automations):
+ * run independently without cluttering the Workspace project session tree. */
+export function isScheduledTaskSession(session: AgentSessionCard): boolean {
+  const ws = String(session.workspace_id || '');
+  if (ws.startsWith('scheduler:')) return true;
+  return session.taskOrigin === 'scheduler';
+}
+
+export function isBackgroundAutoSession(session: AgentSessionCard): boolean {
+  return isCompanionSurfSession(session) || isScheduledTaskSession(session);
 }
 
 export function channelLabel(channel?: string): string {
@@ -75,8 +113,6 @@ export function selectWorkspace(
     }
     facts.set(session.id, {
       sessionId: session.id, status: session.status, active,
-      // 验收由卡片自带的记录推导；投影里的值可能落后于最新一轮产出。
-      acceptance: acceptanceState(session),
       terminal: ['completed', 'failed', 'cancelled', 'interrupted'].includes(session.status),
       location: active ? 'discussion_table' : 'archive',
       messageVersion: session.latestVersion, updatedAt: session.updated_at,
@@ -86,7 +122,9 @@ export function selectWorkspace(
     if (artifact && (artifact.status !== session.status ||
         artifact.latestVersion !== session.latestVersion)) artifacts.delete(session.id);
   }
-  const local = sessions.filter((session) => !isChannelSession(session));
+  const local = sessions.filter(
+    (session) => !isChannelSession(session) && !isBackgroundAutoSession(session),
+  );
   return {
     facts, artifacts,
     running: local.filter((session) => facts.get(session.id)?.active),
@@ -94,10 +132,8 @@ export function selectWorkspace(
     // Outside chats keep their own group; one waiting for a confirmation still
     // shows under attention so it can be answered on this computer.
     channels: sessions.filter(isChannelSession),
-    attention: sessions.filter((session) => facts.get(session.id)?.needsAttention),
-    // 执行已结束但还没有人确认交付的会话（含旧结论已过期的）。
-    awaitingAcceptance: sessions.filter((session) =>
-      ['pending', 'stale'].includes(facts.get(session.id)?.acceptance || ''),
+    attention: sessions.filter(
+      (session) => !isBackgroundAutoSession(session) && facts.get(session.id)?.needsAttention,
     ),
   };
 }

@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
+import { PopoverSelect } from '../components/PopoverSelect';
 import type { AdminClient, Fallback, Settings } from './api';
 import { Notice, ResourceStatus, useResource, useToast } from './common';
+import { isEmbeddingOnlyProvider } from './SettingsPage';
 import './ModelFallback.css';
 
 const restLabel: Record<string, string> = {
@@ -53,7 +55,11 @@ export function ModelFallbackSection({ client, settings, onSaved }: { client: Ad
     catch (e) { setFailed(true); show(e instanceof Error ? e.message : '操作失败'); }
     finally { setBusy(false); }
   };
-  const choices = data ? settings.providers.filter(p => p.enabled && p.id !== settings.selectedProviderId && !data.providers.includes(p.id)) : [];
+  const choices = data
+    ? settings.providers.filter(p =>
+        p.enabled && !isEmbeddingOnlyProvider(p) && p.id !== settings.selectedProviderId && !data.providers.includes(p.id),
+      )
+    : [];
   return <section className="model-fallback" aria-label="备用模型">
     <h2>备用模型</h2>
     <p>名单里有服务就生效：默认模型连不上、限流、余额不足或鉴权失败时，本轮还没出字也没执行工具，就按顺序换下一个。请求已发出后超时、内容被拦截、请求本身有误时不换。对话内容会发给名单里的服务；绑定了模型的帮手不换。清空名单即不再换。</p>
@@ -67,10 +73,19 @@ export function ModelFallbackSection({ client, settings, onSaved }: { client: Ad
         <button disabled={busy} className="danger" onClick={() => void save(data.providers.filter(item => item !== id), '已移除。')}>移除</button>
       </li>)}</ol> : <p className="muted">还没有备用模型，默认模型出错时直接报错。</p>}
       {data.providers.length < data.limit && <div className="fallback-add">
-        <select aria-label="添加备用模型" value={adding} disabled={busy || !choices.length} onChange={e => setAdding(e.target.value)}>
-          <option value="">{choices.length ? '选择一个已启用的模型服务' : '没有可添加的模型服务'}</option>
-          {choices.map(p => <option key={p.id} value={p.id}>{p.name} / {p.model}</option>)}
-        </select>
+        <PopoverSelect
+          ariaLabel="添加备用模型"
+          placeholder={choices.length ? '选择一个已启用的模型服务' : '没有可添加的模型服务'}
+          value={adding}
+          disabled={busy || !choices.length}
+          options={choices.map(p => ({
+            value: p.id,
+            label: p.name,
+            sublabel: p.model,
+            dot: p.hasCredential ? 'ready' : 'missing',
+          }))}
+          onChange={next => setAdding(next)}
+        />
         <button disabled={busy || !adding} onClick={() => { const next = [...data.providers, adding]; setAdding(''); void save(next, '已添加，下一轮对话生效。'); }}>添加</button>
       </div>}
       {data.rests.length > 0 && <div className="fallback-rests"><strong>暂时跳过</strong><ul>{data.rests.map(rest => <li key={rest.providerId}>

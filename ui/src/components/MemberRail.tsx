@@ -6,7 +6,6 @@ import type {
   AgentTarget,
   Helper,
   KnowledgeCard,
-  SessionEvaluation,
 } from '../types';
 import {
   compact,
@@ -19,7 +18,6 @@ import {
 import { stageActivityLabel, type StageSync } from '../lib/stage';
 import { PetAvatar } from './PetAvatar';
 import { SessionDiagnostics } from './SessionDiagnostics';
-import { EvaluationPanel, type EvaluationVerdict } from './EvaluationPanel';
 
 type MemberView = {
   id: string;
@@ -56,8 +54,6 @@ function memberStatus(
 // 当前任务的状态、人工操作和按需展开的历史资料。
 export function MemberRail(props: {
   context?: ReactNode;
-  taskContract?: import('../types').TaskContract;
-  artifacts?: import('../types').Artifact[];
   card: AgentSessionCard | null;
   stage: StageSync;
   coordinator: MemberView;
@@ -80,19 +76,6 @@ export function MemberRail(props: {
   waitingInteraction: AgentPendingInteraction | null;
   onRetryAsTask: () => void;
   retryBusy: boolean;
-  // 验收
-  evaluation: SessionEvaluation | null;
-  evaluationHistory: SessionEvaluation[];
-  deliverable: string;
-  evaluationBusy: string | null;
-  onBeginEvaluation: (criteria: string[]) => void;
-  onSubmitEvaluation: (
-    verdict: EvaluationVerdict,
-    results: Array<Record<string, unknown>>,
-    summary: string,
-  ) => void;
-  onRework: (note: string) => void;
-  onAutoReview: () => void;
   // 成员操作
   canControl: boolean;
   controlBusy: string | null;
@@ -122,14 +105,6 @@ export function MemberRail(props: {
     waitingInteraction,
     onRetryAsTask,
     retryBusy,
-    evaluation,
-    evaluationHistory,
-    deliverable,
-    evaluationBusy,
-    onBeginEvaluation,
-    onSubmitEvaluation,
-    onRework,
-    onAutoReview,
     canControl,
     controlBusy,
     onRetryAgent,
@@ -245,18 +220,18 @@ export function MemberRail(props: {
       {card?.status === 'failed' && (
         <section className="rail-section warn-card failed">
           <div className="warn-title">重新发起</div>
-          <div className="warn-copy">检查上方诊断后，可将这份要求重新放回任务计划。</div>
+          <div className="warn-copy">检查上方诊断后，可将这份要求重新放回委托列表。</div>
           <button className="toolbar-btn tiny danger" onClick={onRetryAsTask} disabled={retryBusy}>
-            {retryBusy ? '放回中…' : '重新放回任务计划'}
+            {retryBusy ? '放回中…' : '重新放回委托列表'}
           </button>
         </section>
       )}
       {card?.status === 'cancelled' && (
         <section className="rail-section warn-card">
           <div className="warn-title">任务已取消</div>
-          <div className="warn-copy">可以基于这份记录重新放回任务计划再来一次。</div>
+          <div className="warn-copy">可以基于这份记录重新放回委托列表再来一次。</div>
           <button className="toolbar-btn tiny" onClick={onRetryAsTask} disabled={retryBusy}>
-            {retryBusy ? '放回中…' : '重新放回任务计划'}
+            {retryBusy ? '放回中…' : '重新放回委托列表'}
           </button>
         </section>
       )}
@@ -275,24 +250,6 @@ export function MemberRail(props: {
             ? '问题在左侧对话的最下方。回答后，桌宠会继续本轮。'
             : '确认卡在左侧对话的最下方，请在那里查看完整内容并选择允许或拒绝。'}</div>
         </section>
-      )}
-
-      {/* ── 验收：执行完成后才出现，与执行状态分开 ── */}
-      {card && card.kind !== 'chat' && card.status === 'completed' && (
-        <EvaluationPanel
-          taskContract={props.taskContract}
-          artifacts={props.artifacts}
-          card={card}
-          evaluation={evaluation}
-          history={evaluationHistory}
-          deliverable={deliverable}
-          busy={evaluationBusy}
-          bridgeReady={bridgeReady}
-          onBegin={onBeginEvaluation}
-          onSubmit={onSubmitEvaluation}
-          onRework={onRework}
-          onAutoReview={onAutoReview}
-        />
       )}
 
       {props.context}

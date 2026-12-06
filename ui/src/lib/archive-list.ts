@@ -7,12 +7,12 @@
  * 语义保持不变：
  * - 只有 `request()` 之后才拉取（首次进入档案柜时由页面调用）；
  * - 删除过的会话从本地目录里剔除，避免等待后端快照刷新；
- * - "acceptance:xxx" 前缀按验收状态筛，其余按执行状态筛。
+ * - 按执行状态和类型筛选。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentSessionCard, Snapshot } from '../types';
 import type { TaskBridgeClient } from '../bridge';
-import { acceptanceState, sessionCategory, sessionKindLabel } from './derive';
+import { sessionCategory, sessionKindLabel } from './derive';
 
 export interface ArchiveList {
   query: string;
@@ -45,7 +45,7 @@ export interface ArchiveList {
 }
 
 /**
- * 档案柜筛选：`status` 以 `acceptance:` 开头时按验收状态筛，其余按执行状态筛；
+ * 档案柜筛选：按执行状态和类型筛；
  * `globalQuery` 来自工作台的全局搜索框，两者都生效（与原行为一致）。
  */
 export function filterArchiveSessions(
@@ -54,13 +54,8 @@ export function filterArchiveSessions(
 ): AgentSessionCard[] {
   const q = filters.query.trim().toLowerCase();
   const globalQuery = (filters.globalQuery || '').trim().toLowerCase();
-  const acceptanceFilter = filters.status.startsWith('acceptance:')
-    ? filters.status.slice('acceptance:'.length)
-    : '';
   return sessions.filter((session) => {
-    if (acceptanceFilter) {
-      if (acceptanceState(session) !== acceptanceFilter) return false;
-    } else if (filters.status !== 'all' && session.status !== filters.status) {
+    if (filters.status !== 'all' && session.status !== filters.status) {
       return false;
     }
     if (filters.kind !== 'all' && sessionCategory(session.kind) !== filters.kind) return false;

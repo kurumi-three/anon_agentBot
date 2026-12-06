@@ -2,8 +2,9 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { groupToolActivities, toolActivitySummary, toolActivitySubject } from '../lib/tool-evidence';
+import { groupToolActivities, parseWebSearchResults, thoughtSummaryLine, toolActivitySummary, toolActivitySubject } from '../lib/tool-evidence';
 import { TurnProcess } from './ToolExecutionPanel';
+import { WidgetCard } from './SandboxWidget';
 import { ChatView, LiveProgress } from './ChatView';
 import { friendlySessionError } from '../lib/derive';
 import type { AgentSessionCard, ToolExecution } from '../types';
@@ -35,6 +36,14 @@ function chat(overrides: Partial<Parameters<typeof ChatView>[0]> = {}) {
 }
 
 describe('compact factual processing timeline', () => {
+  it('renders command output as text while the turn is open', () => {
+    const html = renderToStaticMarkup(createElement(TurnProcess, {
+      items: [row(1, { tool_name: 'run_command', status: 'running' })],
+      assistantName: 'aono', running: true, commandOutput: 'building <fixture>',
+    }));
+    expect(html).toContain('命令实时输出');
+    expect(html).toContain('building &lt;fixture&gt;');
+  });
   it('groups large file reads without rendering hundreds of raw results', () => {
     const rows = Array.from({length:500},(_,index)=>row(index+1));
     expect(groupToolActivities(rows)).toHaveLength(1);
@@ -80,14 +89,14 @@ describe('compact factual processing timeline', () => {
       expect(html).not.toContain('44m');
     }
     const shell=renderToStaticMarkup(createElement(TurnProcess,{turn:{...turn,status:'completed'},
-      items:[row(1,{tool_name:'run_shell',arguments:{command:'Get-Date'}})],assistantName:'aono',running:false}));
+      items:[row(1,{tool_name:'run_command',arguments:{command:'Get-Date'}})],assistantName:'aono',running:false}));
     expect(shell).toContain('运行命令 1 次');
   });
   it('says so when a stopped turn ran nothing, and shows nothing for a plain reply', () => {
     const stopped=renderToStaticMarkup(createElement(TurnProcess,{turn:{id:'t1',session_id:'s1',status:'cancelled',started_at:''},
       items:[],assistantName:'aono',running:false}));
     expect(stopped).toContain('已停止');
-    expect(stopped).toContain('没有执行任何操作');
+    expect(stopped).toContain('未执行工具操作');
     expect(renderToStaticMarkup(createElement(TurnProcess,{turn:{id:'t1',session_id:'s1',status:'completed',started_at:''},
       items:[],assistantName:'aono',running:false}))).toBe('');
   });
@@ -165,4 +174,97 @@ describe('same-conversation retry presentation', () => {
     expect(html).not.toContain('在此会话重试');
     expect(html).not.toContain('创建后续任务');
   });
+});
+
+describe('interleaved thinking, web search cards, and inline sandbox widgets', () => {
+  it('interleaves reasoning blocks and web search/fetch cards in round order', () => {
+    const searchSummary = [
+      "搜索 '成都天气 今天 实时' 的结果：",
+      '',
+      '[1] 墨迹天气',
+      '    https://tianqi.moji.com/weather/china/sichuan/chengdu',
+      '    小雨转阴 9~15℃',
+      '',
+      '[2] 危险协议应被丢弃',
+      '    javascript:alert(1)',
+      '    ignored',
+      '',
+      '提示：需要细节时用 web_fetch 读上面某个链接的正文。',
+    ].join('\n');
+    const hits = parseWebSearchResults(searchSummary);
+    expect(hits).toHaveLength(1);
+    expect(hits[0].host).toBe('tianqi.moji.com');
+
+    const html = renderToStaticMarkup(createElement(TurnProcess, {
+      assistantName: 'aono',
+      running: true,
+      thoughts: [
+        { turn_id: 't1', session_id: 's1', round_number: 0, content: '先查实时天气来源。\n对比多个站点。' },
+        { turn_id: 't1', session_id: 's1', round_number: 1, content: 'CMA 页面较旧，采用最新实况汇总。', streaming: true },
+      ],
+      items: [
+        row(1, { tool_name: 'web_search', round_number: 0, arguments: { query: '成都天气 今天 实时' }, result_summary: searchSummary }),
+        row(2, { tool_name: 'web_fetch', round_number: 0, arguments: { url: 'https://weather.cma.cn' }, result_summary: '来源：https://weather.cma.cn\n阴 11℃' }),
+      ],
+    }));
+
+    expect(html.indexOf('先查实时天气来源')).toBeLessThan(html.indexOf('墨迹天气'));
+    expect(html.indexOf('墨迹天气')).toBeLessThan(html.indexOf('weather.cma.cn'));
+    expect(html.indexOf('weather.cma.cn')).toBeLessThan(html.indexOf('CMA 页面较旧'));
+    expect(html).toContain('href="https://tianqi.moji.com/weather/china/sichuan/chengdu"');
+    expect(html).not.toContain('javascript:');
+  });
+
+  it('shows pure deep thinking on turns without tool calls and tracks streaming summary lines', () => {
+    expect(thoughtSummaryLine('**第一行结论**\n第二行最新进展', false)).toBe('第一行结论');
+    expect(thoughtSummaryLine('**第一行结论**\n第二行最新进展', true)).toBe('第二行最新进展');
+    const turn = { id: 't1', session_id: 's1', status: 'completed', started_at: '2026-11-24T12:00:00Z', completed_at: '2026-11-24T12:00:08Z' };
+    const html = renderToStaticMarkup(createElement(TurnProcess, {
+      turn,
+      items: [],
+      thoughts: [{ turn_id: 't1', session_id: 's1', round_number: 0, content: '纯推理分析问题根因' }],
+      assistantName: 'aono',
+      running: false,
+    }));
+    expect(html).toContain('已完成 8s');
+    expect(html).toContain('深度思考');
+  });
+
+  it('places inline sandbox widgets directly beneath the assistant reply bubble', () => {
+    const widget = {
+      id: 'w1', session_id: 's1', turn_id: 't1', round_number: 1,
+      title: '成都天气_11月24日', html: '<div>11°C 阴</div>', created_at: '2026-11-24T12:00:05Z',
+    };
+    const turnRecords = {
+      header: null,
+      render: (turnId: string) => createElement('div', { className: 'turn-process' }, 'PROC-' + turnId),
+      renderWidgets: (turnId: string) => turnId === 't1' ? createElement(WidgetCard, { widget }) : null,
+    };
+    const html = chat({
+      turnRecords,
+      card: { id: 's1', kind: 'chat', status: 'completed', latestTurnId: 't1', agent_target_id: 'pet', title: '天气', participants: [] } as unknown as AgentSessionCard,
+      items: [
+        { type: 'mine', id: 'm1', text: '今天成都天气', time: '', turnId: 't1' },
+        { type: 'member', id: 'a1', agentId: 'pet', name: 'aono', tint: '', text: '今晚阴 11°C。', time: '', streaming: false, thinking: false, failed: false, toolText: '', internal: false, turnId: 't1' },
+      ],
+    });
+    expect(html.indexOf('PROC-t1')).toBeLessThan(html.indexOf('今晚阴 11°C。'));
+    expect(html.indexOf('今晚阴 11°C。')).toBeLessThan(html.indexOf('成都天气_11月24日'));
+    expect(html).toContain('sandbox="allow-scripts"');
+    expect(html).not.toContain('allow-same-origin');
+  });
+});
+
+
+it('shows a historical remaining range and stops counting down when overdue', () => {
+  const start = '2026-12-04T00:00:00Z';
+  const durationEstimate = { turnId: 't1', lowerMs: 20000, upperMs: 40000, sampleCount: 5 };
+  const render = (ms: number) => renderToStaticMarkup(createElement(LiveProgress,
+    { startedAt: start, now: Date.parse(start) + ms, durationEstimate }));
+  expect(render(5000)).toContain('预计还需 15～35 秒');
+  expect(render(25000)).toContain('预计还需 15 秒内');
+  expect(render(40000)).toContain('本次比以往更久');
+  expect(render(45000)).not.toContain('预计还需');
+  expect(renderToStaticMarkup(createElement(LiveProgress,
+    { startedAt: start, now: Date.parse(start), durationEstimate: { ...durationEstimate, sampleCount: 4 } }))).not.toContain('预计还需');
 });

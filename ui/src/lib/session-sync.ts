@@ -7,8 +7,9 @@ export function eventChangesSessionDetail(
   sessionId: string | null,
   detail: AgentSessionDetail | null,
 ): boolean {
+  if (event.type === 'bridge.resync') return Boolean(sessionId);
   if (!sessionId || ['agent.runtime.delta', 'agent.message.created',
-    'agent.tool.updated', 'agent.artifact.updated'].includes(event.type)) return false;
+    'agent.tool.updated', 'agent.tool.output', 'agent.artifact.updated'].includes(event.type)) return false;
   if (event.type === 'agent.runtime.interaction' &&
     ['tool_call', 'model_fallback'].includes(
       (event.payload.interaction as { type?: string } | undefined)?.type || '')) return false;

@@ -1,7 +1,8 @@
-import type { AgentPendingInteraction, AgentSessionCard, FilePolicy, WorkspaceItem } from '../types';
+import type { AgentPendingInteraction, AgentSessionCard, AgentSessionCommand, BusySendMode, FilePolicy, QueueAction, WorkspaceItem } from '../types';
 import { sessionStatusLabel } from '../lib/derive';
-import { ComposerForm, type CompactAction, type SlashCommandLookup } from './ComposerForm';
+import { ComposerForm, type CompactAction, type PlanAction, type SlashCommandLookup } from './ComposerForm';
 import { PermissionPopover, WorkspacePopover } from './ComposerControls';
+import { QueueDock } from './QueueDock';
 import type { PendingImage } from '../lib/image-paste';
 import { ImageChips } from './ImageChips';
 
@@ -12,16 +13,21 @@ export function Composer(props: {
   card: AgentSessionCard | null;
   discussionDraft: string;
   onDiscussionDraft: (value: string) => void;
-  onSendInstruction: () => void;
+  onSendInstruction: (delivery?: BusySendMode) => void;
   onTogglePause: () => void;
   // Chat while a reply runs: the send button becomes ■ and stops it.
   onStop?: () => void;
   stopBusy?: boolean;
   controlBusy: string | null;
   pendingControlCount: number;
+  queuedCommands?: AgentSessionCommand[];
+  busySendMode?: BusySendMode;
+  onUpdateQueue?: (commandId: string, action: QueueAction, content?: string) => Promise<boolean>;
   continueDraft: string;
   onContinueDraft: (value: string) => void;
   onContinue: () => void;
+  onContinueBudget?: () => void;
+  retryBusy?: boolean;
   slashCommands?: SlashCommandLookup;
   waitingFor?: AgentPendingInteraction['type'];
   continueBusy: boolean;
@@ -35,10 +41,12 @@ export function Composer(props: {
   workspaces?: WorkspaceItem[];
   defaultWorkspaceParent?: string;
   onSelectWorkspace?: (path: string) => Promise<void> | void;
+  onWorkspaceInstructions?: (workspaceId?: string) => void;
   onChooseWorkspace?: () => Promise<unknown> | void;
   onCreateWorkspace?: (name: string, parentDir?: string) => Promise<{ ok: boolean; error?: string } | void>;
   onPickWorkspaceParent?: () => Promise<string | undefined>;
   onCompact?: CompactAction;
+  onPlan?: PlanAction;
   images?: PendingImage[];
   imageError?: string;
   onPasteImage?: (event: { clipboardData: DataTransfer | null }) => boolean;
@@ -53,21 +61,69 @@ export function Composer(props: {
   const busy = props.bridgeReady === false || (live ? Boolean(controlBusy) : continueBusy);
   const value = live ? discussionDraft : continueDraft;
   const change = live ? onDiscussionDraft : onContinueDraft;
-  const send = live ? onSendInstruction : onContinue;
   const images = props.images || [];
   const canSend = Boolean(value.trim()) || images.length > 0;
+  const queuedCommands = props.queuedCommands || [];
+  const busySendMode: BusySendMode = props.busySendMode === 'steer' ? 'steer' : 'queue';
+  const altSendMode: BusySendMode = busySendMode === 'steer' ? 'queue' : 'steer';
+  const isSlashDraft = /^\/[a-zA-Z0-9-]/.test(value.trim());
+  const queuedOnlyCount = queuedCommands.filter(item => item.delivery !== 'steer').length;
+  const send = live ? () => onSendInstruction(busySendMode) : onContinue;
+  const alternateSend = live
+    ? (canSend
+      ? () => onSendInstruction(altSendMode)
+      : (!paused && queuedOnlyCount > 0 && props.onUpdateQueue
+        ? () => { void props.onUpdateQueue?.('', 'steer'); }
+        : undefined))
+    : undefined;
   const sessionStatus = sessionStatusLabel(card.status, card.kind);
   const waiting = props.waitingFor === 'question' ? '等待回答' : props.waitingFor === 'confirmation' ? '等待审批' : '';
   const status = `当前会话：${waiting ? (paused ? `${sessionStatus}，${waiting}` : waiting) : sessionStatus}。`;
   // A running chat reply: with nothing typed, the send button is ■ and stops
-  // the reply (like the pet chat). Typed text still sends as an added request.
+  // the reply (like the pet chat). Typed text switches the button to 排队发送 / 插话发送.
   // Tasks and multi-helper sessions keep the separate pause control instead.
   const chatReply = live && card.kind === 'chat';
-  const stopMode = chatReply && !canSend && Boolean(props.onStop) && !['pausing', 'paused'].includes(card.status);
+  const stopMode = chatReply && !canSend && Boolean(props.onStop) && !paused;
   const workspaceName = props.filePolicy?.root
     ? (props.filePolicy.root.split(/[\\/]/).filter(Boolean).pop() || props.filePolicy.root)
     : '';
   const canSwitchWorkspace = Boolean(props.onChooseWorkspace || props.onSelectWorkspace);
+  const budgetPaused = mode === 'continue'
+    && card.errorReason === 'tool_budget'
+    && ['failed', 'interrupted', 'cancelled'].includes(card.status)
+    && Boolean(props.onContinueBudget);
+  const busyActionLabel = busySendMode === 'steer' ? '插话发送' : '排队发送';
+  const sendLabel = busy
+    ? '处理中…'
+    : mode === 'archived'
+      ? '继续处理'
+      : live && canSend && !isSlashDraft
+        ? busyActionLabel
+        : '发送';
+  const sendTitle = live && canSend && !isSlashDraft
+    ? (busySendMode === 'steer'
+      ? 'Enter 插话发送 · Ctrl+Enter 排队发送'
+      : 'Enter 排队发送 · Ctrl+Enter 插话发送')
+    : undefined;
+  const placeholder = mode === 'archived'
+    ? '基于这份记录，接下来需要做什么？'
+    : paused
+      ? '先补充要求，继续执行后处理…'
+      : live && !canSend && queuedOnlyCount > 0 && Boolean(props.onUpdateQueue)
+        ? 'Ctrl+Enter 插话发送全部排队消息'
+        : budgetPaused
+          ? '可直接点击上方「继续执行」，或补充新要求…'
+          : live
+            ? (busySendMode === 'steer'
+              ? '输入消息直接插话，Ctrl+Enter 改为排队发送…'
+              : '输入消息加入排队，Ctrl+Enter 立即插话发送…')
+            : '发消息或继续补充，/ 调用命令，可直接粘贴图片…';
+  const shortcutText = live && !paused
+    ? (busySendMode === 'steer'
+      ? 'Enter 插话发送 · Ctrl + Enter 排队发送 · Shift + Enter 换行 · 输入 / 调用命令'
+      : 'Enter 排队发送 · Ctrl + Enter 插话发送 · Shift + Enter 换行 · 输入 / 调用命令')
+    : 'Enter 发送 · Shift + Enter 换行 · 输入 / 调用命令 · 可直接粘贴图片';
+  const showPendingFallback = pendingControlCount > 0 && queuedCommands.length === 0;
   return <footer className="composer">
     {props.filePolicy && <div className="session-file-policy">
       {canSwitchWorkspace ? <WorkspacePopover
@@ -78,6 +134,7 @@ export function Composer(props: {
         disabled={props.bridgeReady === false || Boolean(props.policyBusy) || live}
         onSelectWorkspace={props.onSelectWorkspace}
         onChooseWorkspace={() => props.onChooseWorkspace?.()}
+        onWorkspaceInstructions={props.onWorkspaceInstructions}
         onCreateWorkspace={props.onCreateWorkspace}
         onPickParent={props.onPickWorkspaceParent}
         onUseReadOnlyChat={props.onFilePreset ? () => props.onFilePreset?.('read-only') : undefined}
@@ -92,36 +149,55 @@ export function Composer(props: {
         disabled={props.bridgeReady === false || props.policyBusy}
         onChangePreset={preset => props.onFilePreset?.(preset)}
       />}
-      {props.filePolicy.networkTools === 'blocked' && <span className="session-policy-badge" title="完全访问已关闭本会话联网工具，新会话可恢复">联网已关</span>}
+      {props.filePolicy.networkTools === 'blocked' && <span className="session-policy-badge" title="本会话联网工具已关闭">联网已关</span>}
     </div>}
     {props.policyError && <p className="composer-error" role="alert">{props.policyError}</p>}
     {props.policyLoading && <div className="composer-hint" role="status">正在读取会话文件权限…</div>}
     {!props.filePolicy && !props.policyLoading && !props.policyError && card.kind === 'chat' && <div className="composer-hint warning">此旧会话没有固定工作区，文件工具已关闭。请选择工作区并新建会话。</div>}
-    {live && (!chatReply || paused || pendingControlCount > 0) && <div className="composer-tools">
+    {live && (!chatReply || paused || showPendingFallback) && <div className="composer-tools">
       {(!chatReply || paused) && <button className="tool-chip" type="button" onClick={onTogglePause} disabled={busy}>
         {controlBusy === 'pause' || controlBusy === 'resume' ? '请求中…' : paused ? '继续执行' : '暂停'}
       </button>}
-      {pendingControlCount > 0 && <span className="pending-chip">已收到 {pendingControlCount} 条指令，等待处理</span>}
+      {showPendingFallback && <span className="pending-chip">已收到 {pendingControlCount} 条指令，等待处理</span>}
     </div>}
-    {live && <div className="composer-hint" role="status">
+    {live && paused && <div className="composer-hint" role="status">
       {card.status === 'paused' ? '已暂停。可以先补充要求，点击继续后处理。'
-        : card.status === 'pausing' ? '准备暂停：等待当前模型请求或工具操作结束，已执行的操作会保留。'
-        : chatReply ? '回复中。点 ■ 停止；也可以继续输入，当前回复结束后接着处理。'
-        : '可以继续补充要求，当前步骤结束后处理。'}
+        : '准备暂停：等待当前模型请求或工具操作结束，已执行的操作会保留。'}
     </div>}
     {mode === 'archived' && <div className="composer-hint continuation-note">将带上原要求和已有结果创建后续任务，原记录保留；需要确认计划的任务仍先确认。</div>}
+    {budgetPaused && <div className="composer-budget-bar" role="status">
+      <span>本轮已用完工具步数，已读取的内容与进度均已保留。</span>
+      <button
+        type="button"
+        className="toolbar-btn primary tiny"
+        disabled={props.bridgeReady === false || Boolean(props.retryBusy) || busy}
+        onClick={() => props.onContinueBudget?.()}
+      >
+        {props.retryBusy ? '正在继续…' : '继续执行'}
+      </button>
+    </div>}
     {props.error && <p className="composer-error" role="alert">{props.error}</p>}
     {props.imageError && <p className="composer-error" role="alert">{props.imageError}</p>}
     <ImageChips images={images} onRemove={id => props.onRemoveImage?.(id)} disabled={busy} />
-    <ComposerForm key={`${card.id}:${mode}`} value={value} onChange={change} onSend={send} disabled={busy}
+    {live && queuedCommands.length > 0 && props.onUpdateQueue && (
+      <QueueDock
+        commands={queuedCommands}
+        running={!paused}
+        disabled={props.bridgeReady === false || Boolean(controlBusy)}
+        onAction={props.onUpdateQueue}
+      />
+    )}
+    <ComposerForm key={`${card.id}:${mode}`} value={value} onChange={change} onSend={send}
+      onAlternateSend={alternateSend} disabled={busy}
       inputLabel={card.kind === 'chat' ? '消息' : live ? '补充任务要求' : '继续补充要求'}
-      placeholder={mode === 'archived' ? '基于这份记录，接下来需要做什么？' : paused ? '先补充要求，继续执行后处理…' : '继续补充要求，或粘贴图片…'}
-      sendLabel={busy ? '处理中…' : mode === 'archived' ? '继续处理' : '发送'} hasImages={images.length > 0}
+      placeholder={placeholder}
+      sendLabel={sendLabel} sendTitle={sendTitle} hasImages={images.length > 0}
       onPasteImage={props.onPasteImage} slashCommands={props.slashCommands} status={status}
+      onPlan={card.kind === 'chat' && !live ? props.onPlan : undefined}
       onCompact={card.kind === 'chat' && !live ? props.onCompact : undefined}
       stopButton={stopMode && <button className="toolbar-btn danger send-btn stop-btn" type="button" aria-label="停止本次回复" title="停止本次回复"
         onClick={() => props.onStop?.()} disabled={props.bridgeReady === false || Boolean(props.stopBusy)}>
         {props.stopBusy ? '停止中…' : '■'}</button>} />
-    <div className="composer-shortcut">Enter 发送 · Shift + Enter 换行 · 输入 / 调用命令 · 可直接粘贴图片</div>
+    <div className="composer-shortcut">{shortcutText}</div>
   </footer>;
 }

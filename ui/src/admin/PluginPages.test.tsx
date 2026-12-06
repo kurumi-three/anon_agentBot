@@ -47,7 +47,7 @@ describe('plugin admin pages', () => {
         choices: [
           { id: 'web_search', label: 'web_search' },
           { id: 'recall_memory', label: 'recall_memory' },
-          { id: 'run_shell', label: 'run_shell', disabled: true },
+          { id: 'run_command', label: 'run_command', disabled: true },
         ],
       }],
       values: { friend_tools: [] },
