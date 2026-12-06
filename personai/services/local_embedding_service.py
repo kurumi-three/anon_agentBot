@@ -57,6 +57,54 @@ def configuration(*, require_selected=True, provider_id="") -> LocalEmbeddingCon
         return None
 
 
+def ensure_local_provider() -> str:
+    """Ensure the internal loopback BGE-small provider record exists and return its ID."""
+    import socket
+    from personai.common import settings_store as store
+
+    with store._settings_lock:
+        settings = store.load_provider_settings()
+        candidates = [p for p in settings.providers if p.get('model') == API_MODEL]
+        provider = next(iter(candidates), None)
+        if provider is not None:
+            try:
+                url = urlsplit(str(provider.get('baseUrl') or ''))
+                token = str(provider.get('apiKey') or '')
+                valid = (
+                    url.scheme == 'http'
+                    and url.hostname == '127.0.0.1'
+                    and url.path.rstrip('/') == '/v1'
+                    and bool(url.port)
+                    and len(token) >= 24
+                )
+            except ValueError:
+                valid = False
+            if valid:
+                if not provider.get('enabled', True):
+                    provider['enabled'] = True
+                    store.save_provider_settings(settings)
+                return str(provider['id'])
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = int(sock.getsockname()[1])
+        token = secrets.token_urlsafe(32)
+        if provider is None:
+            provider = {'id': store.new_provider_id()}
+            settings.providers.append(provider)
+        provider.update(
+            name='本地向量 BGE-small（仅记忆）',
+            baseUrl=f'http://127.0.0.1:{port}/v1',
+            apiKey=token,
+            apiKeyStored=True,
+            model=API_MODEL,
+            enabled=True,
+            protocol='openai',
+        )
+        store.save_provider_settings(settings)
+        return str(provider['id'])
+
+
 def create_app(encoder, config: LocalEmbeddingConfig, *, parent_pid=0):
     """The worker has no tools, chat history, arbitrary model loading or file routes."""
     from fastapi import FastAPI, HTTPException, Request
@@ -151,6 +199,14 @@ class LocalEmbeddingService:
         """Start quickly; the child warms the CPU model before opening its socket."""
         with self._lock:
             config = configuration(require_selected=require_selected)
+            if config is None and require_selected:
+                from personai.memory.embeddings import load_settings, save_settings
+                memory = load_settings()
+                if memory['enabled'] and memory['embeddingEnabled'] and memory['model'] == API_MODEL:
+                    pid = ensure_local_provider()
+                    if memory['providerId'] != pid:
+                        save_settings(provider_id=pid)
+                    config = configuration(require_selected=require_selected)
             if config is None:
                 return False
             if self._process is not None and self._process.poll() is None:

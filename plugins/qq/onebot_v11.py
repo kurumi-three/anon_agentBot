@@ -11,7 +11,11 @@ from personai.channels.transports.protocol import ChannelTransport
 
 
 class OneBotV11Error(RuntimeError):
-    pass
+    def __init__(self, code: str, *, retcode: int | None = None, detail: str = ''):
+        super().__init__(code)
+        self.code = code
+        self.retcode = retcode
+        self.detail = str(detail or '')[:160]
 
 
 def local_connector():
@@ -80,6 +84,9 @@ class OneBotV11Connection:
             raise OneBotV11Error('invalid_list_response')
         return data
 
+    async def call_any(self, action: str, params: dict[str, Any], *, timeout: float = 10) -> Any:
+        return await self._call_data(action, params, timeout=timeout)
+
     async def _call_data(self, action: str, params: dict[str, Any], *, timeout: float = 10) -> Any:
         echo = uuid.uuid4().hex
         future = asyncio.get_running_loop().create_future()
@@ -90,7 +97,14 @@ class OneBotV11Connection:
             ))
             response = await asyncio.wait_for(future, timeout)
             if response.get('status') != 'ok' or response.get('retcode') != 0:
-                raise OneBotV11Error('action_failed')
+                raw_ret = response.get('retcode')
+                retcode = int(raw_ret) if isinstance(raw_ret, int) else None
+                raw_detail = str(response.get('wording') or response.get('message') or '').strip()
+                if '1006514' in raw_detail or '网络连接异常' in raw_detail:
+                    raise OneBotV11Error('napcat_network_zombie', retcode=retcode, detail='1006514 网络连接异常')
+                # Keep only short diagnostic codes/text without echoing arbitrary chat URLs or secrets.
+                safe_detail = raw_detail.splitlines()[0][:120] if raw_detail else ''
+                raise OneBotV11Error('action_failed', retcode=retcode, detail=safe_detail)
             return response.get('data')
         finally:
             self.pending.pop(echo, None)

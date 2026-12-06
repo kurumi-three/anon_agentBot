@@ -43,7 +43,9 @@ class QQPlugin:
         # Channel rules for QQ sessions (0010 execution check, 0012 owner tier),
         # withdrawn when the plugin stops (decision 0013).
         from .turns import plugin_channel
+        from .group_history import register_owner_qq_tools
         context.contribute_channel(plugin_channel())
+        context.contribute_tools(register_owner_qq_tools)
         # Register stop before starting the thread, so exceptions cannot orphan it.
         context.own('qq-channel', service.stop)
         with self._lock:

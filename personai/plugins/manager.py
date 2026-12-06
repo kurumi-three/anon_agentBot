@@ -54,6 +54,7 @@ MAX_TOOLS = 8
 MAX_ACTIVE_TOOLS = 48
 MAX_CONCURRENT = 2
 DISCOVERY_TIMEOUT = 20.0
+COMMAND_DISCOVERY_TIMEOUT = 120.0
 CALL_TIMEOUT = 45.0
 POOL_IDLE_TTL = 300.0
 UPGRADE_DRAIN_TIMEOUT = CALL_TIMEOUT + 10.0
@@ -1027,17 +1028,25 @@ class PluginManager:
         merged_env = {**(fixed_env or {}), **env_overrides} or None
         discover = partial(_discover, secrets=secrets)
         options = {"timeout": DISCOVERY_TIMEOUT, "should_stop": should_stop}
+        from personai.security.execution import plugin_launch_scope
         try:
-            if runtime["kind"] == "http":
-                return runner.run(runtime["url"], discover, headers=headers,
-                                  transport=runtime.get("transport", "streamable-http"), **options)
-            if sandboxed is not None:
-                return runner.run_sandboxed(sandboxed, entry, discover, **options)
-            data = self._path("data", plugin_id)
-            data.mkdir(parents=True, exist_ok=True)
-            if entry is not None:
-                return runner.run(python, entry, data, discover, command_env=merged_env, **options)
-            return runner.run("", data / "-", data, discover, command=argv, command_env=merged_env, **options)
+            with plugin_launch_scope():
+                if runtime["kind"] == "http":
+                    return runner.run(runtime["url"], discover, headers=headers,
+                                      transport=runtime.get("transport", "streamable-http"), **options)
+                if sandboxed is not None:
+                    return runner.run_sandboxed(sandboxed, entry, discover, **options)
+                data = self._path("data", plugin_id)
+                data.mkdir(parents=True, exist_ok=True)
+                if entry is not None:
+                    return runner.run(python, entry, data, discover, command_env=merged_env, **options)
+                cmd_timeout = (
+                    DISCOVERY_TIMEOUT
+                    if DISCOVERY_TIMEOUT < 20.0
+                    else max(DISCOVERY_TIMEOUT, COMMAND_DISCOVERY_TIMEOUT)
+                )
+                cmd_options = {**options, "timeout": cmd_timeout}
+                return runner.run("", data / "-", data, discover, command=argv, command_env=merged_env, **cmd_options)
         except PluginError as exc:
             if secrets:
                 raise PluginError(_scrub_secrets(str(exc), secrets)) from None
@@ -1150,11 +1159,13 @@ class PluginManager:
             self._require_available(plugin_id)
             state = self._read()
             record = self._record(state, plugin_id)
-            if record["enabled"] or plugin_id in self._active:
-                raise PluginError("请先停用插件，并等待在途操作结束后卸载。")
-            self._stop_plugin_locked(plugin_id)
-            # Only disabled packages can be removed. Dev-linked plugins only remove
-            # the state entry and NEVER delete the user's workspace source directory.
+            if plugin_id in self._active:
+                raise PluginError("该插件有操作正在执行，请等待完成后再卸载。")
+            # Auto-stop/disable enabled plugins so uninstall succeeds in one click,
+            # while still refusing to remove files under an active tool call.
+            self._stop_plugin_locked(plugin_id, cancel_active=False)
+            # Dev-linked plugins only remove the state entry and NEVER delete
+            # the user's workspace source directory.
             if not record.get("devLink"):
                 package = self._path("packages", plugin_id)
                 if package.exists():
@@ -1231,51 +1242,53 @@ class PluginManager:
                         raise PluginError("插件调用已取消，未发送新操作。")
                 return rpc.request("tools/call", {"name": name, "arguments": arguments})
 
-            if is_http:
-                result = runner.run(
-                    runtime["url"],
-                    invoke,
-                    headers=resolved_headers,
-                    transport=runtime.get("transport", "streamable-http"),
-                    timeout=CALL_TIMEOUT,
-                    should_stop=should_stop,
-                )
-            elif sandboxed is not None:
-                result = runner.run_sandboxed(sandboxed, entry, invoke,
-                                              timeout=CALL_TIMEOUT, should_stop=should_stop)
-            elif bool(runtime.get("keepAlive")):
-                data = self._path("data", plugin_id)
-                data.mkdir(parents=True, exist_ok=True)
-                if pooled_session is None:
-                    pooled_session = PersistentMCPSession(
-                        python=snapshot["python"] if entry is not None else "",
-                        entry=entry,
-                        data_dir=data,
-                        command=argv if entry is None else None,
-                        command_env=merged_env,
-                        redact_values=injected_secrets,
+            from personai.security.execution import plugin_launch_scope
+            with plugin_launch_scope():
+                if is_http:
+                    result = runner.run(
+                        runtime["url"],
+                        invoke,
+                        headers=resolved_headers,
+                        transport=runtime.get("transport", "streamable-http"),
+                        timeout=CALL_TIMEOUT,
+                        should_stop=should_stop,
                     )
-                    with self._lock:
-                        current = self._record(self._read(), plugin_id)
-                        if (self._closed or not current["enabled"]
-                                or current["generation"] != generation or should_stop()):
-                            pooled_session.close()
-                            raise PluginError("插件授权已变化或调用已取消，未启动连接。")
-                        runner = pooled_session
-                        self._active[plugin_id] = pooled_session
-                        self._pool[plugin_id] = (generation, pooled_session)
-                result = pooled_session.run(invoke, timeout=CALL_TIMEOUT, should_stop=should_stop)
-            else:
-                data = self._path("data", plugin_id)
-                data.mkdir(parents=True, exist_ok=True)
-                if entry is not None:
-                    result = runner.run(snapshot["python"], entry, data, invoke,
-                                        timeout=CALL_TIMEOUT, should_stop=should_stop,
-                                        command_env=merged_env)
+                elif sandboxed is not None:
+                    result = runner.run_sandboxed(sandboxed, entry, invoke,
+                                                  timeout=CALL_TIMEOUT, should_stop=should_stop)
+                elif bool(runtime.get("keepAlive")):
+                    data = self._path("data", plugin_id)
+                    data.mkdir(parents=True, exist_ok=True)
+                    if pooled_session is None:
+                        pooled_session = PersistentMCPSession(
+                            python=snapshot["python"] if entry is not None else "",
+                            entry=entry,
+                            data_dir=data,
+                            command=argv if entry is None else None,
+                            command_env=merged_env,
+                            redact_values=injected_secrets,
+                        )
+                        with self._lock:
+                            current = self._record(self._read(), plugin_id)
+                            if (self._closed or not current["enabled"]
+                                    or current["generation"] != generation or should_stop()):
+                                pooled_session.close()
+                                raise PluginError("插件授权已变化或调用已取消，未启动连接。")
+                            runner = pooled_session
+                            self._active[plugin_id] = pooled_session
+                            self._pool[plugin_id] = (generation, pooled_session)
+                    result = pooled_session.run(invoke, timeout=CALL_TIMEOUT, should_stop=should_stop)
                 else:
-                    result = runner.run("", data / "-", data, invoke,
-                                        timeout=CALL_TIMEOUT, should_stop=should_stop,
-                                        command=argv, command_env=merged_env)
+                    data = self._path("data", plugin_id)
+                    data.mkdir(parents=True, exist_ok=True)
+                    if entry is not None:
+                        result = runner.run(snapshot["python"], entry, data, invoke,
+                                            timeout=CALL_TIMEOUT, should_stop=should_stop,
+                                            command_env=merged_env)
+                    else:
+                        result = runner.run("", data / "-", data, invoke,
+                                            timeout=CALL_TIMEOUT, should_stop=should_stop,
+                                            command=argv, command_env=merged_env)
             text = _scrub_secrets(_extract_content_text(result), injected_secrets)
             if result.get("isError"):
                 self._save_error(plugin_id, generation, PluginError("插件工具报告执行失败。"))
@@ -1297,6 +1310,7 @@ class PluginManager:
             self._release(plugin_id, runner)
 
     def register_tools(self, registry):
+        from ..tools.policy_engine import register_managed_plugin_tool
         from ..tools.types import ToolSpec
         for record in self.list_plugins():
             if not record.get("enabled") or record["upgrading"]:
@@ -1309,14 +1323,17 @@ class PluginManager:
                            name=tool["name"], generation=record["generation"]):
                     return self.call(pid, name, args, generation, should_stop)
                 confirm, risk = _tool_policy(record["trustPolicy"], tool)
-                registry.register(ToolSpec(capabilities=caps,
+                spec = ToolSpec(capabilities=caps,
                     name=_tool_name(record["id"], tool["name"]),
                     description=f"[{prefix} {record['manifest']['name']}] {tool['description']}",
                     parameters=tool["inputSchema"], handler=invoke, cancellable_handler=invoke,
                     requires_confirmation=confirm, risk=risk, strong_confirmation=confirm,
                     untrusted_output=True, remote_guest_allowed=False,
                     display_name=f"{prefix}「{record['manifest']['name']}」的工具 {tool['name']}",
-                ))
+                )
+                if not is_http:
+                    register_managed_plugin_tool(spec)
+                registry.register(spec)
 
     def shutdown(self):
         with self._operations:

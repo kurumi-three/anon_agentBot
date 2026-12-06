@@ -29,7 +29,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from personai.plugins.official import archive_name, file_digest, normalized  # noqa: E402  (same rules as the loader)
+from personai.plugins.official import archive_name, file_digest, load_catalog, normalized  # noqa: E402  (same rules as the loader)
 CATALOG = ROOT / "personai" / "plugins" / "official-plugins.json"
 VERSION = "0.3.0"  # the app version; official packages are pinned to it
 # Fixed metadata keeps the zips byte-for-byte reproducible across machines.
@@ -48,9 +48,13 @@ PLUGINS = (
      ("qq-channel.json", "qq-channel.db", "qq-channel.db-journal", "media/emoji"), "if-data", ("qq",)),
     # win32ui is not listed: Gal uses it only for the optional PrintWindow
     # capture, inside try/except, and falls back to mss without it.
-    ("builtin.gal", "gal", "Gal 陪玩", "plugin:GalPlugin",
+    ("builtin.gal", "gal", "游戏陪玩", "plugin:GalPlugin",
      ("mss", "PIL", "rapidocr", "onnxruntime", "win32gui", "win32api", "win32process"), "automation",
      (), "unless-disabled", ()),
+    ("builtin.bilibili", "bilibili", "B站深度互动", "plugin:BilibiliPlugin",
+     (), "web", ("memory/bili-actions.jsonl",), "unless-disabled", ()),
+    ("builtin.study", "study", "学习资料库", "plugin:StudyPlugin",
+     (), "study", (), "unless-disabled", ()),
 )
 
 
@@ -87,9 +91,12 @@ def archive_bytes(item: dict) -> bytes:
             archive.writestr(info, data)
         add("plugin.json", (json.dumps(package_manifest(item), ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
         for rel in sorted(item["files"]):
-            data = normalized((source / rel).read_bytes())
+            try:
+                data = normalized((source / rel).read_bytes())
+            except FileNotFoundError:
+                raise SystemExit(f"{item['id']}: missing catalog file: {rel}") from None
             if hashlib.sha256(data).hexdigest() != item["files"][rel]:
-                raise SystemExit(f"{item['id']}: {rel} changed while packaging")
+                raise SystemExit(f"{item['id']}: {rel} differs from its recorded SHA-256")
             add(rel, data)
     return buffer.getvalue()
 
@@ -117,11 +124,18 @@ def render(catalog: dict) -> str:
 def selected(features: set[str] | None) -> list[dict]:
     """Catalog entries a build with these features can run: every required
     module must be provided by a selected feature. None means all."""
+    # Overlay upgrades can leave retired .py files beside the current sources.
+    # Only the release catalog defines the file set and digest for a package.
+    entries = load_catalog(CATALOG)
+    if set(entries) != {row[0] for row in PLUGINS}:
+        raise SystemExit("missing or invalid release catalog: " + str(CATALOG))
+    for plugin_id, name, *_ in PLUGINS:
+        entry = entries[plugin_id]
+        if entry.name != name or entry.version != VERSION:
+            raise SystemExit(f"{plugin_id}: release catalog name or version mismatch")
     by_id = {row[0]: row[5] for row in PLUGINS}
-    items = build()["plugins"]
-    if features is None:
-        return items
-    return [item for item in items if by_id[item["id"]] in features]
+    items = json.loads(CATALOG.read_text(encoding="utf-8"))["plugins"]
+    return [item for item in items if features is None or by_id[item["id"]] in features]
 
 
 def package(out: Path, features: set[str] | None) -> dict:
@@ -148,6 +162,19 @@ def _features(argv: list[str]) -> set[str] | None:
 
 def main() -> int:
     argv = sys.argv[1:]
+    if argv == ["--verify-bundled"]:
+        import os
+        import tempfile
+        from personai.plugins.official_install import install_bundled
+
+        with tempfile.TemporaryDirectory() as scratch:
+            os.environ["PERSONAI_DATA_DIR"] = scratch
+            catalog = load_catalog()
+            if not catalog or "builtin.qq" not in catalog:
+                raise SystemExit("QQ missing from bundled server catalog")
+            for plugin_id in catalog:
+                install_bundled(plugin_id)
+        return 0
     if "--package" in argv:
         out = Path(argv[argv.index("--package") + 1])
         catalog = package(out, _features(argv))

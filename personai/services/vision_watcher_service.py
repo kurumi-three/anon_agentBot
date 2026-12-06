@@ -14,9 +14,12 @@ threading.Event 做可被立即打断的 sleep（停止/重启时不必干等一
 from __future__ import annotations
 
 import json
+import os
 import threading
 from datetime import datetime, timezone, timedelta
 from typing import Optional
+
+import psutil
 
 from ..config import atomic_write_json, get_personai_dir
 from personai.common.runtime_status import now_iso, update_runtime_status
@@ -65,9 +68,13 @@ class VisionWatcherService:
         self._stop_event = threading.Event()
         self._paused = threading.Event()
         self._pause_revision = 0
+        self._process_started_at = psutil.Process(os.getpid()).create_time()
 
     def _write_status(self, **values) -> None:
         values.setdefault("paused", self._paused.is_set())
+        values.setdefault("running", bool(self._thread and self._thread.is_alive() and not self._stop_event.is_set()))
+        values["processId"] = os.getpid()
+        values["processStartedAt"] = self._process_started_at
         try:
             update_runtime_status("vision_watcher", values)
         except Exception as e:  # noqa: BLE001

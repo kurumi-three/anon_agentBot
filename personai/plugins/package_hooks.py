@@ -61,15 +61,17 @@ class AdminRoutes:
 # Navigation groups of the admin page a plugin page may join (ui/src/admin/navigation.ts),
 # and the panels the core frontend knows how to draw (decision 0017). A plugin
 # declares; it never supplies code to the admin page.
-ADMIN_GROUPS = ('models', 'pet', 'memory', 'plugins', 'workspace', 'system')
+ADMIN_GROUPS = ('general', 'models', 'plugins', 'pet', 'system')
 ADMIN_PANELS = ('qq-emoji',)
 # The core's own admin page ids (ui/src/admin/navigation.ts and its aliases);
 # a plugin page may not take one.
 CORE_PAGES = frozenset({
-    'settings', 'usage', 'decision', 'appearance', 'speech', 'vision', 'privacy', 'behavior',
-    'memories', 'memory-behavior', 'recall', 'conversation-memory', 'packs', 'learning', 'plugins',
-    'projects', 'deliveries', 'execution', 'diagnostics', 'logs', 'data', 'permissions',
-    'models', 'pet', 'memory', 'workspace', 'system', 'capabilities', 'workspaces', 'overview', 'coding',
+    'general', 'settings', 'vector-model', 'embedding', 'vector', 'decision-model', 'usage', 'decision',
+    'appearance', 'soul', 'speech', 'vision', 'privacy', 'behavior',
+    'workspace-instructions', 'memories', 'memory-behavior', 'recall', 'conversation-memory',
+    'packs', 'skills', 'learning', 'plugins',
+    'projects', 'archived-sessions', 'deliveries', 'execution', 'approval-rules', 'diagnostics', 'logs', 'data',
+    'permissions', 'models', 'pet', 'memory', 'workspace', 'system', 'capabilities', 'workspaces', 'overview', 'coding',
 })
 
 
@@ -142,7 +144,8 @@ def register_page(page: AdminPage) -> Callable[[], None]:
         raise ValueError(f'只有官方插件可以登记后台页面：{page.owner}')
     if not page.id or page.id in CORE_PAGES:
         raise ValueError(f'后台页面 {page.id or "（空）"} 与核心页面重名')
-    if page.group not in ADMIN_GROUPS:
+    # Older manifests can target the former memory group; the UI places them under plugins.
+    if page.group not in ADMIN_GROUPS and page.group != 'memory':
         raise ValueError(f'未知的后台导航分组：{page.group}')
     unknown = [name for name in page.panels if name not in ADMIN_PANELS]
     if unknown:

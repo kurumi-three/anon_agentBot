@@ -57,6 +57,10 @@ class GroupMemberDirectory:
         for task in tuple(self._tasks):
             task.cancel()
 
+    def update_settings(self, settings) -> None:
+        if settings.bot_id == self.bot_id:
+            self.allowed_groups = frozenset(settings.group_ids)
+
     async def _members(self, group_id: str) -> tuple[tuple[GroupMember, ...], int]:
         if self._closed or group_id not in self.allowed_groups:
             raise ValueError('QQ 群连接不可用或该群未启用')

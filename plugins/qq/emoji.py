@@ -81,7 +81,7 @@ def _asset_path(item: dict) -> Path:
 def _normalize(payload: bytes) -> tuple[bytes, str, int, int, int]:
     from PIL import Image, UnidentifiedImageError
     if not payload or len(payload) > MAX_IMPORT_BYTES:
-        raise ValueError('请选择不超过 8 MB 的 PNG、JPG 或 GIF 图片。')
+        raise ValueError('请选择不超过 8 MB 的 PNG、JPG、GIF 或 WEBP 图片。')
     try:
         with warnings.catch_warnings():
             warnings.simplefilter('error', Image.DecompressionBombWarning)
@@ -89,13 +89,13 @@ def _normalize(payload: bytes) -> tuple[bytes, str, int, int, int]:
                 kind = image.format
                 width, height = image.size
                 frames = getattr(image, 'n_frames', 1)
-                if kind not in ('PNG', 'JPEG', 'GIF'):
-                    raise ValueError('只支持 PNG、JPG 和 GIF 图片。')
+                if kind not in ('PNG', 'JPEG', 'GIF', 'WEBP'):
+                    raise ValueError('只支持 PNG、JPG、GIF 和 WEBP 图片。')
                 if (max(width, height) > 4096 or width * height > 16_000_000
                         or frames > 120 or width * height * frames > 60_000_000):
                     raise ValueError('图片尺寸或动画帧数过大，请缩小后导入。')
                 output = io.BytesIO()
-                if kind == 'GIF':
+                if kind == 'GIF' or (kind == 'WEBP' and frames > 1):
                     decoded, durations = [], []
                     for index in range(frames):
                         image.seek(index)
@@ -119,6 +119,83 @@ def _normalize(payload: bytes) -> tuple[bytes, str, int, int, int]:
     except (UnidentifiedImageError, OSError, EOFError, Image.DecompressionBombError,
             Image.DecompressionBombWarning):
         raise ValueError('图片损坏或格式不受支持。') from None
+
+
+def save_labeled_image(
+    payload: bytes,
+    *,
+    name: str,
+    emotions: list[str],
+    tags: list[str],
+    description: str,
+    source: str = 'auto',
+) -> dict:
+    """Import an image and immediately label it so search_emojis/send_emoji can use it."""
+    clean_name = re.split(r'[/\\]', str(name or ''))[-1].strip()[:80]
+    clean_emotions = list(dict.fromkeys(str(e or '').strip() for e in (emotions or []) if str(e or '').strip()))
+    clean_tags = list(dict.fromkeys(str(t or '').strip() for t in (tags or []) if str(t or '').strip()))
+    clean_desc = str(description or '').strip()
+    if (not clean_name or not 1 <= len(clean_emotions) <= 3
+            or any(v not in EMOTIONS for v in clean_emotions)
+            or not 1 <= len(clean_tags) <= 8 or any(len(t) > 30 for t in clean_tags)
+            or not clean_desc or len(clean_desc) > 160):
+        raise ValueError('请填写名称、1–3 个有效情绪、1–8 个标签（每个不超过 30 字）和不超过 160 字的描述。')
+    label_kind = 'manual' if source == 'manual' else 'auto'
+
+    data, media, width, height, frames = _normalize(payload)
+    digest = hashlib.sha256(data).hexdigest()
+    with json_transaction(_catalog()):
+        items = _read()
+        existing = next((item for item in items if item['id'] == digest), None)
+        if existing is not None:
+            atomic_write_bytes(_asset_path(existing), data)
+            if label_source(existing) == 'unclassified' or label_kind == 'manual':
+                existing.update(
+                    name=clean_name,
+                    emotions=clean_emotions,
+                    tags=clean_tags,
+                    description=clean_desc,
+                    enabled=True,
+                    labelSource=label_kind,
+                )
+                _save(items)
+            return {
+                'id': digest,
+                'duplicate': True,
+                'name': existing['name'],
+                'emotions': list(existing['emotions']),
+                'tags': list(existing['tags']),
+                'description': existing.get('description', ''),
+            }
+        if len(items) >= MAX_ITEMS:
+            raise ValueError('表情库最多保存 200 张，请先移除不用的表情。')
+        item = {
+            'id': digest,
+            'name': clean_name,
+            'mediaType': media,
+            'bytes': len(data),
+            'width': width,
+            'height': height,
+            'frames': frames,
+            'emotions': clean_emotions,
+            'tags': clean_tags,
+            'enabled': True,
+            'description': clean_desc,
+            'labelSource': label_kind,
+        }
+        path = _asset_path(item)
+        fsio.make_parents(path)
+        atomic_write_bytes(path, data)
+        items.append(item)
+        _save(items)
+        return {
+            'id': digest,
+            'duplicate': False,
+            'name': clean_name,
+            'emotions': clean_emotions,
+            'tags': clean_tags,
+            'description': clean_desc,
+        }
 
 
 def import_image(payload: bytes, name: str = '') -> dict:

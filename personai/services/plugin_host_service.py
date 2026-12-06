@@ -41,12 +41,16 @@ def _owner_namespace():
 
 QQ_PLUGIN_ID = 'builtin.qq'
 GAL_PLUGIN_ID = 'builtin.gal'
+BILIBILI_PLUGIN_ID = 'builtin.bilibili'
+STUDY_PLUGIN_ID = 'builtin.study'
 # Lifecycle shape of the official plugins, kept here so an absent package still
 # has a catalog entry with the right dependencies.
 _OFFICIAL_MANIFESTS = {
     QQ_PLUGIN_ID: PluginManifest(QQ_PLUGIN_ID, dependencies=(PluginDependency('builtin.model-providers'),),
                                  requires_services=(AGENT_HOST.name,)),
     GAL_PLUGIN_ID: PluginManifest(GAL_PLUGIN_ID),
+    BILIBILI_PLUGIN_ID: PluginManifest(BILIBILI_PLUGIN_ID),
+    STUDY_PLUGIN_ID: PluginManifest(STUDY_PLUGIN_ID),
 }
 
 
@@ -116,7 +120,8 @@ def _host_services() -> ServiceRegistry:
 
 
 class ApplicationPluginService:
-    def __init__(self, *, qq_plugin=None, gal_plugin=None, services=None, events=None, official=None):
+    def __init__(self, *, qq_plugin=None, gal_plugin=None, bilibili_plugin=None, study_plugin=None,
+                 services=None, events=None, official=None):
         services = services if services is not None else _host_services()
         self.official = official if official is not None else _load_official()
         # Official packages installed or uninstalled through this service since
@@ -149,12 +154,28 @@ class ApplicationPluginService:
             gal_loaded.plugin() if gal_loaded is not None else _AbsentPlugin())
         self.host.register(_OFFICIAL_MANIFESTS[GAL_PLUGIN_ID], self._gal,
                            enabled=lambda: GAL_PLUGIN_ID not in self._removed and self._gal.enabled())
+        bili_loaded = self._loaded(BILIBILI_PLUGIN_ID)
+        self.bilibili_installed = bilibili_plugin is not None or bili_loaded is not None
+        self._bilibili = bilibili_plugin if bilibili_plugin is not None else (
+            bili_loaded.plugin() if bili_loaded is not None else _AbsentPlugin())
+        self.host.register(_OFFICIAL_MANIFESTS[BILIBILI_PLUGIN_ID], self._bilibili,
+                           enabled=lambda: BILIBILI_PLUGIN_ID not in self._removed and self._bilibili.enabled())
+        study_loaded = self._loaded(STUDY_PLUGIN_ID)
+        self.study_installed = study_plugin is not None or study_loaded is not None
+        self._study = study_plugin if study_plugin is not None else (
+            study_loaded.plugin() if study_loaded is not None else _AbsentPlugin())
+        self.host.register(_OFFICIAL_MANIFESTS[STUDY_PLUGIN_ID], self._study,
+                           enabled=lambda: STUDY_PLUGIN_ID not in self._removed and self._study.enabled())
         # Settings, data routes, admin pages and the owner namespace follow the
         # installed package, not the running plugin (decisions 0014, 0017):
         # they stay available while a plugin is off or cannot connect.
         self._package_hooks = []
-        for plugin_id, loaded, status in ((QQ_PLUGIN_ID, qq_loaded, lambda: self.qq_status()),
-                                          (GAL_PLUGIN_ID, gal_loaded, None)):
+        for plugin_id, loaded, status in (
+            (QQ_PLUGIN_ID, qq_loaded, lambda: self.qq_status()),
+            (GAL_PLUGIN_ID, gal_loaded, None),
+            (BILIBILI_PLUGIN_ID, bili_loaded, None),
+            (STUDY_PLUGIN_ID, study_loaded, None),
+        ):
             if loaded is not None:
                 self._package_hooks += self._register_package(plugin_id, loaded, status)
         self._condition = threading.Condition()
@@ -183,7 +204,7 @@ class ApplicationPluginService:
             return []
 
     def start_background(self) -> bool:
-        return self.restart(QQ_PLUGIN_ID, GAL_PLUGIN_ID)
+        return self.restart(QQ_PLUGIN_ID, GAL_PLUGIN_ID, BILIBILI_PLUGIN_ID, STUDY_PLUGIN_ID)
 
     def restart_qq(self) -> bool:
         return self.restart(QQ_PLUGIN_ID)
@@ -400,8 +421,12 @@ class ApplicationPluginService:
         state from the checked load, run state from the plugin host, and the
         plugin's own self-check warnings (e.g. Gal without the MFC runtime)."""
         rows = []
-        for plugin_id, name, installed, plugin in ((QQ_PLUGIN_ID, 'QQ 连接', self.qq_installed, self._qq),
-                                                   (GAL_PLUGIN_ID, 'Gal 陪玩', self.gal_installed, self._gal)):
+        for plugin_id, name, installed, plugin in (
+            (QQ_PLUGIN_ID, 'QQ 连接', self.qq_installed, self._qq),
+            (GAL_PLUGIN_ID, '游戏陪玩', self.gal_installed, self._gal),
+            (BILIBILI_PLUGIN_ID, 'B站深度互动', self.bilibili_installed, self._bilibili),
+            (STUDY_PLUGIN_ID, '学习资料库', self.study_installed, self._study),
+        ):
             result = self.official.get(plugin_id)
             rows.append({'id': plugin_id, 'name': name, 'installed': installed,
                          'load': result.state if result is not None else 'not-in-catalog',
@@ -410,6 +435,24 @@ class ApplicationPluginService:
                          'lifecycle': self.host.status(plugin_id),
                          'warnings': _self_check(plugin) if installed else []})
         return rows
+
+    def core_inventory(self) -> list[dict]:
+        """Read-only status of host-owned builtin plugins for the plugin inventory view."""
+        items = []
+        for plugin_id, name, description in (
+            (MODEL_PLUGIN_ID, '模型提供方服务', '管理已配置的聊天与视觉模型协议适配器'),
+            (MEMORY_PLUGIN_ID, '记忆与摘要服务', '负责过往对话召回与长对话后台压缩'),
+        ):
+            lifecycle = self.host.status(plugin_id)
+            items.append({
+                'id': plugin_id,
+                'name': name,
+                'description': description,
+                'state': lifecycle.get('state', 'unknown'),
+                'running': lifecycle.get('state') == 'running',
+                'error': str(lifecycle.get('error') or ''),
+            })
+        return items
 
     def memory_status(self) -> dict:
         """Lifecycle and job counts for diagnostics; no session ids or content."""

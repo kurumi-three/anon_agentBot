@@ -24,31 +24,44 @@
       "files": {
         "__init__.py": "a78073e3e4f2cc3946a5cf3fbba938b7a2e1f54424a8e558effc97467295b1fa",
         "admin_emoji.py": "42846168adb730534746699fee7c6d605bc002c1a7b15e11f7ff0bfcf3cc1a58",
-        "channel.py": "5c4c57ceab39fa1354423f42d18fd8f18221885665b19b4061bbc025d8d7c440",
-        "emoji.py": "653cec546166019393495584335c88506bf258b4c24352122b74806c8206ae08",
+        "bursts.py": "b79978551d024bd34e7ba233be9cec69ccbb21ca25be4f77f2d2dacf4d07f25a",
+        "channel.py": "21c373f4ef6c8cde01c514195164947fb27f26319047a26f84c08e15433c02ed",
+        "emoji.py": "2cd65b466d08026bdd8c206254978b914b0cced2ce4b83a3268f5ce1aae63786",
         "emoji_classification.py": "083fa89ddb303135e84d830f15f18d80f059938cae5d565c95d281d4572df6ba",
         "emoji_delivery.py": "13fc133ba5f09ddb78dea65267f25f655bd1717a4489aef917e6b5042d40055e",
         "emoji_search.py": "cdbda979ca8dd8c383d80f503797f7c90489e286c30c8300a8b9060e7e8b16b9",
+        "emoji_steal.py": "b163a244fb8a6fe20c8371ad9cb88d3e4c376da268cdb544473747bff8b51685",
         "emoji_sync.py": "0562d07260b9be523b0e914ba163fd79e3334e0ad3fcaa596156ace245d8c787",
-        "emoji_tools.py": "abbe8e777dbf00e8e228f1541a4ee8cb29cc401411374b09004d03b1aac2b06b",
-        "group_members.py": "c7a103fb08e3b2fabb943e0554fa444ca5dd0e7a2cc49b943b0d06b75f7817ab",
+        "emoji_tools.py": "010677fa5990a52097ee514987f3d4be2edb625564bcd3d7d1ef8b002b488e68",
+        "group_chime.py": "3f88089f6726b429ce2af3560ac9a6985eb675a3a835f11a22ec5467c41db1df",
+        "group_history.py": "5c190d91be2d1b6f1f7563164acdc7fd02a6e110ece8a825b23dcfa98ecef5df",
+        "group_members.py": "a0b96f4bdafb742d93592da15ad54327c4e59c35ff0024935b21194f713693ef",
+        "group_profile.py": "459c5eb57037a92c9f7878e5814f7947f86b339ede8608e4a890f3ac4665f708",
+        "group_vision.py": "6ccc27ee6d36d419814990f4cbcf04117004b7bd08c54d4bab9614573e6124aa",
+        "interaction_tools.py": "1970f7ad2905428d31aa49e4732a3b53026484e6ea9185a66f630c4f8bb293ef",
         "member_tools.py": "dce4b22cbc610021d291e418cfea9d0bd6339d50539bb321116a4805ca71a5a2",
         "members.py": "a40d97b11ef4036e9535ef4f862ca2cf0f0adb8ad74b806b3ff880e43abfaa7a",
-        "onebot_v11.py": "8f4096bd9c23a0ca0fb75d65f5fb2364dfea6ca1483d15305e14e86afbbe1cf0",
+        "notices.py": "07c7ac5bc83f02bca067a9256efd9b96f865e66b491c1823ffaec4424a48e307",
+        "onebot_v11.py": "18f331ab59831f1f0c0d8ae3d5f2526cb7307feb13a5405c0598c869d4138e07",
         "owner_access.py": "b25549c068dd2892520ef820fc69f2dc20902378d270532e8b2bdd4a075e2ade",
-        "package.py": "ba0225c9d30842c3e4c5d3adc1e673f75d7f60512ecc2dcf60c85180c0a79400",
-        "plugin.py": "608421289525483c0a5bd4ae3ef66d88866dbab54a46d97881ec750f8913fc23",
-        "service.py": "ba08103fd6997c6d7c0137ece09b073d98c6a9cecf70047f17f4682b98bf55bd",
+        "pacing.py": "21ca4a5acd6d4351e5fdc55e9c48845568daada0d0f627aefea92a80cf81ed74",
+        "package.py": "f60bf7e70e90ee31b34bc3f86f4558133f03358a452e8b675302c3569f2f7384",
+        "plugin.py": "fd3d922f419600b9b936316320cce11d73f9c8be1f6c87c099b0d2bb461b7d1a",
+        "proactive.py": "a53a4549a56c1ebdf140a17e7297098fb6a80020c657c5b933f03a3c23ab8c92",
+        "proactive_store.py": "da5f9ca08f3392ff241e1b86f9051e19d33754fbe559ddfc32b7478dd2dca4bd",
+        "service.py": "c797b37a10ae584e160caf185308a5e56591b172f94e26738d5884c6bb64c1ba",
+        "social_memory.py": "c1f6f20efd24390a05b988a25cd437fdf1d2473089672f6faf953375b7e49890",
+        "social_tools.py": "15dc97fceb5dac8d6c6973887ed16d2966d2b5b167800e5e921ee2ebb0411ba4",
         "text.py": "c7ce73778ea468d6a9bcc036f6a4f4980656e7d03d9d2a99243c39547e3890a8",
-        "turns.py": "188df0161b5249a1a5ef529a6fc527b2e6e0bc732ea152155bd71c80c13b331e"
+        "turns.py": "563b1057f97898ee8a4d4db59407019a3f077e8b9732d6e63293310470c30431"
       },
       "archive": "personai-plugin-qq-0.3.0.zip",
-      "sha256": "45f4afc72c4d9b9d68ad8f1a5d537150253c2d1fb2d453df22897d095f53b743"
+      "sha256": "80f8f32934f5c36049d38dc66809d5c35d3a5e6d06c5d4ac1a2c00b770d9917e"
     },
     {
       "id": "builtin.gal",
       "name": "gal",
-      "title": "Gal 陪玩",
+      "title": "游戏陪玩",
       "version": "0.3.0",
       "entry": "plugin:GalPlugin",
       "requires": [
@@ -68,7 +81,7 @@
         "gal_commentary_agent.py": "85a6f895feba377fc6006a4eb9fab80bb6be4d907350276dfa2516417d7270da",
         "galgame_detector.py": "83d0e848ba7c2741ea0d80de9feb9417cb0f968405cc614466401f754fbc687b",
         "input_sender.py": "363f179c57af363e1db5ba4e2296e0b36f66ecc8a9966c462936f7f878060995",
-        "package.py": "4de8f61371de1e129deb702bbcf04e68decd2e83f5874827a58509d583ac1225",
+        "package.py": "0a490aaccc0f41a3c5e3f5da7658412796f0e4ecd265d60bfc4bf82728792abd",
         "player.py": "59e1f72e0c2b1b4059e3cc42fc9809ca047f9eabced1d9e29b6baa4bd5ac2b31",
         "plugin.py": "94c4baa8e309ec1bcbf32f7800410f707351a2f184024a05494904550518175b",
         "safety_guard.py": "68522b5bd4cd00504cc5a7e416b491268d86057c11939ec6895fb4502ea25a36",
@@ -78,7 +91,47 @@
         "window_control.py": "4d58f1102d67ec77c5b03414fe5ea7815a9255757990f5bf388a8e4cc93cee9d"
       },
       "archive": "personai-plugin-gal-0.3.0.zip",
-      "sha256": "ba7239441c0bacb97343b7b3a1ddce07da4ca1777c526886a07bcba475a442d6"
+      "sha256": "522ff78b1e1d514538a4e9a3b8fbfc0ed51f008cba8191f891aa31f031ebe734"
+    },
+    {
+      "id": "builtin.bilibili",
+      "name": "bilibili",
+      "title": "B站深度互动",
+      "version": "0.3.0",
+      "entry": "plugin:BilibiliPlugin",
+      "requires": [],
+      "data": [
+        "memory/bili-actions.jsonl"
+      ],
+      "autoInstall": "unless-disabled",
+      "channels": [],
+      "files": {
+        "__init__.py": "372f0be00865e5e7e79554eeb16b4910d9504607e9d900c3d20c79252554a8e4",
+        "package.py": "dd561d8f6da91aa7f5a7c5fccdfe74669936b39fafb2f1986d330122fcb11163",
+        "plugin.py": "9e490b1e35025c74b8fdb91fc73718355b3647a1d5c5c0dae11d4ee7d72e3810",
+        "tools.py": "2790a827fc6c5bf4dc22856e2fb7f26e2cbcdcd68fb199c70d9b1fc5bc1a1c62"
+      },
+      "archive": "personai-plugin-bilibili-0.3.0.zip",
+      "sha256": "cebace7f4a03a98d8e37dbdfd3236e055226feb374bf42227a0aa0bcf14b3cb4"
+    },
+    {
+      "id": "builtin.study",
+      "name": "study",
+      "title": "学习资料库",
+      "version": "0.3.0",
+      "entry": "plugin:StudyPlugin",
+      "requires": [],
+      "data": [],
+      "autoInstall": "unless-disabled",
+      "channels": [],
+      "files": {
+        "__init__.py": "a1e1c71556cfe86e35e947188e611719b858a28a6dbf6bb66addf80dfabf8f45",
+        "package.py": "fcb1ef2329d1b78f5f2db0a6f1c78e16299bad0582e88644938d1a250bd6024a",
+        "plugin.py": "85019a7dbea65a194cd7a2a685543f0610ea5f844cc9dd30397fb161e1683f06",
+        "tools.py": "714c11748f559fb1925928f0fafd9cce03ade534ce5d78a1bd3c57ed12db62cd"
+      },
+      "archive": "personai-plugin-study-0.3.0.zip",
+      "sha256": "eab65f129d006a1f765e5d73dad90647c6daae07a21cf494cab6346a9656668d"
     }
   ]
 }

@@ -83,7 +83,11 @@ def child_environment(data_dir: Path, extra: dict[str, str] | None = None) -> di
     # Do not inherit API keys, PERSONAI_DATA_DIR, PYTHONPATH or the whole config.
     names = ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "LANG", "LC_ALL", "PATH", "PATHEXT",
              "SYSTEMDRIVE", "COMSPEC", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
-             "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "HOMEDRIVE", "HOMEPATH")
+             "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "HOMEDRIVE", "HOMEPATH",
+             "HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME",
+             "UV_CACHE_DIR", "UV_TOOL_DIR", "UV_INDEX_URL",
+             "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+             "http_proxy", "https_proxy", "all_proxy", "no_proxy")
     env = {key: os.environ[key] for key in names if key in os.environ}
     env.update({"PYTHONIOENCODING": "utf-8", "PERSONAI_PLUGIN_DATA_DIR": str(data_dir)})
     if extra:

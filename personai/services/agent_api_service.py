@@ -206,6 +206,19 @@ class AgentApiService:
                 "error": self._error,
             }
 
+    def warm_local_admin(self) -> bool:
+        """Silently start the local loopback HTTP service in the background so opening Settings has zero cold-start lag."""
+        from dataclasses import replace
+
+        with self._lock:
+            if self.running or self._state == "starting":
+                return True
+            if not _is_loopback_host(self.settings.host):
+                return False
+            if not self.settings.enabled:
+                self.settings = replace(self.settings, enabled=True)
+        return self.start()
+
     def start(self) -> bool:
         with self._lock:
             if not self.settings.enabled:
