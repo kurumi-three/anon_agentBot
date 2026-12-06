@@ -23,11 +23,11 @@
 | [0012 主人 QQ 私聊的完整权限档](0012-owner-qq-full-access.md) | 已实现，待真机验证 | 参照 DSH 社区 QQ 插件：电脑上切换只读 / 完整两档，完整档在 QQ 里确认；修订 0009、0010 |
 | [0013 QQ 与 Gal 拆成可选的第一方插件](0013-first-party-optional-plugins.md) | 第一阶段已实现；分发方式由 0014 实现 | 先让核心在插件缺席时照常工作；渠道规则改为按渠道失败即拒绝；分发方式待选 |
 | [0026 可信插件的 BeforeToolCall](0026-before-tool-call.md) | 已实现（仅可信服务插件） | 工具前置否决、参数改写与追加确认 |
-| [0030 Python 宿主的依赖、受管插件准入与 Rust 进程边界](0030-host-managed-plugin-and-rust-boundaries.md) | 提议，未实施 | 源码副本复算最大循环组从 15 降到 10，受管插件待隔离验收，Rust 待具体调用方 |
+| [0030 Python 宿主的依赖、受管插件准入与 Rust 进程边界](0030-host-managed-plugin-and-rust-boundaries.md) | 第 1 节已实施，第 2、3 节为提议 | `tools/check.py` 实测 15 → 13 → 10，当前上限 10 |
 | [0029 面向自动化的第三方插件体系升级](0029-plugin-automation-and-ecosystem.md) | M1–M4 已实现，待真机验收 | 分级信任与 MCP 标注（M1）、声明式 `configSchema` 加密凭据注入（M2）、原地更新与插件内嵌 `SKILL.md`（M3）、开发模式链接/重载与轻量 Creator Mode（M4） |
 | [0028 工具结果的上下文预算](0028-tool-context-budget.md) | 已实现，自动触发 | 长命令日志可回读，超预算时保留进度 |
 | [0027 桌宠对话的上下文压缩检查点](0027-context-compaction.md) | 已实现，自动 + `/compact` 手动触发 | 低频替换旧历史，支持空闲会话手动 `/compact`，保留 SQLite 原记录与前缀变化事件 |
-| [0025 SQLite 中的 Agent 执行事件日志](0025-agent-turn-events.md) | 已实现 | 按 turn 保存模型步骤、工具调用与结算，关联已有工具证据 |
+| [0025 SQLite 中的 Agent 执行事件日志](0025-agent-turn-events.md) | 已实现 | 按 turn 保存模型步骤、阶段耗时、首段输出与工具证据，支持分页查询 |
 | [0024 桌宠空间的斜杠命令](0024-workspace-slash-commands.md) | 已实现 | 交互式 `/` 命令浮层；`/help`、`/status`、`/compact` 内置执行，用户 Markdown 模板展开为草稿 |
 | [0023 桌宠空间在执行中向用户提问](0023-ask-user.md) | 已实现，待真实模型验收 | `ask_user` 在原 turn 等待回答；同批其他工具不执行，提问回复与权限审批分开 |
 | [0022 工具只经能力接口访问系统；读文件不再限于工作区](0022-capability-interface.md) | 已实现（两部分），待真机验证 | 用户 2026-11-18 给出五层结构与“Agent 只能调用 Capability 接口”原则；读范围照 DSH 放开（凭据与 PersonAI 数据除外），写仍限工作区；确认卡去掉输入框；文件、进程、网络、桌面、系统读数都经 `personai/platform_adapter/`，`tools/system_access.py` 例外清零（`efd3d50`、`d5834f8`、`334875e`） |

@@ -196,11 +196,13 @@ anon_harness/            [Standalone Experiment] Rust native C ABI dynamic plugi
 
 ---
 
-## License & Third-Party Notices
+## License, Compliance & Acknowledgements
 
 This project's source code is licensed under the [MIT License](LICENSE).
 
 When redistributing binary packages that bundle third-party dependencies, please review and comply with upstream licenses:
-- **PySide6** is dual-licensed under LGPLv3 / Qt Commercial.
-- **PySide6-Fluent-Widgets** is licensed under GPLv3 for open-source use (a separate commercial license is required for proprietary/commercial distribution).
+- **PySide6** is dual-licensed under LGPLv3 / Qt Commercial; the optional speech dependency **edge-tts** is licensed under LGPLv3.
 - **Live2D Cubism SDK / Models** are governed by Live2D Inc. terms and individual model authors' licenses. No proprietary third-party Live2D models are distributed in this repository.
+- **Bundled Companion Placeholders** use [Kenney Shape Characters](personai/assets/companions/KENNEY_SHAPE_CHARACTERS_LICENSE.txt) (CC0 1.0).
+- **External Channel Adapters**: Optional plugins (such as the OneBot v11 QQ adapter and Bilibili tools) are opt-in and ship no third-party client reverse-engineering or injection binaries. Use them strictly for personal, compliant workflows within each platform's terms of service.
+- **Acknowledgements**: Built-in color theme preset palettes were inspired by [KroMiose/nekro-agent](https://github.com/KroMiose/nekro-agent).

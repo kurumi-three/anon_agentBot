@@ -1,6 +1,6 @@
 # 内置服务插件
 
-PersonAI 的无 Qt 服务插件宿主已接入模型协议、记忆学习两个内置插件，以及 QQ、Gal 陪玩两个可选的第一方插件（[0013](decisions/0013-first-party-optional-plugins.md)：核心在它们缺失时照常运行；它们通过 `PluginContext.contribute_tools` / `contribute_channel` 登记工具与渠道规则，停用时撤回）。应用启动、QQ 设置保存、模型请求和退出清理共用同一个宿主；QQ 是否启用仍由现有设置决定。
+PersonAI 的无 Qt 服务插件宿主已接入模型协议、记忆学习两个内置插件，以及 QQ、游戏陪玩两个可选的第一方插件（[0013](decisions/0013-first-party-optional-plugins.md)：核心在它们缺失时照常运行；它们通过 `PluginContext.contribute_tools` / `contribute_channel` 登记工具与渠道规则，停用时撤回）。应用启动、QQ 设置保存、模型请求和退出清理共用同一个宿主；QQ 是否启用仍由现有设置决定。
 
 当前已完成服务插件契约、QQ 适配、统一 ModelService 和 A2 后台记忆任务迁移；语音、感知和界面的完整生命周期仍待迁移。现有 [MCP 工具插件](plugins.md) 继续使用原来的安装、信任、发现和调用路径；服务插件宿主目前只接受主程序显式注册的受信任实现，不扫描或导入第三方 Python 包。
 

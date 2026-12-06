@@ -1,24 +1,25 @@
 # 0030 Python 宿主的依赖、受管插件准入与 Rust 进程边界
 
-状态为提议，日期为 2026-11-22。依赖规模已在源码副本复算，受管插件开放与跨语言协议均待实施和验收。
+第 1 节已实施并完成本地验证。第 2、3 节为提议。初稿日期为 2026-11-22，第 1 节于 2026-11-23 更新。
 
-Python Host 负责会话、授权与执行证据，插件管理器负责包和工具版本，操作系统后端负责实际隔离。建议先合入两次小的依赖调整。受管插件按隔离能力单独发布。Rust 有具体调用方时再引入，不作为前两项的前置条件。
+Python Host 负责会话、授权与执行证据，插件管理器负责包和工具版本，操作系统后端负责实际隔离。受管插件按隔离能力单独发布。Rust 有具体调用方时再引入。
 
-## 1. 用两处职责调整缩小导入循环
+## 1. 两批调整缩小导入循环
 
-`tools/check.py` 用 Grimp 建立 `personai` 的静态导入图，再用 Tarjan 找出能互相到达的最大模块集合。函数内部的导入也计入。基线为 `7facbc4` 加当日工作区改动，共 257 个模块、971 条边，非平凡的强连通分量大小依次为 15、10、9、8、5、2、2。新增单向依赖本身不会扩大循环，形成返回路径才会。
+`tools/check.py` 用 Grimp 建立 `personai` 的静态导入图，再用 Tarjan 找出能互相到达的最大模块集合。函数内部的导入也计入。实施基线为 `65a96df` 加当日工作区改动，共 257 个模块、975 条导入边，含多个模块的强连通分量大小依次为 15、14、10、8、5、2、2。
 
-15 个模块分布在 `agent.{artifacts,file_permissions,sessions,tool_context,tool_evidence}`、`attachments.store`、`memory.{embeddings,store}`、`security.execution` 和 `tools.{approval,capabilities,file_sandbox,policy,policy_engine,types}`。Astra 对组内 42 条边逐条试删，单边改动的最好结果为 13。下表的数值是在独立源码副本上逐步移动真实代码、每步重新运行仓库的 `largest_cycle()` 得到的。
+草案用源码副本验证了资料导入与脱敏两个改动。实施时单独迁移资料导入回调，原来的最大组降到 13。后来加入的 `/compact`（`1bba24a`）使压缩模块直接引用 `services.model_access`，形成了另一个 14 模块的环。第一批补上这条依赖，由桌宠入口通过 `AgentHost.model_service()` 提供模型调用，直到确认有内容可压缩且配置有效才解析服务。
 
-| 合入批次 | 改动与依赖方向 | 测得的全库最大组 |
-| --- | --- | --- |
-| 一 | 将四行 `study_import` 路径回调从 `tools/capabilities.py` 移到唯一注册它的 `tools/builtin.py`。执行和权限预检继续调用同一个 `file_sandbox.import_paths`。这样移除了 `capabilities → file_sandbox`。 | 15 → 13 |
-| 二，第一步 | 将 `agent/tool_evidence.py` 的 `redact_text`、两个相关正则定义与 `_clip` 移到只依赖标准库的 `common/redaction.py`。`tool_evidence` 本身继续导入并使用该函数。让 `memory.store.correct` 直接依赖公共函数。 | 13 → 11 |
-| 二，第二步 | 将 `agent.artifacts.normalize_outputs` 的脱敏依赖也指向 `common.redaction`。结构化证据、事件入库与产物校验各归原模块。 | 11 → 10 |
+| 批次 | 改动 | 最大循环组 | 检查上限 |
+| --- | --- | --- | --- |
+| 一 | 将 `study_import` 路径回调移到内置工具模块，移除 `capabilities → file_sandbox`。权限预检与实际导入共用 `import_paths`。手动压缩通过调用方取得模型调用，移除 `compaction → services.model_access`。 | 15 → 13 | 13 |
+| 二 | 把 `redact_text` 和相关正则与截断逻辑移入只依赖标准库的 `common/redaction.py`。`memory.store.correct` 与 `agent.artifacts.normalize_outputs` 直接使用该函数。`tool_evidence.redact_text` 仍可导入，结构化证据的脱敏与入库仍归 `tool_evidence`。 | 13 → 10 | 10 |
 
-此时存在两个各含 10 个模块的组。继续缩小全库最大值需要分别处理，当前无需为这个数字改写会话或权限模型。把导入藏进动态加载会削弱静态检查。`tool_context.current()` 在使用点验证 Host 所有的会话与轮次，拆除此依赖会改变撤销语义。[0004 工具上下文校验](0004-tool-context-validation.md)
+现在有两个各含 10 个模块的强连通分量。会话存活与轮次状态继续在工具使用点验证。[0004 工具上下文校验](0004-tool-context-validation.md)
 
-实施时，第一批核对导入目标、每个输入文件和输出目录的读写权限及顺序，并检查仓外扩展是否使用过 `capabilities.study_import`。第二批覆盖显式密钥、多行文本、截断与 `limit=None`，保留原有 `tool_evidence.redact_text` 导入者的行为。用本地 `tests.test_study_ingest`、`tests.test_tool_evidence`、`tests.test_artifacts` 和权限回归验证，再跑 `tools/check.py`。两批分别通过后，同批将 `MAX_CYCLE_MODULES` 从 15 降到 13、再降到 10。
+本地验证于 2026-11-23 完成。`tools/check.py` 在两批分别报告 `13 modules (ceiling 13)` 和 `10 modules (ceiling 10)`。本地 `tools/run_tests.py` 第一批按资料导入、权限与压缩两组共运行 117 项，均通过。另用合成文件确认注册回调按目录、输入文件、输出目录的顺序声明读写权限，用模拟模型通过桌宠的 `/compact` 入口验证跳过请求与写入检查点。第二批用 56 组合成输入和参数对比迁移前后的脱敏输出，覆盖显式密钥、多行、截断与 `limit=None`。
+
+`tools/run_tests.py --jobs 4` 汇总 241 个本地模块、3117 项，其中 2 项跳过。失败的 6 个模块涉及控制器边界、学习旧入口、插件参数测试和工具装配快照。用 `65a96df` 的重构前源码和同一份测试在独立目录复跑，失败项一致。资料导入、文件权限、压缩、工具证据、产物和记忆回归通过。
 
 ## 2. 受管会话怎样获得一次沙箱插件调用
 
@@ -60,4 +61,4 @@ Python Host 负责会话、授权与执行证据，插件管理器负责包和�
 | 权限 | Python 拥有会话状态、审批、模型凭据和执行证据。输入只含本次方法所需字段，子进程只返回结构化结果。Host 用本地记录关联请求 ID，拒绝未知方法、子进程主动请求和伪造事件。启动时使用最小环境与受控工作目录。 |
 | 故障与撤回 | 版本不兼容、畸形响应、超限、超时或取消时关闭管道，限时终止进程树并结算请求。按需调用报告组件不可用，桌宠普通启动与会话继续运行。后续若引入有副作用的方法，断管后按结果未知结算，禁止自动重放。 |
 
-原型验收应覆盖独立启动、握手、版本不匹配、错误 ID、超长输出、取消和子进程崩溃，同时确认用户目录未写入、无示例动态库加载、无残留进程。撤回时移除 Python 调用方即可。沙箱准入与 Rust 原型各自有独立发布决定，首个可单独交付的改动是第一节的四行路径回调。
+原型验收应覆盖独立启动、握手、版本不匹配、错误 ID、超长输出、取消和子进程崩溃，同时确认用户目录未写入、无示例动态库加载、无残留进程。撤回时移除 Python 调用方即可。沙箱准入与 Rust 原型各自有独立发布决定。

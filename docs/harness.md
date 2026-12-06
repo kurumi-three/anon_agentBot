@@ -596,8 +596,8 @@ cargo doc --manifest-path anon_harness/Cargo.toml --no-deps --open
 历史实测输出（2026-10-08，事件服务接入前；保留当时的目录名与输出）：
 
 ```text
-[宿主] 数据目录：/home/hanhan/.harness
-[宿主] 数据清单：/home/hanhan/.harness/harness.json（v1，创建于 1791309461 秒）
+[宿主] 数据目录：/home/example/.harness
+[宿主] 数据清单：/home/example/.harness/harness.json（v1，创建于 1791309461 秒）
 [宿主] 内置启动代理：["tui"]
 [宿主] 已加载插件：hello（…/harness/target/debug/libharness_example_plugin.so）
         硬依赖：[]　软依赖：[]

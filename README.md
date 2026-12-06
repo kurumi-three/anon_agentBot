@@ -22,7 +22,7 @@
 
 PersonAI Assistant 是一个以桌宠形态常驻桌面的**本地优先（Local-First）AI 助手**，采用 **Python + PySide6 + React/TypeScript** 构建，Windows 优先且保持跨平台可移植性。
 
-它的设计核心是 **「通用底座 + 受控扩展」**：核心只负责模型路由、上下文感知、长期记忆、工具能力与安全审批；QQ 渠道、Gal 陪玩以官方插件包挂载，第三方工具通过 MCP 接入，领域工作流（如 Unity 开发、写作、学习）通过声明式 Pack 扩展，不硬编码进核心。
+它的设计核心是 **「通用底座 + 受控扩展」**：核心只负责模型路由、上下文感知、长期记忆、工具能力与安全审批；QQ 渠道、游戏陪玩以官方插件包挂载，第三方工具通过 MCP 接入，领域工作流（如 Unity 开发、写作、学习）通过声明式 Pack 扩展，不硬编码进核心。
 
 ## 界面形态
 
@@ -85,7 +85,7 @@ uv run --locked --extra full main.py
 ```
 
 > **提示**：
-> - QQ 连接与 Gal 陪玩是官方插件（[ADR 0014](docs/decisions/0014-official-plugin-packages.md)），程序不会直接从 `plugins/` 源码载入。打包后在管理后台「插件 → 官方插件」安装并重启即可生效（旧版本用户升级时会自动迁移）。
+> - QQ 连接与游戏陪玩是官方插件（[ADR 0014](docs/decisions/0014-official-plugin-packages.md)），程序不会直接从 `plugins/` 源码载入。打包后在管理后台「插件 → 官方插件」安装并重启即可生效（旧版本用户升级时会自动迁移）。
 > - 前端热更新开发：在 `ui/` 运行 `npm run dev` 后，设置环境变量 `PERSONAI_TASK_CANVAS_URL=http://127.0.0.1:5173`。
 > - 桌宠空间依赖 `PySide6.QtWebEngineWidgets`；官方完整 `PySide6` wheel 通常已包含，若导入失败请安装同版本 `PySide6-Addons`。
 
@@ -252,11 +252,13 @@ Web 管理后台 → **系统 → 备份** 支持一键导出/上传 ZIP 备份�
 
 ---
 
-## 开源协议与第三方依赖声明
+## 开源协议、合规说明与致谢
 
 本项目源代码基于 [MIT License](LICENSE) 开源。
 
 使用或二次分发包含第三方依赖的构建产物时，请一并遵守对应上游组件许可条款：
-- **PySide6** 遵循 LGPLv3 / 商业双许可。
-- **PySide6-Fluent-Widgets** 的开源版本遵循 GPLv3（商业用途需另行获取上游商业授权）。
+- **PySide6** 遵循 LGPLv3 / 商业双许可；可选语音依赖 **edge-tts** 遵循 LGPLv3。
 - **Live2D Cubism SDK / 模型资源** 遵循 Live2D Inc. 许可协议与各模型作者的使用条款；本仓库不内置受版权限制的第三方 Live2D 模型文件。
+- **内置角色占位素材** 来自 [Kenney Shape Characters](personai/assets/companions/KENNEY_SHAPE_CHARACTERS_LICENSE.txt)（CC0 1.0）。
+- **外部渠道与合规说明**：QQ（OneBot v11 客户端）与 B 站等渠道均为可选扩展插件，默认关闭或只读，不内置也不维护任何第三方客户端逆向、注入或绕过风控的程序；使用时请仅限个人合规用途并遵守对应平台服务条款。
+- **致谢**：主题预设色板灵感参考了 [KroMiose/nekro-agent](https://github.com/KroMiose/nekro-agent)。

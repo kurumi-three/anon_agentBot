@@ -46,7 +46,6 @@ export default defineConfig({
           { text: '模型协议', link: '/model-protocols' },
           { text: '语音、唤醒与朗读', link: '/speech-wake-optimization' },
           { text: '长期记忆', link: '/long-term-memory' },
-          { text: '对话习惯', link: '/conversation-habits' },
           { text: '任务执行', link: '/task-execution' },
           { text: '交付清单', link: '/delivery-manifests' },
           { text: '桌宠空间布局', link: '/space-ui-layout' },

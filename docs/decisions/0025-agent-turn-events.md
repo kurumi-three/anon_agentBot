@@ -23,6 +23,14 @@
 
 本次采用 [DSH 调研](../harness-agent-loop.md#_3-4-顺序铁律)中「先持久化、后通知」的顺序。会话树、消息存储与 Rust harness 沿用各自契约；执行日志首版只解释已经发生的事。
 
+## 阶段耗时与只读工具调度
+
+Chat API 以 `phase/start` 和 `phase/end` 记录上下文准备、每次模型请求尝试、工具批次、审批和用户提问。`span_id` 关联同一阶段的起止，`output/first` 记录从轮次运行到首段可见答复的时间。工具批次可能包含审批或提问，统计总耗时时应避免重复相加。`tool_result` 记录每项调用的实际结果。轮次取消或进程退出时，未结束的阶段可结合 `turn/end` 判断中断。
+
+桌宠、工作台和默认任务按兼容的连续调用组批。本地只读工具每批最多 4 项，联网每批最多 2 项。首批工具包括 `read_file`、`list_files`、`web_search` 和 `web_fetch`。每次派发都复核权限，审批、Hook、写入和进程工具顺序执行。每批等待已派发的工具收尾，按模型调用顺序回填结果，再决定是否执行下一批。QQ 群聊使用最多两项并发搜索。组批方式参考了 [DeepSeek Harness 的工具执行器](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39/packages/core/tools/src/batch.ts)。
+
+本机 Agent API 使用现有 Bearer 鉴权。通过 `GET /api/v1/sessions/{session_id}/turns/{turn_id}/trace` 查询，`limit` 取值 1 到 200，`after` 使用上一页的 `nextSequence`，`hasMore` 表示还有事件。日志可跨进程读取，阶段数据只记录名称、序号、耗时、状态和计数。
+
 ## 查询与验收
 
 从已配置数据目录读取一轮的前 100 条事件：
