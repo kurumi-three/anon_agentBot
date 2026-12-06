@@ -33,6 +33,12 @@ def incoming(text='你好', mid='1', **overrides):
             'message_id':mid, 'message':[{'type':'text','data':{'text':text}}], **overrides}
 
 
+def setUpModule():
+    from unittest.mock import patch
+    from personai_official.qq.channel import QQRouter
+    unittest.enterModuleContext(patch.multiple(QQRouter, private_window=(0, 0), group_window=(0, 0)))
+
+
 class QQChannelTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

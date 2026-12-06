@@ -12,7 +12,7 @@
   工具调用卡片加一句「还没读完」。
 """
 from __future__ import annotations
-from personai.tools.capabilities import ToolCapabilities, path_read, study_read, study_import, document_write
+from personai.tools.capabilities import ToolCapabilities, path_read, study_read, document_write
 
 import os
 import tempfile
@@ -153,6 +153,34 @@ class MaxRoundsBudgetTest(unittest.TestCase):
             from personai.tools.policy import load_tools_config
 
             self.assertEqual(load_tools_config().max_rounds, 12)
+
+    def test_workbench_has_no_round_cap_while_unattended_and_pet_remain_bounded(self) -> None:
+        from personai.tools.capabilities import ToolCapabilities
+        from personai.tools.loop import run_tool_loop
+        from personai.tools.policy import load_tools_config
+        from personai.tools.registry import ToolRegistry
+        from personai.tools.types import ChatCompletionResult, ToolCall, ToolSpec
+
+        self.assertIsNone(load_tools_config({}, workbench=True).max_rounds)
+        self.assertEqual(load_tools_config({}, unattended_task=True).max_rounds, 24)
+        self.assertEqual(load_tools_config({"tools": {"maxRounds": 999}}, unattended_task=True).max_rounds, 32)
+        self.assertEqual(load_tools_config({}).max_rounds, 8)
+
+        steps: list[int] = []
+        reg = ToolRegistry()
+        reg.register(ToolSpec(name="step_tool", description="step", parameters={},
+                              capabilities=ToolCapabilities(),
+                              handler=lambda _args: steps.append(len(steps) + 1) or f"ok-{len(steps)}"))
+
+        def complete(messages, **_kwargs):
+            if len(steps) >= 16:
+                return ChatCompletionResult(content="done after 16 unbounded steps")
+            return ChatCompletionResult(tool_calls=[ToolCall(f"c-{len(steps)}", "step_tool", {})])
+
+        reply = run_tool_loop([{"role": "user", "content": "work"}], registry=reg,
+                              complete_fn=complete, max_rounds=None, pause_on_budget=True)
+        self.assertEqual(reply, "done after 16 unbounded steps")
+        self.assertEqual(len(steps), 16)
 
 
 if __name__ == "__main__":

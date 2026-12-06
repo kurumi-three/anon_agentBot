@@ -57,18 +57,22 @@ class DurableStorageTests(unittest.TestCase):
 
     def test_app_config_writers_share_read_modify_write_lock(self):
         self.enterContext(patch.dict(os.environ, PERSONAI_DATA_DIR=str(self.path.parent)))
-        from personai.memory.facts import set_auto_memory_enabled
-        from personai.memory.habits import set_enabled
         app = self.path.parent / 'app-config.json'
         storage.atomic_write_json(app, {'futureField': 'keep'})
+
+        def set_flag(key: str, val: object) -> None:
+            def mutate(cur: dict) -> None:
+                cur[key] = val
+            storage.update_json(app, mutate)
+
         with ThreadPoolExecutor(max_workers=3) as pool:
-            futures = [pool.submit(set_auto_memory_enabled, False), pool.submit(set_enabled, False)]
+            futures = [pool.submit(set_flag, 'flagA', True), pool.submit(set_flag, 'flagB', False)]
             for future in futures:
                 future.result()
         value = json.loads(app.read_text())
         self.assertEqual(value['futureField'], 'keep')
-        self.assertFalse(value['autoMemoryEnabled'])
-        self.assertFalse(value['conversationHabitsEnabled'])
+        self.assertTrue(value['flagA'])
+        self.assertFalse(value['flagB'])
 
 
 class JsonReadCacheTests(unittest.TestCase):

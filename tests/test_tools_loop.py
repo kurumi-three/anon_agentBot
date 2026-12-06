@@ -1,5 +1,5 @@
 from __future__ import annotations
-from personai.tools.capabilities import ToolCapabilities, path_read, study_read, study_import, document_write
+from personai.tools.capabilities import ToolCapabilities, path_read, study_read, document_write
 
 import unittest
 

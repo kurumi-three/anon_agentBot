@@ -393,3 +393,21 @@ class PruneOldSessionsTest(unittest.TestCase):
         self._make_session("completed", "2020-01-01T00:00:00.000Z")
         self.assertEqual(s.prune_old_sessions(keep_days=0), 0)
         self.assertEqual(len(s.list_sessions(limit=50)), 1)
+
+    def test_max_count_prunes_oldest_terminal_sessions_while_keeping_running(self) -> None:
+        from personai.agent import sessions as s
+
+        s1 = self._make_session("completed", "2099-01-01T00:00:00.000Z")
+        s2 = self._make_session("completed", "2099-01-02T00:00:00.000Z")
+        s3 = self._make_session("failed", "2099-01-03T00:00:00.000Z")
+        s4 = self._make_session("completed", "2099-01-04T00:00:00.000Z")
+        running = self._make_session("running", "2020-01-01T00:00:00.000Z")
+
+        # Keep at most 2 terminal sessions even when keep_days=0 (age pruning off)
+        removed = s.prune_old_sessions(keep_days=0, keep_min=1, max_count=2)
+
+        self.assertEqual(removed, 2)
+        remaining = {row["id"] for row in s.list_sessions(limit=50)}
+        self.assertEqual(remaining, {s3, s4, running})
+        self.assertNotIn(s1, remaining)
+        self.assertNotIn(s2, remaining)
