@@ -81,77 +81,17 @@ def _frontend_url() -> QUrl | None:
     return None
 
 
+from personai.admin.workbench import (
+    apply_workspace_root,
+    workspace_info_payload,
+    workspace_items as _workspace_items,
+)
+
 _artifact_check_gate = threading.BoundedSemaphore(1)
 # One balance read at a time; each asks every service's host and can take seconds.
 _balance_gate = threading.BoundedSemaphore(1)
 _message_image_gate = threading.BoundedSemaphore(2)
 _compaction_gate = threading.BoundedSemaphore(1)
-
-
-def _workspace_items() -> list[dict]:
-    from personai.workspace import workspaces
-    items = []
-    for entry in workspaces.list_workspaces():
-        raw_path = str(entry.get('path') or '').strip()
-        if not raw_path:
-            continue
-        items.append({
-            'id': str(entry.get('id') or raw_path),
-            'name': str(entry.get('name') or Path(raw_path).name or raw_path),
-            'path': raw_path,
-            'exists': Path(raw_path).is_dir(),
-            'isActive': bool(entry.get('is_active')),
-        })
-    return items
-
-
-def workspace_info_payload(selected_root: str = '') -> dict:
-    """新会话默认工作区、常用工作空间列表和部署能力；已有会话使用各自固定的目录。"""
-    from personai.agent.file_permissions import default_ui_preset, full_access_enabled
-    from personai.tools.policy import load_tools_config, validate_workspace_root
-    from personai.workspace import workspaces
-
-    root = str(selected_root or '').strip()
-    if not root:
-        active = workspaces.get_active()
-        if active and active.get('path'):
-            resolved, _ = validate_workspace_root(str(active['path']))
-            if resolved is not None:
-                root = str(resolved)
-    if not root:
-        cfg = load_tools_config()
-        root = str(cfg.workspace_root)
-    return {
-        'ok': True,
-        'root': root,
-        'name': Path(root).name or root,
-        'readScope': 'workspace',
-        'fullAccessAvailable': full_access_enabled(),
-        'defaultPreset': default_ui_preset(),
-        'workspaces': _workspace_items(),
-        'defaultParent': str(workspaces.default_workspaces_root()),
-    }
-
-
-def apply_workspace_root(path: str) -> dict:
-    """把 path 写成工具工作区根目录。
-
-    故意走设置页同一条保存路径（snapshot → save）：那里才有路径校验、
-    「重建工具注册表」和设置变更广播。自己直接写 app-config 的话，
-    内置工具 handler 拿的还是旧根，改完不生效。
-    """
-    from personai.admin import config as admin_config
-    from personai.workspace import workspaces
-
-    current = admin_config.snapshot('execution')
-    values = dict(current['values'])
-    values['tools.workspaceRoot'] = str(path)
-    admin_config.save('execution', current['revision'], values)
-    try:
-        workspaces.ensure_workspace(str(path), activate=True)
-    except Exception:  # noqa: BLE001
-        pass
-    return workspace_info_payload(selected_root=str(Path(path).expanduser().resolve()))
 
 
 class _TaskCanvasBridge(QObject):
@@ -180,7 +120,13 @@ class _TaskCanvasBridge(QObject):
         self._settings_closed = False
         self._modelSettingsReceived.connect(self._publish_chat_models)
         self._unsubscribe_models = event_bus.subscribe(
-            lambda event: self._modelSettingsReceived.emit() if event['payload'].get('section') == 'models' else None,
+            lambda event: (
+                self._modelSettingsReceived.emit()
+                if event['payload'].get('section') == 'models'
+                else self._taskEventReceived.emit()
+                if event['payload'].get('section') == 'behavior'
+                else None
+            ),
             event_types={'admin.settings_changed'},
         )
         self._harness = HarnessRuntime()
@@ -237,6 +183,16 @@ class _TaskCanvasBridge(QObject):
         except Exception:  # noqa: BLE001
             agent_targets = []
         overview = self._harness.overview(recent_limit=60, exclude_conversation_channel='pet')
+        try:
+            from personai.config import load_app_config
+            composer_cfg = load_app_config().get("composer")
+            busy_send_mode = (
+                "steer"
+                if isinstance(composer_cfg, dict) and composer_cfg.get("busySendMode") == "steer"
+                else "queue"
+            )
+        except Exception:  # noqa: BLE001
+            busy_send_mode = "queue"
         return {
             "schemaVersion": 2,
             "assistant": assistant_identity(),
@@ -247,6 +203,7 @@ class _TaskCanvasBridge(QObject):
             "workspace": overview["workspace"],
             "knowledge": decision_cards.list_cards(limit=30),
             "theme": theme_presets.snapshot_theme(),
+            "busySendMode": busy_send_mode,
         }
 
     def _json(self, payload: object) -> str:
@@ -263,6 +220,16 @@ class _TaskCanvasBridge(QObject):
             return self._json({'ok': True, 'selection': chat_models_snapshot()})
         except Exception:
             return self._json({'ok': False, 'error': '无法读取模型配置，请稍后重试。'})
+
+    @Slot(str, result=str)
+    def sessionReasoning(self, session_id: str) -> str:
+        from personai.agent.model_preferences import read
+        return self._json(read(session_id))
+
+    @Slot(str, str, int, result=str)
+    def setSessionReasoning(self, session_id: str, effort: str, revision: int) -> str:
+        from personai.agent.model_preferences import save
+        return self._json(save(session_id, effort, revision))
 
     @Slot(str, str, result=str)
     def selectChatModel(self, provider_id: str, revision: str) -> str:
@@ -285,7 +252,8 @@ class _TaskCanvasBridge(QObject):
 
     @Slot(str, str, result=str)
     def openSettings(self, page_key: str, request_id: str) -> str:
-        from personai.admin.desktop import page_target
+        from personai.admin.desktop import admin_url, page_target
+        from personai.services.agent_api_service import get_agent_api_service
 
         if not request_id or len(request_id) > 100:
             return self._json({"ok": False, "reason": "无效的设置请求"})
@@ -294,6 +262,14 @@ class _TaskCanvasBridge(QObject):
         with self._settings_lock:
             if self._settings_closed:
                 return self._json({"ok": False, "requestId": request_id, "reason": "桌宠空间已关闭"})
+            # Fast path: when local Agent API is already warm, return URL synchronously without spawning a thread.
+            service = get_agent_api_service()
+            if service.running and getattr(service, "_admin_token", ""):
+                try:
+                    fast_url = admin_url(service, page_key, embedded=True)
+                    return self._json({"ok": True, "requestId": request_id, "url": fast_url})
+                except Exception:  # noqa: BLE001
+                    pass
             # Retain the latest selection while one worker starts the API.
             self._settings_pending = (page_key, request_id)
             if self._settings_worker_running:
@@ -338,7 +314,10 @@ class _TaskCanvasBridge(QObject):
 
     @Slot(result=str)
     def workspacePage(self) -> str:
-        return self._json({"page": getattr(self._window, "_workspace_page", "")})
+        page = str(getattr(self._window, "_workspace_page", "") or "")
+        if page.startswith("settings:"):
+            setattr(self._window, "_workspace_page", "")
+        return self._json({"page": page})
 
     @Slot(str, result=str)
     def removeKnowledge(self, card_id: str) -> str:
@@ -433,12 +412,14 @@ class _TaskCanvasBridge(QObject):
         self.snapshotChanged.emit(self.snapshot())
 
     def set_snapshot_active(self, active: bool) -> None:
+        was_active = self._snapshot_active
         self._snapshot_active = active
         # Hidden windows retain live state for reopening, at a lower refresh rate.
         self._delta_timer.setInterval(50 if active else 250)
         if active:
             self._flush_runtime_deltas()
-            self._publish_snapshot()
+            if not was_active and self._snapshot_pending and not self._snapshot_timer.isActive():
+                self._snapshot_timer.start()
         else:
             self._snapshot_timer.stop()
 
@@ -451,7 +432,7 @@ class _TaskCanvasBridge(QObject):
         event_type = str(event.get("type") or "") if isinstance(event, dict) else ""
         payload = event.get("payload") if isinstance(event, dict) else None
         if (
-            event_type == "agent.runtime.delta"
+            event_type in {"agent.runtime.delta", "agent.runtime.reasoning"}
             and isinstance(payload, dict)
             and payload.get("sessionId")
             and isinstance(payload.get("text"), str)
@@ -459,9 +440,13 @@ class _TaskCanvasBridge(QObject):
             # Coalesce adjacent chunks of the same turn. Never cross a control,
             # reset, persisted-message or terminal event, or another session.
             previous = self._pending_deltas[-1] if self._pending_deltas else None
-            if previous and all(
-                previous["payload"].get(key) == payload.get(key)
-                for key in ("sessionId", "turnId")
+            if (
+                previous
+                and previous.get("type") == event_type
+                and all(
+                    previous["payload"].get(key) == payload.get(key)
+                    for key in ("sessionId", "turnId", "round")
+                )
             ):
                 previous["payload"]["text"] += payload["text"]
             else:
@@ -471,7 +456,10 @@ class _TaskCanvasBridge(QObject):
             return
         self._flush_runtime_deltas()
         self.agentEvent.emit(event_json)
-        if event_type in {"agent.tool.updated", "agent.artifact.updated"}:
+        if event_type in {
+            "agent.tool.updated", "agent.tool.output", "agent.job.updated",
+            "agent.artifact.updated", "agent.thought.updated", "agent.widget.updated",
+        }:
             return  # The selected execution panel consumes this bounded update.
         if event_type == "agent.runtime.interaction":
             interaction = (event.get("payload") or {}).get("interaction") or {}
@@ -538,6 +526,9 @@ class _TaskCanvasBridge(QObject):
             int(detail["counts"]["messages"]),
             len(detail["messages"]),
         )
+        if detail.get("session", {}).get("kind") == "chat":
+            from personai.agent.compaction_store import latest_summary
+            detail["compactionSummary"] = latest_summary(session_id)
         return detail
 
     @Slot(str, int, int, result=str)
@@ -563,6 +554,16 @@ class _TaskCanvasBridge(QObject):
         """Bounded plain-text read of one delivered file; same single-worker gate as checks."""
         return self._artifact_job(session_id, artifact_id, request_id, self._harness.artifact_content)
 
+    @Slot(str, str, str, str, result=str)
+    def openArtifact(self, session_id: str, artifact_id: str, mode: str, request_id: str) -> str:
+        """Reveal or open one delivered file on the local desktop."""
+        return self._artifact_job(
+            session_id,
+            artifact_id,
+            request_id,
+            lambda sid, aid: self._harness.open_artifact(sid, aid, mode=mode),
+        )
+
     def _artifact_job(self, session_id: str, artifact_id: str, request_id: str, job) -> str:
         if not request_id or len(request_id) > 100 or not _artifact_check_gate.acquire(blocking=False):
             return self._json({'ok': False, 'reason': 'check_busy'})
@@ -587,6 +588,46 @@ class _TaskCanvasBridge(QObject):
     @Slot(str, result=str)
     def sessionDetail(self, session_id: str) -> str:
         return self._json(self._full_session_detail(session_id))
+
+    @Slot(str, str, int, result=str)
+    def turnFileChanges(self, session_id: str, turn_id: str, file_id: int) -> str:
+        from personai.agent.file_changes import review
+        return self._json(review(session_id, turn_id, file_id))
+
+    @Slot(str, str, result=str)
+    def undoTurnFiles(self, session_id: str, turn_id: str) -> str:
+        from personai.agent.file_changes import undo
+        return self._json(undo(session_id, turn_id))
+
+    @Slot(str, str, result=str)
+    def turnDiagnostics(self, session_id: str, turn_id: str) -> str:
+        from personai.agent.diagnostics import turn_diagnostics
+        try:
+            return self._json(turn_diagnostics(session_id, turn_id))
+        except Exception:
+            return self._json(None)
+
+    @Slot(str, str, result=str)
+    def exportTurnDiagnostics(self, session_id: str, turn_id: str) -> str:
+        from PySide6.QtWidgets import QFileDialog
+        from personai.agent.diagnostics import turn_diagnostics
+        from personai.common.storage import atomic_write_json
+        try:
+            data = turn_diagnostics(session_id, turn_id)
+            if data is None:
+                return self._json(dict(ok=False, error="执行记录不存在"))
+            path, _ = QFileDialog.getSaveFileName(
+                self._dialog_parent(), "导出耗时诊断", "personai-diagnostics.json", "JSON (*.json)")
+            if not path:
+                return self._json(dict(ok=False, cancelled=True))
+            atomic_write_json(path, data)
+            return self._json(dict(ok=True))
+        except Exception:
+            return self._json(dict(ok=False, error="诊断导出失败，请重试"))
+
+    @Slot(str, str, result=str)
+    def stopCommandJob(self, session_id: str, job_id: str) -> str:
+        return self._json(self._harness.stop_command_job(session_id, job_id))
 
     @Slot(str, int, int, result=str)
     def toolExecutions(self, session_id: str, before: int, limit: int) -> str:
@@ -620,6 +661,46 @@ class _TaskCanvasBridge(QObject):
             ok = False
             error = str(exc)
         return self._json({"ok": bool(ok), "error": error, "snapshot": self._snapshot()})
+
+    @Slot(str, str, result=str)
+    def renameSession(self, session_id: str, title: str) -> str:
+        try:
+            ok = self._harness.rename(str(session_id or "").strip(), str(title or ""))
+            error = "" if ok else "未找到该会话记录"
+        except Exception as exc:  # noqa: BLE001
+            ok = False
+            error = str(exc)
+        return self._json({"ok": bool(ok), "error": error, "snapshot": self._snapshot()})
+
+    @Slot(str, bool, result=str)
+    def archiveSession(self, session_id: str, archived: bool) -> str:
+        try:
+            ok = self._harness.set_archived(str(session_id or "").strip(), bool(archived))
+            error = "" if ok else "未找到该会话记录"
+        except Exception as exc:  # noqa: BLE001
+            ok = False
+            error = str(exc)
+        return self._json({"ok": bool(ok), "error": error, "snapshot": self._snapshot()})
+
+    @Slot(str, result=str)
+    def openWorkspaceFolder(self, path: str) -> str:
+        from pathlib import Path
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from personai.workspace import workspaces as ws_store
+
+        try:
+            target = Path(str(path or "").strip()).expanduser().resolve()
+            allowed = {Path(w["path"]).resolve() for w in ws_store.list_workspaces() if w.get("path")}
+            active_dir = ws_store.active_watch_dir()
+            if active_dir:
+                allowed.add(Path(active_dir).resolve())
+            if target not in allowed or not target.is_dir():
+                return self._json({"ok": False, "error": "工作区目录不存在或未授权"})
+            opened = QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+            return self._json({"ok": bool(opened), "error": "" if opened else "无法打开文件夹"})
+        except Exception as exc:  # noqa: BLE001
+            return self._json({"ok": False, "error": str(exc)})
 
     @Slot(str, str, bool, int, result=str)
     def listSessions(
@@ -764,6 +845,45 @@ class _TaskCanvasBridge(QObject):
         )
         return self._json({"result": result, "snapshot": self._snapshot()})
 
+    @Slot(str, str, str, str, str, result=str)
+    def continueSessionWithAttachmentsDelivery(
+        self,
+        session_id: str,
+        content: str,
+        client_submit_id: str,
+        attachments_json: str,
+        delivery: str,
+    ) -> str:
+        try:
+            refs = self._attachment_refs(attachments_json)
+        except (TypeError, ValueError) as exc:
+            result = {"ok": False, "reason": "invalid_attachments", "error": str(exc)}
+        else:
+            result = self._harness.send(
+                session_id,
+                content=content,
+                client_submit_id=client_submit_id,
+                attachments=refs or None,
+                delivery="steer" if str(delivery or "").strip().lower() == "steer" else "queue",
+            )
+        return self._json({"result": result, "snapshot": self._snapshot()})
+
+    @Slot(str, str, str, str, result=str)
+    def updateQueuedInstruction(
+        self,
+        session_id: str,
+        command_id: str,
+        action: str,
+        content: str,
+    ) -> str:
+        result = self._harness.update_queue(
+            session_id,
+            command_id,
+            action=action,
+            content=content,
+        )
+        return self._json({"result": result, "snapshot": self._snapshot()})
+
     @Slot(str, str, str, str, result=str)
     def appendDiscussionInstruction(
         self,
@@ -828,52 +948,13 @@ class _TaskCanvasBridge(QObject):
         return self._json({"result": result, "snapshot": self._snapshot()})
 
     @Slot(str, str, result=str)
-    def beginEvaluation(self, session_id: str, criteria_json: str) -> str:
-        """Open acceptance for the current completed output (idempotent)."""
-        criteria = self._decode_list(criteria_json)
-        result = self._harness.begin_evaluation(
-            session_id, criteria=criteria, evaluator_id="desktop-user",
-        )
-        return self._json({"result": result, "snapshot": self._snapshot()})
-
-    @Slot(str, str, str, str, result=str)
-    def submitEvaluation(
-        self,
-        session_id: str,
-        status: str,
-        results_json: str,
-        summary: str,
-    ) -> str:
-        """Record the user's verdict; refused when the output moved on."""
-        result = self._harness.submit_evaluation(
-            session_id,
-            status=status,
-            results=self._decode_list(results_json),
-            summary=summary,
-            evaluator_id="desktop-user",
-        )
-        return self._json({"result": result, "snapshot": self._snapshot()})
-
-    @Slot(str, result=str)
-    def autoReview(self, session_id: str) -> str:
-        """Ask the automatic reviewer to judge the current output in the background.
-
-        The verdict arrives through agent.evaluation.updated, which refreshes
-        the snapshot; the user can re-judge afterwards.
-        """
-        from personai.services.auto_review_service import request_review
-
-        result = request_review(str(session_id or "").strip(), source="desktop")
-        return self._json({"result": result, "snapshot": self._snapshot()})
-
-    @Slot(str, str, result=str)
     def reworkRequest(self, session_id: str, note: str) -> str:
         """Preview the follow-up delegation without creating anything."""
         return self._json(self._harness.rework_request(session_id, note=note))
 
     @Slot(str, str, result=str)
     def createReworkTask(self, session_id: str, note: str) -> str:
-        """Create a rework delegation in the inbox; the user starts it."""
+        """Create a follow-up delegation in the inbox; the user starts it."""
         request = self._harness.rework_request(session_id, note=note)
         if not request.get("ok") or self._manager is None:
             return self._json({"result": request, "snapshot": self._snapshot()})
@@ -883,14 +964,6 @@ class _TaskCanvasBridge(QObject):
         task_id = str(task.get("id") or "")
         result = {**request, "reason": "rework_task_created", "taskId": task_id}
         return self._json({"result": result, "snapshot": self._snapshot()})
-
-    @staticmethod
-    def _decode_list(raw: str) -> list:
-        try:
-            value = json.loads(raw or "[]")
-        except (TypeError, json.JSONDecodeError):
-            return []
-        return value if isinstance(value, list) else []
 
     @Slot(str, str, result=str)
     def createTask(self, title: str, desc: str) -> str:
@@ -915,12 +988,16 @@ class _TaskCanvasBridge(QObject):
     def sendChatWithPolicyAttachments(
         self, text: str, root: str, preset: str, attachments_json: str,
     ) -> str:
+        return self.sendChatWithOptions(text, root, preset, attachments_json, 'default')
+
+    @Slot(str, str, str, str, str, result=str)
+    def sendChatWithOptions(self, text: str, root: str, preset: str, attachments_json: str, effort: str) -> str:
         from personai.agent.harness import normalize_conversation_input
         try:
             refs = self._attachment_refs(attachments_json)
             content = normalize_conversation_input(text, has_attachments=bool(refs))
             started = self._harness.start_conversation(content, channel='desktop',
-                workspace_root=root, permission_preset=preset, attachments=refs or None)
+                workspace_root=root, permission_preset=preset, attachments=refs or None, reasoning_effort=effort)
             result = {'ok': True, 'taskId': str(started.get('sessionId') or '')}
         except (ValueError, RuntimeError) as exc:
             result = {'ok': False, 'error': str(exc)}
@@ -980,7 +1057,11 @@ class _TaskCanvasBridge(QObject):
         def work():
             try:
                 from personai.agent.compaction import compact_session_manually
-                result = compact_session_manually(session_id.strip(), focus=focus)
+
+                def complete(messages, **options):
+                    return get_agent_host().model_service().complete_chat_result(messages, **options)
+
+                result = compact_session_manually(session_id.strip(), focus=focus, complete=complete)
             except Exception as exc:  # noqa: BLE001
                 _log.warning('手动上下文压缩失败（%s）', type(exc).__name__)
                 result = {'ok': False, 'error': str(exc) if isinstance(exc, ValueError) else '上下文压缩失败，请稍后重试。'}
@@ -1193,6 +1274,125 @@ class _TaskCanvasBridge(QObject):
             pass
         return self.snapshot()
 
+    @Slot(result=str)
+    def scheduledJobs(self) -> str:
+        from personai.workspace import scheduled_tasks
+
+        try:
+            return self._json({"ok": True, "jobs": scheduled_tasks.list_enriched_jobs()})
+        except Exception as exc:  # noqa: BLE001
+            return self._json({"ok": False, "jobs": [], "error": str(exc)})
+
+    @Slot(str, result=str)
+    def saveScheduledJob(self, draft_json: str) -> str:
+        from personai.workspace import scheduled_tasks
+
+        try:
+            draft = json.loads(draft_json) if draft_json else {}
+        except json.JSONDecodeError:
+            return self._json({"ok": False, "jobs": [], "error": "无效的定时委托参数"})
+        if not isinstance(draft, dict) or not str(draft.get("name") or "").strip():
+            return self._json(
+                {
+                    "ok": False,
+                    "jobs": scheduled_tasks.list_enriched_jobs(seed_if_missing=False),
+                    "error": "请填写定时委托名称",
+                }
+            )
+        saved = scheduled_tasks.upsert_job(draft)
+        jobs = scheduled_tasks.list_enriched_jobs(seed_if_missing=False)
+        if saved is None:
+            return self._json({"ok": False, "jobs": jobs, "error": "保存定时委托失败"})
+        enriched = next((item for item in jobs if item.get("id") == saved.get("id")), saved)
+        return self._json({"ok": True, "job": enriched, "jobs": jobs})
+
+    @Slot(str, bool, result=str)
+    def toggleScheduledJob(self, job_id: str, enabled: bool) -> str:
+        from personai.workspace import scheduled_tasks
+
+        updated = scheduled_tasks.set_job_enabled(job_id, bool(enabled))
+        jobs = scheduled_tasks.list_enriched_jobs(seed_if_missing=False)
+        if updated is None:
+            return self._json({"ok": False, "jobs": jobs, "error": "未找到该定时委托"})
+        return self._json({"ok": True, "jobs": jobs})
+
+    @Slot(str, result=str)
+    def removeScheduledJob(self, job_id: str) -> str:
+        from personai.workspace import scheduled_tasks
+
+        removed = scheduled_tasks.remove_job(job_id)
+        jobs = scheduled_tasks.list_enriched_jobs(seed_if_missing=False)
+        if not removed:
+            return self._json({"ok": False, "jobs": jobs, "error": "未找到该定时委托"})
+        return self._json({"ok": True, "jobs": jobs})
+
+    @Slot(str, result=str)
+    def runScheduledJobNow(self, job_id: str) -> str:
+        from personai.services.scheduled_job_runner import run_scheduled_job_now
+
+        reply = run_scheduled_job_now(job_id, coordinator=self._manager)
+        if reply.get("kind") == "task":
+            reply["snapshot"] = self._snapshot()
+        return self._json(reply)
+
+    @Slot(result=str)
+    def companionLife(self) -> str:
+        from personai.services import companion_life
+
+        try:
+            return self._json(companion_life.companion_life_snapshot())
+        except Exception as exc:  # noqa: BLE001
+            return self._json({"ok": False, "error": str(exc)})
+
+    @Slot(result=str)
+    def triggerBiliSurfNow(self) -> str:
+        from personai.services import companion_life
+
+        reply = companion_life.trigger_bili_surf_now(coordinator=self._manager)
+        if reply.get("taskId") or reply.get("sessionId"):
+            reply["snapshot"] = self._snapshot()
+        return self._json(reply)
+
+    @Slot(int, result=str)
+    def enableAutoBiliSurf(self, every_minutes: int) -> str:
+        from personai.services import companion_life
+
+        return self._json(companion_life.enable_auto_bili_surf(every_minutes=every_minutes))
+
+    @Slot(str, str, result=str)
+    def actCompanionComment(self, comment_id: str, action: str) -> str:
+        from personai.services import companion_life
+
+        return self._json(companion_life.act_companion_comment(comment_id, action))
+
+    @Slot(str, result=str)
+    def deleteCompanionObservation(self, obs_id: str) -> str:
+        from personai.services import companion_life
+
+        return self._json(companion_life.delete_companion_observation(obs_id))
+
+    @Slot(result=str)
+    def writeCompanionDiaryNow(self) -> str:
+        from personai.services import companion_life
+
+        return self._json(companion_life.write_companion_diary_now(background=True))
+
+    @Slot(str, result=str)
+    def companionStoryboard(self, bvid: str) -> str:
+        from personai.services import companion_life
+
+        return self._json(companion_life.companion_storyboard(bvid))
+
+    @Slot(str, result=str)
+    def saveCompanionLifeSettings(self, settings_json: str) -> str:
+        from personai.services import companion_life
+
+        try:
+            payload = json.loads(settings_json) if settings_json else {}
+        except json.JSONDecodeError:
+            return self._json({"ok": False, "error": "无效的设置参数"})
+        return self._json(companion_life.save_companion_life_settings(payload if isinstance(payload, dict) else {}))
+
     @Slot(str, str, result=str)
     def attachHelperToTask(self, member_id: str, task_id: str) -> str:
         member = members_store.get_member(member_id)
@@ -1215,6 +1415,11 @@ class _TaskCanvasBridge(QObject):
 
 class _TaskWebView(QWebEngineView):
     """Keep native text editing without exposing browser navigation commands."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled, True)
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802
         event.accept()
@@ -1272,6 +1477,16 @@ class TaskCanvasWindow(QDialog):
         self._workspace_page = ""
         # A close only hides this cached workspace. Teardown is explicit at exit.
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+        if parent is None:
+            flags = (self.windowFlags() & ~Qt.WindowType.WindowType_Mask) | (
+                Qt.WindowType.Window
+                | Qt.WindowType.WindowTitleHint
+                | Qt.WindowType.WindowSystemMenuHint
+                | Qt.WindowType.WindowMinimizeButtonHint
+                | Qt.WindowType.WindowCloseButtonHint
+            )
+            flags &= ~Qt.WindowType.WindowStaysOnTopHint
+            self.setWindowFlags(flags)
         self.setWindowTitle("桌宠空间")
         self.resize(1180, 760)
         self.setMinimumSize(960, 620)
@@ -1288,6 +1503,7 @@ class TaskCanvasWindow(QDialog):
             QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, True,
         )
         self._content_stack.addWidget(self.view)
+        self.setFocusProxy(self.view)
 
         self.channel = QWebChannel(self.view.page())
         self.bridge = _TaskCanvasBridge(manager, self)
@@ -1302,13 +1518,22 @@ class TaskCanvasWindow(QDialog):
                 QUrl("https://personai.local/task-canvas/"),
             )
 
-    def show_settings(self, page_key: str = "models") -> None:
-        self.admin_requested.emit(page_key)
+    def show_settings(self, page_key: str = "general") -> None:
+        if self.view is None:
+            return
+        target = f"settings:{str(page_key or 'general').strip() or 'general'}"
+        self._content_stack.setCurrentWidget(self.view)
+        self._workspace_page = target
+        if self.isVisible():
+            self.view.setFocus()
+        if self.bridge is not None:
+            self.bridge.workspaceNavigation.emit(target)
+            self.bridge.set_snapshot_active(self.isVisible())
 
     def show_workspace(self, page_key: str = "") -> None:
         if self.view is None:
             return
-        if page_key and page_key not in {"dashboard", "workspace", "tasks", "archive"}:
+        if page_key and page_key not in {"dashboard", "workspace", "life", "tasks", "archive"}:
             raise ValueError("Unknown workspace page")
         self._content_stack.setCurrentWidget(self.view)
         if self.bridge is not None:
@@ -1333,6 +1558,8 @@ class TaskCanvasWindow(QDialog):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        if self.view is not None and self._content_stack.currentWidget() is self.view:
+            self.view.setFocus()
         if self.bridge is not None:
             self.bridge.set_snapshot_active(self._content_stack.currentWidget() is self.view)
 

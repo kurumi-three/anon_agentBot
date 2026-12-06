@@ -3,15 +3,35 @@ import asyncio
 from pathlib import Path
 import tempfile
 
+from typing import Optional
+
 from fastapi import Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from personai.common.companion_control import dispatch_companion_command
 from personai.desktop import live2d_library
 
 
 class ModelChoice(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str = Field(min_length=1, max_length=400)
+
+
+class RenderToggleBody(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    enabled: bool
+
+
+class StageControlBody(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    action: Optional[str] = Field(default=None, max_length=40)
+    emotion: Optional[str] = Field(default=None, max_length=40)
+    expression: Optional[str] = Field(default=None, max_length=120)
+    enable_toggles: Optional[list[str]] = None
+    disable_toggles: Optional[list[str]] = None
+    reset_toggles: Optional[bool] = None
+    scale: Optional[float] = Field(default=None, ge=0.65, le=1.60)
+    half_body_dock: Optional[bool] = None
 
 
 def register(router, success, operation):
@@ -44,3 +64,18 @@ def register(router, success, operation):
     @router.post('/appearance/live2d/clear')
     def clear(request: Request):
         return success(request, operation(live2d_library.clear))
+
+    @router.post('/appearance/live2d/render')
+    def toggle_render(body: RenderToggleBody, request: Request):
+        return success(request, operation(live2d_library.set_render_enabled, body.enabled))
+
+    @router.post('/appearance/live2d/delete')
+    def delete(body: ModelChoice, request: Request):
+        return success(request, operation(live2d_library.remove, body.id))
+
+    @router.post('/appearance/live2d/control')
+    def control(body: StageControlBody, request: Request):
+        payload = {k: v for k, v in body.model_dump().items() if v is not None}
+        if payload:
+            dispatch_companion_command(payload)
+        return success(request, operation(live2d_library.snapshot))

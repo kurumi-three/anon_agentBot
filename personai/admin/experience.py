@@ -44,7 +44,7 @@ def _model_config(body):
                 if url != provider['baseUrl']:
                     raise ValueError('服务地址已改变，请重新填写 API Key 后测试；不会向新地址发送原密钥。')
                 credential = provider.get('apiKey', '')
-    return ModelConfig(url, credential, body.model.strip(), body.temperature, protocol=body.protocol, thinking_mode=body.thinkingMode)
+    return ModelConfig(url, credential, body.model.strip(), body.temperature, protocol=body.protocol, thinking_mode=body.thinkingMode, reasoning_effort=body.reasoningEffort)
 
 
 def check_provider(body):

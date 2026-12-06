@@ -26,7 +26,7 @@ class PetPlaceholder(QWidget):
         self._drag_timer = QTimer(self)
         self._drag_timer.setInterval(33)
         self._drag_timer.timeout.connect(self._poll_drag_release)
-        self.setCursor(QCursor(Qt.CursorShape.SizeAllCursor))
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setFixedDisplaySize(size)
 
@@ -44,6 +44,8 @@ class PetPlaceholder(QWidget):
     def _finish_drag(self, position=None) -> None:
         end_drag(self, position)
         self._stop_drag_polling()
+        if self.cursor().shape() != Qt.CursorShape.PointingHandCursor:
+            self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
 
     def _poll_drag_release(self) -> None:
         poll_drag_release(self)
@@ -91,6 +93,7 @@ class PetPlaceholder(QWidget):
                 delta = pos - self._press_pos
                 if abs(delta.x()) > 4 or abs(delta.y()) > 4:
                     self._moved = True
+                    self.setCursor(QCursor(Qt.CursorShape.ClosedHandCursor))
             # 超过阈值才真的挪窗：轻点/连点不拖，避免把桌宠甩出屏幕
             if self._moved:
                 self._on_drag_window(pos, False)

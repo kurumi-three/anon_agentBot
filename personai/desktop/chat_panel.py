@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 
 from personai.desktop.chat_rendering import clean_markdown_for_display, compact_label, markdown_to_html
 from personai.desktop import emotion as emotion_mod
+from personai.desktop.menu_style import apply_menu_theme, create_styled_menu, current_palette
 from personai.desktop.voice_flow import VoiceFlow, VoiceUi
 from personai.channels.conversation_bridge import ConversationBridge
 from personai.config import load_app_config
@@ -249,17 +250,18 @@ class _Bubble(QLabel):
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.setMaximumWidth(300)  # 约占整栏 75%,和参考图的气泡比例一致
+        pal = current_palette()
         if role == "user":
             self.setStyleSheet(
-                f"background:{USER_GRAD}; color:white; padding:8px 13px;"
-                "border-radius:14px; font-size:13px;"
-                "border:1px solid rgba(255,255,255,40);"
+                f"background:{pal['brand']}; color:#ffffff; padding:8px 14px;"
+                "border-radius:15px; font-size:13px;"
+                f"border:1px solid {pal['brand']};"
             )
         else:
             self.setStyleSheet(
-                f"background:{ASSISTANT_BG}; color:#f2f3f8; padding:8px 13px;"
-                "border-radius:14px; font-size:13px;"
-                "border:1px solid rgba(255,255,255,34);"
+                f"background:{pal['bg']}; color:{pal['ink']}; padding:9px 14px;"
+                "border-radius:15px; font-size:13px;"
+                f"border:1px solid {pal['border']};"
             )
         self.setText(text)
 
@@ -318,7 +320,7 @@ class _Bubble(QLabel):
         if not self._verbatim:
             super().contextMenuEvent(event)
             return
-        menu = QMenu(self)
+        menu = create_styled_menu(self)
         copy = menu.addAction("复制")
         copy.setEnabled(self.hasSelectedText())
         copy.triggered.connect(self.copy_selection)
@@ -485,123 +487,99 @@ class ChatPanel(QWidget):
         footer_layout.setContentsMargins(0, 0, 0, 0)
         footer_layout.setSpacing(4)
 
-        # —— 状态行（浮在桌面上，压到最小存在感）——
+        # —— 状态与精简胶囊控制栏（低频项收纳进「•••」菜单，告别一排拥挤按钮）——
+        pal = current_palette()
+        pill_qss = (
+            f"QPushButton{{background:{pal['bg']}; color:{pal['muted']};"
+            f"border:1px solid {pal['border']}; border-radius:11px; padding:2px 9px; font-size:11px;}}"
+            f"QPushButton:hover{{background:{pal['hover']}; color:{pal['ink']}; border-color:{pal['brand_line']};}}"
+            "QPushButton::menu-indicator{image:none; width:0;}"
+        )
         status_row = QHBoxLayout()
-        status_row.setContentsMargins(0, 0, 0, 0)
-        status_row.setSpacing(6)
+        status_row.setContentsMargins(2, 0, 2, 0)
+        status_row.setSpacing(5)
         self.status_label = QLabel("")
-        # 浮动形态下这行字直接压在壁纸上,必须自带底色。原先是「深色面板上的
-        # 浅灰字」,面板一去掉,遇上浅色壁纸就完全看不见了。
         self.status_label.setStyleSheet(
-            "QLabel{color:#dfe3ee; font-size:10.5px;"
-            "background:rgba(20,20,28,200); border-radius:8px; padding:2px 8px;}"
+            f"QLabel{{color:{pal['muted']}; font-size:10.5px;"
+            f"background:{pal['bg']}; border:1px solid {pal['border']};"
+            "border-radius:10px; padding:2px 9px;}}"
         )
         self.status_label.setWordWrap(True)
-        # 不给拉伸:让这条小黑药丸贴着文字宽度,而不是横贯整行变成一根条
         status_row.addWidget(self.status_label)
         status_row.addStretch(1)
-        self.model_btn = QPushButton("模型")
+
+        # 保留原有属性契约供单测/外部访问，统一挂载于隐藏宿主避免挤占可视栏宽
+        self._legacy_btn_host = QWidget(self)
+        self._legacy_btn_host.hide()
+        self.model_btn = QPushButton("模型", self._legacy_btn_host)
         self.model_btn.setToolTip("切换默认聊天模型；新一轮对话生效")
-        self.model_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.model_btn.setStyleSheet(
-            "QPushButton{background:rgba(37,41,54,215); color:#aeb5c8;"
-            "border:none; border-radius:9px; padding:3px 8px; font-size:11px;}"
-            "QPushButton:hover{background:rgba(48,54,70,235); color:#f2f3f8;}"
-        )
-        self.model_menu = QMenu(self.model_btn)
-        # ChatPanel is transparent; popups need their own opaque surface.
-        self.model_menu.setStyleSheet(
-            "QMenu{background:#252936; color:#e4e8f4; border:1px solid #4a5060; padding:5px;}"
-            "QMenu::item{background:transparent; padding:6px 24px;}"
-            "QMenu::item:selected{background:#3d465a;}"
-            "QMenu::item:disabled{color:#9299ad;}"
-            "QMenu::separator{height:1px; background:#454c60; margin:4px 6px;}"
-            "QMenu::indicator{width:10px; height:10px; margin-left:6px;}"
-            "QMenu::indicator:checked{background:#829fff; border-radius:3px;}"
-        )
+        self.model_menu = create_styled_menu(self)
+        self.model_menu.setTitle("切换模型")
         self.model_menu.aboutToShow.connect(self._populate_model_menu)
         self.model_btn.setMenu(self.model_menu)
-        status_row.addWidget(self.model_btn)
+        self.history_btn = QPushButton("历史", self._legacy_btn_host)
+        self.history_btn.clicked.connect(self._open_chat_history)
+        self.clear_btn = QPushButton("清空", self._legacy_btn_host)
+        self.clear_btn.setVisible(False)
+        self.clear_btn.clicked.connect(self._clear_messages)
+        self.settings_btn = QPushButton("⚙", self._legacy_btn_host)
+        self.settings_btn.setToolTip("打开设置")
+        self.settings_btn.clicked.connect(self.settings_requested.emit)
+
         self.retry_btn = QPushButton("重试")
         self.retry_btn.clicked.connect(self._retry_last)
         self.retry_btn.setVisible(False)
         self.retry_btn.setStyleSheet(
-            "QPushButton{background:rgba(42,47,61,215); color:#f4d06f;"
-            "border:none; border-radius:9px; padding:3px 10px; font-size:11px;}"
-            "QPushButton:hover{background:rgba(54,59,75,235);}"
+            f"QPushButton{{background:{pal['bg']}; color:#d99b26;"
+            f"border:1px solid {pal['border']}; border-radius:11px; padding:2px 10px; font-size:11px; font-weight:600;}}"
+            f"QPushButton:hover{{background:{pal['hover']};}}"
         )
         status_row.addWidget(self.retry_btn)
-        # 「↑ 展开」常驻:桌宠是分层透明窗口,鼠标只落在不透明像素上。旧气泡淡出、
-        # 气泡间的空隙都会穿透到桌面,滚轮只有停在最近两条气泡上才收得到,
-        # 所以翻看历史要有一个总能点中的入口。
+
         self.expand_btn = QPushButton("↑ 展开")
         self.expand_btn.setToolTip("显示较早的消息，之后可以在消息区滚动查看")
         self.expand_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.expand_btn.clicked.connect(self._begin_history_browsing)
-        self.expand_btn.setStyleSheet(
-            "QPushButton{background:rgba(37,41,54,215); color:#aeb5c8;"
-            "border:none; border-radius:9px; padding:3px 10px; font-size:11px;}"
-            "QPushButton:hover{background:rgba(48,54,70,235); color:#f2f3f8;}"
-        )
+        self.expand_btn.setStyleSheet(pill_qss)
         status_row.addWidget(self.expand_btn)
-        self.history_btn = QPushButton("历史")
-        self.history_btn.setToolTip("查看并继续桌宠闲聊；这些记录与工作台分开保存")
-        self.history_btn.clicked.connect(self._open_chat_history)
-        self.history_btn.setStyleSheet(
-            "QPushButton{background:rgba(37,41,54,215); color:#aeb5c8;"
-            "border:none; border-radius:9px; padding:3px 10px; font-size:11px;}"
-            "QPushButton:hover{background:rgba(48,54,70,235); color:#f2f3f8;}"
+
+        self.more_btn = QPushButton("•••")
+        self.more_btn.setToolTip("模型切换、闲聊记录与设置")
+        self.more_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.more_btn.setStyleSheet(pill_qss)
+        self.more_menu = create_styled_menu(self.more_btn)
+        self.more_menu.addMenu(self.model_menu)
+        act_hist = self.more_menu.addAction("闲聊历史记录…")
+        act_hist.triggered.connect(self._open_chat_history)
+        self._more_clear_action = self.more_menu.addAction("清空当前对话")
+        self._more_clear_action.triggered.connect(self._clear_messages)
+        self.more_menu.addSeparator()
+        act_cfg = self.more_menu.addAction("设置…")
+        act_cfg.triggered.connect(self.settings_requested.emit)
+        self.more_menu.aboutToShow.connect(
+            lambda: self._more_clear_action.setEnabled(bool(self._messages) and not self._busy)
         )
-        status_row.addWidget(self.history_btn)
-        self.clear_btn = QPushButton("清空")
-        self.clear_btn.setToolTip("清空当前聊天显示并开始新对话；闲聊历史可在「历史」中回看")
-        self.clear_btn.clicked.connect(self._clear_messages)
-        self.clear_btn.setVisible(False)
-        self.clear_btn.setStyleSheet(
-            "QPushButton{background:rgba(37,41,54,215); color:#aeb5c8;"
-            "border:none; border-radius:9px; padding:3px 10px; font-size:11px;}"
-            "QPushButton:hover{background:rgba(48,54,70,235);}"
-            "QPushButton:disabled{color:#5c6270;}"
-        )
-        status_row.addWidget(self.clear_btn)
-        # 「收起」常驻:聊天打开时总有个一眼能找到的出口,不必记得双击立绘。
-        # 清空/重试只在有内容或出错时才露面,这个不同——它永远在。
+        self.more_btn.setMenu(self.more_menu)
+        status_row.addWidget(self.more_btn)
+
         self.collapse_btn = QPushButton("收起")
-        self.collapse_btn.setToolTip("隐藏聊天框，回到全身立绘（双击立绘可再打开）")
+        self.collapse_btn.setToolTip("收起聊天框，回到全身立绘（双击立绘可再打开）")
+        self.collapse_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.collapse_btn.clicked.connect(self.collapse_requested.emit)
-        self.collapse_btn.setStyleSheet(
-            "QPushButton{background:rgba(37,41,54,215); color:#aeb5c8;"
-            "border:none; border-radius:9px; padding:3px 10px; font-size:11px;}"
-            "QPushButton:hover{background:rgba(48,54,70,235); color:#f2f3f8;}"
-        )
+        self.collapse_btn.setStyleSheet(pill_qss)
         status_row.addWidget(self.collapse_btn)
-        # 「⚙」常驻:设置以前只有托盘右键有,而 Win11 默认把托盘图标折进溢出区,
-        # 用户要改配置常常找不到入口。聊天开着时桌面上就有现成的按钮。
-        self.settings_btn = QPushButton("⚙")
-        self.settings_btn.setToolTip("打开设置（Web 管理后台）")
-        self.settings_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.settings_btn.setFixedSize(26, 22)
-        self.settings_btn.clicked.connect(self.settings_requested.emit)
-        self.settings_btn.setStyleSheet(
-            "QPushButton{background:rgba(37,41,54,215); color:#aeb5c8;"
-            "border:none; border-radius:9px; padding:3px 0; font-size:12px;}"
-            "QPushButton:hover{background:rgba(48,54,70,235); color:#f2f3f8;}"
-        )
-        status_row.addWidget(self.settings_btn)
         footer_layout.addLayout(status_row)
 
-        # —— 输入栏：一根胶囊条，输入框和按钮都装在里面 ——
-        # 关键是「看上去只有一根条」:外层容器画圆角底,里面的控件一律透明无框,
-        # 否则又会变成「方框输入框 + 两个方块按钮」那种三件套。
+        # —— 输入栏：圆润现代胶囊条 ——
         self.input_bar = QWidget()
         self.input_bar.setObjectName("inputBar")
         self.input_bar.setStyleSheet(
-            "QWidget#inputBar{background:rgba(20,20,28,225);"
-            "border:1px solid rgba(255,255,255,28); border-radius:18px;}"
+            f"QWidget#inputBar{{background:{pal['bg']};"
+            f"border:1px solid {pal['border']}; border-radius:19px;}}"
         )
         bar = QHBoxLayout(self.input_bar)
         bar.setContentsMargins(14, 4, 6, 4)
-        bar.setSpacing(2)
+        bar.setSpacing(4)
         self.input = _Composer()
         self.input.send_requested.connect(self._send)
         self.input.escape_pressed.connect(self.collapse_requested.emit)
@@ -609,7 +587,7 @@ class ChatPanel(QWidget):
         self.input.image_pasted.connect(self._on_image_pasted)
         self.input.textChanged.connect(self._sync_send_enabled)
         self.input.setStyleSheet(
-            "QPlainTextEdit{background:transparent; color:#f4f4f8;"
+            f"QPlainTextEdit{{background:transparent; color:{pal['ink']};"
             "border:none; padding:0; font-size:12.5px;}"
             "QScrollBar:vertical{background:transparent;width:0;}"
         )
@@ -617,15 +595,13 @@ class ChatPanel(QWidget):
         self.mic_btn = QPushButton("🎙")
         self.mic_btn.setFixedSize(30, 30)
         self.mic_btn.setToolTip("点击开始说话；停顿约 1 秒自动识别，再点可提前结束")
-        # 不接键盘焦点:QPushButton 默认 StrongFocus,焦点落到它上面再按空格
-        # 就会开麦。开麦必须是鼠标点按钮这一个动作,别的按键都不该碰到它。
         self.mic_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.mic_btn.clicked.connect(self._voice.toggle_mic)
         self.mic_btn.setStyleSheet(
-            "QPushButton{background:transparent;color:#8fd3ff;border:none;"
+            f"QPushButton{{background:transparent;color:{pal['brand']};border:none;"
             "border-radius:15px;font-size:14px;}"
-            "QPushButton:hover{background:rgba(143,211,255,38);}"
-            "QPushButton:disabled{color:#566777;}"
+            f"QPushButton:hover{{background:{pal['hover']};}}"
+            f"QPushButton:disabled{{color:{pal['muted']};}}"
         )
         bar.addWidget(self.mic_btn)
         self.send_btn = QPushButton("↑")
@@ -633,10 +609,9 @@ class ChatPanel(QWidget):
         self.send_btn.setToolTip("发送（Enter）")
         self.send_btn.clicked.connect(self._send)
         self.send_btn.setStyleSheet(
-            "QPushButton{background:rgba(140,180,255,42); color:#cfe0ff;"
+            f"QPushButton{{background:{pal['brand']}; color:#ffffff;"
             "border:none; border-radius:15px; font-size:15px; font-weight:700;}"
-            "QPushButton:hover{background:rgba(140,180,255,80);}"
-            "QPushButton:disabled{background:transparent; color:#5a6f99;}"
+            f"QPushButton:disabled{{background:{pal['bg_soft']}; color:{pal['muted']};}}"
         )
         bar.addWidget(self.send_btn)
         footer_layout.addWidget(self.input_bar)
@@ -775,19 +750,20 @@ class ChatPanel(QWidget):
         self._voice.set_suspended(suspended)
 
     def _show_mic_recording(self, recording: bool) -> None:
+        pal = current_palette()
         self.mic_btn.setText("■" if recording else "🎙")
         if recording:
             style = (
-                "QPushButton{background:#8b2d3b;color:white;border:none;"
-                "border-radius:10px;padding:6px;font-size:14px;}"
-                "QPushButton:hover{background:#a63b4b;}"
+                "QPushButton{background:#dc4c42;color:#ffffff;border:none;"
+                "border-radius:15px;font-size:13px;}"
+                "QPushButton:hover{background:#e55b52;}"
             )
         else:
             style = (
-                "QPushButton{background:#253141;color:#8fd3ff;border:none;"
-                "border-radius:10px;padding:6px;font-size:15px;}"
-                "QPushButton:hover{background:#31445a;}"
-                "QPushButton:disabled{color:#566777;}"
+                f"QPushButton{{background:transparent;color:{pal['brand']};border:none;"
+                "border-radius:15px;font-size:14px;}"
+                f"QPushButton:hover{{background:{pal['hover']};}}"
+                f"QPushButton:disabled{{color:{pal['muted']};}}"
             )
         self.mic_btn.setStyleSheet(style)
 
@@ -914,8 +890,8 @@ class ChatPanel(QWidget):
             self._fade_excess_bubbles()
 
     def eventFilter(self, watched, event) -> bool:
-        if watched in {self.scroll, self.scroll.viewport(), self.msg_container}:
-            if event.type() == QEvent.Type.Wheel:
+        if event.type() == QEvent.Type.Wheel and not getattr(self, "_shutting_down", False):
+            if watched in {self.scroll, self.scroll.viewport(), self.msg_container}:
                 delta = event.angleDelta().y() or event.pixelDelta().y()
                 if delta > 0:
                     self._begin_history_browsing()
@@ -1503,7 +1479,8 @@ class ChatPanel(QWidget):
         self._sync_input_enabled()
         self._sync_send_enabled()
         if not busy:
-            self.input.setFocus()
+            if self.isVisible() and self.isActiveWindow():
+                self.input.setFocus()
             self._voice.schedule_listening(500)
 
     def _sync_input_enabled(self) -> None:

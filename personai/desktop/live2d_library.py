@@ -6,6 +6,7 @@ checked against the model's own FileReferences, then renamed into place.
 """
 from __future__ import annotations
 
+import base64
 import json
 import re
 import shutil
@@ -13,8 +14,9 @@ import uuid
 import zipfile
 from pathlib import Path, PurePosixPath
 
+from personai.common.companion_control import get_companion_capabilities
 from personai.common.log import get_logger
-from personai.config import get_personai_dir, load_app_config
+from personai.config import get_personai_dir, is_companion_live2d_enabled, load_app_config
 from personai.desktop.live2d_profile import MOTION_INTENTS, OVERRIDE_FILE, build_profile, profile_template
 
 _log = get_logger("live2d_library")
@@ -124,7 +126,78 @@ def inspect_model(path: str | Path | None, *, model: dict | None = None) -> dict
     if missing:
         return _result("warning", f"可以加载，但有 {len(missing)} 个动作、表情或附属文件缺失，相关效果不可用。",
                        missing, caps)
-    return _result("ok", "文件齐全，重启桌宠后加载。", caps=caps)
+    return _result("ok", "模型文件完整，切换后立即生效。", caps=caps)
+
+
+_ICON_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
+_MAX_ICON_BYTES = 512 * 1024
+_icon_cache: dict[str, tuple[int, int, str]] = {}
+
+
+def _discover_icon_data_url(model_path: str | Path | None) -> str | None:
+    """Return a cached data URL for the model's preview icon if present in its folder."""
+    if not model_path:
+        return None
+    p = Path(model_path)
+    if not p.is_file():
+        return None
+    folder = p.parent
+    try:
+        folder_resolved = folder.resolve()
+    except OSError:
+        return None
+
+    candidates: list[Path] = []
+    # 1. Check .vtube.json FileReferences.Icon first
+    stem = _model_stem(p.name)
+    for vts_file in (folder / f"{stem}.vtube.json", *sorted(folder.glob("*.vtube.json"))[:2]):
+        if vts_file.is_file():
+            try:
+                vts_data = json.loads(vts_file.read_text("utf-8"))
+                icon_rel = (vts_data.get("FileReferences") or {}).get("Icon")
+                if isinstance(icon_rel, str) and icon_rel.strip():
+                    candidates.append(folder / icon_rel.strip())
+            except Exception:  # noqa: BLE001
+                pass
+            break
+
+    # 2. Common icon / preview filenames shipped in Booth / Bilibili model archives
+    for name in ("icon.png", "icon.jpg", "icon.jpeg", "icon.webp", "preview.png", "preview.jpg", "thumb.png"):
+        candidates.append(folder / name)
+
+    for cand in candidates:
+        try:
+            if not cand.is_file() or cand.is_symlink():
+                continue
+            resolved = cand.resolve()
+            if not resolved.is_relative_to(folder_resolved):
+                continue
+            mime = _ICON_MIME.get(resolved.suffix.lower())
+            if not mime:
+                continue
+            st = resolved.stat()
+            size = st.st_size
+            if size <= 0 or size > _MAX_ICON_BYTES:
+                continue
+            cache_key = str(resolved)
+            cached = _icon_cache.get(cache_key)
+            if cached and cached[0] == st.st_mtime_ns and cached[1] == size:
+                return cached[2]
+            encoded = base64.b64encode(resolved.read_bytes()).decode("ascii")
+            data_url = f"data:{mime};base64,{encoded}"
+            if len(_icon_cache) > 64:
+                _icon_cache.clear()
+            _icon_cache[cache_key] = (st.st_mtime_ns, size, data_url)
+            return data_url
+        except OSError:
+            continue
+    return None
 
 
 def _model_files(directory: Path) -> list[Path]:
@@ -162,19 +235,43 @@ def snapshot(root: Path | None = None) -> dict:
                     "name": directory.name if model.parent == directory else directory.name + " / " + model.parent.name,
                     "path": str(model),
                     "current": bool(current) and _same_path(model, current),
+                    "iconUrl": _discover_icon_data_url(model),
                     **inspect_model(model),
                 })
-    return {"current": {"path": current, **inspect_model(current)}, "items": items,
-            "modelsDir": str(library), "maxArchiveBytes": MAX_ARCHIVE_BYTES}
+    return {
+        "current": {
+            "path": current,
+            "iconUrl": _discover_icon_data_url(current) if current else None,
+            **inspect_model(current),
+        },
+        "items": items,
+        "modelsDir": str(library),
+        "maxArchiveBytes": MAX_ARCHIVE_BYTES,
+        "live2dEnabled": is_companion_live2d_enabled(),
+        "companion": get_companion_capabilities(),
+    }
 
 
-def _set_current(value: str) -> None:
+def _set_current(value: str, *, enable_render: bool | None = None) -> None:
     from personai.common import event_bus, settings_store
     with settings_store._settings_lock:
         config = load_app_config()
         config["companionLive2D"] = value
+        if enable_render is not None:
+            config["companionLive2DEnabled"] = bool(enable_render)
         settings_store.save_app_config(config)
     event_bus.publish("admin.settings_changed", {"section": "appearance"}, source="admin")
+
+
+def set_render_enabled(enabled: bool, root: Path | None = None) -> dict:
+    """Enable or disable Live2D rendering without clearing the selected model path."""
+    from personai.common import event_bus, settings_store
+    with settings_store._settings_lock:
+        config = load_app_config()
+        config["companionLive2DEnabled"] = bool(enabled)
+        settings_store.save_app_config(config)
+    event_bus.publish("admin.settings_changed", {"section": "appearance"}, source="admin")
+    return snapshot(root)
 
 
 def select(model_id: str, root: Path | None = None) -> dict:
@@ -187,13 +284,98 @@ def select(model_id: str, root: Path | None = None) -> dict:
         raise ValueError("模型路径无效。")
     if item["status"] == "error":
         raise ValueError(item["message"])
-    _set_current(str(path))
+    _set_current(str(path), enable_render=True)
     return snapshot(root)
 
 
 def clear(root: Path | None = None) -> dict:
     _set_current("")
     return snapshot(root)
+
+
+def _remove_target(library: Path, model_path: Path) -> Path:
+    """Resolve the safest directory (or file) inside *library* to delete for *model_path*.
+
+    Normally each imported model owns its top-level folder under ``live2d-models/``.
+    If multiple models were manually placed under one shared folder, narrow deletion
+    to this model's own subfolder (or only its model file when sharing the exact same
+    directory) so sibling models are preserved.
+    """
+    library_resolved = library.resolve()
+    resolved = model_path.resolve()
+    if not resolved.is_relative_to(library_resolved):
+        raise ValueError("模型路径无效。")
+    rel = resolved.relative_to(library_resolved)
+    if len(rel.parts) < 2:
+        raise ValueError("模型路径无效。")
+    top_dir = library / rel.parts[0]
+    if top_dir.is_symlink() or top_dir.resolve() != library_resolved / rel.parts[0]:
+        raise ValueError("模型路径无效。")
+    siblings = _model_files(top_dir)
+    if len(siblings) <= 1:
+        return top_dir
+    under_parent = [p for p in siblings if p.resolve().is_relative_to(resolved.parent)]
+    if resolved.parent != top_dir.resolve() and len(under_parent) <= 1:
+        return model_path.parent
+    return model_path
+
+
+def remove(model_id: str, root: Path | None = None) -> dict:
+    """Delete a model from the local library; reset to default if it was active."""
+    library = models_root(root)
+    snap = snapshot(root)
+    item = next((entry for entry in snap["items"] if entry["id"] == model_id), None)
+    if item is None:
+        raise ValueError("模型不在形象库中，请刷新后重试。")
+    model_path = Path(item["path"])
+    library_resolved = library.resolve()
+    target = _remove_target(library, model_path)
+    target_resolved = target.resolve()
+    if target_resolved == library_resolved or not target_resolved.is_relative_to(library_resolved):
+        raise ValueError("模型路径无效。")
+
+    raw_current = load_app_config().get("companionLive2D")
+    current_path = raw_current.strip() if isinstance(raw_current, str) else ""
+    was_current = False
+    if current_path:
+        try:
+            cur_resolved = Path(current_path).resolve()
+            was_current = (
+                cur_resolved == model_path.resolve()
+                or (target.is_dir() and cur_resolved.is_relative_to(target_resolved))
+            )
+        except OSError:
+            was_current = bool(item.get("current"))
+
+    if target.is_dir():
+        # Rename first so Windows fails atomically when any file inside is locked
+        # instead of leaving a partially deleted model directory behind.
+        trash = library / (".delete-" + uuid.uuid4().hex)
+        try:
+            target.rename(trash)
+        except OSError as exc:
+            _log.warning("Live2D 模型删除失败（文件可能被占用）：%s (%s)", target.name, exc)
+            raise ValueError(
+                "模型文件正被占用，无法删除。请先恢复默认外观并重启桌宠后再试。"
+                if was_current
+                else "模型文件正被占用，请关闭占用该目录的程序后再试。"
+            ) from None
+        try:
+            shutil.rmtree(trash)
+        except OSError as exc:
+            _log.warning("清理已删除的 Live2D 临时目录失败：%s (%s)", trash.name, exc)
+    else:
+        try:
+            target.unlink()
+        except OSError as exc:
+            _log.warning("Live2D 模型文件删除失败：%s (%s)", target.name, exc)
+            raise ValueError("模型文件正被占用，无法删除，请稍后重试。") from None
+
+    if was_current:
+        _set_current("")
+
+    _log.info("Live2D 模型已删除：%s（cleared_current=%s）", item["name"], was_current)
+    return {**snapshot(root), "deleted": item, "clearedCurrent": was_current}
 
 
 def _entry_name(info: zipfile.ZipInfo) -> str:

@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import math
+import os
+import re
+import subprocess
+import sys
 
 from personai.admin import store as admin_store
 from personai.common import event_bus, settings_store
-from personai.config import atomic_write_json, load_app_config
+from personai.config import atomic_write_json, get_personai_dir, load_app_config
 
 
 def field(key, label, default, *, kind=None, choices=None, minimum=None, maximum=None, hint='', advanced=False):
@@ -20,53 +24,39 @@ FIELDS = {
     'behavior': [
         field('deskNotes.enabled', '书桌笺巡检', True),
         field('notifications.enabled', '系统通知', True),
+        field('composer.busySendMode', '繁忙时的发送行为', 'queue',
+              choices=[
+                  {'id': 'queue', 'label': '排队发送'},
+                  {'id': 'steer', 'label': '插话发送'},
+              ],
+              hint='智能体运行时 Enter 键和发送按钮的行为；Ctrl/Cmd + Enter 使用另一行为。'),
     ],
     'privacy': [
         field('privacy.fullscreenDoNotDisturb', '全屏免打扰', False,
-              hint='Windows：前台应用全屏时隐藏主桌宠、暂停后台屏幕感知；退出全屏后恢复。手动隐藏桌宠的选择会保留。'),
-        field('privacy.excludedProcesses', '截图排除应用（每行一个进程名）', [], kind='lines',
-              hint='例如 notes.exe。前台为列表中的应用时暂停后台截图，窗口截图工具也拒绝这些目标。忽略大小写和 .exe 后缀，不支持通配符；不会对其他截图中的可见窗口逐个遮罩。'),
+              hint='全屏时自动隐藏桌宠并暂停后台屏幕感知，退出全屏后恢复。'),
+        field('privacy.excludedProcesses', '截图排除应用', [], kind='lines',
+              hint='前台为列表中的应用时暂停后台截图，窗口截图工具也会拒绝这些应用。'),
     ],
     'execution': [
-        field('tools.workspaceRoot', '工具工作区根目录', '', hint='新会话的默认目录，用于相对路径和工作区写入。留空时使用应用安装目录；已有会话保持原目录。普通文件读取限于所选工作区。访问其他项目请新建会话选择目录；写入由会话权限控制。'),
+        field('tools.workspaceRoot', '工具工作区根目录', '', hint='未指定项目时使用的目录。桌宠空间优先沿用最近选中的项目；此处留空则回退到应用安装目录。读取其他项目的普通文件可直接给绝对路径，写入由会话权限控制。'),
         field('tools.defaultPermissionPreset', '新会话默认权限', 'workspace-write',
               choices=[
                   {'id': 'workspace-write', 'label': '默认权限（工作区可读可写）'},
                   {'id': 'read-only', 'label': '仅只读（禁止写入工作区）'},
                   {'id': 'danger-full-access', 'label': '完全访问（需同时开启允许完全访问）'},
               ],
-              hint='新建对话时自动使用的权限档位；选择完全访问时需同时开启高级设置中的「允许会话选择完全文件访问」。'),
-        field('tools.maxRounds', '单轮最多工具步数', 8, minimum=1, maximum=12,
-              hint='一次提问里模型最多能连续调用几轮工具。调太小会“读完就断”（轮数用尽，还没汇总）；调太大则会多花请求。默认 8。'),
-        field('autoReview.enabled', '自动验收', False, hint='委托完成后额外调用评审模型。'),
-        field('autoReview.readArtifacts', '验收时读取交付文件', False, hint='文件正文节选会发送给评审模型。'),
+              hint='新建对话使用此档位。在「日常偏好」选择完全访问并确认后，系统会同时启用完全文件访问。'),
         field('tools.allowFullAccess', '允许会话选择完全文件访问', False,
-              hint='默认关闭。开启后，新建会话可选择 danger-full-access，放宽普通文件的工作区边界，仍过滤凭据；同时永久关闭该会话联网工具。这是应用层策略，不是 OS 沙箱。',
+              hint='启用后，会话可选择完全访问，直接执行命令、读写工作区外的普通文件，并使用联网工具。敏感凭据与 PersonAI 数据目录仍受保护。',
               advanced=True),
-        field('agentSessionRetentionDays', '终态会话保留天数', 60, minimum=0, maximum=3650, hint='0 表示不自动清理。', advanced=True),
-        field('tools.readScope', '旧版工具读取范围', 'workspace',
-              choices=[{'id': 'workspace', 'label': '仅工作区内（默认）'},
-                       {'id': 'anywhere', 'label': '允许读取任意本地路径（类似编码助手，仍拒绝密钥文件）'}],
-              hint='仅用于不绑定会话的旧版工具调用。受管会话使用自己的工作区策略，不受此开关扩权；旧版整机读取与联网工具不能同时使用。凭据规则始终生效。',
-              advanced=True),
-        field('tools.extraWorkspaceRoots', '旧版工具额外可读目录（每行一个绝对路径）', [], kind='lines',
-              hint='仅用于不绑定会话的旧版工具调用；当前会话不会继承此列表，也不会通过聊天修改它。每行填一个已有项目目录，凭据和系统目录仍被拒绝。受管会话读取其他项目请新建会话选择目录。',
-              advanced=True),
+        field('agentSessionRetentionDays', '终态会话保留天数', 60, minimum=0, maximum=3650, hint='超过天数的已结束会话在启动时自动清理（保留长期记忆）；0 表示不按天数清理。', advanced=True),
+        field('agentSessionMaxCount', '终态会话最多保留条数', 200, minimum=0, maximum=5000, hint='已结束会话总数超过此上限时，启动时自动删除最早的会话（保留长期记忆）；0 表示不限条数。', advanced=True),
         field('tools.codexRunner.enabled', '启用外部 Codex Runner', False,
               hint='可选能力：把单助手任务交给本机 Codex CLI，在固定会话工作区内读取、修改和测试目标项目。Runner 不参与 PersonAI 自身代码开发。',
               advanced=True),
         field('tools.codexRunner.executable', 'Codex CLI 可执行文件', 'codex',
               hint='默认从 PATH 查找；也可填写 codex.exe 的绝对路径。',
               advanced=True),
-        field('tools.codexRunner.timeoutSeconds', '外部 Runner 超时（秒）', 1800, minimum=30, maximum=3600, advanced=True),
-    ],
-    'memory': [
-        field('autoMemoryEnabled', '自动提取长期记忆', True),
-        field('conversationHabitsEnabled', '学习对话习惯', True),
-        field('autoCommitMemory', '高置信度记忆自动入库', False,
-              hint='开启后，置信度达标的提取记忆直接写入长期记忆，无需每次手动批准；低置信度候选仍留在待审核队列。'),
-        field('autoCommitMinConfidence', '自动入库最低置信度', 0.85, minimum=0.7, maximum=1.0,
-              hint='范围 0.70–1.00，默认 0.85。越高越谨慎。', advanced=True),
     ],
     'vision': [
         field('visionProviderId', '带图聊天的备用视觉模型', '', kind='provider', hint='主模型勾选“支持图片”时直接用主模型；未勾选时才使用这里的模型。留空沿用屏幕感知或已有视觉模型选择规则。'),
@@ -105,17 +95,28 @@ FIELDS = {
         field('ttsGptSovitsTimeoutSeconds', '合成超时（秒）', 60, minimum=5, maximum=300, advanced=True),
     ],
     'appearance': [
-        field('uiTheme.presetId', '主题配色', 'rose'),
-        field('uiTheme.mode', '明暗模式', 'Auto', choices=['Auto', 'Light', 'Dark']),
+        field('uiTheme.presetId', '主题配色', 'personai'),
+        field('uiTheme.mode', '明暗模式', 'Auto', choices=[
+            {'id': 'Auto', 'label': '跟随系统'},
+            {'id': 'Light', 'label': '浅色'},
+            {'id': 'Dark', 'label': '深色'},
+        ]),
+        field('companionLive2DEnabled', '启用 Live2D 动态立绘渲染', True,
+              hint='关闭后立即隐藏桌面悬浮桌宠并释放 Live2D 渲染开销（工作台、托盘、QQ 机器人照常运行）；已选模型路径会保留，随时可重新开启。'),
+        field('webEngineRenderer', '工作台渲染模式', 'gpu',
+              choices=[{'id': 'gpu', 'label': '显卡加速（Direct3D 11，流畅推荐）'},
+                       {'id': 'software', 'label': 'CPU 软渲染（仅出现花屏/残块时切换）'}],
+              hint='使用显卡 Direct3D 11 渲染桌宠空间，显著降低滚动与输入卡顿；切换后重启桌宠生效。',
+              advanced=True),
         field('companionFps', '立绘帧率', 'smooth',
               choices=[{'id': 'ultra', 'label': '极致（全程 60 fps）'},
                        {'id': 'smooth', 'label': '流畅（空闲 30 / 动作 60 fps，默认）'},
                        {'id': 'standard', 'label': '标准（30 / 30 fps）'},
                        {'id': 'saver', 'label': '省电（15 / 30 fps）'}],
-              hint='帧间隔不稳比帧率低更显卡顿；渲染跟不上时自动降一档。重启桌宠生效。',
+              hint='帧间隔不稳比帧率低更显卡顿；渲染跟不上时自动降一档。切换后即时生效。',
               advanced=True),
         field('companionLive2D', 'Live2D model3.json 本机路径', '',
-              hint='通常用下方“桌宠形象”导入和切换即可；这里可直接指定库外的模型。留空恢复默认形象；修改后重启桌宠。',
+              hint='通常用下方“桌宠形象”导入和切换即可；这里可直接指定库外的模型。留空恢复默认形象；切换后即时生效。',
               advanced=True),
     ],
     'recall': [
@@ -123,32 +124,20 @@ FIELDS = {
         field('recordEnabled', '保存过往对话', True, hint='关闭后停止新增对话片段；已有记忆保留。'),
         field('summaryEnabled', '长对话自动摘要', True, hint='压缩短期窗口外的历史，保留目标、决定、更正和待办；调用模型会产生用量。', advanced=True),
         field('summaryProviderId', '摘要模型', '', kind='provider', hint='留空使用当前聊天模型，也可单独选择适合压缩的模型。', advanced=True),
-        field('summaryMinTurns', '摘要触发轮数', 6, minimum=2, maximum=16, advanced=True),
-        field('summaryInputChars', '摘要原文预算（字符）', 12000, minimum=2000, maximum=32000, hint='历史达到此长度时也会触发；单次按此预算取完整轮次，特别长的单轮保留首尾并标记省略。', advanced=True),
-        field('summaryMaxChars', '摘要长度上限（字符）', 2400, minimum=400, maximum=2400, advanced=True),
-        field('embeddingEnabled', '向量语义检索', False, hint='开启后会把对话文本发送至所选向量服务。关闭时使用本地关键词检索。'),
-        field('providerId', '向量服务 Provider', '', kind='provider'),
-        field('model', 'Embedding 模型名', ''),
-        field('vectorBackend', '向量检索方式', 'auto', choices=[{'id': 'auto', 'label': '自动（优先 FAISS/HNSW）'}, {'id': 'exact', 'label': '精确扫描'}], hint='自动模式使用本地索引加速；未安装或索引不可用时回退完整扫描。', advanced=True),
-        field('similarityThreshold', '语义相似度门槛', .55, minimum=0, maximum=1, hint='越高越严格。关键词检索继续参与合并，建议用召回试搜检查效果。', advanced=True),
     ],
     'conversation-memory': [
         field('summaryEnabled', '自动压缩当前会话', True, hint='只整理本会话较早内容，完整对话仍保留；会调用模型并计入用量。'),
         field('summaryProviderId', '摘要模型', '', kind='provider', hint='留空使用当前聊天模型。'),
-        field('summaryMinTurns', '摘要触发轮数', 6, minimum=2, maximum=16, advanced=True),
-        field('summaryInputChars', '摘要原文预算（字符）', 12000, minimum=2000, maximum=32000, advanced=True),
-        field('summaryMaxChars', '摘要长度上限（字符）', 2400, minimum=400, maximum=2400, advanced=True),
     ],
 }
 
 APPLY_HINTS = {
     'behavior': '通知和巡检在下次触发时读取新配置。',
-    'privacy': '保存后约 2 秒内应用免打扰状态，截图前也会重新检查。可从托盘关闭后台屏幕感知或手动显示、隐藏桌宠；已发出的模型请求无法撤回。',
+    'privacy': '保存后生效，桌宠显示状态约 2 秒内更新。',
     'execution': '验收在下次触发时读取；会话保留天数在下次启动清理时生效；工具工作区根目录与外部 Runner 设置在新任务启动时生效。',
-    'memory': '后续记忆提取和习惯学习使用新配置。',
     'vision': '桌宠运行时会重启屏幕感知；带图聊天在下次调用时使用新模型。',
     'speech': '朗读在下次播放时使用新配置；语音输入和持续监听设置请重启桌宠后使用。试听使用已保存配置。',
-    'appearance': '桌面主题会更新；更换 Live2D 形象需重启桌宠。',
+    'appearance': '桌面主题、Live2D 渲染开关与帧率会立即更新；切换工作台渲染模式需重启桌宠生效。',
     'recall': '后续召回使用新配置；切换向量模型后需重新建立索引。',
     'conversation-memory': '后续会话使用新的压缩策略；原始对话记录不会被删除。',
 }
@@ -186,9 +175,12 @@ def _extra_fields(section):
 
 
 def _plugin_field(f):
-    return field(f['key'], f['label'], f['default'], kind=f.get('kind'), choices=f.get('choices'),
-                 minimum=f.get('minimum'), maximum=f.get('maximum'), hint=f.get('hint', ''),
-                 advanced=f.get('advanced', False))
+    result = field(f['key'], f['label'], f['default'], kind=f.get('kind'), choices=f.get('choices'),
+                   minimum=f.get('minimum'), maximum=f.get('maximum'), hint=f.get('hint', ''),
+                   advanced=f.get('advanced', False))
+    if 'linePattern' in f:
+        result.update(linePattern=f['linePattern'], lineHint=f['lineHint'])
+    return result
 
 
 def snapshot(section):
@@ -218,21 +210,31 @@ def snapshot(section):
         extra['localModels'] = local_model_status()
     elif section in {'recall', 'conversation-memory'}:
         from personai.memory import embeddings as memory_embeddings
-        raw = memory_embeddings.load_settings()
+        raw = dict(memory_embeddings.load_settings())
         if section == 'recall':
             extra['status'] = memory_embeddings.status_text()
             extra['memory'] = memory_embeddings.diagnostics()
     elif section == 'appearance':
         from personai.desktop import theme_presets
         raw['uiTheme'] = theme_presets.load_ui_theme()
-        fields[0]['choices'] = [p['id'] for p in theme_presets.preset_options()]
+        fields[0]['choices'] = [{'id': p['id'], 'label': p['label']} for p in theme_presets.preset_options()]
         fields[0]['default'] = theme_presets.DEFAULT_PRESET_ID
     values = {f['key']: _get(raw, f['key'], f['default']) for f in fields}
+    from personai.providers.model_config import is_embedding_or_rerank_model, is_non_chat_model
     providers = settings_store.load_provider_settings().providers
     for f in fields:
         if f['kind'] == 'provider':
+            is_speech_field = section == 'speech' and f['key'] == 'speechProviderId'
+            exclude = is_embedding_or_rerank_model if is_speech_field else is_non_chat_model
             f['choices'] = [{'id': '', 'label': '跟随默认 / 未配置'}] + [
-                {'id': p['id'], 'label': p.get('name') or p['id']} for p in providers if p.get('enabled', True)]
+                {'id': p['id'], 'label': p.get('name') or p['id']}
+                for p in providers
+                if p.get('enabled', True) and not exclude(p.get('model', ''), p.get('name', ''))
+            ]
+            if is_speech_field:
+                saved = values['speechProviderId']
+                if saved and all(choice['id'] != saved for choice in f['choices']):
+                    f['choices'].append({'id': saved, 'label': '已停用或移除的服务', 'disabled': True})
         elif f['kind'] == 'tool-choices':
             # Only plugin sections use this control; others get no choices.
             f['choices'] = owned.tool_choices(extra, f['key']) if owned and owned.tool_choices else []
@@ -244,7 +246,7 @@ def snapshot(section):
             'applyHint': owned.apply_hint if owned else APPLY_HINTS[section], **extra}
 
 
-def _validate(fields, values):
+def _validate(fields, values, saved):
     if set(values) != {f['key'] for f in fields}:
         raise ValueError('配置字段不完整或包含未知字段')
     for f in fields:
@@ -257,25 +259,42 @@ def _validate(fields, values):
             if type(f['default']) is int:
                 valid = valid and int(v) == v
         elif kind == 'lines':
-            valid = isinstance(v, list) and len(v) <= 30 and all(isinstance(s, str) and 0 < len(s) <= 200 for s in v)
+            if not isinstance(v, list):
+                raise admin_store.ConfigFieldError(f, '请每行填写一项。')
+            if f.get('linePattern'):
+                pattern = re.compile(f['linePattern'])
+                for index, item in enumerate(v, start=1):
+                    if not isinstance(item, str) or not pattern.fullmatch(item.strip()):
+                        raise admin_store.ConfigFieldError(f, f"第 {index} 行：{f['lineHint']}")
+            elif len(v) > 30:
+                raise admin_store.ConfigFieldError(f, '最多可填写 30 行。')
+            valid = all(isinstance(s, str) and 0 < len(s) <= 200 for s in v)
         elif kind == 'tool-choices':
-            # 勾选列表的值是工具名数组；不可选（disabled）项在这里就拦掉
-            choices = f['choices'] or []
-            selectable = {c['id'] for c in choices if not c.get('disabled')}
-            valid = (isinstance(v, list) and len(v) <= 30
-                     and all(isinstance(s, str) and 0 < len(s) <= 200 for s in v)
-                     and all(s in selectable for s in v))
+            if not isinstance(v, list) or not all(isinstance(name, str) and name for name in v):
+                raise admin_store.ConfigFieldError(f, '请从工具列表中选择。')
+            if len(set(v)) != len(v):
+                raise admin_store.ConfigFieldError(f, '列表中有重复的工具，请重新选择。')
+            selectable = {c['id'] for c in f['choices'] or [] if not c.get('disabled')}
+            # Keep existing preferences across registry changes. Only selectable
+            # tools may be newly granted. Removal is always permitted.
+            previous = set(saved.get(f['key']) or ())
+            if any(name not in selectable and name not in previous for name in v):
+                raise admin_store.ConfigFieldError(f, '所选工具已停用或不在可用列表中，请重新选择。')
+            valid = True
         else:
             valid = isinstance(v, str) and len(v) <= 8000
         if valid and f['key'] == 'privacy.excludedProcesses':
             valid = all(s.strip() and s.strip().casefold() != '.exe'
                         and not any(c in s for c in '\\/:*?"<>|') for s in v)
         if not valid:
-            raise ValueError(f"{f['label']}：值或范围无效")
+            raise admin_store.ConfigFieldError(f, '值或范围无效')
         if f['choices'] is not None and kind != 'tool-choices':
-            allowed = [c['id'] if isinstance(c, dict) else c for c in f['choices']]
+            # Local ASR can retain its previous API provider even after that provider was removed.
+            keep_inactive_provider = f['key'] == 'speechProviderId' and values.get('speechBackend') == 'sherpa-onnx'
+            allowed = [c['id'] if isinstance(c, dict) else c for c in f['choices']
+                       if not isinstance(c, dict) or not c.get('disabled') or keep_inactive_provider]
             if v not in allowed:
-                raise ValueError(f"{f['label']}：请选择有效选项")
+                raise admin_store.ConfigFieldError(f, '请选择有效选项')
 
 
 def save(section, expected, values):
@@ -290,7 +309,7 @@ def save(section, expected, values):
         if owned is not None:
             for key, value in owned.absent_defaults.items():
                 values.setdefault(key, value)
-        _validate(current['fields'], values)
+        _validate(current['fields'], values, current['values'])
         if owned is not None:
             owned.save(values)
         elif section == 'vision':
@@ -301,10 +320,12 @@ def save(section, expected, values):
             settings_store.save_app_config(cfg)
         elif section == 'recall':
             from personai.memory import embeddings as memory_embeddings
-            memory_embeddings.save_settings(enabled=values['enabled'], record_enabled=values['recordEnabled'],
-                embedding_enabled=values['embeddingEnabled'],
-                provider_id=values['providerId'], model=values['model'],
-                **{k: v for k, v in values.items() if k not in {'enabled', 'recordEnabled', 'embeddingEnabled', 'providerId', 'model'}})
+            memory_embeddings.save_settings(
+                enabled=values['enabled'],
+                record_enabled=values['recordEnabled'],
+                summaryEnabled=values['summaryEnabled'],
+                summaryProviderId=values['summaryProviderId'],
+            )
         elif section == 'conversation-memory':
             from personai.memory import embeddings as memory_embeddings
             memory_embeddings.save_settings(**values)
@@ -325,14 +346,9 @@ def save(section, expected, values):
                     from pathlib import Path
                     if not Path(root_value).expanduser().is_dir():
                         raise ValueError('工具工作区根目录必须是已存在的文件夹，或留空使用应用安装目录')
-                from personai.tools.policy import validate_workspace_root
-                for extra in values.get('tools.extraWorkspaceRoots') or []:
-                    resolved_extra, reason = validate_workspace_root(str(extra))
-                    if resolved_extra is None:
-                        raise ValueError(f'额外可读目录「{extra}」：{reason}')
                 if (values.get('tools.defaultPermissionPreset') == 'danger-full-access'
                         and not values.get('tools.allowFullAccess')):
-                    raise ValueError('将新会话默认权限设为「完全访问」前，请先在高级设置中开启「允许会话选择完全文件访问」')
+                    raise ValueError('新会话默认使用「完全访问」时需要开启「允许会话选择完全文件访问」。如需关闭，请先在「日常偏好」更改默认权限。')
             cfg = load_app_config()
             for key, value in values.items():
                 _set(cfg, key, value)
@@ -353,3 +369,30 @@ def save(section, expected, values):
         from personai.services.local_embedding_service import get_local_embedding_service
         get_local_embedding_service().restart()
     return snapshot(section)
+
+
+def _launch_editor(path):
+    """Open *path* in the host OS default text editor."""
+    if os.name == 'nt':
+        try:
+            os.startfile(str(path))
+        except OSError:
+            subprocess.Popen(['notepad.exe', str(path)])
+    elif sys.platform == 'darwin':
+        subprocess.Popen(['open', '-t', str(path)])
+    else:
+        subprocess.Popen(['xdg-open', str(path)])
+
+
+def open_config_file() -> dict:
+    """Ensure ``app-config.json`` exists and open it in the native editor."""
+    path = get_personai_dir() / 'app-config.json'
+    if not path.is_file():
+        with settings_store._settings_lock:
+            if not path.is_file():
+                atomic_write_json(path, load_app_config())
+    try:
+        _launch_editor(path)
+    except OSError as exc:
+        raise ValueError(f'无法打开配置文件：{exc}') from None
+    return {'opened': True, 'path': str(path)}

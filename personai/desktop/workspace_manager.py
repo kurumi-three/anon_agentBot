@@ -195,12 +195,16 @@ class WorkspaceManager(QObject):
 
     def has_running_tasks(self) -> bool:
         """有任务桥在跑（供互聊等后台行为判断「是否空闲」）。"""
-        return bool(self._task_bridges)
+        return bool(self._task_bridges) or bool(get_agent_host().startup_continuation.task_sessions())
 
     def task_overview(self) -> list[dict]:
+        task_service.sweep_legacy_scheduler_tasks()
+        recovered_tasks = get_agent_host().startup_continuation.task_sessions()
         out: list[dict] = []
         assistant = assistant_identity()
         for task in task_service.list_tasks():
+            if str(task.get("origin") or "") == "scheduler":
+                continue
             task_id = str(task.get("id") or "")
             links = self._task_links.setdefault(
                 task_id,
@@ -220,7 +224,7 @@ class WorkspaceManager(QObject):
                 item['planReview'] = view(task)
             item["assistantId"] = ASSISTANT_ID
             item["assistantName"] = assistant["name"]
-            item["running"] = task_id in self._task_bridges
+            item["running"] = task_id in self._task_bridges or task_id in recovered_tasks
             item["status"] = (
                 "running"
                 if item["running"]
@@ -289,12 +293,12 @@ class WorkspaceManager(QObject):
     def stop_canvas_task(self, task_id: str) -> bool:
         normalized_id = str(task_id or "").strip()
         if normalized_id not in self._task_bridges:
-            return False
+            return get_agent_host().startup_continuation.stop_task(normalized_id)
         self._stop_task(normalized_id)
         return True
 
     def _start_task(self, task_id: str, *, approved: bool = False) -> bool:
-        if not task_id or task_id in self._task_bridges:
+        if not task_id or task_id in self._task_bridges or get_agent_host().startup_continuation.task_sessions().get(task_id):
             return False
         task = task_service.get_task(task_id)
         if task is None:

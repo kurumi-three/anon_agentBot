@@ -585,6 +585,78 @@ class Live2DRenderer:
             except Exception:  # noqa: BLE001
                 pass
 
+    def set_persistent_expressions(
+        self, handle: Live2DModelHandle, expression_names: list[str]
+    ) -> None:
+        """动态更新常驻表情（装扮/配件/道具/水印开关），下一帧立即生效，不重置动作。"""
+        if handle is None:
+            return
+        ops, fallback = _load_expression_parameter_ops(
+            handle.model_path, list(expression_names)
+        )
+        handle.persistent_param_ops = ops
+        if fallback:
+            with self._current() as ready:
+                if not ready:
+                    return
+                for expr in fallback:
+                    try:
+                        handle.model.SetExpression(expr)
+                    except Exception:  # noqa: BLE001
+                        pass
+
+    def verify_watermark_expressions(
+        self, handle: Live2DModelHandle, persistent_expressions: list[str]
+    ) -> list[str]:
+        """用一次极低分辨率离屏试渲比较像素 alpha，自动过滤反向极性的水印开关。
+
+        若开启某水印表情后不透明像素减少（如『悠小喵』『14酱』），说明它是隐藏水印，保留开启；
+        若开启后不透明像素反而增多，说明该模型作者把 1 做成了『打开水印』，自动剔除。
+        """
+        if handle is None or not persistent_expressions or self._ok is not True:
+            return list(persistent_expressions)
+        wm_candidates = [
+            name for name in persistent_expressions
+            if "水印" in name or "watermark" in name.lower()
+        ]
+        if not wm_candidates:
+            return list(persistent_expressions)
+        base_only = [name for name in persistent_expressions if name not in wm_candidates]
+        try:
+            self.set_persistent_expressions(handle, base_only)
+            img_base = self.render(handle, 96, 192)
+            if img_base is None or img_base.isNull():
+                self.set_persistent_expressions(handle, persistent_expressions)
+                return list(persistent_expressions)
+            alpha_base = self._sample_alpha_sum(img_base)
+            kept = list(base_only)
+            for wm_name in wm_candidates:
+                self.set_persistent_expressions(handle, kept + [wm_name])
+                img_wm = self.render(handle, 96, 192)
+                if img_wm is None or img_wm.isNull():
+                    kept.append(wm_name)
+                    continue
+                alpha_wm = self._sample_alpha_sum(img_wm)
+                if alpha_wm <= alpha_base:
+                    kept.append(wm_name)
+                else:
+                    _log.info("自动跳过反向极性水印开关：%s (alpha %d > %d)", wm_name, alpha_wm, alpha_base)
+            self.set_persistent_expressions(handle, kept)
+            handle._last_resize = None
+            return kept
+        except Exception:  # noqa: BLE001
+            self.set_persistent_expressions(handle, persistent_expressions)
+            return list(persistent_expressions)
+
+    @staticmethod
+    def _sample_alpha_sum(image: QImage) -> int:
+        w, h = image.width(), image.height()
+        total = 0
+        for y in range(0, h, 3):
+            for x in range(0, w, 3):
+                total += image.pixelColor(x, y).alpha()
+        return total
+
     def set_emotion_params(self, handle: Live2DModelHandle, params: Optional[dict[str, float]]) -> None:
         """开关参数式情绪(如「7. 脸红」= 0/1 开关);None 或空 = 清掉。每帧在物理前写入。"""
         if handle is not None:
@@ -619,6 +691,20 @@ class Live2DRenderer:
                     pass
 
     # —— 退出清理 ——
+
+    def release_handle(self, handle: Optional[Live2DModelHandle]) -> None:
+        """切换立绘时释放单个已加载模型的 GL 资源，避免热切换累积显存。"""
+        if handle is None or self._disposed:
+            return
+        if handle in self._handles:
+            self._handles.remove(handle)
+        with self._current() as ready:
+            if not ready:
+                return
+            try:
+                handle.model.DestroyRenderer()
+            except Exception:  # noqa: BLE001
+                pass
 
     def dispose(self) -> None:
         """退出时调（接 app.aboutToQuit）。释放 renderer + GL + Live2D 框架。"""

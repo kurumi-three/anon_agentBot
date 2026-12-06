@@ -12,13 +12,49 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QObject, Signal, QTimer, QCoreApplication, QEvent
-from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor
-from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QMessageBox
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
+from personai.desktop.menu_style import (
+    assistant_display_name,
+    create_styled_menu,
+    make_tray_icon,
+    show_themed_message_box,
+)
 from personai.workspace import workspaces
 from personai.common.log import get_logger
 
 _log = get_logger("tray")
+
+
+_TOPLEVEL_WINDOW_CHECK_MASK = (
+    Qt.WindowType.WindowType_Mask
+    | Qt.WindowType.WindowTitleHint
+    | Qt.WindowType.WindowSystemMenuHint
+    | Qt.WindowType.WindowMinimizeButtonHint
+    | Qt.WindowType.WindowCloseButtonHint
+    | Qt.WindowType.WindowStaysOnTopHint
+)
+_TOPLEVEL_WINDOW_DESIRED_FLAGS = (
+    Qt.WindowType.Window
+    | Qt.WindowType.WindowTitleHint
+    | Qt.WindowType.WindowSystemMenuHint
+    | Qt.WindowType.WindowMinimizeButtonHint
+    | Qt.WindowType.WindowCloseButtonHint
+)
+
+
+def _configure_toplevel_window_flags(window) -> None:
+    """仅在窗口标志尚未就绪时设置一次普通顶层窗标志。
+
+    注意：在 Windows + QtWebEngine 下，对已创建的窗口重复调用 setWindowFlags
+    会销毁并重建底层 Win32 HWND 与 D3D 交换链，造成 300~600ms 明显黑屏/卡顿。
+    """
+    current = window.windowFlags()
+    if (current & _TOPLEVEL_WINDOW_CHECK_MASK) == _TOPLEVEL_WINDOW_DESIRED_FLAGS:
+        return
+    flags = (current & ~_TOPLEVEL_WINDOW_CHECK_MASK) | _TOPLEVEL_WINDOW_DESIRED_FLAGS
+    window.setWindowFlags(flags)
 
 
 def _present(window) -> None:
@@ -27,41 +63,18 @@ def _present(window) -> None:
     这些窗口都不 parent 给桌宠（桌宠是 Tool 窗、不进任务栏），否则会跟着桌宠
     一起从任务栏消失，被别的程序盖住后只能先点桌宠才能找回。
     """
-    # 把窗口类型显式重置成普通 Window（出现在任务栏 / Alt-Tab）：
-    # parentless 的 QDialog 默认类型是 Dialog，在 Windows 上不进任务栏；
-    # 必须清掉类型掩码位再设 Window，否则配置窗被盖住后只能靠点桌宠找回。
-    flags = window.windowFlags()
-    flags &= ~Qt.WindowType.WindowType_Mask
-    flags |= Qt.WindowType.Window
-    flags |= Qt.WindowType.WindowTitleHint
-    flags |= Qt.WindowType.WindowSystemMenuHint
-    flags |= Qt.WindowType.WindowMinimizeButtonHint
-    flags |= Qt.WindowType.WindowCloseButtonHint
-    flags &= ~Qt.WindowType.WindowStaysOnTopHint
-    window.setWindowFlags(flags)
-    window.setWindowFlag(Qt.WindowType.WindowTitleHint, True)
-    window.setWindowFlag(Qt.WindowType.WindowSystemMenuHint, True)
-    window.setWindowFlag(Qt.WindowType.WindowMinimizeButtonHint, True)
-    window.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, True)
-    window.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, False)
-    window.show()
+    _configure_toplevel_window_flags(window)
+    if window.isMinimized():
+        window.showNormal()
+    elif not window.isVisible():
+        window.show()
     window.raise_()
     window.activateWindow()
 
 
-def _make_icon() -> QIcon:
-    """无 assets 时运行时画一个 32x32 图标给托盘。"""
-    pm = QPixmap(32, 32)
-    pm.fill(QColor(0, 0, 0, 0))
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setBrush(QColor(80, 120, 200))
-    p.setPen(QColor(0, 0, 0, 0))
-    p.drawEllipse(2, 2, 28, 28)
-    p.setPen(QColor(255, 255, 255))
-    p.drawText(pm.rect(), Qt.AlignmentFlag.AlignCenter, "AI")
-    p.end()
-    return QIcon(pm)
+def _make_icon(state: str = "idle") -> QIcon:
+    """绘制跟随当前品牌主色与运行状态的 64x64 矢量托盘图标。"""
+    return make_tray_icon(state=state)
 
 
 class TrayController(QObject):
@@ -82,33 +95,44 @@ class TrayController(QObject):
         self._on_workspace_changed = on_workspace_changed
         self._on_vision_changed = on_vision_changed
         self._workspace_manager = workspace_manager
-        from personai.admin.desktop import AdminLauncher, DesktopAdminBridge
-        self._admin_launcher = AdminLauncher(self)
+        from personai.admin.desktop import DesktopAdminBridge
         self._admin_bridge = DesktopAdminBridge(self)
         self._task_canvas = None
         if hasattr(pet_window, "meeting_requested"):
             pet_window.meeting_requested.connect(self._open_task_canvas)
-        # 桌宠右键「⚙ 设置」/ 聊天框「⚙」都汇到这里,和托盘菜单同一个入口:
-        # 设置只有一份(Web 管理后台),三个入口避免互相矛盾的第二套配置窗。
+        if hasattr(pet_window, "life_requested"):
+            pet_window.life_requested.connect(lambda: self._open_task_canvas("life"))
+        # 桌宠右键「⚙ 设置」/ 聊天框「⚙」与托盘菜单统一打开桌宠空间内的居中设置弹窗，
+        # 不再弹出第二个独立的「PersonAI 管理后台」窗口。
         if hasattr(pet_window, "settings_requested"):
             pet_window.settings_requested.connect(self._open_web_admin)
-        self.tray = QSystemTrayIcon(_make_icon(), parent=pet_window)
-        self.tray.setToolTip("PersonAI Assistant")
+        setattr(pet_window, "_quit_handler", self._request_quit)
+        if hasattr(pet_window, "quit_requested"):
+            pet_window.quit_requested.connect(self._request_quit)
+        if hasattr(pet_window, "passthrough_changed"):
+            pet_window.passthrough_changed.connect(self._on_pet_passthrough_changed)
+        self.tray = QSystemTrayIcon(_make_icon("idle"), parent=pet_window)
+        self.tray.setToolTip(f"{assistant_display_name()} · PersonAI")
 
-        menu = QMenu()
+        menu = create_styled_menu()
+        self._status_header = menu.addAction(f"● {assistant_display_name()} · 运行中")
+        self._status_header.setEnabled(False)
         self._project_action = menu.addAction("当前项目：未设置")
         self._project_action.setEnabled(False)
         menu.addSeparator()
 
-        act_meeting = menu.addAction("打开桌宠空间")
+        act_meeting = menu.addAction("打开工作台")
         act_meeting.triggered.connect(self._open_task_canvas)
-        act_settings = menu.addAction("⚙ Web 管理后台")
-        act_settings.triggered.connect(self._open_web_admin)
-        self._act_show = menu.addAction("显示／找回桌宠")
-        self._act_show.triggered.connect(self._show_pet)
-        self._act_hide = menu.addAction("隐藏桌宠")
-        self._act_hide.triggered.connect(self._hide_pet)
-        self._act_voice = menu.addAction("🔊 语音朗读")
+        self._act_pet_toggle = menu.addAction("关闭桌宠")
+        self._act_pet_toggle.triggered.connect(self._toggle_pet_visibility)
+        self._act_chat = menu.addAction("展开桌宠对话")
+        self._act_chat.triggered.connect(self._open_chat)
+        menu.addSeparator()
+
+        self._act_passthrough = menu.addAction("鼠标穿透（半透明防挡屏）")
+        self._act_passthrough.setCheckable(True)
+        self._act_passthrough.toggled.connect(self._toggle_passthrough)
+        self._act_voice = menu.addAction("语音朗读")
         self._act_voice.setCheckable(True)
         self._act_voice.toggled.connect(self._toggle_voice)
         self._act_vision = menu.addAction("后台屏幕感知（定时截图）")
@@ -116,6 +140,19 @@ class TrayController(QObject):
         self._act_vision.setEnabled(callable(self._on_vision_changed))
         self._act_vision.toggled.connect(self._toggle_vision)
         menu.addSeparator()
+
+        from personai.desktop.remote_pet import RemotePetConnection
+
+        self._remote = RemotePetConnection(self)
+        self._remote_dialog = None
+        self._remote.changed.connect(self._update_server_pet)
+        self._remote.notice.connect(self._server_notice)
+        if hasattr(pet_window, "server_status_requested"):
+            pet_window.server_status_requested.connect(self._open_server_pet)
+        server = menu.addAction("服务器桌宠…")
+        server.triggered.connect(self._open_server_pet)
+        act_settings = menu.addAction("设置…")
+        act_settings.triggered.connect(self._open_web_admin)
         act_quit = menu.addAction("退出")
         act_quit.triggered.connect(self._request_quit)
 
@@ -125,6 +162,35 @@ class TrayController(QObject):
         self.tray.activated.connect(self._on_activated)
         self._message_requested.connect(self._show_message_main)
         self.tray.show()
+        self._remote.restore()
+
+    def _open_server_pet(self):
+        from personai.desktop.remote_pet_dialog import RemotePetDialog
+
+        if self._remote_dialog is None:
+            self._remote_dialog = RemotePetDialog(self._remote, self._pet)
+        self._remote_dialog.show()
+        self._remote_dialog.raise_()
+        self._remote_dialog.activateWindow()
+
+    def _server_label(self) -> str:
+        c = self._remote
+        if not c.base:
+            return ""
+        if not c.online:
+            return c.status
+        s = c.snapshot
+        return f"{s['name']} · {s['label']} · {s['moodLabel']}"
+
+    def _update_server_pet(self):
+        c = self._remote
+        self._pet.set_server_status(c.snapshot.get("state", "") if c.online else "", self._server_label())
+        self.refresh_tray_icon()
+
+    def _server_notice(self, text):
+        self._pet.show_server_notice(text)
+        if self._pet.isHidden() or self._pet.chat.isVisible():
+            self.show_message("服务器桌宠", text)
 
     def show_message(self, title: str, body: str = "") -> None:
         """系统通知（notification_service 通过它发；托盘不可用时静默）。
@@ -145,43 +211,52 @@ class TrayController(QObject):
 
     @staticmethod
     def _tray_confirm(title: str, message: str) -> bool:
-        """手动构造 QMessageBox，避免深色主题下文字不可见。"""
-        dialog = QMessageBox()
-        dialog.setWindowTitle(title)
-        dialog.setIcon(QMessageBox.Icon.Question)
-        dialog.setTextFormat(Qt.TextFormat.PlainText)
-        dialog.setText(message)
-        dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-        dialog.setDefaultButton(QMessageBox.StandardButton.No)
-        dialog.setStyleSheet(
-            "QMessageBox{background:#2d2d30;color:#e8eaed}"
-            "QMessageBox QLabel{color:#e8eaed}"
-            "QMessageBox QPushButton{min-width:72px;min-height:28px;border:1px solid #5a5a5e;"
-            "border-radius:4px;background:#3c3c3c;color:#e8eaed;padding:0 16px}"
-            "QMessageBox QPushButton:hover{background:#505050;border-color:#7a7a7e}"
-        )
-        return dialog.exec() == QMessageBox.StandardButton.Yes
+        return show_themed_message_box(title, message, confirm=True)
 
     @staticmethod
     def _tray_warning(title: str, message: str) -> None:
-        """手动构造 QMessageBox.warning 替代，避免深色主题下文字不可见。"""
-        dialog = QMessageBox()
-        dialog.setWindowTitle(title)
-        dialog.setIcon(QMessageBox.Icon.Warning)
-        dialog.setTextFormat(Qt.TextFormat.PlainText)
-        dialog.setText(message)
-        dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
-        dialog.setDefaultButton(QMessageBox.StandardButton.Ok)
-        dialog.setStyleSheet(
-            "QMessageBox{background:#2d2d30;color:#e8eaed}"
-            "QMessageBox QLabel{color:#e8eaed}"
-            "QMessageBox QPushButton{min-width:72px;min-height:28px;border:1px solid #5a5a5e;"
-            "border-radius:4px;background:#3c3c3c;color:#e8eaed;padding:0 16px}"
-            "QMessageBox QPushButton:hover{background:#505050;border-color:#7a7a7e}"
+        show_themed_message_box(title, message, warning=True)
+
+    def refresh_tray_icon(self) -> None:
+        hidden = self._pet.isHidden()
+        passthrough = bool(getattr(self._pet, "click_passthrough", False))
+        busy = bool(getattr(getattr(self._pet, "chat", None), "_busy", False)) or bool(
+            getattr(self._workspace_manager, "has_running_tasks", lambda: False)()
         )
-        dialog.exec()
+        if self._remote.base:
+            busy = self._remote.online and self._remote.snapshot.get("state") in {"working", "waiting"}
+        state = "hidden" if hidden else "passthrough" if passthrough else "busy" if busy else "idle"
+        self.tray.setIcon(_make_icon(state))
+        pet_name = assistant_display_name()
+        state_label = {
+            "hidden": "桌宠已关闭",
+            "passthrough": "鼠标穿透中（点击恢复）",
+            "busy": "思考执行中",
+            "idle": "在线陪伴中",
+        }[state]
+        if self._remote.base:
+            state_label = self._server_label()
+            pet_name = "服务器"
+        self.tray.setToolTip(f"{pet_name} · {state_label}")
+        if hasattr(self, "_status_header"):
+            self._status_header.setText(f"● {pet_name} · {state_label}")
+
+    def _on_pet_passthrough_changed(self, enabled: bool) -> None:
+        self._act_passthrough.blockSignals(True)
+        self._act_passthrough.setChecked(bool(enabled))
+        self._act_passthrough.blockSignals(False)
+        self.refresh_tray_icon()
+        if enabled:
+            self.show_message("已开启鼠标穿透", "桌宠现已半透明防遮挡；左键点击系统托盘图标即可恢复互动。")
+
+    def _toggle_passthrough(self, checked: bool) -> None:
+        setter = getattr(self._pet, "set_click_passthrough", None)
+        if callable(setter):
+            setter(bool(checked))
+        self.refresh_tray_icon()
 
     def _refresh_menu_status(self) -> None:
+        self.refresh_tray_icon()
         active = workspaces.get_active()
         if active is None:
             self._project_action.setText("当前项目：未设置")
@@ -192,11 +267,13 @@ class TrayController(QObject):
             self._project_action.setText(f"当前项目：{name}{suffix}")
 
         hidden = self._pet.isHidden()
-        # Qt 的 isHidden() 只反映 hide() 状态；窗口可能仍是 visible，
-        # 但被全屏程序遮住、最小化或移到另一块屏幕。找回入口必须始终可用。
-        self._act_show.setEnabled(True)
-        self._act_show.setText("显示／找回桌宠" if not hidden else "显示桌宠")
-        self._act_hide.setEnabled(not hidden)
+        self._act_pet_toggle.setText("打开桌宠" if hidden else "关闭桌宠")
+        self._act_chat.setVisible(not hidden)
+        self._act_passthrough.setVisible(not hidden)
+
+        self._act_passthrough.blockSignals(True)
+        self._act_passthrough.setChecked(bool(getattr(self._pet, "click_passthrough", False)))
+        self._act_passthrough.blockSignals(False)
 
         from personai.config import load_app_config
 
@@ -238,6 +315,16 @@ class TrayController(QObject):
         finally:
             self._refresh_menu_status()
 
+    def _toggle_live2d(self, checked: bool) -> None:
+        from personai.desktop import live2d_library
+
+        try:
+            live2d_library.set_render_enabled(bool(checked))
+        except Exception as exc:  # noqa: BLE001
+            self._tray_warning("Live2D 渲染开关切换失败", str(exc))
+        finally:
+            self._refresh_menu_status()
+
     @serialized_app_config
     def _toggle_voice(self, checked: bool) -> None:
         from personai.config import load_app_config
@@ -251,17 +338,39 @@ class TrayController(QObject):
             pass
 
     def _on_activated(self, reason) -> None:
-        if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            from personai.config import is_companion_live2d_enabled
+            if not getattr(self._pet, "click_passthrough", False) and not is_companion_live2d_enabled():
+                self._open_task_canvas()
+                return
             self._open_chat()
 
+    def _toggle_pet_visibility(self) -> None:
+        if self._pet.isHidden():
+            self._show_pet()
+        else:
+            self._hide_pet()
+
     def _show_pet(self) -> None:
-        """显示桌宠；若被拖出屏幕则复位右下角。"""
+        """显示桌宠；若关闭了 Live2D 渲染则先自动恢复，若开启了鼠标穿透则自动解除。"""
+        from personai.config import is_companion_live2d_enabled
+        if not is_companion_live2d_enabled():
+            from personai.desktop import live2d_library
+            live2d_library.set_render_enabled(True)
+        if getattr(self._pet, "click_passthrough", False):
+            setter = getattr(self._pet, "set_click_passthrough", None)
+            if callable(setter):
+                setter(False)
         ensure = getattr(self._pet, "ensure_visible", None)
         if callable(ensure):
             ensure()
         else:
             self._pet.show()
             self._pet.raise_()
+        self.refresh_tray_icon()
 
     def _hide_pet(self) -> None:
         hide = getattr(self._pet, "request_hide", None)
@@ -269,6 +378,7 @@ class TrayController(QObject):
             hide()
         else:
             self._pet.hide()
+        self.refresh_tray_icon()
 
     def _open_chat(self) -> None:
         """托盘图标双击：把桌宠带到前台并展开聊天（菜单里不再单列，桌宠右键有同款）。"""
@@ -277,14 +387,9 @@ class TrayController(QObject):
         self._pet.raise_()
         self._pet.activateWindow()
 
-    def _open_web_admin(self) -> None:
-        """Restore the standalone management window without losing edits."""
-        self._admin_launcher.open()
-
-    def _open_task_canvas(self) -> None:
-        """打开桌宠空间。"""
+    def _ensure_task_canvas(self):
         if self._workspace_manager is None:
-            return
+            return None
         canvas = self._task_canvas
         # 关闭过的画布在 closeEvent 里拆掉了 WebEngine(view=None),
         # 复用只会弹出一个空壳窗——丢弃重建,让前端完整重新加载。
@@ -296,18 +401,55 @@ class TrayController(QObject):
 
             canvas = TaskCanvasWindow(self._workspace_manager, None)
             self._task_canvas = canvas
-            canvas.admin_requested.connect(self._admin_launcher.open)
+            canvas.admin_requested.connect(self._open_settings)
             destroyed = getattr(canvas, "destroyed", None)
             if destroyed is not None:
                 destroyed.connect(
-                    lambda _obj=None, owned=canvas: self._forget_task_canvas(
-                        owned
-                    )
+                    lambda _obj=None, owned=canvas: self._forget_task_canvas(owned)
                 )
+        return canvas
+
+    def _open_settings(self, page: str = "general") -> None:
+        """唤醒桌宠空间并打开内嵌居中设置弹窗。"""
+        target = str(page or "general").strip() or "general"
+        canvas = self._ensure_task_canvas()
+        if canvas is None:
+            return
+        show_settings = getattr(canvas, "show_settings", None)
+        if callable(show_settings):
+            show_settings(target)
+        _present(canvas)
+
+    def prewarm_task_canvas(self) -> None:
+        """空闲后台静默初始化桌宠空间 WebEngine（不弹窗），消除首次点『设置/工作台』的冷启动卡顿。"""
+        if self._workspace_manager is None or self._task_canvas is not None:
+            return
+        try:
+            canvas = self._ensure_task_canvas()
+            if canvas is None:
+                return
+            _configure_toplevel_window_flags(canvas)
+            canvas.hide()
+            if getattr(canvas, "bridge", None) is not None:
+                canvas.bridge.set_snapshot_active(False)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _open_web_admin(self, page: object = None) -> None:
+        """兼容入口（托盘菜单 / 桌宠右键 / 首次启动引导）：统一汇入桌宠空间设置弹窗。"""
+        target = page if isinstance(page, str) and page.strip() else "general"
+        self._open_settings(target)
+
+    def _open_task_canvas(self, page: object = None) -> None:
+        """打开桌宠空间。"""
+        canvas = self._ensure_task_canvas()
+        if canvas is None:
+            return
         show_workspace = getattr(canvas, "show_workspace", None)
         if callable(show_workspace):
-            show_workspace()
-        _present(self._task_canvas)
+            target = page if isinstance(page, str) and page.strip() else ""
+            show_workspace(target)
+        _present(canvas)
 
     def _forget_task_canvas(self, canvas) -> None:
         """Only clear the exact window that was destroyed.
@@ -358,6 +500,9 @@ class TrayController(QObject):
         if getattr(self, "_did_shutdown", False):
             return
         self._did_shutdown = True
+        self._remote.stop()
+        if self._remote_dialog is not None:
+            self._remote_dialog.close()
         # stop() 会发出 TTS finished；必须先禁止聊天重新监听。
         chat = getattr(self._pet, "chat", None)
         if chat is not None:
@@ -377,7 +522,6 @@ class TrayController(QObject):
                 teardown()
 
         windows = [self._task_canvas]
-        self._admin_launcher.close()
         self._admin_bridge.close()
         for window in windows:
             if window is not None:
