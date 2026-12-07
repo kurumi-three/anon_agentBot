@@ -720,6 +720,10 @@ class AgentHost:
                                    or delegation.parent_turn != parent_turn_id):
             raise ValueError("子任务需要本轮父会话委派")
         target = self._require_target(target_id)
+        if kind == "subagent" and delegation.review_config is not None:
+            review = delegation.review_config
+            target = {**target, "providerId": review.provider_id, "defaultModel": review.model,
+                      "capabilities": {**(target.get("capabilities") or {}), "tools": review.supports_tools}}
         launch_spec = harness_spec or {}
         requested_runtime = str(launch_spec.get("runtimeKind") or "").strip()
         if requested_runtime and requested_runtime not in {"chat_api", "codex_cli"}:

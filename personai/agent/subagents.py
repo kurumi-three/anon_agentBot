@@ -4,12 +4,13 @@ from __future__ import annotations
 import json
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from personai.agent import artifacts, tool_context, tool_evidence
 from personai.agent.runtime import RuntimeEvents, RuntimeLaunchError
 from personai.common.redaction import redact_text
+from personai.providers.model_config import ModelConfig, is_non_chat_model, load_providers
 from personai.security.injection import mark_tainted, turn_tainted
 from personai.tools.capabilities import ToolCapabilities
 from personai.tools.policy_engine import PermissionOutcome
@@ -18,9 +19,25 @@ from personai.tools.types import ToolResult, ToolSpec
 
 TOOLS = frozenset({"list_files", "read_file", "search_workspace", "web_search", "web_fetch",
                    "write_file", "edit_file", "run_command"})
+REVIEW_TOOLS = frozenset({"list_files", "read_file", "search_workspace", "web_search", "web_fetch"})
 DELEGATION_SECONDS = 600
 DEFAULT_SUBAGENT_ROUNDS = 32
 MAX_OUTPUT_TOKENS = 2048
+
+
+def _review_config(selector: str) -> ModelConfig:
+    providers = [p for p in load_providers()
+                 if p.id and p.enabled and p.base_url and p.model and not is_non_chat_model(p.model, p.name)]
+    matches = [p for p in providers if p.id == selector]
+    if not matches:
+        key = selector.casefold()
+        matches = [p for p in providers if key in (p.name.casefold(), p.model.casefold())]
+    if len(matches) == 1:
+        return matches[0].as_model_config()
+    if matches:
+        raise ValueError("审查模型名称匹配多个配置，请指定配置 ID：" + "、".join(p.id for p in matches))
+    choices = "、".join(f"{p.name or p.model} ({p.id})" for p in providers)
+    raise ValueError("找不到已启用的审查模型。可选配置：" + (choices or "无，请先在语言模型设置中配置。"))
 
 
 @dataclass
@@ -39,6 +56,8 @@ class Delegation:
     max_rounds: int
     tainted: bool
     deadline: float = float("inf")
+
+    review_config: ModelConfig | None = field(default=None, repr=False, compare=False)
 
     def refusal(self, call, spec, evaluate) -> str:
         if self.stopped():
@@ -85,8 +104,17 @@ class Subagents:
 
         def run(args, stopped):
             task = args.get("task")
-            if not isinstance(task, str) or not task.strip() or len(task) > 6000 or set(args) != {"task"}:
+            if not isinstance(task, str) or not task.strip() or len(task) > 6000 or set(args) - {"task", "review_model"}:
                 return ToolResult(False, "", "请提供 1 至 6000 字符的子任务说明。")
+            review = None
+            if "review_model" in args:
+                selector = args["review_model"]
+                if not isinstance(selector, str) or not selector.strip():
+                    return ToolResult(False, "", "review_model 需要填写模型名、配置名称或配置 ID。")
+                try:
+                    review = _review_config(selector.strip())
+                except (OSError, ValueError) as exc:
+                    return ToolResult(False, "", str(exc))
             if tool_context.current() != (request.session_id, request.turn_id):
                 return ToolResult(False, "", "委派工具所属轮次已改变。")
             with self._lock:
@@ -102,7 +130,7 @@ class Subagents:
                 if rounds <= 0 or seconds <= 0:
                     return ToolResult(False, "", "subagent_budget_exhausted: 本轮委派预算已用完，请根据已保存的子任务进度继续处理。")
                 return self._run(request, plan, task.strip(), stopped,
-                                 max_rounds=rounds, seconds=seconds, record_step=record_step)
+                                 max_rounds=rounds, seconds=seconds, record_step=record_step, review=review)
             finally:
                 usage.used_seconds += time.monotonic() - started
                 with self._lock:
@@ -112,14 +140,18 @@ class Subagents:
             name="spawn_subagent", display_name="委派子任务",
             description="把独立调研或批处理交给一个有独立上下文的子任务，同步等待并取得摘要及产物引用。"
                         "继承父任务剩余轮次，同轮委派累计最多运行 10 分钟。预算耗尽时返回已有进度和停止原因。"
-                        "在 task 中给出所需路径、目标和验收标准。简单查询直接使用对应工具。",
-            parameters={"type": "object", "properties": {"task": {"type": "string", "maxLength": 6000}},
+                        "在 task 中给出所需路径、目标和验收标准。简单查询直接使用对应工具。"
+                        "用户点名审查模型时用 review_model 指定，向它提供待审文件或改动及原始要求。",
+            parameters={"type": "object", "properties": {
+                            "task": {"type": "string", "maxLength": 6000},
+                            "review_model": {"type": "string", "description": "只读审查用的已启用语言模型配置 ID、配置名称或模型名。省略时按普通子任务委派。"},
+                        },
                         "required": ["task"], "additionalProperties": False},
             capabilities=ToolCapabilities(), untrusted_output=True, remote_guest_allowed=False,
             handler=lambda args: run(args, lambda: False), cancellable_handler=run,
         )
 
-    def _run(self, request, plan, task, stopped, *, max_rounds, seconds, record_step):
+    def _run(self, request, plan, task, stopped, *, max_rounds, seconds, record_step, review: ModelConfig | None = None):
         parent = self._host.get_session(request.session_id)
         if not parent or parent.get("parent_session_id") or stopped():
             return ToolResult(False, "", "父任务已停止或不能继续委派。")
@@ -127,9 +159,10 @@ class Subagents:
         def expired():
             return stopped() or time.monotonic() >= deadline
 
+        allowed_tools = REVIEW_TOOLS if review else TOOLS
         grant = Delegation(request.session_id, request.turn_id, request.workspace_root,
-                           {s.name: s for s in plan.registry.list_specs() if s.name in TOOLS},
-                           expired, max_rounds, turn_tainted(), deadline)
+                           {s.name: s for s in plan.registry.list_specs() if s.name in allowed_tools},
+                           expired, max_rounds, turn_tainted(), deadline, review)
         done = threading.Event()
         child_tainted = threading.Event()
         partial_output = ""
@@ -149,19 +182,25 @@ class Subagents:
                 child_tainted.set()
             done.set()
 
+        prompt = "完成交给你的子任务，用简短摘要说明结果、证据和未完成事项。"
+        spec = {"runtimeKind": "chat_api", "approvalAvailable": False, "pauseOnToolBudget": True}
+        if review:
+            prompt = "独立审查交付内容，对照原始要求核对证据，报告具体问题、文件位置和未验证项。"
+            spec["reviewModel"] = {"providerId": review.provider_id, "model": review.model}
+        review_secrets = (review.api_key,) if review and review.api_key else ()
         try:
             child = self._host.start_agent(
                 parent["agent_target_id"], content=task, title=task[:80],
-                system_prompt="完成交给你的子任务，用简短摘要说明结果、证据和未完成事项。",
+                system_prompt=prompt,
                 workspace_id=parent["workspace_id"], kind="subagent", parent_session_id=request.session_id,
                 parent_turn_id=request.turn_id, mode=request.mode, timeout=request.timeout,
                 max_tokens=min(request.max_tokens or MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS),
-                harness_spec={"runtimeKind": "chat_api", "approvalAvailable": False, "pauseOnToolBudget": True},
+                harness_spec=spec,
                 events=RuntimeEvents(on_finished=finished, on_delta=on_delta, on_step_start=on_step_start),
                 delegation=grant,
             )
         except RuntimeLaunchError as exc:
-            return ToolResult(False, "", f"子任务启动失败（{exc.session_id} / {exc.turn_id}）：{redact_text(exc)}")
+            return ToolResult(False, "", f"子任务启动失败（{exc.session_id} / {exc.turn_id}）：{redact_text(exc, secrets=review_secrets)}")
 
         sid, tid = child["sessionId"], child["turnId"]
         reason = ""
@@ -192,14 +231,16 @@ class Subagents:
         recent = tool_evidence.page(sid, limit=5)["items"]
         payload = {"sessionId": sid, "turnId": tid, "status": outcome["status"],
                    "stopReason": stop_reason or outcome["status"],
-                   "summary": redact_text(reason or outcome["error"] or outcome["response"], limit=2000),
-                   "progress": redact_text(outcome["response"] or partial_output, limit=2000),
+                   "summary": redact_text(reason or outcome["error"] or outcome["response"], secrets=review_secrets, limit=2000),
+                   "progress": redact_text(outcome["response"] or partial_output, secrets=review_secrets, limit=2000),
                    "budget": {"maxRounds": max_rounds, "usedRounds": steps, "seconds": round(seconds, 2)},
                    "recentTools": [{"name": item["tool_name"], "status": item["status"],
-                                    "summary": redact_text(item["result_summary"] or item["error"], limit=500)}
+                                    "summary": redact_text(item["result_summary"] or item["error"], secrets=review_secrets, limit=500)}
                                    for item in reversed(recent)],
-                   "artifacts": [{"id": item["id"], "path": redact_text(item["path"], limit=240)}
+                   "artifacts": [{"id": item["id"], "path": redact_text(item["path"], secrets=review_secrets, limit=240)}
                                  for item in receipts]}
+        if review:
+            payload["reviewModel"] = spec["reviewModel"]
         content = json.dumps(payload, ensure_ascii=False)
         ok = outcome["ok"] and not reason
         return ToolResult(ok, content, "" if ok else content)

@@ -404,7 +404,10 @@ class ChatApiRuntimeHandle:
             return self._turn_config
         target = getattr(self.request, "target", None) or {}
         provider_id = str(target.get("providerId") or "").strip()
-        if provider_id:
+        review = getattr(self.request.delegation, "review_config", None)
+        if review is not None:
+            self._candidates = [review]
+        elif provider_id:
             config = self._resolve_by_id(provider_id)
             if config is None:
                 raise RuntimeError(

@@ -123,6 +123,15 @@ class Provider:
     max_tokens: Optional[int] = None
     reasoning_effort: str = 'default'
 
+    def as_model_config(self) -> ModelConfig:
+        return ModelConfig(
+            self.base_url, self.api_key, self.model, self.temperature,
+            provider_id=self.id, provider_name=self.name, protocol=self.protocol,
+            thinking_mode=self.thinking_mode, reasoning_effort=self.reasoning_effort,
+            supports_tools=self.supports_tools, supports_images=self.supports_images,
+            context_window=self.context_window, max_tokens=self.max_tokens,
+        )
+
     def __repr__(self) -> str:
         return (
             f"Provider(id={self.id!r}, name={self.name!r}, base_url={self.base_url!r}, "
@@ -288,11 +297,7 @@ def resolve_model_config(mode: Mode = "default") -> ModelConfig:
             selected_id = _resolve_id_from_files(mode)
             active = _get_active_provider(providers, selected_id)
             if active and active.base_url and active.model:
-                return ModelConfig(
-                    active.base_url, active.api_key, active.model, active.temperature,
-                    provider_id=active.id, provider_name=active.name, protocol=active.protocol, thinking_mode=active.thinking_mode,
-                    reasoning_effort=active.reasoning_effort, supports_tools=active.supports_tools, supports_images=active.supports_images, context_window=active.context_window, max_tokens=active.max_tokens,
-                )
+                return active.as_model_config()
     except Exception as e:  # 读取失败静默回退 env，不阻塞
         _log.warning(f"读配置失败，回退 env: {e}")
     return _from_env(mode)
@@ -309,11 +314,7 @@ def resolve_model_config_by_id(provider_id: Optional[str]) -> Optional[ModelConf
     try:
         for p in load_providers():
             if p.id == provider_id and p.base_url and p.model and not is_non_chat_model(p.model, p.name):
-                return ModelConfig(
-                    p.base_url, p.api_key, p.model, p.temperature,
-                    provider_id=p.id, provider_name=p.name, protocol=p.protocol, thinking_mode=p.thinking_mode,
-                    reasoning_effort=p.reasoning_effort, supports_tools=p.supports_tools, supports_images=p.supports_images, context_window=p.context_window, max_tokens=p.max_tokens,
-                )
+                return p.as_model_config()
     except Exception as e:  # noqa: BLE001
         _log.warning(f"按 id 解析配置失败: {e}")
     return None
