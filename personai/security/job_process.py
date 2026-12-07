@@ -39,8 +39,7 @@ _JOB_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 
 
 class JobProcessError(RuntimeError):
-    """The command could not be started. ``stage`` names the step that failed;
-    nothing was left running."""
+    """A command startup or lifecycle failure. ``stage`` identifies the failed step."""
 
     def __init__(self, stage: str, message: str, *, winerror: Optional[int] = None) -> None:
         self.stage = stage
@@ -50,7 +49,7 @@ class JobProcessError(RuntimeError):
 
 @dataclass(frozen=True)
 class ProcessOutcome:
-    # "exit": the process ended by itself; "timeout" or "cancelled": the Job was ended.
+    # "exit": the command ended; "timeout" or "cancelled": its owner stopped it.
     reason: str
     exit_code: Optional[int]
     output: str
@@ -131,7 +130,7 @@ def environment_from(names: Iterable[str], source: Optional[Mapping[str, str]] =
     return out
 
 
-class _Collector:
+class OutputCollector:
     """Keeps the first and last bytes of a stream and counts everything.
 
     Each end keeps ``max_chars // 2`` characters' worth of bytes at up to 4
@@ -269,7 +268,7 @@ def run(command_line: str, *, cwd: Path | str, env: Mapping[str, str], timeout: 
 
     import msvcrt  # local: Windows-only
 
-    collector = _Collector(max_chars)
+    collector = OutputCollector(max_chars)
     output_lock = threading.Lock()
     reader_fd = msvcrt.open_osfhandle(out_rd.value, os.O_RDONLY)
 

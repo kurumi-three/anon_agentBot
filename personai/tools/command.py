@@ -1,15 +1,15 @@
-"""run_command: unified Windows PowerShell command execution with Job Object lifecycle.
+"""run_command: platform shell execution with host-owned process lifecycle.
 
 Replaces the former split between the AppContainer ``run_command`` and the
 separate ``run_shell`` tool:
 
-- Every launch runs hidden (``CREATE_NO_WINDOW``) inside a Windows Job Object
-  with a sanitized environment (no PersonAI API keys or data-dir paths) and
-  kills the entire child process tree on timeout or cancellation.
+- Windows uses PowerShell inside a hidden Job Object. POSIX uses /bin/sh in
+  a new process group. Both receive a sanitized environment and terminate their
+  owned processes on timeout, cancellation and normal shell exit.
 - Permission tiers follow DeepSeek Harness:
   * ``read-only`` (and ``pet`` / ``qq-owner`` sessions): asks for user
     confirmation before each command, binding the command text, resolved working
-    directory and PowerShell executable.
+    directory and shell executable.
   * ``workspace-write``: runs directly without confirmation inside the session's
     workspace root (full access to PATH toolchains, localhost services and
     ``.git``); asks for confirmation if ``working_directory`` is outside the
@@ -58,6 +58,11 @@ ENVIRONMENT = (
     "USERNAME", "USERDOMAIN", "COMPUTERNAME", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS",
 )
 
+POSIX_ENVIRONMENT = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TZ")
+SHELL_NAME = "Windows PowerShell 5.1" if os.name == "nt" else "POSIX sh"
+COMMAND_SYNTAX = "PowerShell" if os.name == "nt" else "POSIX sh"
+PROCESS_SCOPE = "整个进程树" if os.name == "nt" else "命令进程组"
+
 PARSE_MARKER = "PERSONAI-COMMAND-PARSE-ERROR"
 
 # Fixed wrapper: parses the base64 UTF-16LE command via ScriptBlock::Create
@@ -74,16 +79,30 @@ _WRAPPER = (
     "exit ([int]$LASTEXITCODE)"
 )
 
+# The command and marker are positional arguments, never interpolated into this
+# wrapper. Parse the whole script before executing it, including multiline input.
+_POSIX_WRAPPER = r"""error=$(printf '%s\n' "$1" | /bin/sh -n 2>&1)
+if [ "$?" -ne 0 ]; then
+    printf '%s\n%s\n' "$2" "$error"
+    exit 2
+fi
+exec /bin/sh -c -- "$1"
+"""
+
+
 DESCRIPTION = (
-    "用 Windows PowerShell 5.1 运行一条命令并返回输出（跑测试、构建、git 操作、安装依赖、"
+    f"用 {SHELL_NAME} 运行一条命令并返回输出（跑测试、构建、git 操作、安装依赖、"
     "执行自动化脚本等）。工作区可写（workspace-write）会话在项目目录内直接运行无需确认；"
     "完全访问（danger-full-access）会话在任意目录直接运行无需确认；只读（read-only）会话"
-    "或超出工作区目录时会先向用户请求一次确认。command 写一条完整的 PowerShell 命令；"
+    f"或超出工作区目录时会先向用户请求一次确认。command 写一条完整的 {COMMAND_SYNTAX} 命令；"
     "working_directory 可选（相对会话工作区或已存在的绝对目录，省略时使用会话工作区）。"
     f"命令不能等待标准输入，默认运行时限 {TIMEOUT_SECONDS} 秒。"
     f"构建、安装或测试可用 timeout_seconds 指定更长时限，最多 {MAX_TIMEOUT_SECONDS} 秒。"
-    "超时或取消会自动结束整个子进程树，输出最多 32000 字。"
-    "Write-Error 这类非终止错误不会让退出码变成非零，要看输出里的错误文字。"
+    f"超时或取消会自动结束{PROCESS_SCOPE}，输出最多 32000 字。"
+    + ("已知 URL 可用 curl.exe 直接抓取，请设置连接和总超时。"
+       "Write-Error 这类非终止错误不会让退出码变成非零，要看输出里的错误文字。"
+       if os.name == "nt" else
+       "已知 URL 可用 curl 直接抓取，请设置连接和总超时。使用 POSIX sh 语法，扩展 Bash 语法需显式调用 bash（须已安装）。")
 )
 
 
@@ -91,6 +110,11 @@ def powershell_path() -> Path:
     """Windows PowerShell 5.1 under SystemRoot; never resolved from PATH."""
     root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
     return Path(root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+
+
+def shell_path() -> Path:
+    """Fixed platform shell, also bound into command approval resources."""
+    return powershell_path() if os.name == "nt" else Path("/bin/sh")
 
 
 def _session_policy() -> Optional[dict]:
@@ -125,7 +149,9 @@ def _marker(nonce: str) -> str:
     return f"{PARSE_MARKER}-{nonce}"
 
 
-def command_line(command: str, nonce: str = "0" * 16) -> str:
+def command_line(command: str, nonce: str = "0" * 16) -> str | list[str]:
+    if os.name != "nt":
+        return [str(shell_path()), "-c", _POSIX_WRAPPER, "personai-command", command, _marker(nonce)]
     payload = base64.b64encode(command.encode("utf-16-le")).decode("ascii")
     script = _WRAPPER.format(payload=payload, marker=_marker(nonce))
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
@@ -140,8 +166,10 @@ def argument_error(args: dict) -> str:
         return "command 不能为空"
     if "\0" in command:
         return "command 不能包含空字符"
-    if command_line_units(command_line(command)) > MAX_COMMAND_LINE_UNITS:
+    if os.name == "nt" and command_line_units(command_line(command)) > MAX_COMMAND_LINE_UNITS:
         return "命令太长，超过 Windows 命令行上限；请拆成几条或写成脚本文件再执行"
+    if os.name != "nt" and len(command.encode("utf-8")) > 100_000:
+        return "命令太长，超过 POSIX 单参数长度上限；请拆成几条或写成脚本文件再执行"
     if "wait_seconds" in args:
         value = args["wait_seconds"]
         if type(value) is not int or not 0 <= value <= MAX_TIMEOUT_SECONDS:
@@ -163,7 +191,7 @@ def command_resources(args: dict) -> tuple[tuple[str, str], ...]:
     """Host-resolved values bound into the approval decision."""
     return (
         (str(resolve_working_directory(args)), "command-cwd"),
-        (str(powershell_path()), "command-exe"),
+        (str(shell_path()), "command-exe"),
     )
 
 
@@ -201,6 +229,8 @@ def needs_confirmation(session_id: str, args: dict) -> bool:
 
 def confirmation_message(args: dict) -> str:
     command = str(args.get("command") or "")
+    if len(command) > 2000:
+        command = command[:2000] + f"\n…（已截断，共 {len(command)} 字符）"
     try:
         cwd = str(resolve_working_directory(args))
     except (OSError, ValueError) as exc:
@@ -209,11 +239,11 @@ def confirmation_message(args: dict) -> str:
     wait = args.get("wait_seconds", FOREGROUND_WAIT_SECONDS)
     background = f"前台等待 {wait} 秒，之后命令可继续在本会话后台运行。\n" if _job_runner.get() else ""
     return (
-        "将以当前系统用户身份运行以下 PowerShell 命令（执行后无法自动撤销，仅允许这一次）：\n"
+        f"将以当前系统用户身份运行以下 {COMMAND_SYNTAX} 命令（执行后无法自动撤销，仅允许这一次）：\n"
         f"命令：\n{command}\n"
         f"工作目录：{cwd}\n"
         f"运行时限：{timeout} 秒\n"
-        f"{background}Shell：{powershell_path()}"
+        f"{background}Shell：{shell_path()}"
     )
 
 
@@ -230,7 +260,11 @@ def tool_run_command(args: dict, should_stop: Callable[[], bool]) -> ToolResult:
     cwd = resolve_working_directory(args)
     timeout = args.get("timeout_seconds", TIMEOUT_SECONDS)
     nonce = secrets.token_hex(8)
-    env = jp.environment_from(ENVIRONMENT)
+    if os.name == "nt":
+        env = jp.environment_from(ENVIRONMENT)
+    else:
+        env = {name: os.environ[name] for name in POSIX_ENVIRONMENT if os.environ.get(name)}
+        env.setdefault("PATH", os.defpath)
     env["PYTHONIOENCODING"] = "utf-8"
     line = command_line(str(args["command"]), nonce)
 
@@ -249,19 +283,20 @@ def tool_run_command(args: dict, should_stop: Callable[[], bool]) -> ToolResult:
                           should_stop=should_stop, foreground_output=command_output_sink())
         return launch(should_stop)[1]
     except jp.JobProcessError as exc:
-        return ToolResult(False, "", f"命令没有执行：{exc}")
+        return ToolResult(False, "", f"命令执行失败：{exc}")
 
 
 def _result(outcome, nonce: str, timeout: float) -> ToolResult:
     if outcome.reason == "timeout":
-        head = f"命令运行超过 {timeout} 秒，已结束整个进程树；不会自动重试。"
+        head = f"命令运行超过 {timeout} 秒，已结束{PROCESS_SCOPE}；不会自动重试。"
         return ToolResult(False, outcome.output, head + ("\n已有输出：\n" + outcome.output if outcome.output else ""))
     if outcome.reason == "cancelled":
-        return ToolResult(False, outcome.output, "命令已取消，已结束整个进程树。已经发生的操作不会撤销。")
+        return ToolResult(False, outcome.output, f"命令已取消，已结束{PROCESS_SCOPE}。已经发生的操作不会撤销。")
     output = outcome.output
     marker = _marker(nonce)
-    if outcome.exit_code == 9009 and output.startswith(marker):
-        return ToolResult(False, "", "命令没有通过 PowerShell 语法解析，什么也没有执行：\n" + output[len(marker):].strip())
+    parse_code = 9009 if os.name == "nt" else 2
+    if outcome.exit_code == parse_code and output.startswith(marker):
+        return ToolResult(False, "", f"命令没有通过 {COMMAND_SYNTAX} 语法解析，什么也没有执行：\n" + output[len(marker):].strip())
     head = f"退出码：{outcome.exit_code}（用时 {outcome.seconds} 秒）"
     body = f"{head}\n{output}" if output else f"{head}\n（没有输出）"
     return ToolResult(outcome.exit_code == 0, body, "" if outcome.exit_code == 0 else body)
@@ -301,7 +336,7 @@ def command_spec() -> ToolSpec:
         parameters={
             "type": "object",
             "properties": {
-                "command": {"type": "string", "description": "一条完整的 PowerShell 命令"},
+                "command": {"type": "string", "description": f"一条完整的 {COMMAND_SYNTAX} 命令"},
                 "timeout_seconds": {
                     "type": "integer",
                     "minimum": 1,
@@ -325,7 +360,7 @@ def command_spec() -> ToolSpec:
         risk="medium",
         capabilities=ToolCapabilities(process=True, network=True),
         untrusted_output=True,
-        display_name="PowerShell 命令",
+        display_name=f"{COMMAND_SYNTAX} 命令",
     )
 
 
@@ -340,8 +375,8 @@ def builtin_command_spec() -> ToolSpec:
 
 
 def maybe_register_command_tool(registry: Any) -> None:
-    """Registered on Windows; channel tables and command_source narrow who sees it."""
-    if os.name != "nt":
+    """Register the platform shell; channel and session policies govern access."""
+    if os.name not in ("nt", "posix"):
         return
     spec = builtin_command_spec()
     _register_policy(spec)

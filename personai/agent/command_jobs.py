@@ -1,4 +1,4 @@
-"""Host-owned PowerShell jobs. SQLite retains receipts while the Host owns live workers."""
+"""Host-owned shell jobs. SQLite retains receipts while the Host owns live workers."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -142,8 +142,8 @@ class CommandJobs:
             job.done.wait()
 
     def recover(self):
-        # Desktop startup holds the data-directory lock. An old Job Object was
-        # closed by Windows on process exit. Never run a saved command again.
+        # Startup holds the data-directory lock. Receipts cannot prove a process
+        # survived an abrupt host exit. Mark them interrupted without replay.
         with self._lock, sessions._write_lock, sessions._connect() as conn:
             stale = [row[0] for row in conn.execute(
                 "SELECT id FROM agent_command_jobs WHERE status IN ('running','foreground')")

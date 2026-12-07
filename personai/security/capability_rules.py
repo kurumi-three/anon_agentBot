@@ -17,7 +17,7 @@ Session kinds (``classify``):
 
 Capabilities:
 
-- ``run_command``  PowerShell command tool (Job Object + permission tiers)
+- ``run_command``  platform shell tool (process lifecycle + permission tiers)
 - ``edit_project`` write_file / edit_file
 - ``mcp_plugin``   host-installed MCP / local tool plugins
 """

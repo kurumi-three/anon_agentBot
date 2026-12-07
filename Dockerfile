@@ -27,6 +27,8 @@ RUN if [ -n "$APT_MIRROR" ]; then \
     && apt-get update && apt-get install -y --no-install-recommends \
         tzdata \
         ca-certificates \
+        curl \
+        tini \
     && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime \
     && echo $TZ > /etc/timezone \
     && rm -rf /var/lib/apt/lists/* \
@@ -81,5 +83,5 @@ RUN printf '%s\n' \
 VOLUME ["/data"]
 EXPOSE 8765
 
-ENTRYPOINT ["/usr/local/bin/personai-entrypoint.sh"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/personai-entrypoint.sh"]
 CMD ["python", "main.py", "web", "--host", "0.0.0.0", "--port", "8765", "--allow-lan", "--no-open"]
