@@ -42,8 +42,8 @@ export function NewConversationComposer(props: {
       inputLabel="新对话内容" placeholder="输入消息，或粘贴图片…" focusKey={props.focusKey}
       sendLabel={props.busy ? '发送中…' : '发送'} hasImages={Boolean(props.images?.length)}
       onPasteImage={props.onPasteImage} slashCommands={props.slashCommands} canStartGoal onPlan={props.onPlan} status="当前还没有会话。" />
-    <div className="new-chat-toolbar">
-      <div className="new-chat-actions">
+    <div className="composer-meta-row new-chat-toolbar">
+      <div className="composer-meta-controls new-chat-actions">
         {props.workspace && <WorkspacePopover
           workspace={props.workspace}
           workspaces={props.workspaces}
@@ -52,7 +52,7 @@ export function NewConversationComposer(props: {
           disabled={disabled}
           onSelectWorkspace={props.onSelectWorkspace}
           onChooseWorkspace={props.onChooseWorkspace}
-        onWorkspaceInstructions={props.onWorkspaceInstructions}
+          onWorkspaceInstructions={props.onWorkspaceInstructions}
           onCreateWorkspace={props.onCreateWorkspace}
           onPickParent={props.onPickWorkspaceParent}
           onUseReadOnlyChat={() => props.onPreset('read-only')}

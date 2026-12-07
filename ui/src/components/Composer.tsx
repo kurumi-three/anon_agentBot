@@ -135,32 +135,6 @@ export function Composer(props: {
       : 'Enter 发送 · Shift + Enter 换行 · 输入 / 调用命令 · 可直接粘贴图片';
   const showPendingFallback = pendingControlCount > 0 && queuedCommands.length === 0;
   return <footer className="composer">
-    {props.filePolicy && <div className="session-file-policy">
-      {canSwitchWorkspace ? <WorkspacePopover
-        workspace={{ name: workspaceName, root: props.filePolicy.root, readScope: props.filePolicy.readScope }}
-        workspaces={props.workspaces}
-        defaultParent={props.defaultWorkspaceParent}
-        readOnlyMode={props.filePolicy.mode === 'read-only'}
-        disabled={props.bridgeReady === false || Boolean(props.policyBusy) || live}
-        onSelectWorkspace={props.onSelectWorkspace}
-        onChooseWorkspace={() => props.onChooseWorkspace?.()}
-        onWorkspaceInstructions={props.onWorkspaceInstructions}
-        onCreateWorkspace={props.onCreateWorkspace}
-        onPickParent={props.onPickWorkspaceParent}
-        onUseReadOnlyChat={props.onFilePreset ? () => props.onFilePreset?.('read-only') : undefined}
-      /> : <span className="session-workspace-chip" title={`当前会话工作区：${props.filePolicy.root}`}>
-        <svg className="pill-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.5h4.8A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z" />
-        </svg>
-        <span className="session-workspace-root">{workspaceName}</span>
-      </span>}
-      {props.onFilePreset && <PermissionPopover
-        policy={props.filePolicy}
-        disabled={props.bridgeReady === false || props.policyBusy}
-        onChangePreset={preset => props.onFilePreset?.(preset)}
-      />}
-      {props.filePolicy.networkTools === 'blocked' && <span className="session-policy-badge" title="本会话联网工具已关闭">联网已关</span>}
-    </div>}
     {props.policyError && <p className="composer-error" role="alert">{props.policyError}</p>}
     {props.policyLoading && <div className="composer-hint" role="status">正在读取会话文件权限…</div>}
     {!props.filePolicy && !props.policyLoading && !props.policyError && card.kind === 'chat' && <div className="composer-hint warning">此旧会话没有固定工作区，文件工具已关闭。请选择工作区并新建会话。</div>}
@@ -208,6 +182,34 @@ export function Composer(props: {
       stopButton={stopMode && <button className="toolbar-btn danger send-btn stop-btn" type="button" aria-label="停止本次回复" title="停止本次回复"
         onClick={() => props.onStop?.()} disabled={props.bridgeReady === false || Boolean(props.stopBusy)}>
         {props.stopBusy ? '停止中…' : '■ 停止'}</button>} />
-    <div className="composer-shortcut">{shortcutText}</div>
+    <div className="composer-meta-row">
+      {props.filePolicy && <div className="composer-meta-controls session-file-policy">
+        {canSwitchWorkspace ? <WorkspacePopover
+          workspace={{ name: workspaceName, root: props.filePolicy.root, readScope: props.filePolicy.readScope }}
+          workspaces={props.workspaces}
+          defaultParent={props.defaultWorkspaceParent}
+          readOnlyMode={props.filePolicy.mode === 'read-only'}
+          disabled={props.bridgeReady === false || Boolean(props.policyBusy) || live}
+          onSelectWorkspace={props.onSelectWorkspace}
+          onChooseWorkspace={() => props.onChooseWorkspace?.()}
+          onWorkspaceInstructions={props.onWorkspaceInstructions}
+          onCreateWorkspace={props.onCreateWorkspace}
+          onPickParent={props.onPickWorkspaceParent}
+          onUseReadOnlyChat={props.onFilePreset ? () => props.onFilePreset?.('read-only') : undefined}
+        /> : <span className="session-workspace-chip" title={`当前会话工作区：${props.filePolicy.root}`}>
+          <svg className="pill-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.5h4.8A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z" />
+          </svg>
+          <span className="session-workspace-root">{workspaceName}</span>
+        </span>}
+        {props.onFilePreset && <PermissionPopover
+          policy={props.filePolicy}
+          disabled={props.bridgeReady === false || props.policyBusy}
+          onChangePreset={preset => props.onFilePreset?.(preset)}
+        />}
+        {props.filePolicy.networkTools === 'blocked' && <span className="session-policy-badge" title="本会话联网工具已关闭">联网已关</span>}
+      </div>}
+      <span className="composer-shortcut">{shortcutText}</span>
+    </div>
   </footer>;
 }

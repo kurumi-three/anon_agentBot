@@ -57,12 +57,18 @@ export function LiveProgress({ startedAt, activity, durationEstimate, now }: {
   </div>;
 }
 
+const WELCOME_PROMPTS = [
+  { label: '梳理当前项目结构', prompt: '帮我快速梳理当前工作区的目录结构与核心模块职责。' },
+  { label: '排查一个报错', prompt: '帮我分析并定位这个报错的原因，并给出最小修复方案：\n' },
+  { label: '写一份简明总结', prompt: '帮我整理今天完成的改动要点与下一步待办。' },
+];
+
 const AssistantMessage = memo(function AssistantMessage(item: ChatMemberItem & { assistantName: string; showProgress: boolean }) {
   // 当 TurnProcess 已接管本轮实时进度且正文尚未出字时，不渲染悬空的空名字头。
   if (item.streaming && !item.text && !item.showProgress && !item.toolText) return null;
   return <div className={`msg-row assistant-message${item.failed ? ' failed' : ''}`}>
     <div className="msg-col">
-      <div className="msg-name">{item.agentId === 'pet' ? item.assistantName : item.name || item.assistantName}</div>
+      <div className="msg-name"><span className="assistant-dot" aria-hidden="true" />{item.agentId === 'pet' ? item.assistantName : item.name || item.assistantName}</div>
       {item.streaming && item.showProgress && <LiveProgress startedAt={item.startedAt} activity={item.activity} durationEstimate={item.durationEstimate} />}
       <div className={`bubble${item.streaming ? ' streaming' : ''}${item.failed ? ' failed' : ''}`}>
         {item.streaming && !item.text ? null
@@ -124,6 +130,8 @@ export const ChatView = memo(function ChatView(props: {
   onRetryTurn: (turnId: string) => void;
   retryBusy: boolean;
   onOpenComposer: () => void;
+  onPickPrompt?: (prompt: string) => void;
+  hideHeader?: boolean;
   bridgeReady: boolean;
   unreadCount: number;
   readThroughVersion: number;
@@ -210,13 +218,27 @@ export const ChatView = memo(function ChatView(props: {
 
   if (!card) return <main className="chat-pane"><div className="welcome">
     <div className="welcome-badge" aria-hidden="true">
-      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
         <path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l-1 1v-9a9 9 0 0 1 18 0Z" />
         <path d="M8 10h8M8 14h5" />
       </svg>
     </div>
     <div className="welcome-title">与 {assistantName} 开始新对话</div>
-    <div className="welcome-copy">可以直接提问、粘贴图片，或描述需要完成的项目任务。</div>
+    <div className="welcome-copy">直接提问、粘贴截图，或交代工作区里的具体任务。</div>
+    {props.onPickPrompt && (
+      <div className="welcome-starters" role="group" aria-label="快速开始示例">
+        {WELCOME_PROMPTS.map(item => (
+          <button
+            key={item.label}
+            type="button"
+            className="welcome-starter"
+            onClick={() => props.onPickPrompt?.(item.prompt)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+    )}
   </div></main>;
   const changes = (turnId: string) => {
     const count = props.fileChangeCounts?.[turnId];
@@ -233,7 +255,7 @@ export const ChatView = memo(function ChatView(props: {
         {turnId && !widgetAnchorByTurn.has(turnId) && props.turnRecords?.renderWidgets?.(turnId)}
         {turnId && !widgetAnchorByTurn.has(turnId) && artifactsByTurn.has(turnId) && <TurnDeliverables items={artifactsByTurn.get(turnId)!} bridge={props.bridge || null} />}</Fragment>;
     }
-    if (item.type === 'summary') return <Fragment key={item.id}><div className="msg-row assistant-message"><div className="msg-col"><div className="msg-name">{assistantName}</div><div className="bubble"><MessageContent text={item.raw} /></div><div className="msg-time">{clockTime(item.time)}</div></div></div></Fragment>;
+    if (item.type === 'summary') return <Fragment key={item.id}><div className="msg-row assistant-message"><div className="msg-col"><div className="msg-name"><span className="assistant-dot" aria-hidden="true" />{assistantName}</div><div className="bubble"><MessageContent text={item.raw} /></div><div className="msg-time">{clockTime(item.time)}</div></div></div></Fragment>;
     if (item.type === 'error') {
       const current = item.turnId && card.latestTurnId ? item.turnId === card.latestTurnId : item.id === latestErrorId;
       const terminal = ['failed', 'interrupted', 'cancelled'].includes(card.status);
@@ -269,7 +291,7 @@ export const ChatView = memo(function ChatView(props: {
     return null;
   };
   return <main className="chat-pane">
-    <header className="chat-head">
+    {!props.hideHeader && <header className="chat-head">
       <div className="chat-head-main">
         <div className="chat-title" title={card.title || card.topic}>{card.title || card.topic || '未命名任务'}</div>
         <div className="chat-meta">{card.errorReason === 'tool_budget' ? '等待继续' : stageActivityLabel(card.kind, stage)}{detailLoading ? ' · 同步中…' : ''}</div>
@@ -278,7 +300,7 @@ export const ChatView = memo(function ChatView(props: {
       <button className={`toolbar-btn tiny follow-toggle${followLatest ? ' active' : ''}`} onClick={onToggleFollow} aria-pressed={followLatest} title="是否自动切换到最新运行的任务">{followLatest ? '跟随最新' : '已固定'}</button>
       {pinned && hasRunningElsewhere && <button className="toolbar-btn tiny" onClick={onBackToLive}>回到进行中</button>}
       {cancellable && <button className="toolbar-btn tiny danger" onClick={onStop} disabled={stopBusy}>{stopBusy ? '停止中…' : '停止执行'}</button>}
-    </header>
+    </header>}
     <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
       {!atBottom && unreadCount > 0 && <button className="new-message-jump" onClick={scrollToLatest}>{unreadCount > 99 ? '99+' : unreadCount} 条新消息</button>}
       <div className="chat-stream">{props.turnRecords?.header}{conversation.map((item, index) => {

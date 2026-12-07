@@ -1,0 +1,103 @@
+/* ── 输入区 ── */
+.composer {
+  flex: none;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.tool-chip {
+  border: 1px solid var(--line-strong);
+  background: var(--panel-soft);
+  border-radius: var(--radius-pill);
+  padding: 3px 10px;
+  font-size: var(--font-2xs);
+  color: var(--ink);
+}
+
+.tool-chip:hover:not(:disabled) {
+  box-shadow: var(--shadow);
+}
+
+.tool-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--font-2xs);
+  color: var(--muted);
+}
+
+.tool-target select {
+  font-size: var(--font-2xs);
+  padding: 3px 6px;
+  border-radius: var(--radius-sm);
+}
+
+.pending-chip {
+  font-size: 10px;
+  color: var(--gold-ink);
+  background: var(--fill-strong);
+  border: 1px solid var(--gold-line);
+  border-radius: var(--radius-pill);
+  padding: 2px 8px;
+}
+
+.composer-form {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.composer-form textarea {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  height: 58px;
+  font-size: var(--font-xs);
+  line-height: 1.5;
+}
+
+.send-btn {
+  flex: none;
+  height: 40px;
+  padding: 0 20px;
+  border-radius: var(--radius-lg);
+}
+
+/* A running chat reply: the send button turns into ■ and stops it. */
+.send-btn.stop-btn {
+  min-width: 52px;
+  font-size: var(--font-md);
+}
+
+.composer-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--font-xs);
+  color: var(--muted);
+  padding: 6px 6px;
+}
+
+.composer-hint.warning {
+  color: var(--red-ink);
+}
+
+.composer-hint.archived {
+  color: var(--ink);
+}
+

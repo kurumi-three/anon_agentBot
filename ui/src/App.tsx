@@ -22,7 +22,10 @@ import {
   discussionControlMessage,
   sessionActionMessage,
   sessionIsActive,
+  sessionStatusLabel,
+  sessionTone,
 } from './lib/derive';
+import { stageActivityLabel } from './lib/stage';
 import { buildFollowUpTask, loadFollowUpSource } from './lib/follow-up';
 import { SpaceIcon, SpaceNav } from './components/SpaceNav';
 import type { SpaceRegistry } from './space/registry';
@@ -1159,6 +1162,11 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
               onRetryTurn={turnId => void retryInSession(turnId)}
               retryBusy={retryBusyId === focusedCard?.id}
               onOpenComposer={() => focusComposer()}
+              onPickPrompt={prompt => {
+                setChatDraft(prompt);
+                setComposerFocusKey(key => key + 1);
+              }}
+              hideHeader
               bridgeReady={Boolean(bridge)}
               unreadCount={
                 focusedSessionId ? Number(unreadBySession[focusedSessionId] || 0) : 0
@@ -1401,11 +1409,55 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
         defaultPage={spaceRegistry.defaultSettingsPage()}
         onClosed={() => refreshWorkspaceInfo(true)}
       />
-      <WorkspaceHeader title={currentPage?.title ?? '桌宠空间'} description={currentPage?.description ?? ''}
-        navCollapsed={navCollapsed} onToggleNav={() => setNavCollapsed(value => !value)}
-        theme={snapshot.theme} ready={Boolean(bridge)} onThemeChange={onThemeChange} message={message}>
+      <WorkspaceHeader
+        title={
+          conversationVisible && focusedCard
+            ? (focusedCard.title || focusedCard.topic || '未命名任务')
+            : (currentPage?.title ?? '桌宠空间')
+        }
+        description={conversationVisible ? '' : (currentPage?.description ?? '')}
+        subtitle={
+          conversationVisible && focusedCard
+            ? `${focusedCard.errorReason === 'tool_budget' ? '等待继续' : stageActivityLabel(focusedCard.kind, stageState)}${detailLoading ? ' · 同步中…' : ''}`
+            : undefined
+        }
+        statusBadge={
+          conversationVisible && focusedCard ? (
+            <span className={`state-pill ${focusedCard.errorReason === 'tool_budget' ? 'pending' : sessionTone(focusedCard.status)}`}>
+              {focusedCard.errorReason === 'tool_budget' ? '等待继续' : sessionStatusLabel(focusedCard.status, focusedCard.kind)}
+            </span>
+          ) : undefined
+        }
+        minimalTitle={conversationVisible && !focusedCard}
+        navCollapsed={navCollapsed}
+        onToggleNav={() => setNavCollapsed(value => !value)}
+        theme={snapshot.theme}
+        ready={Boolean(bridge)}
+        onThemeChange={onThemeChange}
+        message={message}
+      >
         <ModelSwitcher bridge={bridge} onMessage={setMessage} onSettings={() => void openSettings('models')}
           sessionId={focusedCard?.id || ''} reasoningDraft={reasoningDraft} onReasoningDraft={setReasoningDraft} reasoningDisabled={chatBusy} />
+        {conversationVisible && focusedCard && !followLatest && Boolean(pinnedSessionId) && runningSessions.some(s => s.id !== focusedSessionId) && (
+          <button className="toolbar-btn tiny" onClick={() => {
+            setNewConversation(false); setFollowLatest(true); setPinnedSessionId(null);
+          }}>回到进行中</button>
+        )}
+        {conversationVisible && focusedCard && canStop && (
+          <button className="toolbar-btn tiny danger" onClick={() => void cancelSession(focusedCard.id)} disabled={cancelBusyId === focusedCard.id}>
+            {cancelBusyId === focusedCard.id ? '停止中…' : '停止执行'}
+          </button>
+        )}
+        {conversationVisible && focusedCard && (
+          <button
+            className={`toolbar-btn tiny follow-toggle${followLatest ? ' active' : ''}`}
+            onClick={toggleFollowLatest}
+            aria-pressed={followLatest}
+            title="是否自动切换到最新运行的任务"
+          >
+            {followLatest ? '跟随最新' : '已固定'}
+          </button>
+        )}
         {tasksNeedingAttention.length > 0 && <button className="topbar-stat attention" onClick={() => {
           const planned = tasksNeedingAttention.find(item => item.planReview);
           if (planned) void startTask(planned.id);
