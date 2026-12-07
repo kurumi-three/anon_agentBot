@@ -102,7 +102,7 @@ export function SkillsPage({ client }: { client: AdminClient }) {
     <>
       <Heading
         title="技能 (Skills)"
-        description="兼容 Claude Code、Codex 与 DeepSeek Harness 的标准 SKILL.md 技能体系：对话时只按相关度注入一行简短描述，模型按需通过 read_file 读取完整步骤与附属参考资料。"
+        description="兼容 Claude Code、Codex 与 DeepSeek Harness 的标准 SKILL.md 技能体系（含对话中 learn_skill 自学沉淀的技能）：对话时只按相关度注入一行简短描述，模型按需通过 read_file 读取完整步骤；静态背景资料与项目精读笔记请放在 knowledge/ 目录。"
       >
         <input
           ref={fileInputRef}

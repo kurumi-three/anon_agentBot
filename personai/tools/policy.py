@@ -8,7 +8,7 @@ from typing import Any, Optional
 
 from ..config import get_app_root, load_app_config
 from personai.security.paths import (sensitive_path, excluded_path, unsafe_local_path, inside_app_data,
-                                     SYSTEM_DIRECTORIES, EXCLUDED_DIRECTORIES)
+                                     inside_skills_dir, SYSTEM_DIRECTORIES, EXCLUDED_DIRECTORIES)
 from personai.common.log import get_logger
 
 _log = get_logger("tools.policy")
@@ -256,7 +256,10 @@ def validate_workspace_root(raw: str) -> tuple[Optional[Path], str]:
     if home is not None and resolved == home:
         return None, "不能把整个用户主目录设为可读范围，请指定具体项目文件夹"
     parts = {part.casefold() for part in resolved.parts}
-    if sensitive_path(candidate) or sensitive_path(resolved) or excluded_path(resolved):
+    if (sensitive_path(candidate) or sensitive_path(resolved)
+            or inside_app_data(candidate) or inside_app_data(resolved)
+            or inside_skills_dir(candidate) or inside_skills_dir(resolved)
+            or excluded_path(resolved)):
         return None, "不能开放含凭据、应用数据或依赖的目录"
     if any(part.casefold() in SYSTEM_DIRECTORIES for part in resolved.parts):
         return None, "不能开放 Windows 系统目录"
@@ -294,10 +297,12 @@ def _locate_workspace_path(
 
     primary = config.workspace_root.resolve()
     candidate = Path(raw)
-    if unsafe_local_path(candidate) or sensitive_path(candidate):
+    if unsafe_local_path(candidate):
         raise PathSandboxError('path is denied: sensitive or non-local path')
     if not candidate.is_absolute():
         candidate = primary / candidate
+    if sensitive_path(candidate):
+        raise PathSandboxError('path is denied: sensitive or non-local path')
     if not config.danger_full_access and excluded_path(candidate):
         raise PathSandboxError('path is denied: dependency directory')
     try:
@@ -341,8 +346,10 @@ def _locate_workspace_path(
     # even when reads may go anywhere else (decision 0022); full access lifts it.
     if (not config.danger_full_access and root == primary and config.allowed_paths
             and not _match_any(rel, config.allowed_paths)):
-        # allow the workspace root itself only for list of allowed dirs, not for reads of random files
-        if rel not in ("", "."):
+        # allow the workspace root itself only for list of allowed dirs, not for reads of random files;
+        # also allow read-only access to `<personai_dir>/skills/` when `.personai` sits inside `workspace_root`
+        # (writes to skills remain blocked in `file_edit._check_target`).
+        if rel not in ("", ".") and not inside_skills_dir(resolved):
             raise PathSandboxError(f"path is outside allowedPaths: {rel}")
 
     if must_exist and not resolved.exists():

@@ -110,9 +110,9 @@ def _target(path_text: str):
 
 
 def _check_target(path: Path) -> None:
-    from personai.security.paths import excluded_path, sensitive_path, unsafe_local_path
+    from personai.security.paths import excluded_path, inside_skills_dir, sensitive_path, unsafe_local_path
     from .policy import PathSandboxError
-    if sensitive_path(path) or unsafe_local_path(path):
+    if sensitive_path(path) or inside_skills_dir(path) or unsafe_local_path(path):
         raise PathSandboxError("path is denied: sensitive or non-local path")
     if excluded_path(path):
         raise PathSandboxError("path is denied: .git or dependency directory")

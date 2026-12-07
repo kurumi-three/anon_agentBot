@@ -14,6 +14,7 @@ listed in the dynamic prompt when relevant; the model reads `SKILL.md` and any
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -220,10 +221,104 @@ def _validate_skill_id(raw_id: str) -> str:
     return cleaned
 
 
+_NON_ASCII_WORD_RE = re.compile(r"[^\x00-\x7f]")
+_ASCII_TOKEN_RE = re.compile(r"[a-zA-Z0-9]+")
+
+
+def slugify_skill_id(raw_name: str) -> str:
+    """将任意人类技能名（含中文）转为符合 `SKILL.md` 规范的 ASCII 技能 ID。
+
+    - 纯英文/数字名直接规范化为 kebab-case（如 ``PDF Tools v2`` → ``pdf-tools-v2``）。
+    - 含中文等非 ASCII 字符时附加确定性 8 位哈希后缀（如 ``写周报`` → ``learned-xxxxxxxx``、
+      ``Python 调试技巧`` → ``python-xxxxxxxx``），避免不同中文名撞名，同时保证跨客户端兼容。
+    - 长度限制在 56 字符内，为防覆盖重名后缀（``-2``、``-3``…）预留空间。
+    """
+    cleaned = str(raw_name or "").strip()
+    if not cleaned:
+        return "learned-skill"
+
+    has_non_ascii = bool(_NON_ASCII_WORD_RE.search(cleaned))
+    tokens = [tok.lower() for tok in _ASCII_TOKEN_RE.findall(cleaned)]
+    ascii_slug = "-".join(tokens)
+
+    if not has_non_ascii and ascii_slug:
+        return ascii_slug[:56].strip("-") or "learned-skill"
+
+    digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:8]
+    meaningful = [tok for tok in tokens if len(tok) >= 2 and not tok.isdigit()]
+    prefix = "-".join(meaningful) if meaningful else ascii_slug
+    prefix = prefix[:40].strip("-")
+    if prefix:
+        return f"{prefix}-{digest}"
+    return f"learned-{digest}"
+
+
 def _quote_yaml(value: str) -> str:
     single_line = " ".join(str(value or "").splitlines()).strip()
     escaped = single_line.replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped}"'
+
+
+def save_new_skill_markdown(
+    base_id: str,
+    description: str,
+    body: str,
+    base_dir: Path | None = None,
+) -> SkillSummary:
+    """Atomically create a brand-new `SKILL.md` skill without overwriting existing ones.
+
+    Appends ``-2``, ``-3``, ... when ``base_id`` is already taken. Ensures the
+    newly created skill is enabled and passes `_inspect_skill_dir` validation.
+    """
+    stem = _validate_skill_id(base_id)[:56].rstrip("-_")
+    if not stem or not _NAME_RE.match(stem):
+        stem = "learned-skill"
+    desc = " ".join(str(description or "").splitlines()).strip()[:MAX_DESCRIPTION_CHARS]
+    if not desc:
+        raise ValueError("请填写技能触发描述（description），以便模型判断何时调用")
+    clean_body = str(body or "").replace("\r\n", "\n").strip()
+    if len(clean_body) > 90_000:
+        raise ValueError("技能正文不能超过 90,000 字符")
+
+    root = skills_dir(base_dir)
+    root.mkdir(parents=True, exist_ok=True)
+
+    folder_id = ""
+    target_dir: Path | None = None
+    for idx in range(1, 1000):
+        candidate = stem if idx == 1 else f"{stem}-{idx}"
+        cand_dir = root / candidate
+        try:
+            cand_dir.mkdir(parents=False, exist_ok=False)
+        except FileExistsError:
+            continue
+        folder_id = candidate
+        target_dir = cand_dir
+        break
+    if target_dir is None or not folder_id:
+        raise OSError(f"技能标识 {stem!r} 重名过多，无法分配新目录")
+
+    content = (
+        "---\n"
+        f"name: {folder_id}\n"
+        f"description: {_quote_yaml(desc)}\n"
+        "---\n\n"
+        f"{clean_body}\n"
+    )
+    skill_file = target_dir / "SKILL.md"
+    try:
+        skill_file.write_text(content, encoding="utf-8")
+        disabled = _load_disabled_ids(base_dir)
+        if folder_id in disabled:
+            disabled.discard(folder_id)
+            _save_disabled_ids(disabled, base_dir)
+        summary = _inspect_skill_dir(target_dir, disabled)
+        if summary is None:
+            raise ValueError("保存后的 SKILL.md 校验未通过")
+        return summary
+    except Exception:
+        shutil.rmtree(target_dir, ignore_errors=True)
+        raise
 
 
 def save_skill_markdown(

@@ -254,7 +254,7 @@ def _question_body(interaction: dict[str, Any]) -> str:
 
     if name == "learn_skill":
         skill = str(args.get("name") or "").strip() or "一个新技能"
-        return f"我想学会『{skill}』，学完会记进我的知识库，可以吗？"
+        return f"我想学会『{skill}』，学完会存进我的技能库，可以吗？"
 
     if name == "import_study_material":
         from pathlib import Path

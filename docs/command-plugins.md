@@ -53,11 +53,9 @@ command 型子进程继承 `PATH`、`USERPROFILE`、`APPDATA` 等（npx 需要�
 - 所有工具调用都要宿主确认（`requires_confirmation` + `strong_confirmation`）
 - 结果只接受 MCP 文本内容，上限 32000 字符
 
-## 独立技能（SKILL.md）
+## 独立技能（SKILL.md）与知识边界
 
-同期的另一个机制：`.personai/skills/<名字>/SKILL.md` 提供不依赖 pack 关键词
-命中的操作指引。frontmatter 的 `name`/`description` 决定何时在提示词登记，
-正文由模型用 `read_file` 按需读取——大量技能不撑爆每轮提示词。
+`.personai/skills/<skill-id>/SKILL.md` 是 PersonAI 统一的标准技能格式（兼容 Claude Code / Codex / DeepSeek Harness）。frontmatter 的 `name`/`description` 决定何时在动态提示词中登记一行索引（支持中英文词项与二字匹配），正文及附属 `references/`、`scripts/` 由模型通过 `read_file` 按需读取——大量技能不撑爆每轮提示词。
 
 ```markdown
 ---
@@ -69,5 +67,15 @@ description: 提取 PDF 文本和表格。读取、转换或检查 PDF 时使用
 读取 references/formats.md 后再转换文档。
 ```
 
-与 packs 的区别：packs 按关键词整包注入提示词正文；skills 只登记一行索引，
-正文延迟加载。适合数量多、低频、带附属文件的技能。
+**两种入库来源完全统一**：
+- **管理后台「设置 → 扩展 → 技能 (Skills)」**：支持新建、编辑、启停、删除，以及从本地目录或 ZIP 导入第三方 `SKILL.md` 技能包。
+- **对话内 `learn_skill` 自学工具**：用户让助手「学会这套方法/流程」时，经 fail-closed 安全审查 + 用户确认后，直接生成标准 `.personai/skills/<skill-id>/SKILL.md`，立即可在后台管理并按需召回（不再与 `knowledge/learned/` 混放）。
+
+### 记忆、技能、知识库与教材库的分工边界
+
+| 概念 | 回答什么问题 | 存储位置 | 注入 / 使用方式 |
+| --- | --- | --- | --- |
+| **长期记忆 (`MEMORY.md`)** | 关于「你」的稳定偏好、称呼、习惯 | `.personai/memory/MEMORY.md` | 放提示词稳定前缀（最大化 Prompt Cache）；历史对话另存 `episodes.db` 按需召回 |
+| **标准技能 (`Skills`)** | **「怎么做」**——可复用的步骤、SOP、方法论 | `.personai/skills/<id>/SKILL.md` | 仅注入一行索引，模型按需 `read_file` 读取正文；`write_file`/`edit_file` 禁止绕过审查直接篡改 |
+| **本地知识库 (`knowledge/`)** | **「是什么」**——用户本地项目笔记、约定，以及 `github_study` 每日精读开源项目笔记（`knowledge/learned/`，同时兼容历史笔记） | `<项目根>/knowledge/**/*.md` | `knowledge_loader` 按关键词摘录背景片段，或模型调用 `search_knowledge` 检索，仅作背景参考 |
+| **教材学习库（可选 `study` 插件）** | 系统化教材、PDF 课件与复习进度 | `<项目根>/study/<合集>/<科目>/` | 安装官方 `builtin.study` 插件后启用 `import_study_material` / `search_study_notes` 等工具 |

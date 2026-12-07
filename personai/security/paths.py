@@ -35,13 +35,18 @@ def _has_non_app_sensitive_token(parts: list[str]) -> bool:
 
 
 def inside_skills_dir(path) -> bool:
-    """True for regular paths inside ``<personai_dir>/skills`` (excluding credential files).
+    """True for absolute regular paths inside ``<personai_dir>/skills`` (excluding credential files).
 
+    Requires an absolute path so relative paths (e.g., ZIP archive entries or
+    workspace-relative inputs before joining) never depend on ``os.getcwd()``.
     ``skill_loader`` registers ``SKILL.md`` paths in ``<personai_dir>/skills/<id>/``
     for the model to read on demand via ``read_file``, while the rest of
     ``<personai_dir>`` (keys, sessions, memory) remains strictly off-limits.
     """
-    parts = [p.casefold().rstrip(' .') for p in PurePosixPath(str(path).replace('\\', '/')).parts]
+    raw = str(path)
+    if not Path(raw).is_absolute():
+        return False
+    parts = [p.casefold().rstrip(' .') for p in PurePosixPath(raw.replace('\\', '/')).parts]
     if _has_non_app_sensitive_token(parts):
         return False
     try:

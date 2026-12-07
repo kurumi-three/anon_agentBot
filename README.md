@@ -46,13 +46,21 @@ PersonAI Assistant 是一个以桌宠形态常驻桌面的**本地优先（Local
   - 所有工具与插件经统一能力适配器（`personai/platform_adapter/`）访问系统，由 `PolicyEngine` 执行 `ALLOW / ASK / DENY` 决策。
   - 支持 Windows **AppContainer + Job Object** 沙箱执行工作区命令与受限 MCP 插件（[ADR 0008](docs/decisions/0008-windows-sandboxed-plugin-execution.md)、[ADR 0021](docs/decisions/0021-sandboxed-workspace-shell.md)）。
   - 内置提示注入防护（`<untrusted>` 隔离块与命中升格审批，见 [提示注入防护](docs/prompt-injection-defense.md)）；云端 API Key 使用 Windows DPAPI 加密存储。
-- **上下文感知、长期记忆与知识库**
+- **上下文感知、长期记忆、技能与知识边界**
   - 代码监听（`watchdog`）、可选屏幕感知（定时截图 + vision 模型 / 本地 OCR），配合全屏免打扰与截图排除应用规则。
-  - 长期记忆经用户确认后写入，对话召回基于 SQLite/FTS5 与可选 FAISS/本地向量模型，按渠道与工作区严格隔离；支持 `knowledge/` 局部注入、`study/` 教材 BM25 检索与 PDF 导入。
+  - 长期记忆、标准技能、本地参考资料与可选教材学习库各自职责单一、目录分离，避免概念重叠：
+
+| 层级 | 放什么（职责） | 保存位置 | 触发与管理方式 |
+| --- | --- | --- | --- |
+| **长期记忆** | 关于「你」的稳定偏好、称呼、作息与历史对话 | `.personai/memory/MEMORY.md`、`episodes.db` | 稳定前缀常驻注入 + FTS5/向量对话召回；后台「长期记忆」与 `save_memory` / `recall_memory` |
+| **标准技能 (Skills)** | **「怎么做」**——可复用的方法论、工作流、SOP（兼容 Claude Code / Codex / DSH） | `.personai/skills/<id>/SKILL.md` | 按中英文词项相关度仅注入一行轻量索引，模型按需 `read_file` 懒加载；后台「技能 (Skills)」与对话 `learn_skill` 自学统一归口 |
+| **本地知识库** | **「是什么」**——你的项目笔记、背景约定与每日 GitHub 开源项目精读笔记 | `knowledge/**/*.md`（含 `knowledge/learned/`） | 按标题与关键词打分直接摘录背景参考（`knowledge_loader` / `search_knowledge`），不作为操作步骤指令 |
+| **教材学习库（可选插件）** | 结构化教材、PDF 课件与学习进度 | `study/<合集>/<科目>/` | 安装官方 `study` 插件后启用 BM25 检索与 PDF 导入 |
+
 - **分层扩展体系**
-  - **官方插件包**（`plugins/qq/`、`plugins/gal/`）：随版本附带摘要目录核对后安装（[ADR 0014](docs/decisions/0014-official-plugin-packages.md)），并可声明后台管理页面（[ADR 0017](docs/decisions/0017-plugin-admin-pages.md)）。
-  - **第三方 MCP 工具插件**：支持本地文件夹/ZIP 安装可信 Python/命令型 stdio MCP 服务，默认显式授权执行（[插件使用与开发](docs/plugins.md)）。
-  - **声明式领域 Pack**：放在 `.personai/packs/`，零代码注入领域规则与工作流（内置 `unity-dev`、`writing-assistant`、`learning` 示例）。
+  - **官方插件包**（`plugins/qq/`、`plugins/gal/`、`plugins/bilibili/`、`plugins/study/`）：随版本附带摘要目录核对后按需安装（[ADR 0014](docs/decisions/0014-official-plugin-packages.md)），并可声明后台管理页面（[ADR 0017](docs/decisions/0017-plugin-admin-pages.md)）。
+  - **第三方 MCP 工具插件**：支持 `mcpServers` JSON、本地文件夹/ZIP 安装可信 Python/命令型/HTTP MCP 服务，默认显式授权执行（[插件使用与开发](docs/plugins.md)）。
+  - **标准技能（`SKILL.md`）**：放在 `.personai/skills/`，支持后台新建/导入（ZIP/文件夹）及对话 `learn_skill` 安全审查后自动沉淀，按需读取不撑提示词。
 
 ---
 

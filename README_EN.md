@@ -46,13 +46,21 @@ Its guiding philosophy is **"General Core + Controlled Extensions"**: the core f
   - All tools and plugins access OS resources solely through the unified capability adapter (`personai/platform_adapter/`) under `PolicyEngine` (`ALLOW / ASK / DENY`).
   - Windows **AppContainer + Job Object** sandboxing for workspace shell commands and isolated `python-stdio` MCP plugins ([ADR 0008](docs/decisions/0008-windows-sandboxed-plugin-execution.md), [ADR 0021](docs/decisions/0021-sandboxed-workspace-shell.md)).
   - Built-in prompt-injection defense (`<untrusted>` isolation blocks + confirmation escalation, see [Prompt Injection Defense](docs/prompt-injection-defense.md)) and Windows DPAPI encryption for cloud API keys.
-- **Context Awareness, Memory & Knowledge**
+- **Context Awareness, Memory, Skills & Knowledge Boundaries**
   - Project file watching (`watchdog`), opt-in screen perception (periodic screenshots + vision model / local OCR), fullscreen Do-Not-Disturb, and per-app capture exclusion.
-  - Confirmation-gated long-term facts, channel/workspace-isolated conversation recall (SQLite/FTS5 + optional FAISS/local embeddings), keyword-matched `knowledge/`, and BM25-indexed `study/` materials with PDF import.
+  - Long-term memory, reusable skills, reference notes, and optional study textbooks stay strictly separated with zero overlap:
+
+| Layer | Purpose | Storage | Loading & Management |
+| --- | --- | --- | --- |
+| **Long-Term Memory** | Stable personal preferences, habits & past conversation recall | `.personai/memory/MEMORY.md`, `episodes.db` | Stable prefix injection + FTS5/vector recall; Admin **Long-Term Memory** & `save_memory` / `recall_memory` |
+| **Standard Skills (`SKILL.md`)** | **How-to** — reusable workflows, SOPs & procedures (Claude Code / Codex / DSH compatible) | `.personai/skills/<id>/SKILL.md` | Lightweight one-line relevance index (CJK + ASCII) with on-demand `read_file`; unified across Admin **Skills** & `learn_skill` |
+| **Local Knowledge** | **What** — user project notes, background conventions & daily GitHub repo study notes | `knowledge/**/*.md` (incl. `knowledge/learned/`) | Keyword-scored background excerpts (`knowledge_loader` / `search_knowledge`), reference-only |
+| **Study Library (Optional Plugin)** | Structured textbooks, PDF ingestion & study progress | `study/<collection>/<subject>/` | Opt-in via official `study` plugin (BM25 search & PDF import) |
+
 - **Layered Extension Model**
-  - **Official Plugin Packages** (`plugins/qq/`, `plugins/gal/`): Catalog-verified installable packages ([ADR 0014](docs/decisions/0014-official-plugin-packages.md)) with declarative Web admin pages ([ADR 0017](docs/decisions/0017-plugin-admin-pages.md)).
-  - **Third-Party MCP Tool Plugins**: Local folder/ZIP installation for trusted `python-stdio` or `command-stdio` MCP servers with per-call host approval ([Plugins Guide](docs/plugins.md)).
-  - **Declarative Domain Packs**: Zero-code prompt/workflow packs in `.personai/packs/` (ships with `unity-dev`, `writing-assistant`, and `learning` examples).
+  - **Official Plugin Packages** (`plugins/qq/`, `plugins/gal/`, `plugins/bilibili/`, `plugins/study/`): Catalog-verified installable packages ([ADR 0014](docs/decisions/0014-official-plugin-packages.md)) with declarative Web admin pages ([ADR 0017](docs/decisions/0017-plugin-admin-pages.md)).
+  - **Third-Party MCP Tool Plugins**: Supports `mcpServers` JSON, local folder/ZIP installation for trusted `python-stdio`, `command-stdio`, or remote HTTP/SSE MCP servers with host-managed trust policies ([Plugins Guide](docs/plugins.md)).
+  - **Standard Skills (`SKILL.md`)**: Stored under `.personai/skills/`; importable via ZIP/folder, editable in Admin, or learned in-chat via `learn_skill` after fail-closed safety review and user confirmation.
 
 ---
 

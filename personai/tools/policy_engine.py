@@ -263,6 +263,10 @@ class PolicyEngine:
                 # 0022: reads go anywhere; write targets stay in the workspace (plus session scratch dir in workspace-write).
                 target_cfg = for_writing(cfg) if access == 'write' else cfg
                 _, _, resolved = locate_workspace_path(path, target_cfg)
+                if access == 'write':
+                    from personai.security.paths import inside_skills_dir
+                    if inside_skills_dir(resolved):
+                        raise PathSandboxError('path is denied: sensitive or non-local path')
                 resources.append(ResourceAccess(str(resolved), access))
                 if access == 'write' and policy['mode'] == 'read-only':
                     required = 'workspace-write'

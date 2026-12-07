@@ -306,22 +306,44 @@ def study_repo(
     return note, ""
 
 
+def _learned_notes_root() -> Path:
+    from personai.config import get_app_root
+
+    return get_app_root() / "knowledge" / "learned"
+
+
+def _sanitize_note_name(name: str) -> str:
+    """笔记名 → 安全文件名：只留中英文数字连字符，防路径穿越。"""
+    import re
+
+    value = str(name or "").strip()
+    value = re.sub(r"[^\w\u4e00-\u9fff-]+", "-", value).strip("-_")
+    return value[:60]
+
+
 def save_note(repo: dict[str, Any], note: str) -> Optional[Path]:
-    """笔记落 knowledge/learned/，复用 learn_skill 的落盘逻辑。"""
-    from personai.tools.learn_skill import install_skill
+    """把 GitHub 项目精读笔记写入本地知识库 knowledge/learned/（不覆盖旧笔记）。"""
+    from personai.platform_adapter import files as fsio
 
     full_name = str(repo.get("fullName") or "unknown")
     stars = repo.get("stars") or 0
+    url = str(repo.get("url") or "")
+    title = f"精读 {full_name.replace('/', '-')}"
+    slug = _sanitize_note_name(title) or "github-study-note"
     header = (
+        f"# {title}\n\n"
+        f"> 学习时间：{datetime.now().strftime('%Y-%m-%d %H:%M')}"
+        + (f" · 来源：{url}" if url else "")
+        + "\n"
         f"> GitHub 热门项目精读 · {full_name} · {stars} 星"
-        f" · {str(repo.get('language') or '未标语言')}\n"
-        f"> {repo.get('url') or ''}\n\n"
+        f" · {str(repo.get('language') or '未标语言')}\n\n"
     )
     try:
-        return install_skill(
-            f"精读 {full_name.replace('/', '-')}",
-            header + note,
-            source=str(repo.get("url") or ""),
+        return fsio.write_new_text(
+            _learned_notes_root(),
+            slug,
+            ".md",
+            header + note.strip() + "\n",
         )
     except Exception as exc:  # noqa: BLE001
         _log.warning("学习笔记落盘失败: %s", exc)
