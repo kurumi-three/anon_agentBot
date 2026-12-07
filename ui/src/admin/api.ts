@@ -95,3 +95,19 @@ export type Settings = { revision: string; providers: Provider[]; selectedProvid
 /** 决定 0018：默认模型不可用时按顺序换用的备用模型，以及正在冷却的服务。 */
 export type FallbackRest = { providerId: string; category: string; secondsLeft: number; until: number };
 export type Fallback = { revision: string; enabled: boolean; providers: string[]; unusable: string[]; limit: number; rests: FallbackRest[] };
+export type VersionCheckStatus = 'idle' | 'up_to_date' | 'update_available' | 'no_release' | 'disabled' | 'error';
+export type VersionInfo = {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  status: VersionCheckStatus;
+  message: string;
+  releaseUrl: string;
+  releasesPageUrl: string;
+  releaseName: string;
+  publishedAt: string;
+  notesPreview: string;
+  checkedAt: string;
+  autoCheckEnabled: boolean;
+  repo: string;
+};

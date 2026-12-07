@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { PopoverSelect } from '../components/PopoverSelect';
 import { updateConfig } from './resources';
-import type { AdminClient } from './api';
+import type { AdminClient, VersionInfo } from './api';
 import { Modal, Notice, useResource } from './common';
 import { Icon } from './icons';
 
@@ -42,17 +42,25 @@ function fieldChoices(snap: ConfigSnap | undefined, key: string): Array<{ id: st
 export function GeneralSettingsPage({
   client,
   onNavigate,
+  versionInfo: initialVersionInfo,
+  onVersionChecked,
 }: {
   client: AdminClient;
   onNavigate?: (page: string) => void;
+  versionInfo?: VersionInfo | null;
+  onVersionChecked?: (info: VersionInfo) => void;
 }) {
   const appearanceCfg = useResource<ConfigSnap>(client, '/config/appearance');
   const executionCfg = useResource<ConfigSnap>(client, '/config/execution');
   const behaviorCfg = useResource<ConfigSnap>(client, '/config/behavior');
+  const versionRes = useResource<VersionInfo>(client, '/version');
 
   const pendingKeys = useRef(new Set<string>());
   const [pending, setPending] = useState<Record<string, Record<string, unknown>>>({});
   const [openingFile, setOpeningFile] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [openingRelease, setOpeningRelease] = useState(false);
+  const [liveVersion, setLiveVersion] = useState<VersionInfo | null>(null);
   const [notices, setNotices] = useState<Record<string, { message: string; error: boolean }>>({});
 
   const [confirmingFullAccess, setConfirmingFullAccess] = useState(false);
@@ -136,6 +144,46 @@ export function GeneralSettingsPage({
     }
   };
 
+  const checkUpdates = async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    showNotice('', false, 'updates');
+    try {
+      const result = await client.request<VersionInfo>('/version/check', 'POST', { force: true });
+      setLiveVersion(result);
+      versionRes.setData(result);
+      onVersionChecked?.(result);
+      if (result.status === 'error') {
+        showNotice(result.message || '检查更新失败，请稍后重试。', true, 'updates');
+      } else if (result.message) {
+        showNotice(result.message, false, 'updates');
+      }
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : '检查更新失败，请稍后重试。', true, 'updates');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const openReleasePage = async (url?: string) => {
+    if (openingRelease) return;
+    setOpeningRelease(true);
+    showNotice('', false, 'updates');
+    try {
+      const targetUrl = url || activeVersion?.releaseUrl || activeVersion?.releasesPageUrl || '';
+      if (canOpenConfig) {
+        await client.request<{ opened: boolean; url?: string }>('/version/open-release', 'POST', { url: targetUrl });
+        showNotice('已在默认浏览器打开 GitHub 下载页。', false, 'updates');
+      } else if (targetUrl) {
+        window.open(targetUrl, '_blank', 'noopener,noreferrer');
+      }
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : '无法打开下载页，请稍后重试。', true, 'updates');
+    } finally {
+      setOpeningRelease(false);
+    }
+  };
+
   const pendingValues = Object.assign({}, ...Object.values(pending));
   const modeChoices = fieldChoices(appearanceCfg.data, 'uiTheme.mode');
   const presetChoices = fieldChoices(appearanceCfg.data, 'uiTheme.presetId');
@@ -145,6 +193,10 @@ export function GeneralSettingsPage({
   const currentBusySendMode = String((pendingValues['composer.busySendMode'] ?? behaviorCfg.data?.values?.['composer.busySendMode']) || 'queue');
   const deskNotesOn = Boolean((pendingValues['deskNotes.enabled'] ?? behaviorCfg.data?.values?.['deskNotes.enabled']));
   const notificationsOn = Boolean((pendingValues['notifications.enabled'] ?? behaviorCfg.data?.values?.['notifications.enabled']));
+  const rawAutoCheck = pendingValues['updates.checkEnabled'] ?? behaviorCfg.data?.values?.['updates.checkEnabled'];
+  const autoCheckUpdatesOn = rawAutoCheck === undefined ? true : Boolean(rawAutoCheck);
+  const activeVersion = liveVersion ?? initialVersionInfo ?? versionRes.data ?? null;
+  const publishedDate = activeVersion?.publishedAt ? activeVersion.publishedAt.slice(0, 10) : '';
   const canOpenConfig = isLoopbackHost();
   const errors = Object.values(notices).filter(notice => notice.error && notice.message);
   const feedback = errors.length ? errors.map(notice => notice.message).join('；')
@@ -328,6 +380,86 @@ export function GeneralSettingsPage({
         </div>
       )}
     </details>
+
+    <section className="panel dsh-general-panel version-update-panel" aria-label="版本与更新">
+      <div className="dsh-setting-row">
+        <div className="dsh-setting-copy">
+          <div className="version-title-line">
+            <span className="version-heading">应用版本</span>
+            <span className="version-tag">v{activeVersion?.currentVersion || '0.3.0'}</span>
+            {activeVersion?.hasUpdate && activeVersion.latestVersion && (
+              <span className="version-badge-new">新版本 v{activeVersion.latestVersion}</span>
+            )}
+            {activeVersion?.status === 'up_to_date' && (
+              <span className="version-badge-ok">已是最新</span>
+            )}
+          </div>
+          <small className="muted">
+            {activeVersion?.message || '与 GitHub Releases 最新版本比对，发现新版本后可一键打开下载页。'}
+          </small>
+        </div>
+        <div className="dsh-setting-control version-actions">
+          <button type="button" disabled={checkingUpdate} onClick={() => void checkUpdates()}>
+            {checkingUpdate ? '检查中…' : '检查更新'}
+          </button>
+          {activeVersion?.hasUpdate && (
+            canOpenConfig ? (
+              <button
+                type="button"
+                className="primary"
+                disabled={openingRelease}
+                onClick={() => void openReleasePage(activeVersion.releaseUrl)}
+              >
+                {openingRelease ? '打开中…' : '打开下载页'}
+              </button>
+            ) : (
+              <a
+                className="button-link primary"
+                href={activeVersion.releaseUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                打开下载页
+              </a>
+            )
+          )}
+        </div>
+      </div>
+
+      {activeVersion?.hasUpdate && (
+        <div className="version-update-banner" role="status">
+          <div className="version-update-meta">
+            <strong>{activeVersion.releaseName || `v${activeVersion.latestVersion}`}</strong>
+            {publishedDate && <span className="muted">发布于 {publishedDate}</span>}
+          </div>
+          {activeVersion.notesPreview && <p className="version-notes">{activeVersion.notesPreview}</p>}
+        </div>
+      )}
+
+      <div className="dsh-setting-row">
+        <div className="dsh-setting-copy">
+          <label htmlFor="general-auto-check-updates">自动检查新版本</label>
+          <small className="muted">打开管理后台时比对 GitHub Releases 最新版本号，仅读取公开信息，不上传任何本机数据。</small>
+        </div>
+        <div className="dsh-setting-control">
+          <input
+            id="general-auto-check-updates"
+            className="toggle"
+            type="checkbox"
+            role="switch"
+            checked={autoCheckUpdatesOn}
+            disabled={!behaviorCfg.data || !!pending['auto-updates']}
+            onChange={event => void patchSection(
+              'auto-updates',
+              'behavior',
+              behaviorCfg,
+              { 'updates.checkEnabled': event.target.checked },
+              event.target.checked ? '已开启自动检查新版本。' : '已关闭自动检查新版本。',
+            )}
+          />
+        </div>
+      </div>
+    </section>
 
     {confirmingFullAccess && <Modal
       title="确认启用完全访问？"

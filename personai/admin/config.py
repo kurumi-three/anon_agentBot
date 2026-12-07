@@ -24,6 +24,8 @@ FIELDS = {
     'behavior': [
         field('deskNotes.enabled', '书桌笺巡检', True),
         field('notifications.enabled', '系统通知', True),
+        field('updates.checkEnabled', '自动检查新版本', True,
+              hint='打开管理后台时向 GitHub Releases 查询是否有新版本（仅读取公开版本信息，不上传任何本机数据）。'),
         field('composer.busySendMode', '繁忙时的发送行为', 'queue',
               choices=[
                   {'id': 'queue', 'label': '排队发送'},

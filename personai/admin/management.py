@@ -25,6 +25,14 @@ class OpenInstructionFile(Input):
     path: str = Field(default='', max_length=4000)
 
 
+class VersionCheckInput(Input):
+    force: StrictBool = False
+
+
+class OpenReleaseInput(Input):
+    url: str = Field(default='', max_length=2000)
+
+
 class PluginConfigEdit(Revision):
     values: dict = Field(default_factory=dict, repr=False)
     clearSecrets: list[str] = Field(default_factory=list, max_length=12)
@@ -768,6 +776,24 @@ def register(router, success, operation, sanitizer):
         if not _is_loopback_request(request):
             raise ApiProblem(403, 'forbidden', '仅限本机访问时打开配置文件。')
         return success(request, operation(admin_config.open_config_file))
+
+    @router.get('/version')
+    def version_status(request: Request):
+        from personai.admin import updates as admin_updates
+        return success(request, admin_updates.status_snapshot())
+
+    @router.post('/version/check')
+    def check_version(body: VersionCheckInput, request: Request):
+        from personai.admin import updates as admin_updates
+        return success(request, admin_updates.check_latest_release(force=body.force))
+
+    @router.post('/version/open-release')
+    def open_version_release(body: OpenReleaseInput, request: Request):
+        from personai.admin import updates as admin_updates
+        from personai.agent.api import ApiProblem
+        if not _is_loopback_request(request):
+            raise ApiProblem(403, 'forbidden', '仅限本机访问时通过桌面浏览器打开下载页。')
+        return success(request, operation(admin_updates.open_release_page, body.url or None))
 
     @router.post('/memories/markdown/open-file')
     def open_memory_file(request: Request):

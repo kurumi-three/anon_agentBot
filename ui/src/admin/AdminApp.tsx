@@ -1,6 +1,6 @@
 import { CaptureStatusPanel } from './PrivacyControls';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AdminClient } from './api';
+import { AdminClient, type VersionInfo } from './api';
 import { UsagePage, LogsPage } from './Reports';
 import { ConversationsMemoryPanel, MarkdownMemoryPage, WorkspaceInstructionsPanel } from './MemoryPage';
 import { SettingsPage } from './SettingsPage';
@@ -61,6 +61,7 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
   // Pages installed official plugins declare (decision 0017); refreshed when
   // extensions are installed or uninstalled so removed pages disappear immediately.
   const [pluginPages, setPluginPages] = useState<PluginPage[]>([]);
+  const [versionInfo, setVersionInfo] = useState<VersionInfo | null>(null);
   const nav = useMemo(() => withPluginPages(pluginPages), [pluginPages]);
   const requestedPage = useRef(new URLSearchParams(window.location.search).get('page'));
   const [isEmbedded] = useState(() => new URLSearchParams(window.location.search).get('embed') === '1');
@@ -91,6 +92,13 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
     reloadPluginPages(true, signal);
     return () => { signal.active = false; };
   }, [reloadPluginPages]);
+  useEffect(() => {
+    let active = true;
+    void client.request<VersionInfo>('/version/check', 'POST', { force: false })
+      .then(data => { if (active) setVersionInfo(data); })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [client]);
   const [query, setQuery] = useState('');
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -240,7 +248,8 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
 
   const config = configPages[page];
   const pluginPage = pluginPages.find(item => item.id === page);
-  const body = page === 'general' ? <GeneralSettingsPage client={client} onNavigate={navigate} />
+  const body = page === 'general'
+    ? <GeneralSettingsPage client={client} onNavigate={navigate} versionInfo={versionInfo} onVersionChecked={setVersionInfo} />
     : page === 'execution' ? <>
       <ConfigPage client={client} section="execution" title="执行与授权" description="管理任务的工作目录和已保存的目录授权。" hideFields={['tools.defaultPermissionPreset']} />
       <div className="subpage-inline-entry">
@@ -336,6 +345,20 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
           </>;
         })()}
       </nav>
+      {versionInfo?.hasUpdate && versionInfo.latestVersion && (
+        <div className="nav-update-wrap">
+          <button
+            type="button"
+            className="nav-update-pill"
+            onClick={() => navigate('general')}
+            title={`发现新版本 v${versionInfo.latestVersion}，点击查看详情并打开下载页`}
+          >
+            <span className="nav-update-dot" aria-hidden="true" />
+            <span>新版本 v{versionInfo.latestVersion}</span>
+            <span className="nav-update-go">查看</span>
+          </button>
+        </div>
+      )}
       {!isEmbedded && <div className="nav-footer">
         <div className="nav-footer-actions">
           <ThemePicker theme={theme} onChange={changeTheme} />

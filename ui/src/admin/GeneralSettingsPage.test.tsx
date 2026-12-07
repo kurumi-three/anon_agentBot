@@ -95,8 +95,35 @@ describe('GeneralSettingsPage', () => {
     expect(html).toContain('书桌笺巡检');
     expect(html).toContain('系统通知');
     expect(html).toContain('<summary>桌宠配色、便签与通知</summary>');
+    expect(html).toContain('应用版本');
+    expect(html).toContain('检查更新');
+    expect(html).toContain('自动检查新版本');
     expect(html).not.toContain('已保存的目录授权');
     expect(html).not.toContain('工具工作区根目录');
+  });
+
+  it('renders lightweight update banner and download button when a newer release exists', () => {
+    fixture.values['/version'] = {
+      currentVersion: '0.3.0',
+      latestVersion: '0.3.1',
+      hasUpdate: true,
+      status: 'update_available',
+      message: '发现新版本 v0.3.1（当前 v0.3.0）。',
+      releaseUrl: 'https://github.com/kurumi-three/anon_agentBot/releases/tag/v0.3.1',
+      releasesPageUrl: 'https://github.com/kurumi-three/anon_agentBot/releases',
+      releaseName: 'PersonAI v0.3.1',
+      publishedAt: '2026-12-07T08:00:00Z',
+      notesPreview: '合并工作台顶栏，新增版本提示。',
+      checkedAt: '2026-12-07T08:05:00Z',
+      autoCheckEnabled: true,
+      repo: 'kurumi-three/anon_agentBot',
+    };
+    const html = renderToStaticMarkup(<GeneralSettingsPage client={client} />);
+    expect(html).toContain('v0.3.0');
+    expect(html).toContain('新版本 v0.3.1');
+    expect(html).toContain('打开下载页');
+    expect(html).toContain('发布于 2026-12-07');
+    expect(html).toContain('合并工作台顶栏，新增版本提示。');
   });
 
   it('detects loopback hostnames for native config file opening', () => {
