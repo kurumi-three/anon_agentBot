@@ -51,10 +51,10 @@ describe('running chat reply: the send button stops it', () => {
     }));
   }
 
-  it('shows ■ instead of send, and no separate pause control', () => {
+  it('shows ■ 停止 instead of send, and no separate pause control', () => {
     const html = chat('running');
     expect(html).toContain('aria-label="停止本次回复"');
-    expect(html).toContain('>■<');
+    expect(html).toContain('■ 停止');
     expect(html).not.toContain('>发送<');
     expect(html).not.toContain('暂停');
     expect(html).toContain('<textarea');
@@ -63,11 +63,26 @@ describe('running chat reply: the send button stops it', () => {
   it('turns into busy send label once something is typed, following busySendMode', () => {
     const queueHtml = chat('running', '再补充一点');
     expect(queueHtml).toContain('>排队发送<');
-    expect(queueHtml).not.toContain('>■<');
+    expect(queueHtml).not.toContain('■ 停止');
 
     const steerHtml = chat('running', '立刻改方案', { busySendMode: 'steer' });
-    expect(steerHtml).toContain('>插话发送<');
-    expect(steerHtml).not.toContain('>■<');
+    expect(steerHtml).toContain('>立即补充<');
+    expect(steerHtml).not.toContain('■ 停止');
+  });
+
+  it('offers the other send mode on a caret menu so it is reachable without the shortcut', () => {
+    const queueHtml = chat('running', '再补充一点');
+    // 箭头按钮常驻，菜单内容点开后才渲染（收起态不该带说明文字）。
+    expect(queueHtml).toContain('send-btn-caret');
+    expect(queueHtml).toContain('aria-label="改用立即补充"');
+    expect(queueHtml).toContain('aria-haspopup="menu"');
+    expect(queueHtml).not.toContain('send-split-menu');
+    // 分裂按钮在场时底部不再重复发送方式，只留换行和命令提示。
+    expect(queueHtml).toContain('Shift + Enter 换行 · 输入 / 调用命令');
+    expect(queueHtml).not.toContain('Ctrl + Enter 排队发送 · Shift');
+
+    const steerHtml = chat('running', '立刻改方案', { busySendMode: 'steer' });
+    expect(steerHtml).toContain('aria-label="改用排队发送"');
   });
 
   it('renders QueueDock and steer-all placeholder when queued messages exist', () => {
@@ -90,7 +105,7 @@ describe('running chat reply: the send button stops it', () => {
     });
     expect(html).toContain('data-queue-dock');
     expect(html).toContain('顺便补一下单测');
-    expect(html).toContain('Ctrl+Enter 插话发送全部排队消息');
+    expect(html).toContain('Ctrl+Enter 立即补充全部排队消息');
   });
 
   it('shows the stop progress', () => {
@@ -100,13 +115,13 @@ describe('running chat reply: the send button stops it', () => {
   it('a paused chat (from an older build) can still be resumed', () => {
     const html = chat('paused');
     expect(html).toContain('继续执行');
-    expect(html).not.toContain('>■<');
+    expect(html).not.toContain('■ 停止');
   });
 
   it('tasks keep their pause control and send button', () => {
     const html = render('running');
     expect(html).toContain('暂停');
-    expect(html).not.toContain('>■<');
+    expect(html).not.toContain('■ 停止');
   });
 });
 

@@ -57,11 +57,13 @@ export function LiveProgress({ startedAt, activity, durationEstimate, now }: {
   </div>;
 }
 
-const AssistantMessage = memo(function AssistantMessage(item: ChatMemberItem & { assistantName: string }) {
+const AssistantMessage = memo(function AssistantMessage(item: ChatMemberItem & { assistantName: string; showProgress: boolean }) {
+  // 当 TurnProcess 已接管本轮实时进度且正文尚未出字时，不渲染悬空的空名字头。
+  if (item.streaming && !item.text && !item.showProgress && !item.toolText) return null;
   return <div className={`msg-row assistant-message${item.failed ? ' failed' : ''}`}>
     <div className="msg-col">
       <div className="msg-name">{item.agentId === 'pet' ? item.assistantName : item.name || item.assistantName}</div>
-      {item.streaming && <LiveProgress startedAt={item.startedAt} activity={item.activity} durationEstimate={item.durationEstimate} />}
+      {item.streaming && item.showProgress && <LiveProgress startedAt={item.startedAt} activity={item.activity} durationEstimate={item.durationEstimate} />}
       <div className={`bubble${item.streaming ? ' streaming' : ''}${item.failed ? ' failed' : ''}`}>
         {item.streaming && !item.text ? null
           : item.toolText && !item.text ? <span className="tool-call" aria-label="正在调用工具">{item.toolText}</span>
@@ -134,6 +136,7 @@ export const ChatView = memo(function ChatView(props: {
   const conversation = useMemo(() => groupConversationItems(items), [items]);
   // 每条消息那一轮的处理过程跟在这条消息后面、回复前面，规则见 turnSlots。
   const slots = useMemo(() => turnSlots(conversation), [conversation]);
+  const mountedProcessTurns = useMemo(() => new Set(slots.values()), [slots]);
   const widgetAnchorByTurn = useMemo(() => {
     const anchors = new Map<string, number>();
     conversation.forEach((item, index) => {
@@ -252,8 +255,13 @@ export const ChatView = memo(function ChatView(props: {
     }
     if (item.type === 'member') {
       const showWidgets = Boolean(item.turnId && widgetAnchorByTurn.get(item.turnId) === index);
+      // 这一轮已经有 TurnProcess 步骤行在报进度时，收起气泡自己的读秒，
+      // 否则同一个等待会被上下两条计时同时显示。只在还没调工具的纯思考阶段兜底。
+      const processOwnsProgress = Boolean(
+        item.turnId && mountedProcessTurns.has(item.turnId) && props.turnRecords?.hasSteps?.(item.turnId),
+      );
       return <Fragment key={item.id}>
-        <AssistantMessage {...item} assistantName={assistantName} />
+        <AssistantMessage {...item} assistantName={assistantName} showProgress={!processOwnsProgress} />
         {showWidgets && item.turnId && props.turnRecords?.renderWidgets?.(item.turnId)}
         {showWidgets && item.turnId && artifactsByTurn.has(item.turnId) && <TurnDeliverables items={artifactsByTurn.get(item.turnId)!} bridge={props.bridge || null} />}
       </Fragment>;

@@ -52,6 +52,9 @@ export type TurnRecords = {
   renderWidgets?: (turnId: string) => ReactNode;
   // Paging and read errors, shown once at the top of the conversation.
   header: ReactNode;
+  // Whether this turn already has a step line taking over progress display.
+  // ChatView hides its own LiveProgress for such turns so two timers never tick at once.
+  hasSteps?: (turnId: string) => boolean;
 };
 
 // Only for a finished reply: a stopped or interrupted turn's end time is when
@@ -62,6 +65,24 @@ function elapsed(turn?: AgentSessionTurn): string {
   if (!Number.isFinite(ms) || ms < 0) return '';
   const seconds = Math.round(ms / 1000);
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, '0')}s`;
+}
+
+function formatSeconds(seconds: number): string {
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, '0')}s`;
+}
+
+/** 折叠行上的读秒：运行中按 started_at 实时走，完成后用 elapsed() 的结果。 */
+function useRunningSeconds(running: boolean, startedAt?: string): string {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [running]);
+  if (!running || !startedAt) return '';
+  const start = new Date(startedAt).getTime();
+  if (!Number.isFinite(start)) return '';
+  return formatSeconds(Math.max(0, Math.floor((now - start) / 1000)));
 }
 
 function turnLabel(status: string): string {
@@ -236,21 +257,40 @@ export function TurnProcess({ turn, items, thoughts = [], assistantName, running
   commandOutput?: string;
 }) {
   const status = running ? 'running' : turn?.status || '';
-  const [open, setOpen] = useState(running);
+  const attention = ['failed', 'timeout', 'interrupted'].includes(status)
+    || items.some(item => ['failed', 'interrupted'].includes(item.status));
+  // 默认折叠成一行实时状态（ProcessPreview 已能显示「正在读取天气数据」这类当前动作），
+  // 用户想看细节再点开。三条规则：
+  //   1. 运行中不自动展开——展开后步骤流会把回复挤出视野；
+  //   2. 失败/超时/中断自动展开——那正是用户需要立刻看到原因的时刻，
+  //      首次挂载就已经是失败态的轮次同样适用（打开旧会话时直接看到原因）；
+  //   3. 用户手动点过就尊重他的选择，回答结束后不再强行合上。
+  const [open, setOpen] = useState(() => attention && !running);
+  const userToggled = useRef(false);
   const wasRunning = useRef(running);
   useEffect(() => {
     if (running) {
       wasRunning.current = true;
-      setOpen(true);
-    } else if (wasRunning.current) {
-      wasRunning.current = false;
-      // Compact finished process into one summary line once the final answer settles.
-      if (turn?.status === 'completed') setOpen(false);
+      // 新一轮开始：除非用户明确点开过，否则回到折叠的单行状态。
+      if (!userToggled.current) setOpen(false);
+      return;
     }
-  }, [running, turn?.status]);
+    if (attention) {
+      wasRunning.current = false;
+      // 无论 turn.status 是否晚于 sessionStatus 一帧到达，只要进入失败/中断/超时态且用户未手动干预就自动展开。
+      if (!userToggled.current) setOpen(true);
+      return;
+    }
+    if (wasRunning.current && turn?.status === 'completed') {
+      wasRunning.current = false;
+      if (!userToggled.current) setOpen(false);
+    }
+  }, [running, turn?.status, attention]);
 
   const hasThoughts = thoughts.some(item => Boolean(item.content.trim()));
   const time = elapsed(turn);
+  const runningTime = useRunningSeconds(running, turn?.started_at);
+  const shownTime = time || runningTime;
   const diagnosticsPill = bridge?.turnDiagnostics && sessionId && turn ? (
     <TurnDiagnostics bridge={bridge} sessionId={sessionId} turnId={turn.id} running={running} label={time || '耗时'} />
   ) : null;
@@ -269,13 +309,17 @@ export function TurnProcess({ turn, items, thoughts = [], assistantName, running
   const overview = turnProcessOverview(items, thoughts);
   const timeline = open ? interleaveTurnSteps(items, thoughts) : [];
 
-  return <details className={`turn-process ${status}`} open={open} onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>
+  return <details className={`turn-process ${status}`} open={open} onToggle={event => {
+    setOpen(event.currentTarget.open);
+  }}>
+    <summary onClick={() => { userToggled.current = true; }}>
       <span className={'process-state-dot ' + (running ? 'active' : '')} />
       <span className="turn-process-name">{assistantName}</span>
-      <span>{turnLabel(status)}{time ? ` ${time}` : ''}</span>
-      {overview && <span className="turn-process-overview">{overview}</span>}
-      {!open && <ProcessPreview items={items} thoughts={thoughts} running={running} />}
+      <span>{turnLabel(status)}{shownTime ? ` ${shownTime}` : ''}</span>
+      {/* 折叠且运行中只留实时动作：overview 是静态计数，和 ProcessPreview 并排会互相抢注意力。 */}
+      {!open && running
+        ? <ProcessPreview items={items} thoughts={thoughts} running={running} />
+        : overview && <span className="turn-process-overview">{overview}</span>}
       {diagnosticsPill}
     </summary>
     {open && <div className="process-steps">
@@ -543,7 +587,12 @@ export function useTurnRecords({ sessionId, bridge, sessionStatus = '', turns = 
     {page.hasMore && <button className="toolbar-btn tiny" disabled={loading} onClick={() => void loadOlder()}>
       {loading ? '读取中…' : '加载更早的处理记录'}</button>}
   </div> : null;
-  return { render, renderWidgets, header };
+  const hasSteps = (turnId: string) => {
+    const items = byTurn.get(turnId) || [];
+    const turnThoughts = thoughtsByTurn.get(turnId) || [];
+    return items.length > 0 || turnThoughts.some(item => Boolean(item.content.trim()));
+  };
+  return { render, renderWidgets, header, hasSteps };
 }
 
 // Owns one session's records and hands them to the chat. Mount it with the

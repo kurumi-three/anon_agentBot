@@ -8,6 +8,8 @@ import {
   useState,
 } from 'react';
 import type { TaskBridgeClient } from '../bridge';
+import type { ThemeState } from '../types';
+import { BRAND_CSS_VARS, brandVariables } from '../lib/theme';
 import { useSettings } from './use-settings';
 
 export interface SettingsHostHandle {
@@ -48,10 +50,11 @@ export const SettingsHost = forwardRef<
     bridge: TaskBridgeClient | null;
     setMessage: (message: string) => void;
     dark?: boolean;
+    theme?: ThemeState | null;
     defaultPage?: string;
     onClosed?: () => void;
   }
->(function SettingsHost({ bridge, setMessage, dark, defaultPage = 'general', onClosed }, ref) {
+>(function SettingsHost({ bridge, setMessage, dark, theme, defaultPage = 'general', onClosed }, ref) {
   const { settingsUrl, prewarmUrl, settingsLoading, openSettings, closeSettings } = useSettings(
     bridge,
     setMessage,
@@ -87,6 +90,7 @@ export const SettingsHost = forwardRef<
       settingsLoading={settingsLoading}
       closeSettings={handleClose}
       dark={dark}
+      theme={theme}
     />
   );
 });
@@ -97,12 +101,14 @@ export function SettingsOverlay({
   settingsLoading,
   closeSettings,
   dark,
+  theme,
 }: {
   settingsUrl: string;
   prewarmUrl?: string;
   settingsLoading: boolean;
   closeSettings: () => void;
   dark?: boolean;
+  theme?: ThemeState | null;
 }) {
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
@@ -139,30 +145,52 @@ export function SettingsOverlay({
   useLayoutEffect(() => { syncFrameVisibility(); }, [syncFrameVisibility, warmState.ready]);
 
   const syncFrameTheme = useCallback(() => {
-    const win = frameRef.current?.contentWindow;
-    if (!win) return;
+    const frame = frameRef.current;
+    const win = frame?.contentWindow;
+    if (!frame?.src || !win) return;
     const isDark =
-      typeof dark === 'boolean'
-        ? dark
-        : typeof document !== 'undefined' &&
-          document.documentElement.getAttribute('data-theme') === 'dark';
+      typeof theme?.dark === 'boolean'
+        ? theme.dark
+        : typeof dark === 'boolean'
+          ? dark
+          : typeof document !== 'undefined' &&
+            document.documentElement.getAttribute('data-theme') === 'dark';
+    // 直接按当前 ThemeState 计算品牌色阶，避免 useLayoutEffect 早于父级 applyTheme 读取到旧 DOM 行内值。
+    let brand: Record<string, string>;
+    if (theme) {
+      brand = brandVariables(theme);
+    } else {
+      const root = typeof document !== 'undefined' ? document.documentElement : null;
+      brand = {};
+      for (const name of BRAND_CSS_VARS) {
+        const value = root?.style.getPropertyValue(name).trim();
+        if (value) brand[name] = value;
+      }
+    }
     try {
-      win.postMessage({ type: 'personai:theme-sync', theme: isDark ? 'dark' : 'light' }, '*');
+      const targetOrigin = new URL(frame.src, typeof window !== 'undefined' ? window.location.href : 'http://127.0.0.1').origin;
+      win.postMessage(
+        { type: 'personai:theme-sync', theme: isDark ? 'dark' : 'light', brand },
+        targetOrigin,
+      );
     } catch {
       // Ignore cross-frame postMessage errors before frame is ready.
     }
-  }, [dark]);
+  }, [dark, theme]);
 
   const syncFrameNavigation = useCallback((reopen: boolean) => {
     const raw = latestUrlRef.current;
-    const win = frameRef.current?.contentWindow;
-    if (!raw || !win) return;
+    const frame = frameRef.current;
+    const win = frame?.contentWindow;
+    if (!raw || !frame?.src || !win) return;
     try {
-      const parsed = new URL(raw, typeof window !== 'undefined' ? window.location.href : 'http://127.0.0.1');
+      const baseHref = typeof window !== 'undefined' ? window.location.href : 'http://127.0.0.1';
+      const parsed = new URL(raw, baseHref);
       const page = parsed.searchParams.get('page') || '';
       const workspaceId = parsed.searchParams.get('workspaceId') || '';
       if (!page && !workspaceId && !reopen) return;
-      win.postMessage({ type: 'personai:navigate', page, workspaceId, reopen }, '*');
+      const targetOrigin = new URL(frame.src, baseHref).origin;
+      win.postMessage({ type: 'personai:navigate', page, workspaceId, reopen }, targetOrigin);
     } catch {
       // Ignore malformed URLs or cross-frame postMessage errors.
     }

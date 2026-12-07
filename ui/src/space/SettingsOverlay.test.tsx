@@ -102,7 +102,7 @@ describe('SettingsOverlay', () => {
       expect(frame.getAttribute('src')).toBe(initialSrc);
       expect(postMessageSpy).toHaveBeenCalledWith(
         { type: 'personai:navigate', page: 'appearance', workspaceId: '', reopen: true },
-        '*',
+        'http://127.0.0.1:18790',
       );
     } finally {
       await act(async () => { root.unmount(); });
@@ -203,6 +203,28 @@ it('syncs theme without reopening or navigating an already loaded settings page'
     await act(async () => root.render(<SettingsOverlay {...props} dark />));
     expect(host.querySelector('iframe')).toBe(frame);
     expect(frame.getAttribute('src')).toBe(src);
-    expect(postMessage.mock.calls).toEqual([[{ type: 'personai:theme-sync', theme: 'dark' }, '*']]);
+    expect(postMessage.mock.calls).toEqual([
+      [{ type: 'personai:theme-sync', theme: 'dark', brand: {} }, 'http://127.0.0.1:18790'],
+    ]);
+    postMessage.mockClear();
+    await act(async () =>
+      root.render(
+        <SettingsOverlay
+          {...props}
+          dark
+          theme={{ presetId: 'rose', mode: 'Dark', dark: true, brand: '#f43f5e', accent: '#fb7185' }}
+        />,
+      ),
+    );
+    expect(postMessage.mock.calls).toEqual([
+      [
+        {
+          type: 'personai:theme-sync',
+          theme: 'dark',
+          brand: { '--brand': '#f43f5e', '--brand-accent': '#fb7185' },
+        },
+        'http://127.0.0.1:18790',
+      ],
+    ]);
   } finally { await act(async () => root.unmount()); host.remove(); }
 });

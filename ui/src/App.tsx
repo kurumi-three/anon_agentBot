@@ -1397,6 +1397,7 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
         bridge={bridge}
         setMessage={setMessage}
         dark={Boolean(snapshot.theme?.dark)}
+        theme={snapshot.theme}
         defaultPage={spaceRegistry.defaultSettingsPage()}
         onClosed={() => refreshWorkspaceInfo(true)}
       />

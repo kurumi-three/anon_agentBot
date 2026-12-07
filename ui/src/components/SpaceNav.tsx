@@ -153,10 +153,16 @@ export function SpaceNav({
   };
   const trimmedSearch = (searchQuery || '').trim();
   return <aside className={`space-nav${collapsed ? ' collapsed' : ''}`} aria-label="任务侧栏">
-    <button className="space-brand" onClick={() => onNavigate('workspace')} aria-label="PersonAI 工作台">
-      <span className="space-brand-mark"><SpaceIcon name="workspace" size={20} /></span>
-      <span className="space-brand-text"><strong>PersonAI</strong><small>个人工作助手</small></span>
-    </button>
+    <div className="space-nav-head">
+      <button className="space-brand" onClick={() => onNavigate('workspace')} aria-label="PersonAI 工作台">
+        <span className="space-brand-mark"><SpaceIcon name="workspace" size={20} /></span>
+        <span className="space-brand-text"><strong>PersonAI</strong><small>个人工作助手</small></span>
+      </button>
+      <button type="button" className="space-icon-button space-nav-settings-top" title="设置" aria-label="设置"
+        onClick={() => onSettings(settingsPage || 'general')}>
+        <SpaceIcon name="settings" size={18} />
+      </button>
+    </div>
     <div className="space-nav-top">
       <button type="button" className="space-nav-create" aria-label="新对话" title="新对话" onClick={onCreate} disabled={!connected && !preview}>
         <SpaceIcon name="plus" size={16} /><span className="space-nav-label">新对话</span>
@@ -242,10 +248,6 @@ export function SpaceNav({
         </div>}
       </div>
     </nav>
-    <div className="space-nav-settings"><button type="button" className="space-nav-item" title="设置" aria-label="设置"
-      onClick={() => onSettings(settingsPage || 'general')}>
-      <SpaceIcon name="settings" /><span className="space-nav-label">设置</span>
-    </button></div>
     <div className="space-nav-footer"><span className={`connection-dot${connected ? ' connected' : ''}`} aria-hidden="true" />
       <div className="space-assistant-info"><strong>{assistantName}</strong><span>{preview ? '浏览器预览' : connected ? '已连接' : '正在连接'}</span></div>
     </div>

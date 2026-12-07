@@ -48,27 +48,23 @@ export const sections: NavSection[] = [
 export function withPluginPages(pluginPages: PluginPage[], base: NavSection[] = sections): NavSection[] {
   const sectionIds = new Set(base.map(section => section.id));
   const taken = new Set(base.flatMap(section => [section.id, ...section.pages.map(page => page.id)]));
-  return base.map(section => {
-    const defaultParent = section.pages[0]?.id;
-    return {
-      ...section,
-      pages: [...section.pages, ...pluginPages
-        .filter(page => {
-          if (taken.has(page.id) || page.id === 'memory') return false;
-          const target = ['system', 'memory'].includes(page.group) && sectionIds.has('plugins') ? 'plugins' : page.group;
-          return target === section.id;
-        })
-        .map(page => {
-          const keywords = [page.title, page.description].filter(Boolean).join(' ').trim();
-          return {
-            id: page.id,
-            label: page.label,
-            ...(defaultParent ? { parent: defaultParent } : {}),
-            ...(keywords ? { keywords } : {}),
-          };
-        })],
-    };
-  });
+  return base.map(section => ({
+    ...section,
+    pages: [...section.pages, ...pluginPages
+      .filter(page => {
+        if (taken.has(page.id) || page.id === 'memory') return false;
+        const target = ['system', 'memory'].includes(page.group) && sectionIds.has('plugins') ? 'plugins' : page.group;
+        return target === section.id;
+      })
+      .map(page => {
+        const keywords = [page.title, page.description].filter(Boolean).join(' ').trim();
+        return {
+          id: page.id,
+          label: page.label,
+          ...(keywords ? { keywords } : {}),
+        };
+      })],
+  }));
 }
 
 // 0020: the "工具权限" page is gone; its old links open the system section.

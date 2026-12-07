@@ -92,7 +92,14 @@ export function Composer(props: {
     && card.errorReason === 'tool_budget'
     && ['failed', 'interrupted', 'cancelled'].includes(card.status)
     && Boolean(props.onContinueBudget);
-  const busyActionLabel = busySendMode === 'steer' ? '插话发送' : '排队发送';
+  const busyActionLabel = busySendMode === 'steer' ? '立即补充' : '排队发送';
+  // 分裂按钮的箭头菜单：给鼠标/触屏用户一个看得见的切换入口，
+  // 不必知道 Ctrl+Enter 这个隐藏快捷键。
+  const alternateSendOption = live && canSend && !isSlashDraft && alternateSend
+    ? (busySendMode === 'steer'
+      ? { label: '排队发送', hint: '等本轮答完再发' }
+      : { label: '立即补充', hint: '在当前步骤后立刻带入' })
+    : undefined;
   const sendLabel = busy
     ? '处理中…'
     : mode === 'archived'
@@ -102,27 +109,30 @@ export function Composer(props: {
         : '发送';
   const sendTitle = live && canSend && !isSlashDraft
     ? (busySendMode === 'steer'
-      ? 'Enter 插话发送 · Ctrl+Enter 排队发送'
-      : 'Enter 排队发送 · Ctrl+Enter 插话发送')
+      ? 'Enter 立即补充 · Ctrl+Enter 排队发送'
+      : 'Enter 排队发送 · Ctrl+Enter 立即补充')
     : undefined;
   const placeholder = mode === 'archived'
     ? '基于这份记录，接下来需要做什么？'
     : paused
       ? '先补充要求，继续执行后处理…'
-      : live && !canSend && queuedOnlyCount > 0 && Boolean(props.onUpdateQueue)
-        ? 'Ctrl+Enter 插话发送全部排队消息'
+        : live && !canSend && queuedOnlyCount > 0 && Boolean(props.onUpdateQueue)
+          ? 'Ctrl+Enter 立即补充全部排队消息'
         : budgetPaused
           ? '可直接点击上方「继续执行」，或补充新要求…'
-          : live
-            ? (busySendMode === 'steer'
-              ? '输入消息直接插话，Ctrl+Enter 改为排队发送…'
-              : '输入消息加入排队，Ctrl+Enter 立即插话发送…')
-            : '发消息或继续补充，/ 调用命令，可直接粘贴图片…';
-  const shortcutText = live && !paused
-    ? (busySendMode === 'steer'
-      ? 'Enter 插话发送 · Ctrl + Enter 排队发送 · Shift + Enter 换行 · 输入 / 调用命令'
-      : 'Enter 排队发送 · Ctrl + Enter 插话发送 · Shift + Enter 换行 · 输入 / 调用命令')
-    : 'Enter 发送 · Shift + Enter 换行 · 输入 / 调用命令 · 可直接粘贴图片';
+            : live
+              ? (busySendMode === 'steer'
+                ? '输入消息立即补充，Ctrl+Enter 改为排队发送…'
+                : '输入消息加入排队，Ctrl+Enter 改为立即补充…')
+              : '发消息或继续补充，/ 调用命令，可直接粘贴图片…';
+  // 有分裂按钮时发送方式已经写在按钮上，底部只留换行和命令提示。
+  const shortcutText = alternateSendOption
+    ? 'Shift + Enter 换行 · 输入 / 调用命令'
+    : live && !paused
+      ? (busySendMode === 'steer'
+        ? 'Enter 立即补充 · Ctrl + Enter 排队发送 · Shift + Enter 换行 · 输入 / 调用命令'
+        : 'Enter 排队发送 · Ctrl + Enter 立即补充 · Shift + Enter 换行 · 输入 / 调用命令')
+      : 'Enter 发送 · Shift + Enter 换行 · 输入 / 调用命令 · 可直接粘贴图片';
   const showPendingFallback = pendingControlCount > 0 && queuedCommands.length === 0;
   return <footer className="composer">
     {props.filePolicy && <div className="session-file-policy">
@@ -188,7 +198,7 @@ export function Composer(props: {
       />
     )}
     <ComposerForm key={`${card.id}:${mode}`} value={value} onChange={change} onSend={send}
-      onAlternateSend={alternateSend} disabled={busy}
+      onAlternateSend={alternateSend} alternateSendOption={alternateSendOption} disabled={busy}
       inputLabel={card.kind === 'chat' ? '消息' : live ? '补充任务要求' : '继续补充要求'}
       placeholder={placeholder}
       sendLabel={sendLabel} sendTitle={sendTitle} hasImages={images.length > 0}
@@ -197,7 +207,7 @@ export function Composer(props: {
       onCompact={card.kind === 'chat' && !live ? props.onCompact : undefined}
       stopButton={stopMode && <button className="toolbar-btn danger send-btn stop-btn" type="button" aria-label="停止本次回复" title="停止本次回复"
         onClick={() => props.onStop?.()} disabled={props.bridgeReady === false || Boolean(props.stopBusy)}>
-        {props.stopBusy ? '停止中…' : '■'}</button>} />
+        {props.stopBusy ? '停止中…' : '■ 停止'}</button>} />
     <div className="composer-shortcut">{shortcutText}</div>
   </footer>;
 }

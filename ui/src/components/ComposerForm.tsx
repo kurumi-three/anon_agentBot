@@ -73,13 +73,15 @@ export type PlanAction = (instruction: string, runtimeKind?: string) => Promise<
 export type CompactAction = (focus: string) => Promise<{ ok: boolean; message?: string; error?: string }>;
 
 export function ComposerForm({
-  value, onChange, onSend, onAlternateSend, disabled, hasImages, sendLabel, sendTitle, inputLabel, placeholder,
+  value, onChange, onSend, onAlternateSend, alternateSendOption, disabled, hasImages, sendLabel, sendTitle, inputLabel, placeholder,
   focusKey = 0, onPasteImage, stopButton, slashCommands, status, onCompact, onPlan, canStartGoal = false,
 }: {
   value: string;
   onChange: (value: string) => void;
   onSend: () => void;
   onAlternateSend?: () => void;
+  /** 忙时另一种发送方式；给了就在主按钮旁挂一个箭头菜单，鼠标和触屏也能切换。 */
+  alternateSendOption?: { label: string; hint: string };
   disabled: boolean;
   hasImages: boolean;
   sendLabel: string;
@@ -109,6 +111,10 @@ export function ComposerForm({
   const [activeIndex, setActiveIndex] = useState(0);
   const [copiedDir, setCopiedDir] = useState(false);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const [splitOpen, setSplitOpen] = useState(false);
+  const splitRef = useRef<HTMLDivElement>(null);
+  const caretRef = useRef<HTMLButtonElement>(null);
+  const splitMenuItemRef = useRef<HTMLButtonElement>(null);
   const planDraft = /^\/plan\s([\s\S]*)$/.exec(value)?.[1];
   const planning = Boolean(onPlan) && planDraft !== undefined;
   const canSend = planning ? !!planDraft?.trim() : Boolean(value.trim()) || hasImages;
@@ -195,8 +201,36 @@ export function ComposerForm({
     }
   }
 
+  const hasSplit = Boolean(alternateSendOption && onAlternateSend && !planning);
+
+  useEffect(() => {
+    if (!hasSplit || disabled || reading || !canSend) setSplitOpen(false);
+  }, [hasSplit, disabled, reading, canSend]);
+
+  useEffect(() => {
+    if (!splitOpen) return;
+    splitMenuItemRef.current?.focus();
+    const onPointerDown = (event: PointerEvent) => {
+      if (splitRef.current && !splitRef.current.contains(event.target as Node)) setSplitOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setSplitOpen(false);
+        caretRef.current?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [splitOpen]);
+
   function send() {
     setPaletteMode('closed');
+    setSplitOpen(false);
     setFeedback(null);
     latestSend.current();
   }
@@ -556,12 +590,33 @@ export function ComposerForm({
           </>}
         </div>
         <div className="composer-form-actions">
-          {stopButton || <button className="toolbar-btn primary send-btn" type="submit" title={sendTitle} disabled={disabled || reading || !canSend}>
-            <svg className="send-btn-icon" viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M8 12.8V3.5M4.2 7.2 8 3.4l3.8 3.8" />
-            </svg>
-            <span className="send-btn-label">{reading ? (planning ? '提交中…' : '读取中…') : planning ? '生成方案' : sendLabel}</span>
-          </button>}
+          {stopButton || <div className={'send-split' + (hasSplit ? ' has-split' : '')} ref={splitRef}>
+            <button className="toolbar-btn primary send-btn" type="submit" title={sendTitle} disabled={disabled || reading || !canSend}>
+              <svg className="send-btn-icon" viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M8 12.8V3.5M4.2 7.2 8 3.4l3.8 3.8" />
+              </svg>
+              <span className="send-btn-label">{reading ? (planning ? '提交中…' : '读取中…') : planning ? '生成方案' : sendLabel}</span>
+            </button>
+            {hasSplit && alternateSendOption && onAlternateSend && <button
+              ref={caretRef}
+              type="button" className="toolbar-btn primary send-btn-caret"
+              aria-label={`改用${alternateSendOption.label}`}
+              aria-haspopup="menu" aria-expanded={splitOpen}
+              title={`改用${alternateSendOption.label}`}
+              disabled={disabled || reading || !canSend}
+              onClick={() => setSplitOpen(open => !open)}>
+              <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="m4 6 4 4 4-4" />
+              </svg>
+            </button>}
+            {splitOpen && hasSplit && alternateSendOption && onAlternateSend && <div className="send-split-menu" role="menu">
+              <button ref={splitMenuItemRef} type="button" role="menuitem" className="send-split-item"
+                onClick={() => { setSplitOpen(false); onAlternateSend(); }}>
+                <strong>{alternateSendOption.label}</strong>
+                <small>{alternateSendOption.hint}</small>
+              </button>
+            </div>}
+          </div>}
         </div>
       </div>
     </form>

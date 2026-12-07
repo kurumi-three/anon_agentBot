@@ -36,22 +36,25 @@ function chat(overrides: Partial<Parameters<typeof ChatView>[0]> = {}) {
 }
 
 describe('compact factual processing timeline', () => {
-  it('renders command output as text while the turn is open', () => {
+  it('keeps the running turn folded to one live line, and renders command output once opened', () => {
     const html = renderToStaticMarkup(createElement(TurnProcess, {
       items: [row(1, { tool_name: 'run_command', status: 'running' })],
       assistantName: 'aono', running: true, commandOutput: 'building <fixture>',
     }));
-    expect(html).toContain('命令实时输出');
-    expect(html).toContain('building &lt;fixture&gt;');
+    // 默认折叠：运行中只留一行实时动作，命令输出留给用户点开后再看。
+    expect(html).not.toContain(' open=');
+    expect(html).toContain('process-preview');
+    expect(html).not.toContain('building &lt;fixture&gt;');
   });
   it('groups large file reads without rendering hundreds of raw results', () => {
     const rows = Array.from({length:500},(_,index)=>row(index+1));
     expect(groupToolActivities(rows)).toHaveLength(1);
     expect(toolActivitySummary(rows)).toContain('已读取 500 个文件');
     const html=renderToStaticMarkup(createElement(TurnProcess,{
-      items:rows,assistantName:'aono',running:true,
+      items:rows,assistantName:'aono',running:false,
+      turn:{id:'t1',session_id:'s1',status:'completed',started_at:'2026-11-12T09:05:02Z',completed_at:'2026-11-12T09:05:44Z'},
     }));
-    expect(html).toContain('500 次');
+    expect(html).toContain('已读取 500 个文件');
     expect(html).not.toContain('private excerpt');
     expect(html.length).toBeLessThan(12000);
   });
@@ -76,10 +79,11 @@ describe('compact factual processing timeline', () => {
     expect(renderToStaticMarkup(createElement(TurnProcess,{turn:long,items:[row(1)],assistantName:'aono',running:false})))
       .toContain('3m22s');
   });
-  it('opens the running turn and labels its outcome', () => {
+  it('folds a running turn to one line, and labels the outcome once it settles', () => {
     const turn={id:'t1',session_id:'s1',status:'running',started_at:''};
     const html=renderToStaticMarkup(createElement(TurnProcess,{turn,items:[row(1)],assistantName:'aono',running:true}));
-    expect(html).toContain(' open=');
+    // 运行中默认折叠成一行，回复不会被步骤流挤出视野。
+    expect(html).not.toContain(' open=');
     expect(html).toContain('处理中');
     for (const [status,label] of [['cancelled','已停止'],['interrupted','已中断'],['failed','未完成']]) {
       // A stopped turn's end time is when it was settled, not how long it worked.
@@ -197,7 +201,8 @@ describe('interleaved thinking, web search cards, and inline sandbox widgets', (
 
     const html = renderToStaticMarkup(createElement(TurnProcess, {
       assistantName: 'aono',
-      running: true,
+      running: false,
+      turn: { id: 't1', session_id: 's1', status: 'failed', started_at: '2026-11-24T12:00:00Z' },
       thoughts: [
         { turn_id: 't1', session_id: 's1', round_number: 0, content: '先查实时天气来源。\n对比多个站点。' },
         { turn_id: 't1', session_id: 's1', round_number: 1, content: 'CMA 页面较旧，采用最新实况汇总。', streaming: true },
