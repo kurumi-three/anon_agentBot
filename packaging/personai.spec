@@ -13,6 +13,7 @@ ROOT = Path(SPECPATH).resolve().parent
 
 # Local knowledge notes are user data and must not enter release bundles.
 required_data = (
+    (ROOT / "pyproject.toml", "."),
     (ROOT / "ui" / "dist", "ui/dist"),
     (ROOT / "roles", "roles"),
     (ROOT / "personai" / "skills", "personai/skills"),

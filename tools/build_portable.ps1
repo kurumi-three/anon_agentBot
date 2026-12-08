@@ -98,7 +98,16 @@ Copy-Item -LiteralPath (Join-Path $Root "README.md") -Destination $PortableDir -
 if (-not $NoZip) {
     $ReleaseDir = Join-Path $Root "release"
     New-Item -ItemType Directory -Path $ReleaseDir -Force | Out-Null
-    $Archive = Join-Path $ReleaseDir "PersonAI-0.3.0-windows-portable.zip"
+    $Version = "0.3.0"
+    $PyprojectPath = Join-Path $Root "pyproject.toml"
+    if (Test-Path -LiteralPath $PyprojectPath) {
+        $PyprojectText = Get-Content -LiteralPath $PyprojectPath -Raw -Encoding UTF8
+        $VersionMatch = [regex]::Match($PyprojectText, '(?m)^\s*version\s*=\s*["'']([^"'']+)["'']')
+        if ($VersionMatch.Success) {
+            $Version = $VersionMatch.Groups[1].Value.Trim()
+        }
+    }
+    $Archive = Join-Path $ReleaseDir "PersonAI-$Version-windows-portable.zip"
     if (Test-Path -LiteralPath $Archive) {
         Remove-Item -LiteralPath $Archive -Force
     }

@@ -7,11 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       features:
-        description: "Optional features (comma-separated, e.g. live2d,speech,vision,qq,web,memory; leave empty for core build)"
+        description: "Optional features (comma-separated, e.g. web,live2d,qq,vision,memory,study; leave empty for core build)"
         required: false
-        default: ""
+        default: "web,live2d,qq,vision,memory,study"
       include_official_plugins:
-        description: "Bundle official plugin packages (qq / gal) inside the portable archive"
+        description: "Bundle official plugin packages (qq / gal / bilibili / study) inside the portable archive"
         type: boolean
         required: false
         default: true
@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   build-windows-portable:
-    name: Build Windows Portable
+    name: Build Windows Portable & Server Release
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -72,12 +72,18 @@ jobs:
       - name: Build Windows portable package
         shell: pwsh
         env:
+          EVENT_NAME: ${{ github.event_name }}
           INPUT_FEATURES: ${{ inputs.features }}
           INPUT_INCLUDE_PLUGINS: ${{ inputs.include_official_plugins }}
         run: |
           $argsList = @("-SkipFrontend")
-          if ($env:INPUT_FEATURES) {
-            $featureList = $env:INPUT_FEATURES.Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+          $rawFeatures = if ($env:EVENT_NAME -eq "workflow_dispatch") {
+            $env:INPUT_FEATURES
+          } else {
+            "web,live2d,qq,vision,memory,study"
+          }
+          if ($rawFeatures) {
+            $featureList = $rawFeatures.Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ }
             if ($featureList.Count -gt 0) {
               $argsList += @("-Features", $featureList)
             }
@@ -87,12 +93,20 @@ jobs:
           }
           & .\tools\build_portable.ps1 @argsList
 
+      - name: Build server deployment tarball
+        shell: pwsh
+        run: |
+          uv run --no-project python tools/package_server.py --output release/personai-server.tar.gz
+
       - name: Generate SHA-256 checksums
         shell: pwsh
         run: |
-          $files = Get-ChildItem -Path release -Filter *.zip | Sort-Object Name
+          $files = @(
+            Get-ChildItem -Path release -Filter *.zip
+            Get-ChildItem -Path release -Filter *.tar.gz
+          ) | Sort-Object Name
           if ($files.Count -eq 0) {
-            throw "No release zip artifacts found in release/"
+            throw "No release artifacts found in release/"
           }
           $lines = foreach ($f in $files) {
             $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -104,9 +118,10 @@ jobs:
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: personai-windows-portable
+          name: personai-release-artifacts
           path: |
             release/*.zip
+            release/*.tar.gz
             release/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -118,4 +133,5 @@ jobs:
           generate_release_notes: true
           files: |
             release/*.zip
+            release/*.tar.gz
             release/SHA256SUMS.txt

@@ -1,6 +1,7 @@
 """Build the server update as personai-server.tar.gz beside the project directory."""
 from __future__ import annotations
 
+import argparse
 import gzip
 import hashlib
 import io
@@ -24,6 +25,7 @@ def runtime_files():
     yield from (ROOT / name for name in (
         "Dockerfile", ".dockerignore", "pyproject.toml", "README.md", "main.py",
         "tools/official_plugins.py", "tools/update_server.sh",
+        "examples/plugins/task-status/plugin.json", "examples/plugins/task-status/server.py",
         "ui/admin.html", "ui/index.html", "ui/package.json", "ui/package-lock.json",
         "ui/tsconfig.json", "ui/tsconfig.node.json", "ui/vite.config.ts",
     ))
@@ -34,8 +36,17 @@ def runtime_files():
                 yield path
 
 
-def main():
-    target = ROOT.parent / "personai-server.tar.gz"
+def main(argv: list[str] | None = None):
+    parser = argparse.ArgumentParser(description="Build personai-server.tar.gz for Docker deployment.")
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Output .tar.gz path (default: ../personai-server.tar.gz beside the repo).",
+    )
+    args = parser.parse_args(argv)
+    target = args.output.resolve() if args.output is not None else ROOT.parent / "personai-server.tar.gz"
+    target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as scratch:
         pending = Path(scratch) / target.name
         with pending.open("wb") as output, gzip.GzipFile(filename="", fileobj=output, mode="wb", mtime=0) as gz:
