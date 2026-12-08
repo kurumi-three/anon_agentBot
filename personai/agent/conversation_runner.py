@@ -13,14 +13,10 @@ from personai.channels.conversation_contracts import ConversationEvents
 def request_desktop_confirmation(interaction, *, notify, via_voice, should_stop):
     """Bridge the existing text/voice confirmation UI to Host's pending request."""
     from personai.tools.policy import load_selfconfig_config
-    from personai.tools.self_config import precheck_capability_confirmation
     from personai.tools.voice_confirm import rejected
 
     if should_stop():
         return {'decision': 'cancel'}
-    fast = precheck_capability_confirmation(interaction)
-    if fast is not None:
-        return fast
     try:
         timeout = load_selfconfig_config().confirm_timeout_seconds
     except Exception:
@@ -84,7 +80,7 @@ class ConversationRunner:
 
     def run(self, content, *, cancel_event, on_delta, notify_confirmation,
             emotion_enabled=False, via_voice=False, on_reset=lambda: None,
-            attachments=None):
+            attachments=None, on_model_fallback=lambda _payload: None):
         if not self._lock.acquire(blocking=False):
             raise RuntimeError('上一轮对话尚未结束')
         finished = threading.Event()
@@ -114,6 +110,8 @@ class ConversationRunner:
                     return
                 if payload.get('type') == 'response_reset':
                     on_reset()
+                elif payload.get('type') == 'model_fallback':
+                    on_model_fallback(dict(payload))
                 elif payload.get('type') == 'confirmation' and payload.get('status') == 'waiting':
                     try:
                         pending.put_nowait(dict(payload))
@@ -128,7 +126,7 @@ class ConversationRunner:
                 self.session_id = ''  # The user deleted the finished archive.
             try:
                 submitted = channel.submit(content, session_id=self.session_id,
-                    emotion_enabled=emotion_enabled, events=events,
+                    emotion_enabled=emotion_enabled, via_voice=via_voice, events=events,
                     attachments=attachments,
                     client_submit_id=channel.channel + ':' + uuid.uuid4().hex)
                 self.session_id = submitted['sessionId']
@@ -170,16 +168,6 @@ class ConversationRunner:
             cancelled = cancel_event.is_set() or result['status'] == 'cancelled'
             if not cancelled and result['status'] != 'completed':
                 raise RuntimeError(result['error'] or '本轮对话未完成，请查看运行记录')
-            if not cancelled:
-                from personai.agent.conversation_learning import schedule_learning
-                try:
-                    session = channel.get_session(self.session_id)
-                    if session is not None:
-                        schedule_learning(content, result['text'], via_voice=via_voice,
-                                          workspace_id=str(session.get('workspace_id') or ''))
-                except Exception:
-                    from personai.common.log import get_logger
-                    get_logger('conversation').warning('无法安排对话学习', exc_info=True)
             return result['text'], cancelled
         except Exception:
             if owned_turn_id and not finished.is_set():

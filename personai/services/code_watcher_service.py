@@ -57,6 +57,10 @@ class CodeWatcherService:
         return self._config.get("watch_dirs") or [str(Path.cwd())]
 
     def start(self) -> None:
+        # 同一时刻只保留一个监听器:启动延迟期间 restart() 可能已先起了一份,
+        # 再起一份时 stop() 只会停掉后者,前者的线程会一直监听。
+        if self._observer is not None:
+            return
         try:
             self._config = get_code_watcher_config()
         except Exception as e:  # noqa: BLE001

@@ -45,7 +45,11 @@ def _client(timeout, url: str) -> "httpx.AsyncClient":
     server answers 502 for a request that never left the machine. Corporate
     proxies stay enabled for every non-loopback host.
     """
-    return httpx.AsyncClient(timeout=_timeout(timeout), trust_env=not _is_loopback(url))
+    from personai.common.http_tls import verified_ssl_context
+
+    trust_env = not _is_loopback(url)
+    return httpx.AsyncClient(timeout=_timeout(timeout), trust_env=trust_env,
+                             verify=verified_ssl_context(trust_env=trust_env))
 
 
 async def _controlled(operation, should_stop, deadline):
@@ -84,8 +88,9 @@ def post(url, *, headers, json, timeout, should_stop=None, deadline=None):
 
 
 class _Response:
-    def __init__(self, status_code, content, receive):
+    def __init__(self, status_code, content, receive, *, headers=None):
         self.status_code = status_code
+        self.headers = httpx.Headers(headers)
         self._content = content
         self._receive = receive
 
@@ -123,7 +128,7 @@ def stream(method, url, *, headers, json, timeout, should_stop=None, deadline=No
         async with _client(timeout, url) as client:
             async with client.stream(method, url, headers=headers, json=json) as response:
                 content = await response.aread() if response.status_code >= 400 else b''
-                await emit('response', (response.status_code, content))
+                await emit('response', (response.status_code, content, response.headers))
                 if response.status_code < 400:
                     async for chunk in response.aiter_text():
                         await emit('data', chunk)
@@ -162,7 +167,24 @@ def stream(method, url, *, headers, json, timeout, should_stop=None, deadline=No
         kind, value = receive()
         if kind != 'response':
             raise RuntimeError('模型服务未返回响应头')
-        yield _Response(value[0], value[1], receive)
+        yield _Response(value[0], value[1], receive, headers=value[2])
     finally:
         abort.set()
         worker.join(timeout=2)
+
+
+def get_bytes(url, *, headers, timeout, max_bytes, should_stop=None):
+    """Bounded, cancelable metadata read; credentials are never redirected."""
+    stop = should_stop or (lambda: False)
+    deadline = time.monotonic() + timeout
+    async def request():
+        async with _client(timeout, url) as client:
+            async with client.stream('GET', url, headers=headers, follow_redirects=False) as response:
+                response.raise_for_status()
+                payload = bytearray()
+                async for chunk in response.aiter_bytes():
+                    payload.extend(chunk)
+                    if len(payload) > max_bytes:
+                        raise ValueError('模型列表过大，请手动填写模型名。')
+                return bytes(payload)
+    return asyncio.run(_controlled(request(), stop, deadline))

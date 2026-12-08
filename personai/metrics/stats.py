@@ -54,16 +54,7 @@ def _to_day_map(rows: list[sqlite3.Row], column: str = "created_at") -> dict[str
 
 
 def _fetch(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
-    """容错的查询：表不存在（新装用户还没跑过该功能）时返回空列表。
-
-    注意 agent_session_evaluations 的建表只在**写路径**上发生
-    （agent_evaluation._ensure_schema 由 begin/update/delete 触发），
-    所以全新数据目录里这张表可能还不存在。若在这里整体失败，
-    仪表盘会把「还没数据」误报成全部为 0，看起来像统计坏了。
-
-    日志用 debug 而非 warning：快照是 150ms 防抖推送的，若用 warning，
-    新装用户会持续刷屏。
-    """
+    """容错的查询：表不存在时返回空列表。"""
     try:
         return list(conn.execute(sql, params).fetchall())
     except sqlite3.OperationalError as exc:
@@ -77,18 +68,6 @@ def _tool_rows(conn: sqlite3.Connection, since_iso: str) -> list[sqlite3.Row]:
         """
         SELECT e.tool_name, e.status, e.duration_ms, e.created_at
         FROM agent_tool_executions e
-        JOIN agent_sessions s ON s.id = e.session_id
-        WHERE e.created_at >= ? AND """ + _workspace_session_exclusion("s"),
-        (since_iso,),
-    )
-
-
-def _evaluation_rows(conn: sqlite3.Connection, since_iso: str) -> list[sqlite3.Row]:
-    return _fetch(
-        conn,
-        """
-        SELECT e.status, e.created_at
-        FROM agent_session_evaluations e
         JOIN agent_sessions s ON s.id = e.session_id
         WHERE e.created_at >= ? AND """ + _workspace_session_exclusion("s"),
         (since_iso,),
@@ -151,10 +130,9 @@ def stats_overview(days: int = DEFAULT_DAYS) -> dict[str, Any]:
         {
           "generatedAt": ISO,
           "days": int,
-          "totals": {"sessions","messages","toolCalls","toolFailures","evaluations"},
+          "totals": {"sessions","messages","toolCalls","toolFailures"},
           "series": [{"day","sessions","messages","toolCalls","toolFailures"}],
           "tools": [{"toolName","runs","failures","avgDurationMs"}],
-          "evaluations": {"accepted","rejected","blocked","evaluating","total"},
         }
 
     取不到数据时返回零值结构而不是抛异常——仪表盘缺数比崩掉好。
@@ -170,7 +148,6 @@ def stats_overview(days: int = DEFAULT_DAYS) -> dict[str, Any]:
             "messages": 0,
             "toolCalls": 0,
             "toolFailures": 0,
-            "evaluations": 0,
         },
         "series": [
             {
@@ -183,13 +160,6 @@ def stats_overview(days: int = DEFAULT_DAYS) -> dict[str, Any]:
             for day in labels
         ],
         "tools": [],
-        "evaluations": {
-            "accepted": 0,
-            "rejected": 0,
-            "blocked": 0,
-            "evaluating": 0,
-            "total": 0,
-        },
     }
 
     try:
@@ -201,14 +171,12 @@ def stats_overview(days: int = DEFAULT_DAYS) -> dict[str, Any]:
             session_rows = _session_rows(conn, start_iso)
             message_rows = _message_rows(conn, start_iso)
             tool_rows = _tool_rows(conn, start_iso)
-            eval_rows = _evaluation_rows(conn, start_iso)
     except Exception:  # noqa: BLE001
         _log.warning("统计聚合失败，返回空结构", exc_info=True)
         return empty
 
     session_days = _to_day_map(session_rows)
     message_days = _to_day_map(message_rows)
-    eval_days = _to_day_map(eval_rows)
 
     tool_days: dict[str, int] = {}
     tool_failure_days: dict[str, int] = {}
@@ -219,12 +187,6 @@ def stats_overview(days: int = DEFAULT_DAYS) -> dict[str, Any]:
         tool_days[day] = tool_days.get(day, 0) + 1
         if str(row["status"] or "") in {"failed", "error", "interrupted"}:
             tool_failure_days[day] = tool_failure_days.get(day, 0) + 1
-
-    evaluations = {"accepted": 0, "rejected": 0, "blocked": 0, "evaluating": 0}
-    for row in eval_rows:
-        status = str(row["status"] or "")
-        if status in evaluations:
-            evaluations[status] += 1
 
     failures_total = sum(tool_failure_days.values())
     series = [
@@ -246,9 +208,7 @@ def stats_overview(days: int = DEFAULT_DAYS) -> dict[str, Any]:
             "messages": sum(message_days.values()),
             "toolCalls": sum(tool_days.values()),
             "toolFailures": failures_total,
-            "evaluations": sum(evaluations.values()),
         },
         "series": series,
         "tools": _tool_breakdown(tool_rows),
-        "evaluations": {**evaluations, "total": sum(evaluations.values())},
     }

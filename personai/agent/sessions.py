@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from personai.agent import turn_journal
 from personai.common import event_bus
 from personai.config import get_personai_dir
 
@@ -52,307 +53,12 @@ def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=10.0, factory=_ClosingConnection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    conn.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS agent_sessions (
-            id TEXT PRIMARY KEY,
-            workspace_id TEXT NOT NULL DEFAULT '',
-            kind TEXT NOT NULL,
-            title TEXT NOT NULL DEFAULT '',
-            topic TEXT NOT NULL DEFAULT '',
-            agent_target_id TEXT NOT NULL DEFAULT '',
-            runtime_kind TEXT NOT NULL DEFAULT '',
-            provider_session_id TEXT NOT NULL DEFAULT '',
-            parent_session_id TEXT NOT NULL DEFAULT '',
-            parent_turn_id TEXT NOT NULL DEFAULT '',
-            root_session_id TEXT NOT NULL DEFAULT '',
-            handoff_id TEXT NOT NULL DEFAULT '',
-            status TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            completed_at TEXT,
-            archived_at TEXT NOT NULL DEFAULT ''
-        );
-
-        CREATE TABLE IF NOT EXISTS agent_harness_specs (
-            session_id TEXT PRIMARY KEY,
-            spec_json TEXT NOT NULL,
-            FOREIGN KEY (session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS agent_session_participants (
-            session_id TEXT NOT NULL,
-            agent_id TEXT NOT NULL,
-            name TEXT NOT NULL DEFAULT '',
-            provider_id TEXT NOT NULL DEFAULT '',
-            position INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (session_id, agent_id),
-            FOREIGN KEY (session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS agent_turns (
-            id TEXT PRIMARY KEY,
-            session_id TEXT NOT NULL,
-            agent_id TEXT NOT NULL DEFAULT '',
-            client_submit_id TEXT NOT NULL DEFAULT '',
-            retry_of_turn_id TEXT NOT NULL DEFAULT '',
-            status TEXT NOT NULL,
-            started_at TEXT NOT NULL,
-            completed_at TEXT,
-            FOREIGN KEY (session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS agent_messages (
-            id TEXT PRIMARY KEY,
-            session_id TEXT NOT NULL,
-            turn_id TEXT,
-            version INTEGER NOT NULL,
-            agent_id TEXT NOT NULL DEFAULT '',
-            role TEXT NOT NULL,
-            kind TEXT NOT NULL,
-            content TEXT NOT NULL,
-            status TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            UNIQUE (session_id, version),
-            FOREIGN KEY (session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE,
-            FOREIGN KEY (turn_id) REFERENCES agent_turns(id) ON DELETE SET NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS agent_handoffs (
-            id TEXT PRIMARY KEY,
-            source_session_id TEXT NOT NULL,
-            source_turn_id TEXT NOT NULL DEFAULT '',
-            target_id TEXT NOT NULL,
-            target_session_id TEXT,
-            target_turn_id TEXT NOT NULL DEFAULT '',
-            client_submit_id TEXT NOT NULL DEFAULT '',
-            instruction TEXT NOT NULL,
-            context TEXT NOT NULL DEFAULT '',
-            status TEXT NOT NULL,
-            error TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            completed_at TEXT,
-            FOREIGN KEY (source_session_id)
-                REFERENCES agent_sessions(id) ON DELETE CASCADE,
-            FOREIGN KEY (target_session_id)
-                REFERENCES agent_sessions(id) ON DELETE SET NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS agent_shared_resources (
-            id TEXT PRIMARY KEY,
-            root_session_id TEXT NOT NULL,
-            owner_session_id TEXT NOT NULL,
-            kind TEXT NOT NULL,
-            uri TEXT NOT NULL,
-            label TEXT NOT NULL DEFAULT '',
-            metadata_json TEXT NOT NULL DEFAULT '{}',
-            created_at TEXT NOT NULL,
-            UNIQUE (root_session_id, kind, uri),
-            FOREIGN KEY (root_session_id)
-                REFERENCES agent_sessions(id) ON DELETE CASCADE,
-            FOREIGN KEY (owner_session_id)
-                REFERENCES agent_sessions(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS agent_session_commands (
-            id TEXT PRIMARY KEY,
-            session_id TEXT NOT NULL,
-            command_type TEXT NOT NULL,
-            target_agent_id TEXT NOT NULL DEFAULT '',
-            content TEXT NOT NULL DEFAULT '',
-            status TEXT NOT NULL,
-            client_submit_id TEXT NOT NULL DEFAULT '',
-            result_json TEXT NOT NULL DEFAULT '{}',
-            error TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            applied_at TEXT,
-            FOREIGN KEY (session_id)
-                REFERENCES agent_sessions(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS agent_tool_executions (
-            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-            id TEXT NOT NULL UNIQUE,
-            session_id TEXT NOT NULL,
-            turn_id TEXT,
-            call_id TEXT NOT NULL,
-            tool_name TEXT NOT NULL,
-            round_number INTEGER NOT NULL,
-            status TEXT NOT NULL,
-            arguments_json TEXT NOT NULL DEFAULT '{}',
-            result_summary TEXT NOT NULL DEFAULT '',
-            error TEXT NOT NULL DEFAULT '',
-            executed INTEGER,
-            duration_ms INTEGER,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            completed_at TEXT,
-            FOREIGN KEY (session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE,
-            FOREIGN KEY (turn_id) REFERENCES agent_turns(id) ON DELETE SET NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_tool_executions_session
-            ON agent_tool_executions(session_id, sequence);
-        CREATE INDEX IF NOT EXISTS idx_tool_executions_turn
-            ON agent_tool_executions(turn_id, status);
-
-        CREATE TABLE IF NOT EXISTS agent_artifacts (
-            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-            id TEXT NOT NULL UNIQUE,
-            session_id TEXT NOT NULL,
-            execution_id TEXT NOT NULL,
-            workspace_root TEXT NOT NULL,
-            path TEXT NOT NULL,
-            sha256 TEXT NOT NULL,
-            size_bytes INTEGER NOT NULL,
-            mtime_ns INTEGER NOT NULL,
-            created_at TEXT NOT NULL,
-            verification_json TEXT NOT NULL DEFAULT '{}',
-            UNIQUE(execution_id, path),
-            FOREIGN KEY (session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE,
-            FOREIGN KEY (execution_id) REFERENCES agent_tool_executions(id) ON DELETE CASCADE
-        );
-        CREATE INDEX IF NOT EXISTS idx_artifacts_session ON agent_artifacts(session_id, sequence);
-
-        CREATE TABLE IF NOT EXISTS agent_file_policies (
-            session_id TEXT PRIMARY KEY REFERENCES agent_sessions(id) ON DELETE CASCADE,
-            root TEXT NOT NULL, mode TEXT NOT NULL, approval TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1
-        );
-        CREATE TABLE IF NOT EXISTS agent_permission_events (
-            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-            session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
-            turn_id TEXT NOT NULL DEFAULT '', event TEXT NOT NULL, payload_json TEXT NOT NULL,
-            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-        );
-        CREATE TABLE IF NOT EXISTS agent_file_denials (
-            session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
-            turn_id TEXT NOT NULL REFERENCES agent_turns(id) ON DELETE CASCADE,
-            fingerprint TEXT NOT NULL, required_mode TEXT NOT NULL, state TEXT NOT NULL,
-            PRIMARY KEY(session_id,turn_id,fingerprint)
-        );
-        CREATE TABLE IF NOT EXISTS agent_message_attachments (
-            message_id TEXT NOT NULL REFERENCES agent_messages(id) ON DELETE CASCADE,
-            ordinal INTEGER NOT NULL,
-            attachment_id TEXT NOT NULL,
-            media_type TEXT NOT NULL,
-            bytes INTEGER NOT NULL,
-            width INTEGER NOT NULL,
-            height INTEGER NOT NULL,
-            name TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-            PRIMARY KEY(message_id, ordinal)
-        );
-        CREATE INDEX IF NOT EXISTS idx_message_attachments_message
-            ON agent_message_attachments(message_id, ordinal);
-
-        CREATE INDEX IF NOT EXISTS idx_agent_sessions_status
-            ON agent_sessions(status, updated_at);
-        CREATE INDEX IF NOT EXISTS idx_agent_messages_session_version
-            ON agent_messages(session_id, version);
-        CREATE INDEX IF NOT EXISTS idx_agent_handoffs_source
-            ON agent_handoffs(source_session_id, created_at);
-        CREATE INDEX IF NOT EXISTS idx_agent_handoffs_status
-            ON agent_handoffs(status, updated_at);
-        CREATE INDEX IF NOT EXISTS idx_agent_resources_root
-            ON agent_shared_resources(root_session_id, created_at);
-        CREATE INDEX IF NOT EXISTS idx_agent_commands_session
-            ON agent_session_commands(session_id, created_at);
-        CREATE INDEX IF NOT EXISTS idx_agent_commands_status
-            ON agent_session_commands(status, updated_at);
-        """
-    )
-    session_columns = {
-        str(row["name"])
-        for row in conn.execute("PRAGMA table_info(agent_sessions)").fetchall()
-    }
-    for column in (
-        "agent_target_id",
-        "runtime_kind",
-        "provider_session_id",
-        "parent_session_id",
-        "parent_turn_id",
-        "root_session_id",
-        "handoff_id",
-        "archived_at",  # 归档时间戳；空串 = 未归档
-    ):
-        if column in session_columns:
-            continue
-        try:
-            conn.execute(
-                f"ALTER TABLE agent_sessions "
-                f"ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"
-            )
-        except sqlite3.OperationalError as exc:
-            if "duplicate column name" not in str(exc).lower():
-                raise
-    needs_root_backfill = conn.execute(
-        "SELECT 1 FROM agent_sessions WHERE root_session_id = '' LIMIT 1"
-    ).fetchone()
-    if needs_root_backfill is not None:
-        conn.execute(
-            "UPDATE agent_sessions SET root_session_id = id "
-            "WHERE root_session_id = ''"
-        )
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_agent_sessions_parent "
-        "ON agent_sessions(parent_session_id, created_at)"
-    )
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_agent_sessions_root "
-        "ON agent_sessions(root_session_id, created_at)"
-    )
-    command_columns = {str(row["name"]) for row in conn.execute("PRAGMA table_info(agent_session_commands)")}
-    if "attachments_json" not in command_columns:
-        try:
-            conn.execute("ALTER TABLE agent_session_commands ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'")
-        except sqlite3.OperationalError as exc:
-            if "duplicate column name" not in str(exc).lower():
-                raise
-    turn_columns = {
-        str(row["name"])
-        for row in conn.execute("PRAGMA table_info(agent_turns)").fetchall()
-    }
-    if "retry_of_turn_id" not in turn_columns:
-        try:
-            conn.execute("ALTER TABLE agent_turns ADD COLUMN retry_of_turn_id TEXT NOT NULL DEFAULT ''")
-        except sqlite3.OperationalError as exc:
-            if "duplicate column name" not in str(exc).lower():
-                raise
-    if "client_submit_id" not in turn_columns:
-        try:
-            conn.execute(
-                "ALTER TABLE agent_turns "
-                "ADD COLUMN client_submit_id TEXT NOT NULL DEFAULT ''"
-            )
-        except sqlite3.OperationalError as exc:
-            if "duplicate column name" not in str(exc).lower():
-                raise
-    conn.execute(
-        """
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_turns_client_submit
-        ON agent_turns(session_id, client_submit_id)
-        WHERE client_submit_id <> ''
-        """
-    )
-    conn.execute(
-        """
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_handoffs_client_submit
-        ON agent_handoffs(source_session_id, client_submit_id)
-        WHERE client_submit_id <> ''
-        """
-    )
-    conn.execute(
-        """
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_commands_client_submit
-        ON agent_session_commands(session_id, client_submit_id)
-        WHERE client_submit_id <> ''
-        """
-    )
-    # Schema/data migrations above may open an implicit transaction. Callers
-    # such as append_message() intentionally begin their own IMMEDIATE
-    # transaction, so hand them a clean connection.
-    conn.commit()
+    from personai.agent.session_schema import initialize
+    try:
+        initialize(conn)
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 
@@ -414,6 +120,10 @@ def create_session(
                 str(parent.get("root_session_id") or "").strip()
                 or normalized_parent_id
             )
+    from personai.providers.reasoning import validate_effort
+    parent = get_session(normalized_parent_id) if normalized_parent_id else None
+    effort = validate_effort((harness_spec or {}).get('reasoningEffort')
+                            or (parent or {}).get('reasoning_effort') or 'default')
     normalized_root_id = normalized_root_id or session_id
     from personai.agent.file_permissions import initial_policy, insert as insert_file_policy
     file_policy = initial_policy(harness_spec, normalized_parent_id)
@@ -444,6 +154,7 @@ def create_session(
                 now,
             ),
         )
+        conn.execute("UPDATE agent_sessions SET reasoning_effort = ? WHERE id = ?", (effort, session_id))
         insert_file_policy(conn, session_id, file_policy)
         if spec_json is not None:
             conn.execute(
@@ -477,6 +188,59 @@ def create_session(
     return session or {"id": session_id}
 
 
+def model_route(session_id: str) -> dict:
+    with _connect() as conn:
+        row = conn.execute('SELECT provider_id, signature, reason FROM agent_model_routes WHERE session_id = ?',
+                           (session_id,)).fetchone()
+        return dict(row) if row else {}
+
+
+def remember_model(session_id: str, turn_id: str, provider_id: str, signature: str, reason: str) -> None:
+    with _write_lock, _connect() as conn:
+        conn.execute("""INSERT INTO agent_model_routes(session_id, provider_id, signature, reason)
+            SELECT session_id, ?, ?, ? FROM agent_turns WHERE id = ? AND session_id = ?
+              AND status = 'running'
+            ON CONFLICT(session_id) DO UPDATE SET provider_id=excluded.provider_id,
+              signature=excluded.signature, reason=excluded.reason""", (provider_id, signature, reason, turn_id, session_id))
+
+
+def usage_roots(query: str, offset: int, limit: int) -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute("""SELECT id, title FROM agent_sessions
+            WHERE COALESCE(parent_session_id, '') = '' AND (instr(title, ?) > 0 OR instr(id, ?) > 0)
+            ORDER BY updated_at DESC, id LIMIT ? OFFSET ?""", (query, query, limit, offset))
+        return [dict(row) for row in rows]
+
+
+def usage_family(root_id: str) -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute("""WITH RECURSIVE family(id) AS (
+            SELECT id FROM agent_sessions WHERE id = ? AND COALESCE(parent_session_id, '') = ''
+            UNION SELECT s.id FROM agent_sessions s JOIN family f ON s.parent_session_id = f.id
+            UNION SELECT s.id FROM agent_sessions s JOIN family f ON s.root_session_id = f.id
+        ) SELECT s.id, s.title FROM agent_sessions s JOIN family f ON s.id = f.id
+          ORDER BY s.id != ?, s.created_at, s.id""", (root_id, root_id))
+        return [dict(row) for row in rows]
+
+
+def set_reasoning_effort(session_id: str, effort: str, revision: int) -> dict:
+    from personai.providers.reasoning import validate_effort
+    validate_effort(effort)
+    if type(revision) is not int or revision < 0:
+        raise ValueError('思考设置版本无效，请重新读取')
+    with _write_lock, _connect() as conn:
+        changed = conn.execute(
+            "UPDATE agent_sessions SET reasoning_effort = ?, reasoning_revision = reasoning_revision + 1, "
+            "updated_at = ? WHERE id = ? AND reasoning_revision = ?",
+            (effort, _now_iso(), session_id, revision),
+        )
+        if changed.rowcount != 1:
+            raise ValueError('会话已删除或思考设置已改变，请重新读取后重试')
+        session = dict(conn.execute('SELECT * FROM agent_sessions WHERE id = ?', (session_id,)).fetchone())
+    event_bus.publish('agent.session.updated', {'sessionId': session_id, 'session': session}, source='agent_sessions')
+    return session
+
+
 def get_session(session_id: str) -> Optional[dict]:
     with _connect() as conn:
         row = conn.execute(
@@ -494,6 +258,46 @@ def get_harness_spec(session_id: str) -> Optional[dict]:
             (str(session_id or "").strip(),),
         ).fetchone()
     return json.loads(row["spec_json"]) if row is not None else None
+
+
+@read_snapshot()
+def pet_execution_status(preferred_session: str = "") -> tuple[dict, dict]:
+    """One representative active root and latest finished turn, without transcript content."""
+    with read_snapshot(), _connect() as conn:
+        current = conn.execute("""
+            SELECT s.title, s.workspace_id, CASE WHEN s.status IN ('paused','pausing')
+                   THEN s.status ELSE COALESCE(t.status, s.status) END AS status,
+                   count(*) OVER () AS total,
+                   (SELECT e.tool_name FROM agent_tool_executions e
+                    WHERE e.turn_id=t.id AND e.status IN ('pending','waiting','running')
+                    ORDER BY e.sequence DESC LIMIT 1) AS step
+            FROM agent_sessions s LEFT JOIN agent_turns t ON t.id=(
+                SELECT id FROM agent_turns WHERE session_id=s.id ORDER BY rowid DESC LIMIT 1)
+            WHERE s.parent_session_id='' AND s.archived_at=''
+              AND (t.status IN ('submitted','running','waiting','settling')
+                   OR s.status IN ('pausing','paused')
+                   OR (s.status='running' AND (t.id IS NULL OR s.kind='discussion')))
+            ORDER BY (s.id=?) DESC, s.updated_at DESC, s.id LIMIT 1
+        """, (preferred_session,)).fetchone()
+        latest = conn.execute("""
+            SELECT t.id, t.status, s.title FROM agent_turns t
+            JOIN agent_sessions s ON s.id=t.session_id
+            WHERE t.completed_at IS NOT NULL AND s.parent_session_id='' AND s.archived_at=''
+            ORDER BY t.completed_at DESC, t.rowid DESC LIMIT 1
+        """).fetchone()
+    return dict(current or {}), dict(latest or {})
+
+
+def latest_local_user_message_at() -> str:
+    """Latest desktop/pet user input, including archived conversations."""
+    with _connect() as conn:
+        row = conn.execute("""
+            SELECT MAX(m.created_at) FROM agent_messages m
+            JOIN agent_harness_specs h ON h.session_id=m.session_id
+            WHERE m.role='user' AND CASE WHEN json_valid(h.spec_json) THEN
+                json_extract(h.spec_json, '$.conversation.channel') ELSE '' END IN ('desktop', 'pet')
+        """).fetchone()
+    return str(row[0] or '')
 
 
 def list_recovery_candidates() -> list[dict]:
@@ -633,6 +437,24 @@ def set_session_archived(session_id: str, archived: bool) -> Optional[dict]:
     return get_session(target)
 
 
+def rename_session(session_id: str, title: str) -> Optional[dict]:
+    """手动重命名一场会话标题。"""
+    target = str(session_id or "").strip()
+    clean_title = str(title or "").strip()[:160]
+    if not target:
+        return None
+    if not clean_title:
+        raise ValueError("会话标题不能为空。")
+    with _connect() as conn:
+        cursor = conn.execute(
+            "UPDATE agent_sessions SET title = ? WHERE id = ?",
+            (clean_title, target),
+        )
+        if cursor.rowcount == 0:
+            return None
+    return get_session(target)
+
+
 def list_archived_sessions(*, limit: int = 100) -> list[dict]:
     with _connect() as conn:
         rows = conn.execute(
@@ -646,44 +468,69 @@ def list_archived_sessions(*, limit: int = 100) -> list[dict]:
 _TERMINAL_STATUSES = ("completed", "failed", "cancelled")
 
 
-def prune_old_sessions(*, keep_days: int, keep_min: int = 20) -> int:
-    """删除「已终结且超过保留期」的会话,返回删除场数。
+def prune_old_sessions(*, keep_days: int, keep_min: int = 20, max_count: int = 0) -> int:
+    """删除「已终结且超过保留期或超出条数上限」的会话,返回删除场数。
 
     本地优先意味着数据只进不出:重度使用数月后 sessions.db 持续膨胀,
     快照与搜索变慢、备份 zip 变大。规则:
-    - 只清终态(completed/failed/cancelled);运行中/等输入的永不碰;
-    - 无论多旧,最近 keep_min 场终态会话保留(回看最近历史不受影响);
-    - keep_days <= 0 表示关闭,一场不删。
+    - 只清终态(completed/failed/cancelled/interrupted/timeout);运行中/等输入的永不碰;
+    - 按天数清理(keep_days > 0): 删 updated_at 早于 keep_days 的终态会话, 但至少保底保留最近 keep_min 场;
+    - 按条数上限清理(max_count > 0): 终态会话总数超过 max(max_count, keep_min) 时,
+      从最早的开始删, 只保留最新的 max(max_count, keep_min) 场;
+    - keep_days <= 0 且 max_count <= 0 表示关闭, 一场不删;
+    - 自动清理时传 forget_memory=False, 已沉淀的长期记忆永不丢失。
     """
     days = int(keep_days)
-    if days <= 0:
+    cap = int(max_count)
+    if days <= 0 and cap <= 0:
         return 0
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime(
-        "%Y-%m-%dT%H:%M:%S.000Z"
-    )
+    min_keep = max(0, int(keep_min))
     marks = ",".join("?" for _ in _TERMINAL_STATUSES)
+    candidates: list[str] = []
+    seen: set[str] = set()
     with _connect() as conn:
-        expired = [
-            row["id"]
-            for row in conn.execute(
-                f"SELECT id FROM agent_sessions"
-                f" WHERE status IN ({marks}) AND updated_at < ?"
-                f" ORDER BY updated_at ASC",
-                (*_TERMINAL_STATUSES, cutoff),
-            ).fetchall()
-        ]
-        protected = {
-            row["id"]
-            for row in conn.execute(
-                f"SELECT id FROM agent_sessions WHERE status IN ({marks})"
-                f" ORDER BY updated_at DESC LIMIT ?",
-                (*_TERMINAL_STATUSES, max(0, int(keep_min))),
-            ).fetchall()
-        }
+        if days > 0:
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime(
+                "%Y-%m-%dT%H:%M:%S.000Z"
+            )
+            expired = [
+                row["id"]
+                for row in conn.execute(
+                    f"SELECT id FROM agent_sessions"
+                    f" WHERE status IN ({marks}) AND updated_at < ?"
+                    f" ORDER BY updated_at ASC",
+                    (*_TERMINAL_STATUSES, cutoff),
+                ).fetchall()
+            ]
+            protected = {
+                row["id"]
+                for row in conn.execute(
+                    f"SELECT id FROM agent_sessions WHERE status IN ({marks})"
+                    f" ORDER BY updated_at DESC LIMIT ?",
+                    (*_TERMINAL_STATUSES, min_keep),
+                ).fetchall()
+            }
+            for sid in expired:
+                if sid not in protected and sid not in seen:
+                    seen.add(sid)
+                    candidates.append(sid)
+        if cap > 0:
+            effective_cap = max(cap, min_keep)
+            ordered = [
+                row["id"]
+                for row in conn.execute(
+                    f"SELECT id FROM agent_sessions WHERE status IN ({marks})"
+                    f" ORDER BY updated_at DESC, rowid DESC",
+                    (*_TERMINAL_STATUSES,),
+                ).fetchall()
+            ]
+            remaining_ordered = [sid for sid in ordered if sid not in seen]
+            if len(remaining_ordered) > effective_cap:
+                for sid in reversed(remaining_ordered[effective_cap:]):
+                    seen.add(sid)
+                    candidates.append(sid)
     removed = 0
-    for session_id in expired:
-        if session_id in protected:
-            continue
+    for session_id in candidates:
         if delete_session(session_id, forget_memory=False):
             removed += 1
     return removed
@@ -701,6 +548,10 @@ def delete_session(session_id: str, *, forget_memory: bool = True) -> bool:
         memory_store.forget_session(target)
     with _connect() as conn:
         conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT 1 FROM agent_command_jobs WHERE session_id=? AND status IN ('running','foreground') LIMIT 1",
+                        (target,)).fetchone():
+            raise ValueError("本会话仍有命令作业，请先停止后再删除。")
         # 子会话先摘除父指针，避免留下悬空引用
         conn.execute(
             "UPDATE agent_sessions SET parent_session_id = '' WHERE parent_session_id = ?",
@@ -712,7 +563,11 @@ def delete_session(session_id: str, *, forget_memory: bool = True) -> bool:
             "DELETE FROM agent_session_participants WHERE session_id = ?", (target,)
         )
         cursor = conn.execute("DELETE FROM agent_sessions WHERE id = ?", (target,))
-    return cursor.rowcount > 0
+    deleted = cursor.rowcount > 0
+    if deleted:
+        from personai.common.scratch import remove_session_scratch_dir
+        remove_session_scratch_dir(target)
+    return deleted
 
 
 def list_child_sessions(
@@ -818,6 +673,7 @@ def start_turn(
                 now,
             ),
         )
+        turn_journal.append(conn, turn_id, "turn/start", now)
         conn.execute(
             "UPDATE agent_sessions SET status = 'running', updated_at = ? WHERE id = ?",
             (now, session_id),
@@ -846,6 +702,25 @@ def get_turn(turn_id: str) -> Optional[dict]:
             (str(turn_id or "").strip(),),
         ).fetchone()
     return _row(row)
+
+
+def completed_turn_exists(session_id: str, turn_id: str, *, root: Path) -> bool:
+    """Read-only cancellation probe: never initialize or recreate a deleted database."""
+    path = root / "agent-sessions.db"
+    if not path.is_file():
+        return False
+    try:
+        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=.1)
+        try:
+            return conn.execute(
+                "SELECT 1 FROM agent_turns t JOIN agent_sessions s ON s.id=t.session_id "
+                "WHERE t.id=? AND s.id=? AND t.status='completed'",
+                (turn_id, session_id),
+            ).fetchone() is not None
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return False
 
 
 def update_session_runtime(
@@ -902,7 +777,26 @@ def get_turn_by_client_submit_id(
     return _row(row)
 
 
-def finish_turn(turn_id: str, status: str = "completed") -> bool:
+def record_step_start(turn_id: str) -> None:
+    """Record the next model step for a live turn."""
+    with _write_lock, _connect() as conn:
+        turn_journal.start_step(conn, turn_id, _now_iso())
+
+
+def record_execution_event(turn_id: str, event: dict) -> dict | None:
+    """Persist bounded timing metadata only while the owning turn is active."""
+    with _write_lock, _connect() as conn:
+        return turn_journal.record_execution(conn, turn_id, event, _now_iso())
+
+
+def list_turn_events(turn_id: str, *, after: int = 0, limit: int = 100) -> list[dict]:
+    """Return up to 200 lifecycle records after the cursor, in append order."""
+    with _connect() as conn:
+        return turn_journal.read(conn, turn_id, after=after, limit=limit)
+
+
+def finish_turn(turn_id: str, status: str = "completed", *, reason: str = "") -> bool:
+    """Settle once. Optional reason is an internal code, never an error message."""
     status = str(status or "completed").strip()
     now = _now_iso()
     with _write_lock, _connect() as conn:
@@ -912,10 +806,13 @@ def finish_turn(turn_id: str, status: str = "completed") -> bool:
         ).fetchone()
         if row is None:
             return False
-        conn.execute(
-            "UPDATE agent_turns SET status = ?, completed_at = ? WHERE id = ?",
+        result = conn.execute(
+            "UPDATE agent_turns SET status = ?, completed_at = ? WHERE id = ? AND completed_at IS NULL",
             (status, now, turn_id),
         )
+        if not result.rowcount:
+            return True
+        turn_journal.append(conn, turn_id, "turn/end", now, data={"status": status, "reason": reason or status})
         conn.execute(
             "UPDATE agent_sessions SET updated_at = ? WHERE id = ?",
             (now, row["session_id"]),
@@ -1315,10 +1212,15 @@ def session_counts(*, root_only: bool = False, exclude_conversation_channel: str
     }
 
 
+def _normalize_delivery(delivery: str | None) -> str:
+    return "steer" if str(delivery or "").strip().lower() == "steer" else "queue"
+
+
 def _command_dict(row: Optional[sqlite3.Row | dict]) -> Optional[dict]:
     if row is None:
         return None
     item = dict(row)
+    item["delivery"] = _normalize_delivery(item.get("delivery"))
     raw_attachments = item.pop("attachments_json", "[]")
     attachments = json.loads(raw_attachments)
     if attachments:
@@ -1341,11 +1243,13 @@ def create_session_command(
     client_submit_id: str = "",
     session_status: str = "",
     attachments: Optional[list] = None,
+    delivery: str = "queue",
 ) -> dict:
     normalized_session_id = str(session_id or "").strip()
     normalized_type = str(command_type or "").strip()
     normalized_submit_id = str(client_submit_id or "").strip()
     normalized_status = str(session_status or "").strip()
+    normalized_delivery = _normalize_delivery(delivery)
     if get_session(normalized_session_id) is None:
         raise ValueError(f"unknown command session: {normalized_session_id}")
     if not normalized_type:
@@ -1379,8 +1283,8 @@ def create_session_command(
             INSERT INTO agent_session_commands
                 (id, session_id, command_type, target_agent_id, content,
                  status, client_submit_id, result_json, error,
-                 created_at, updated_at, attachments_json)
-            VALUES (?, ?, ?, ?, ?, 'pending', ?, '{}', '', ?, ?, ?)
+                 created_at, updated_at, attachments_json, delivery)
+            VALUES (?, ?, ?, ?, ?, 'pending', ?, '{}', '', ?, ?, ?, ?)
             """,
             (
                 command_id,
@@ -1392,6 +1296,7 @@ def create_session_command(
                 now,
                 now,
                 json.dumps([ref.to_json() for ref in _coerce_refs(attachments)], ensure_ascii=False),
+                normalized_delivery,
             ),
         )
         if normalized_status:
@@ -1605,6 +1510,168 @@ def update_session_command(
             source="agent_sessions",
         )
     return command
+
+
+def edit_pending_session_command(
+    session_id: str,
+    command_id: str,
+    content: str,
+) -> dict[str, Any]:
+    """Atomically edit one pending `append_instruction` command's text."""
+    sid = str(session_id or "").strip()
+    cid = str(command_id or "").strip()
+    text = str(content or "").strip()
+    if not text:
+        return {"ok": False, "reason": "input_empty", "sessionId": sid, "commandId": cid}
+    now = _now_iso()
+    updated: Optional[dict] = None
+    with _write_lock, _connect() as conn:
+        existing = conn.execute(
+            "SELECT * FROM agent_session_commands WHERE id = ? AND session_id = ?",
+            (cid, sid),
+        ).fetchone()
+        if existing is None:
+            return {"ok": False, "reason": "command_not_found", "sessionId": sid, "commandId": cid}
+        if str(existing["command_type"] or "") != "append_instruction":
+            return {"ok": False, "reason": "unsupported_command", "sessionId": sid, "commandId": cid}
+        if str(existing["status"] or "") != "pending":
+            return {"ok": False, "reason": "already_started", "sessionId": sid, "commandId": cid}
+        cursor = conn.execute(
+            """
+            UPDATE agent_session_commands
+            SET content = ?, updated_at = ?
+            WHERE id = ? AND session_id = ? AND command_type = 'append_instruction' AND status = 'pending'
+            """,
+            (text, now, cid, sid),
+        )
+        if cursor.rowcount <= 0:
+            return {"ok": False, "reason": "already_started", "sessionId": sid, "commandId": cid}
+        row = conn.execute("SELECT * FROM agent_session_commands WHERE id = ?", (cid,)).fetchone()
+        updated = _command_dict(row)
+    if updated is not None:
+        event_bus.publish(
+            "agent.command.updated",
+            {"sessionId": sid, "command": updated},
+            source="agent_sessions",
+        )
+    return {"ok": True, "reason": "command_updated", "sessionId": sid, "commandId": cid, "command": updated}
+
+
+def delete_pending_session_command(
+    session_id: str,
+    command_id: str,
+) -> dict[str, Any]:
+    """Atomically cancel/remove one pending `append_instruction` command."""
+    sid = str(session_id or "").strip()
+    cid = str(command_id or "").strip()
+    now = _now_iso()
+    updated: Optional[dict] = None
+    with _write_lock, _connect() as conn:
+        existing = conn.execute(
+            "SELECT * FROM agent_session_commands WHERE id = ? AND session_id = ?",
+            (cid, sid),
+        ).fetchone()
+        if existing is None:
+            return {"ok": False, "reason": "command_not_found", "sessionId": sid, "commandId": cid}
+        if str(existing["command_type"] or "") != "append_instruction":
+            return {"ok": False, "reason": "unsupported_command", "sessionId": sid, "commandId": cid}
+        if str(existing["status"] or "") != "pending":
+            return {"ok": False, "reason": "already_started", "sessionId": sid, "commandId": cid}
+        cursor = conn.execute(
+            """
+            UPDATE agent_session_commands
+            SET status = 'cancelled', error = 'user_removed', applied_at = ?, updated_at = ?
+            WHERE id = ? AND session_id = ? AND command_type = 'append_instruction' AND status = 'pending'
+            """,
+            (now, now, cid, sid),
+        )
+        if cursor.rowcount <= 0:
+            return {"ok": False, "reason": "already_started", "sessionId": sid, "commandId": cid}
+        row = conn.execute("SELECT * FROM agent_session_commands WHERE id = ?", (cid,)).fetchone()
+        updated = _command_dict(row)
+    if updated is not None:
+        event_bus.publish(
+            "agent.command.updated",
+            {"sessionId": sid, "command": updated},
+            source="agent_sessions",
+        )
+    return {"ok": True, "reason": "command_removed", "sessionId": sid, "commandId": cid, "command": updated}
+
+
+def steer_pending_session_commands(
+    session_id: str,
+    command_id: str = "",
+) -> dict[str, Any]:
+    """Promote one or all pending `append_instruction` commands to `delivery='steer'`."""
+    sid = str(session_id or "").strip()
+    cid = str(command_id or "").strip()
+    now = _now_iso()
+    updated_items: list[dict] = []
+    with _write_lock, _connect() as conn:
+        if cid:
+            existing = conn.execute(
+                "SELECT * FROM agent_session_commands WHERE id = ? AND session_id = ?",
+                (cid, sid),
+            ).fetchone()
+            if existing is None:
+                return {"ok": False, "reason": "command_not_found", "sessionId": sid, "commandId": cid}
+            if str(existing["command_type"] or "") != "append_instruction":
+                return {"ok": False, "reason": "unsupported_command", "sessionId": sid, "commandId": cid}
+            if str(existing["status"] or "") != "pending":
+                return {"ok": False, "reason": "already_started", "sessionId": sid, "commandId": cid}
+            cursor = conn.execute(
+                """
+                UPDATE agent_session_commands
+                SET delivery = 'steer', updated_at = ?
+                WHERE id = ? AND session_id = ? AND command_type = 'append_instruction' AND status = 'pending'
+                """,
+                (now, cid, sid),
+            )
+            if cursor.rowcount <= 0:
+                return {"ok": False, "reason": "already_started", "sessionId": sid, "commandId": cid}
+            row = conn.execute("SELECT * FROM agent_session_commands WHERE id = ?", (cid,)).fetchone()
+            item = _command_dict(row)
+            if item is not None:
+                updated_items.append(item)
+        else:
+            rows = conn.execute(
+                """
+                SELECT id FROM agent_session_commands
+                WHERE session_id = ? AND command_type = 'append_instruction' AND status = 'pending'
+                ORDER BY created_at ASC, rowid ASC
+                """,
+                (sid,),
+            ).fetchall()
+            if not rows:
+                return {"ok": False, "reason": "already_started", "sessionId": sid, "commandId": ""}
+            ids = [str(r["id"]) for r in rows]
+            conn.execute(
+                """
+                UPDATE agent_session_commands
+                SET delivery = 'steer', updated_at = ?
+                WHERE session_id = ? AND command_type = 'append_instruction' AND status = 'pending'
+                """,
+                (now, sid),
+            )
+            for item_id in ids:
+                row = conn.execute("SELECT * FROM agent_session_commands WHERE id = ?", (item_id,)).fetchone()
+                item = _command_dict(row)
+                if item is not None:
+                    updated_items.append(item)
+    for item in updated_items:
+        event_bus.publish(
+            "agent.command.updated",
+            {"sessionId": sid, "command": item},
+            source="agent_sessions",
+        )
+    return {
+        "ok": True,
+        "reason": "command_steered",
+        "sessionId": sid,
+        "commandId": cid or (updated_items[0]["id"] if updated_items else ""),
+        "command": updated_items[0] if updated_items else None,
+        "commands": updated_items,
+    }
 
 
 def session_command_stats(session_id: str) -> dict:

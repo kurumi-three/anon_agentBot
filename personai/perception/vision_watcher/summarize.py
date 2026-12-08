@@ -104,12 +104,6 @@ def generate_summary(base64_image: str, provider: dict[str, Any]) -> str:
     api_key = str(provider.get("apiKey") or "")
     model = str(provider.get("model") or "")
 
-    # 构建 OpenAI 格式的请求
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {api_key}",
-    }
-
     payload = {
         "model": model,
         "messages": [
@@ -135,41 +129,22 @@ def generate_summary(base64_image: str, provider: dict[str, Any]) -> str:
         "temperature": 0.3,
     }
 
+    from personai.metrics.usage import usage_source
+    from personai.providers.model_config import ModelConfig
+    from personai.services.model_access import get_model_service
+
+    config = ModelConfig(base_url, api_key, model, 0.3,
+        provider_id=str(provider.get('id') or ''), provider_name=str(provider.get('name') or ''),
+        protocol=provider.get('protocol', 'openai'), thinking_mode=provider.get('thinkingMode', 'default'),
+        supports_images=True)
     try:
-        from personai.metrics import usage as usage_log
-
-        timer = usage_log.CallTimer()
-    except Exception:  # noqa: BLE001
-        usage_log = None
-        timer = None
-
-    try:
-        response = httpx.post(
-            f"{base_url}/chat/completions", headers=headers, json=payload, timeout=30
-        )
-
-        response.raise_for_status()
-        data = response.json()
-
-        # 提取回复内容
-        content = data["choices"][0]["message"]["content"]
-        if usage_log is not None:
-            # 同进程服务里记录;独立进程跑时这条数据进不了主库,但不能因此中断摘要
-            try:
-                usage_log.record_call(
-                    data.get("usage"), messages=payload["messages"], output_text=str(content),
-                    provider_id=str(provider.get("id") or ""),
-                    provider_name=str(provider.get("name") or ""), model=model, source="vision",
-                    latency_ms=timer.elapsed_ms() if timer else None,
-                )
-            except Exception:  # noqa: BLE001
-                pass
-        return content.strip()
-
-    except httpx.HTTPError as e:
-        raise RuntimeError(f"API 调用失败: {e}")
-    except (KeyError, IndexError, TypeError) as e:
-        raise RuntimeError(f"API 响应格式错误: {e}")
+        with usage_source('vision'):
+            return get_model_service().complete_chat(payload['messages'], config=config,
+                max_tokens=150, timeout=30, retries=0).strip()
+    except httpx.HTTPError as exc:
+        raise RuntimeError(f'API 调用失败: {exc}') from exc
+    except (KeyError, IndexError, TypeError) as exc:
+        raise RuntimeError(f'API 响应格式错误: {exc}') from exc
 
 
 def test_summarize():

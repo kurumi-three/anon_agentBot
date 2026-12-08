@@ -33,9 +33,36 @@ uv run --locked --extra memory --extra speech main.py
 请在同步时保留需要的 extras，或使用 `--inexact` 保留额外包。`uv run` 默认不会移除额外包；
 显式写出 extras 能让同一命令在新电脑上安装出相同功能。
 
-`full` 不含 Laya/PyTorch，也不含打包工具。需要本地决策接口时，显式运行
+`full` 不含 Laya/PyTorch、本地向量模型依赖，也不含打包工具。需要本地决策接口时，显式运行
 `uv sync --locked --extra full --extra decision`。Windows/Linux 的 torch 从官方 CPU 索引安装，
 模型仍按原有开关和首次使用策略加载；不要用 `--all-extras` 代替日常安装命令。
+
+## 可选本地向量模型
+
+源码运行可增加 `local-memory`，使用 CPU 上的中文小模型生成记忆向量：
+
+```powershell
+uv sync --locked --extra full --extra local-memory
+uv run --locked --extra full --extra local-memory python -m personai.memory.local_embeddings download
+uv run --locked --extra full --extra local-memory main.py
+```
+
+`local-memory` 包含原有 `memory` 索引依赖和 FastEmbed；无需安装 PyTorch。
+模型权重单独下载，普通启动只读取本地文件，不自动联网下载。
+后续精确同步应保留 `--extra local-memory`，或添加 `--inexact`，避免移除这项依赖。
+接口、凭据和召回开关的设置见 [长期记忆](long-term-memory.md#本地中文小向量模型源码运行)。
+当前便携构建不提供本地向量工作进程入口，也不捆绑这些模型权重和推理依赖。
+
+## 只运行静态检查
+
+```powershell
+uv run --locked --only-group lint tools/check.py
+```
+
+该命令只要求 lint 组及其传递依赖；新环境不安装应用本体、PySide6 或可选模型能力。
+`--group lint` 会同时包含项目核心依赖，不能替代这里的 `--only-group lint`。
+pre-push 与 Actions `static` job 使用同一入口；钩子安装方法见根目录 `CONTRIBUTING.md`。
+检查不运行业务测试，也不启动桌面应用。
 
 ## 测试和打包
 
@@ -60,6 +87,12 @@ powershell -ExecutionPolicy Bypass -File tools/build_portable.ps1 -Features live
 构建脚本会先用 `uv sync --locked --group build --inexact` 安装 PyInstaller 和指定 extras，
 再从 `.venv` 执行打包；`--inexact` 保留开发环境的其他能力，实际打包内容仍由 `-Features` 控制。
 传入 `-Python` 时使用指定解释器，不自动管理那个环境的依赖。
+
+打包后脚本把受限插件运行时放进 `dist/PersonAI/runtime/python-3.13.17/`（见 [0008](decisions/0008-windows-sandboxed-plugin-execution.md)）。
+构建不联网，需要事先把官方压缩包放到 `build/vendor/python-runtime/python-3.13.17-embed-amd64.zip`：
+下载地址 `https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-amd64.zip`，
+SHA-256 `9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38`。
+缺少压缩包，或压缩包、解压结果与 `personai/plugins/bundled_runtime.py` 中的清单不符时，构建停止。
 
 ## 维护依赖
 

@@ -6,6 +6,7 @@ import re
 import threading
 import time
 from contextlib import contextmanager
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -29,7 +30,7 @@ def _check_slot():
 
 
 def _model_config(body):
-    from personai.providers.provider_client import ModelConfig
+    from personai.providers.model_config import ModelConfig
     url = settings_store.normalize_base_url(body.baseUrl)
     credential = body.credential or ''
     if body.id:
@@ -43,40 +44,32 @@ def _model_config(body):
                 if url != provider['baseUrl']:
                     raise ValueError('服务地址已改变，请重新填写 API Key 后测试；不会向新地址发送原密钥。')
                 credential = provider.get('apiKey', '')
-    return ModelConfig(url, credential, body.model.strip(), body.temperature, protocol=body.protocol, thinking_mode=body.thinkingMode)
+    return ModelConfig(url, credential, body.model.strip(), body.temperature, protocol=body.protocol, thinking_mode=body.thinkingMode, reasoning_effort=body.reasoningEffort)
 
 
 def check_provider(body):
-    from personai.providers.provider_client import complete_chat
+    from personai.services.model_access import get_model_service
     from personai.providers.provider_protocols import ProviderResponseError
     with _check_slot():
         config = _model_config(body)
+        from personai.memory.local_embeddings import uses_local_model
         started = time.monotonic()
         try:
             if body.operation == 'models':
-                from personai.providers.provider_protocols import request_headers
-                headers = request_headers(config)
-                # Bound response size and reject redirects so saved credentials
-                # cannot be forwarded to a different origin by the endpoint.
-                with httpx.stream('GET', config.base_url + '/models', headers=headers,
-                                  timeout=10, follow_redirects=False) as response:
-                    response.raise_for_status()
-                    payload = bytearray()
-                    for chunk in response.iter_bytes():
-                        payload.extend(chunk)
-                        if len(payload) > 1_000_000:
-                            raise ValueError('模型列表过大，请手动填写模型名。')
-                data = json.loads(payload)
-                rows = data.get('data') if isinstance(data, dict) else None
-                if not isinstance(rows, list):
-                    raise ValueError('服务未返回兼容的模型列表，请手动填写模型名。')
-                models = sorted({row['id'] for row in rows if isinstance(row, dict)
-                                 and isinstance(row.get('id'), str) and 0 < len(row['id']) <= 200})[:1000]
-                return {'ok': True, 'models': models, 'message': f'已读取 {len(models)} 个模型；列表不代表所有模型都支持聊天。'}
+                catalog = get_model_service().list_model_catalog(config, timeout=10)
+                return {'ok': True, 'models': list(catalog), 'contextWindows': catalog,
+                        'message': f'已读取 {len(catalog)} 个模型；列表不代表所有模型都支持聊天。'}
             if not config.model:
                 raise ValueError('请先填写或选择要测试的模型。')
+            if uses_local_model(config):
+                local = memory_embeddings.EmbeddingConfig(body.id or 'local-model-check', '本地向量',
+                    config.base_url, config.api_key, config.model)
+                vectors = memory_embeddings.embed(['中文向量连接测试'], local, query=True)
+                if not vectors:
+                    return {'ok': False, 'message': '本地向量服务尚未就绪，请检查模型安装和服务状态。'}
+                return {'ok': True, 'message': f'本地向量连接成功，{len(vectors[0])} 维，耗时 {time.monotonic() - started:.2f} 秒。此模型用于记忆检索。'}
             # Uses fixed public text, records usage and never executes tools.
-            answer = complete_chat([{'role': 'user', 'content': 'Reply with OK.'}],
+            answer = get_model_service().complete_chat([{'role': 'user', 'content': 'Reply with OK.'}],
                                    config=config, max_tokens=2048, timeout=60, retries=0)
             if not answer.strip():
                 return {'ok': False, 'message': '服务返回了空回复，请检查模型是否支持聊天。'}
@@ -142,7 +135,8 @@ def preview_recall(session_id, query):
     with _check_slot(), conversation_memory.runtime_context(session_id, profile):
         # The exact production builder applies short-term exclusion, scope,
         # de-duplication, keyword/vector fusion, snippets and the prompt budget.
-        context = conversation_memory.context_for_turn(query, session_id)
+        from personai.agent.conversation import history_limit
+        context = conversation_memory.context_for_turn(query, session_id, history_limit=history_limit())
     items = [json.loads(line) for line in context.splitlines() if line.startswith('{')]
     return {'items': items, 'contextCharacters': len(context), 'status': memory_embeddings.status_text(),
             'message': '仅预览过往对话召回；事实、习惯和会话摘要不在此列表中。'}

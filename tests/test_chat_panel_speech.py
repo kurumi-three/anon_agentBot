@@ -10,8 +10,9 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from personai.agent.harness import HarnessRuntime
 from personai.agent import conversation as cp  # noqa: E402
-from personai.desktop.chat_panel import join_speech_fragments  # noqa: E402
+from personai.desktop.voice_flow import join_speech_fragments  # noqa: E402
 
 
 class JoinSpeechFragmentsTests(unittest.TestCase):
@@ -120,8 +121,8 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class ConfirmFlowPassphraseTests(unittest.TestCase):
-    """真实 ChatPanel 的确认流程：强确认要念数字，普通确认一句话就行。"""
+class ConfirmFlowButtonTests(unittest.TestCase):
+    """真实 ChatPanel 的确认流程：按钮或打字回答，强确认也不要求念数字。"""
 
     @classmethod
     def setUpClass(cls):
@@ -138,12 +139,10 @@ class ConfirmFlowPassphraseTests(unittest.TestCase):
         self.config = patch("personai.desktop.chat_panel.load_app_config", return_value={})
         self.config.start()
         self.addCleanup(self.config.stop)
-        self.panel = ChatPanel()
+        self.panel = ChatPanel(harness=HarnessRuntime())
         self.addCleanup(self.panel.deleteLater)
         self.addCleanup(self.panel.close)
-        self.spoken: list = []
-        self.panel.confirm_speech_requested.connect(self.spoken.append)
-        self.panel._last_input_via_voice = True
+        self.panel._voice.last_input_via_voice = True
         self.evt = threading.Event()
 
     def _request(self, interaction):
@@ -152,59 +151,48 @@ class ConfirmFlowPassphraseTests(unittest.TestCase):
         return box
 
     def _strong(self):
-        from personai.tools.voice_confirm import passphrase_for
-
-        interaction = {
+        return {
             "interactionId": "tool-confirm-qt-1",
             "strongConfirm": True,
             "risk": "high",
-            "action": {"name": "set_capability",
-                       "arguments": {"capability": "webAccess", "enabled": True}},
+            "action": {"name": "send_game_key",
+                       "arguments": {"window_title": "Game", "key": "space"}},
         }
-        return interaction, passphrase_for(interaction)
 
-    def test_strong_confirm_asks_for_digits(self):
-        interaction, _ = self._strong()
-        self._request(interaction)
-        self.assertTrue(self.spoken)
-        self.assertIn("请跟我念", self.spoken[0])
-        self.assertIn("数字", self.panel.status_label.text())
+    def _button(self, label):
+        from PySide6.QtWidgets import QPushButton
+
+        return next(b for b in self.panel.msg_container.findChildren(QPushButton) if b.text() == label)
+
+    def test_strong_confirm_asks_without_digits(self):
+        self._request(self._strong())
+        self.assertNotIn("数字", self.panel.status_label.text())
+        self.assertIn("允许", self.panel.status_label.text())
+
+    def test_allow_button_resolves_strong_confirm(self):
+        box = self._request(self._strong())
+        self._button("允许").click()
+        self.assertTrue(self.evt.is_set())
+        self.assertEqual(box["approval"]["decision"], "approve")
 
     def test_typing_yes_resolves_strong_confirm(self):
-        interaction, _ = self._strong()
-        box = self._request(interaction)
-        # 打字路径（_send 里调用，voice=False）
-        self.panel._try_resolve_confirm("可以")
+        box = self._request(self._strong())
+        self.panel._voice.resolve_confirm("可以")
         self.assertTrue(self.evt.is_set())
         self.assertEqual(box["approval"]["decision"], "approve")
 
-    def test_voice_yes_alone_does_not_resolve_strong_confirm(self):
-        interaction, digits = self._strong()
-        box = self._request(interaction)
-        self.panel._try_resolve_confirm("可以", voice=True)
-        self.assertFalse(self.evt.is_set(), "只说可以不该放行强确认")
+    def test_unclear_typed_answer_keeps_waiting(self):
+        box = self._request(self._strong())
+        self.panel._voice.resolve_confirm("嗯？")
+        self.assertFalse(self.evt.is_set())
         self.assertNotIn("approval", box)
-        # 补问一次，且提示念数字
-        self.assertEqual(len(self.spoken), 2)
-        self.assertIn("数字", self.spoken[1])
 
-    def test_voice_passphrase_resolves_strong_confirm(self):
-        from personai.tools.voice_confirm import passphrase_words
-
-        interaction, _ = self._strong()
-        box = self._request(interaction)
-        self.panel._try_resolve_confirm(passphrase_words(interaction), voice=True)
-        self.assertTrue(self.evt.is_set())
-        self.assertEqual(box["approval"]["decision"], "approve")
-
-    def test_plain_confirm_still_one_word(self):
-        interaction = {
+    def test_plain_confirm_reject_button(self):
+        box = self._request({
             "interactionId": "tool-confirm-qt-2",
             "risk": "medium",
             "action": {"name": "create_scheduled_job", "arguments": {"at": "08:00"}},
-        }
-        box = self._request(interaction)
-        self.assertNotIn("请跟我念", self.spoken[0])
-        self.panel._try_resolve_confirm("可以", voice=True)
+        })
+        self._button("拒绝").click()
         self.assertTrue(self.evt.is_set())
-        self.assertEqual(box["approval"]["decision"], "approve")
+        self.assertEqual(box["approval"]["decision"], "reject")

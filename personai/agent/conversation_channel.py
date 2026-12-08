@@ -61,7 +61,7 @@ class ConversationChannel:
         return session
 
     def submit(self, content, *, session_id='', emotion_enabled=False,
-               client_submit_id='', events=None, title='', attachments=None, sender_id=''):
+               client_submit_id='', events=None, title='', attachments=None, sender_id='', via_voice=False):
         callbacks = RuntimeEvents(**{
             name: getattr(events, name, None) for name in (
                 'on_started', 'on_delta', 'on_message', 'on_interaction', 'on_error', 'on_finished')
@@ -69,7 +69,7 @@ class ConversationChannel:
         request = RouteRequest(content, channel=self.channel, workspace_id=self.workspace_id,
             session_id=session_id, title=title, client_submit_id=client_submit_id,
             presentation=ConversationPresentation(emotion_enabled),
-            attachments=tuple(attachments or ()), sender_id=sender_id)
+            attachments=tuple(attachments or ()), sender_id=sender_id, via_voice=via_voice)
         return self._service.dispatch(request, events=callbacks)
 
     def is_busy(self, session_id):
@@ -79,6 +79,23 @@ class ConversationChannel:
         self._require_session(session_id)
         return self._service.host.cancel_session(session_id)
 
+    def delete(self, session_id):
+        """Permanently delete one of this channel's conversations.
+
+        Ownership is checked first, so a channel cannot delete another channel's
+        session. Returns {'ok', 'reason'}: reason is 'deleted', 'not_found' or
+        'running' (a live conversation is never deleted).
+        """
+        from personai.agent import session_service
+        from personai.agent.runtime import RuntimeBusyError
+        if self.get_session(session_id) is None:
+            return {'ok': False, 'reason': 'not_found'}
+        try:
+            removed = session_service.delete_session(session_id)
+        except RuntimeBusyError:
+            return {'ok': False, 'reason': 'running'}
+        return {'ok': bool(removed), 'reason': 'deleted' if removed else 'not_found'}
+
     def cancel_turn(self, session_id, turn_id):
         self._require_session(session_id)
         turn = self._service.host.get_turn(turn_id)
@@ -86,22 +103,27 @@ class ConversationChannel:
             raise ValueError('轮次不属于当前会话')
         return self._service.host.cancel_turn(turn_id)
 
+    def _accepts_confirmation(self, session_id):
+        """The channel policy, plus one per-session exception (decision 0012):
+        the owner's private chat of a plugin channel, judged from host records
+        first and then narrowed by the running plugin (0013). The shared
+        channel policy stays closed, so friends, groups and child sessions
+        never answer, and an absent plugin answers nothing."""
+        if self._policy.accepts_confirmation:
+            return True
+        from personai.channels.plugin_channels import owner_full
+        return owner_full(session_id)
+
     def pending(self, session_id):
         self._require_session(session_id)
         return self._service.host.list_pending_interactions(session_id=session_id)
 
     def respond_interaction(self, session_id, interaction_id, decision, *, content='', client_submit_id=''):
         self._require_session(session_id)
-        if not self._policy.accepts_confirmation:
+        if not self._accepts_confirmation(session_id):
             raise PermissionError('此渠道不接受工具授权，请在桌宠空间确认')
-        payload = next((item for item in self.pending(session_id)
-                        if item.get('interactionId') == interaction_id and item.get('status') == 'waiting'), None)
-        result = self._service.host.respond_to_interaction(session_id, interaction_id, decision,
+        return self._service.host.respond_to_interaction(session_id, interaction_id, decision,
             content=content, client_submit_id=client_submit_id or 'desktop:' + uuid.uuid4().hex)
-        if result.get('ok') and decision == 'approve' and payload is not None:
-            from personai.tools.self_config import remember_approval_if_capability
-            remember_approval_if_capability(payload)
-        return result
 
     def latest_reply(self, session_id):
         self._require_session(session_id)
@@ -134,8 +156,9 @@ class ConversationChannel:
 
     @staticmethod
     def confirmation_question(interaction):
+        """Question shown above the 允许 / 拒绝 buttons; a click needs no passphrase."""
         from personai.tools.voice_confirm import build_confirm_question
-        return build_confirm_question(interaction if isinstance(interaction, dict) else {})
+        return build_confirm_question(interaction if isinstance(interaction, dict) else {}, passphrase=False)
 
     @staticmethod
     def confirmation_reply(text, interaction=None, *, voice=True):
@@ -143,23 +166,15 @@ class ConversationChannel:
         return approval_from_reply(text, interaction, voice=voice)
 
     @staticmethod
-    def confirmation_requires_passphrase(interaction):
-        """这个确认要不要跟念数字。desktop/ 层不能直接 import personai.tools。"""
-        from personai.tools.voice_confirm import requires_passphrase
-        return requires_passphrase(interaction)
-
-    @staticmethod
-    def confirmation_reprompt(interaction=None):
-        from personai.tools.voice_confirm import reprompt_text
-        return reprompt_text(interaction)
-
-    @staticmethod
     def model_info():
         import os
-        from personai.providers.provider_client import load_providers
+        from personai.providers.model_config import is_non_chat_model, load_providers
         from personai.common.settings_store import load_provider_settings
         selected = load_provider_settings().selected_provider_id
-        providers = [provider for provider in load_providers() if provider.enabled]
+        providers = [
+            provider for provider in load_providers()
+            if provider.enabled and not is_non_chat_model(provider.model, provider.name)
+        ]
         active = next((provider for provider in providers if provider.id == selected), None)
         active = active or next(iter(providers), None)
         if active is not None:

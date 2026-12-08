@@ -62,3 +62,10 @@
 - crates.io：[/crates/rig-core](https://crates.io/crates/rig-core)、[/crates/swiftide-agents](https://crates.io/crates/swiftide-agents)、[/crates/llm-chain](https://crates.io/crates/llm-chain)、[/crates/langchain-rust](https://crates.io/crates/langchain-rust)、[/crates/kalosm-language](https://crates.io/crates/kalosm-language)、[/crates/autoagents](https://crates.io/crates/autoagents)、[/crates/adk-rust](https://crates.io/crates/adk-rust)、[/crates/ai-agents](https://crates.io/crates/ai-agents)、[/crates/aisdk](https://crates.io/crates/aisdk)、[/crates/genai](https://crates.io/crates/genai)、[/crates/async-openai](https://crates.io/crates/async-openai)、[/crates/rmcp](https://crates.io/crates/rmcp)、[/crates/agent-client-protocol](https://crates.io/crates/agent-client-protocol)、[/crates/pyo3](https://crates.io/crates/pyo3)、[/crates/maturin](https://crates.io/crates/maturin)
 - 仓库：rig [README](https://github.com/0xPlaygrounds/rig)（`rig-rmcp` [crate README](https://github.com/0xPlaygrounds/rig/blob/main/crates/rig-rmcp/README.md)、[`rig-agent` README](https://github.com/0xPlaygrounds/rig/blob/main/crates/rig-agent/README.md)）、swiftide [README](https://github.com/bosun-ai/swiftide)、AutoAgents [README](https://github.com/liquidos-ai/AutoAgents)、adk-rust [README](https://github.com/zavora-ai/adk-rust)、ai-agents [README](https://github.com/geminik23/ai-agents)、aisdk [README](https://github.com/lazy-hq/aisdk)、P-Agents [README](https://github.com/Srimi1/P-Agents)、tpt-ai-agents [README](https://github.com/tpt-solutions/tpt-ai-agents)、rmcp [README](https://github.com/modelcontextprotocol/rust-sdk)、ACP [Rust SDK](https://github.com/agentclientprotocol/rust-sdk) 与 [规范](https://agentclientprotocol.com/)、[goose](https://github.com/aaif-goose/goose)、[openai/codex](https://github.com/openai/codex)
 - 内部依据：[docs/harness.md](harness.md)、[docs/agent-harness-architecture.md](agent-harness-architecture.md)
+
+## 6. 工程决策记录参考（2026-11-08 补充）
+
+[DSH 工程决策看板](https://czm15053.github.io/write-notes-like-deepseek-demo/)是工程取舍记录的参考，
+不属于上表的 Rust 可依赖库，不改变 2026-09-28 的版本调查快照。
+可借鉴其可判定不变量门禁、能力角色与明确取代关系；使用案例时核对记录状态和正文修订，
+不把历史提案当作当前运行能力，也不复制多包或全插件结构。本项目的采纳范围见 [架构决策记录](decisions/index.md)。

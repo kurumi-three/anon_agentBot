@@ -1,7 +1,7 @@
 """联网工具：web_search（找链接）+ web_fetch（读正文）。
 
-默认不注册：tools.webAccess.enabled 缺省 false，关着时模型连 schema 都看不到
-（与 uiAutomation 同一套门控哲学）。
+始终注册（0020 去掉了 tools.webAccess.enabled）。会话封网、域名黑白名单与
+按渠道的工具名单决定能不能用。
 
 依赖都是可选的，缺了不影响主程序启动，只是对应工具返回「不可用」而非崩：
 - ddgs（Apache-2.0）：免 key 聚合搜索，某家限流了自动换一家
@@ -20,13 +20,19 @@
 危险目标，模型层就算被说服了也打不出去。
 """
 from __future__ import annotations
+from personai.tools.capabilities import ToolCapabilities
 
 import ipaddress
-import socket
-from typing import Any, Optional
-from urllib.parse import urlparse, urlunparse
+import json
+import re
+import threading
+import time
+from contextvars import ContextVar
+from typing import Any, Callable, Optional
+from urllib.parse import urlencode, urlparse, urlunparse
 
 from personai.common.log import get_logger
+from personai.platform_adapter import network
 from .policy import WebAccessConfig, load_webaccess_config
 from .types import ToolResult, ToolSpec
 
@@ -118,12 +124,11 @@ def _is_private_address(host: str) -> tuple[bool, str]:
         pass  # 不是 IP 字面量，走 DNS
 
     try:
-        infos = socket.getaddrinfo(h, None)
+        addresses = network.resolve_addresses(h)
     except OSError as exc:
         return True, f"域名解析失败（{exc.__class__.__name__}）"
 
-    for info in infos:
-        raw = info[4][0]
+    for raw in addresses:
         try:
             ip = ipaddress.ip_address(raw)
         except ValueError:
@@ -229,66 +234,14 @@ def _crude_strip_tags(html: str) -> str:
 def _fetch_once(url: str, cfg: WebAccessConfig) -> tuple[str, str, str, bool]:
     """拉一个 URL，逐跳校验重定向。返回 (最终URL, content_type, 正文, 是否截断)。
 
-    不用 httpx 的 follow_redirects=True：那样中间跳到内网我们无从拦截。
-    自己跟跳，每跳都过一次 check_url。正文按 max_page_bytes 流式读取,
-    到上限立即断开连接——不整页下载,防超大文件/慢速滴流把内存吃穿。
+    不让客户端自动跟跳：那样中间跳到内网我们无从拦截。每跳都过一次 check_url。
+    正文按 max_page_bytes 流式读取，到上限立即断开。连接本身由网络适配层做（0022）。
     """
-    import httpx
-
-    current = url
-    with httpx.Client(
-        follow_redirects=False,
-        timeout=cfg.timeout_seconds,
-        headers={"User-Agent": _UA, "Accept": "text/html,text/plain,*/*"},
-    ) as client:
-        for hop in range(_MAX_REDIRECTS + 1):
-            ok, why = check_url(current, cfg)
-            if not ok:
-                raise PermissionError(f"第 {hop + 1} 跳被拒绝：{why}")
-
-            with client.stream("GET", current) as resp:
-                if resp.is_redirect:
-                    location = resp.headers.get("location") or ""
-                    if not location:
-                        raise RuntimeError(
-                            f"{resp.status_code} 重定向但没有 Location 头"
-                        )
-                    # 相对跳转补全成绝对
-                    current = str(httpx.URL(current).join(location))
-                    continue
-
-                if resp.status_code >= 400:
-                    raise RuntimeError(f"HTTP {resp.status_code}")
-
-                content_type = (
-                    (resp.headers.get("content-type") or "").split(";")[0].strip()
-                )
-
-                limit = max(1, int(cfg.max_page_bytes))
-                chunks: list[bytes] = []
-                got = 0
-                truncated = False
-                for chunk in resp.iter_bytes():
-                    if not chunk:
-                        continue
-                    if got >= limit:
-                        truncated = True  # 上限已满、数据还在来 → 确认截断
-                        break
-                    take = min(len(chunk), limit - got)
-                    chunks.append(chunk[:take])
-                    got += take
-                    if take < len(chunk):
-                        truncated = True
-                        break
-                body = b"".join(chunks)
-                encoding = resp.encoding or "utf-8"
-                try:
-                    text = body.decode(encoding, errors="replace")
-                except (LookupError, UnicodeDecodeError):
-                    text = body.decode("utf-8", errors="replace")
-                return current, content_type, text, truncated
-
-    raise RuntimeError(f"重定向超过 {_MAX_REDIRECTS} 跳")
+    try:
+        return network.fetch(url, check=lambda current: check_url(current, cfg), timeout=cfg.timeout_seconds,
+                             max_bytes=cfg.max_page_bytes, max_redirects=_MAX_REDIRECTS, user_agent=_UA)
+    except network.FetchRefused as exc:
+        raise PermissionError(str(exc)) from exc
 
 
 _GUARD = (
@@ -367,18 +320,21 @@ def _rescue_shell(
 
 def tool_web_fetch(args: dict[str, Any]) -> ToolResult:
     """抓一个网页，返回正文纯文本。"""
+    from personai.security.execution import require_network
+    try:
+        require_network()
+    except PermissionError as exc:
+        return ToolResult(False, '', str(exc))
+    except ValueError:
+        return ToolResult(False, '', '会话执行权限不可用，请在桌面检查会话工作区与配置。')
     cfg = load_webaccess_config()
-    if not cfg.enabled:
-        return _err("联网未开启（tools.webAccess.enabled=false）")
 
     url = str(args.get("url") or "").strip()
     ok, why = check_url(url, cfg)
     if not ok:
         return _err(why)
 
-    try:
-        import httpx  # noqa: F401
-    except ImportError:
+    if not network.client_available():
         return _err("缺少 httpx，无法联网")
 
     rules_on = bool(getattr(cfg, "site_rules_enabled", True))
@@ -410,7 +366,7 @@ def tool_web_fetch(args: dict[str, Any]) -> ToolResult:
     except PermissionError as exc:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _err(f"抓取失败：{type(exc).__name__}: {exc}")
+        return _err(f"抓取失败：{type(exc).__name__}: {exc}。可用其他独立来源核实。")
 
     if content_type.startswith("text/html") or "xml" in content_type:
         text = _extract_text(raw, final_url)
@@ -457,12 +413,160 @@ def looks_like_html_shell(content_type: str, text: str) -> bool:
 
 # ── web_search ──
 
+# 同一轮里连续失败几次就停。按轮计数：工具环每轮开始时换一个新计数器
+# （reset_search_failures，与注入标记一起），不跨会话、不跨轮。计数器是
+# 可变对象而不是整数：群聊里两次搜索在复制出的上下文里并行执行，复制的
+# 上下文仍指向同一个计数器，失败次数才能带回本轮。
+SEARCH_FAILURE_LIMIT = 2
+SEARCH_UNAVAILABLE = (
+    "搜索服务这一轮连续失败，暂时不可用（多半是网络或代理问题），本轮不要再搜索。"
+    "请直接根据已有知识回答，并告诉用户这次没能联网核实。"
+)
 
-def tool_web_search(args: dict[str, Any]) -> ToolResult:
+
+class _FailureCount:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.value = 0
+
+    def add(self) -> int:
+        with self._lock:
+            self.value += 1
+            return self.value
+
+    def clear(self) -> None:
+        with self._lock:
+            self.value = 0
+
+
+_search_failures: ContextVar[Optional[_FailureCount]] = ContextVar("personai_search_failures", default=None)
+
+
+def reset_search_failures() -> None:
+    """Start a turn's count (run_tool_loop) or drop it (clear_search_failures)."""
+    _search_failures.set(_FailureCount())
+
+
+def clear_search_failures() -> None:
+    _search_failures.set(None)
+
+
+def _search_failure_count() -> int:
+    counter = _search_failures.get()
+    return counter.value if counter is not None else 0
+
+
+def _search_failed(message: str, *, ok: bool = False) -> ToolResult:
+    # Outside a tool loop there is no turn to count within, so nothing is
+    # remembered: a direct call always searches, and no later call is blocked.
+    counter = _search_failures.get()
+    if counter is not None and counter.add() >= SEARCH_FAILURE_LIMIT:
+        message += "\n" + SEARCH_UNAVAILABLE
+    return _ok(message) if ok else _err(message)
+
+
+def _system_proxy() -> Optional[str]:
+    """系统或环境里配置的 HTTPS 代理；没有时直连（网络适配层读取，0022）。"""
+    return network.system_proxy()
+
+
+
+def _looks_chinese(text: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" for ch in text)
+
+
+def search_region(query: str, configured: str = "") -> str:
+    """ddgs 的检索区域；留空时按查询语言推断。
+
+    ddgs 的默认值是 ``us-en``。中文查询在这个区域下多数引擎直接返回空，
+    而 auto 后端又是 FIRST_EXCEPTION 收敛的：任一引擎抛错就整体失败。
+    结果是「等八九秒，结论是没搜到」——比搜不到更糟，因为模型会转去编。
+    显式配置优先，否则中文查询走 cn-zh。
+    """
+    if configured:
+        return configured
+    return "cn-zh" if _looks_chinese(query) else "us-en"
+
+
+def _search_github_repositories(query: str, cfg: WebAccessConfig, limit: int) -> list[dict]:
+    params = urlencode({"q": query + " in:name", "per_page": limit})
+    _, _, raw, truncated = network.fetch(
+        "https://api.github.com/search/repositories?" + params,
+        check=lambda url: check_url(url, cfg),
+        timeout=min(cfg.timeout_seconds, 5.0),
+        max_bytes=256_000,
+        max_redirects=0,
+        user_agent=_UA,
+    )
+    if truncated:
+        raise ValueError("GitHub search response exceeded its size limit")
+    payload = json.loads(raw)
+    items = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(items, list):
+        raise ValueError("Invalid GitHub search response")
+
+    results = []
+    for item in items[:limit]:
+        name = item.get("full_name") if isinstance(item, dict) else None
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", name):
+            continue
+        if name.rsplit("/", 1)[-1] in (".", ".."):
+            continue
+        description = item.get("description")
+        results.append({"title": name, "href": f"https://github.com/{name}",
+                        "body": description if isinstance(description, str) else ""})
+    return results
+
+
+def _search_direct(
+    query: str,
+    *,
+    proxy: Optional[str],
+    backend: str,
+    region: str,
+    max_results: int,
+    timeout: float,
+    has_ddgs: bool,
+    api_cfg: Optional[tuple[str, str]],
+) -> list[dict]:
+    """Direct (non-subprocess) search helper for synchronous Python callers."""
+    if api_cfg is not None and backend in ("auto", "bocha", "tavily"):
+        provider, api_key = api_cfg
+        try:
+            rows = network.search_api(provider, api_key, query, max_results=max_results, timeout=timeout)
+            if rows or backend in ("bocha", "tavily"):
+                return rows
+        except Exception as exc:  # noqa: BLE001
+            if backend in ("bocha", "tavily"):
+                raise
+            _log.warning("搜索 API %s 暂不可用，回退其他搜索后端（%s）", provider, type(exc).__name__)
+    if backend == "bing":
+        return network.search_bing_rss(query, region=region, max_results=max_results, timeout=timeout, proxy=proxy)
+    if backend == "so360":
+        return network.search_so360(query, max_results=max_results, timeout=timeout)
+    if backend == "domestic":
+        return network.search_domestic(query, region=region, max_results=max_results, timeout=timeout, proxy=proxy)
+    if has_ddgs:
+        # Direct Python callers can embed their own DDGS backend.
+        return network.search_ddgs(
+            query, proxy=proxy, backend=backend, region=region,
+            max_results=max_results, timeout=int(timeout),
+        )
+    return network.search_domestic(query, region=region, max_results=max_results, timeout=timeout, proxy=proxy)
+
+
+def tool_web_search(
+    args: dict[str, Any], should_stop: Optional[Callable[[], bool]] = None, *, allow_fetch: bool = True,
+) -> ToolResult:
     """关键词搜索，返回标题 + 链接 + 摘要。"""
+    from personai.security.execution import require_network
+    try:
+        require_network()
+    except PermissionError as exc:
+        return ToolResult(False, '', str(exc))
+    except ValueError:
+        return ToolResult(False, '', '会话执行权限不可用，请在桌面检查会话工作区与配置。')
     cfg = load_webaccess_config()
-    if not cfg.enabled:
-        return _err("联网未开启（tools.webAccess.enabled=false）")
 
     query = str(args.get("query") or "").strip()
     if not query:
@@ -475,27 +579,90 @@ def tool_web_search(args: dict[str, Any]) -> ToolResult:
         limit = cfg.max_results
     limit = max(1, min(limit, cfg.max_results))
 
-    try:
-        from ddgs import DDGS
-    except ImportError:
+    deadline = time.monotonic() + cfg.timeout_seconds
+    if should_stop and should_stop():
+        return _err("搜索已取消。")
+
+    source = args.get("source")
+    github_suffix = re.search(r"\s+github$", query, re.IGNORECASE)
+    github_query = ""
+    if source == "github" or (source is None and github_suffix):
+        github_query = query[:github_suffix.start()] if github_suffix else query
+
+    github_status = ""
+    if github_query:
+        try:
+            github_results = _search_github_repositories(github_query, cfg, limit)
+        except Exception as exc:  # noqa: BLE001 - the existing search backend is still available.
+            _log.debug("GitHub repository lookup unavailable: %s", type(exc).__name__)
+            github_status = "GitHub 仓库接口暂时不可用。"
+        else:
+            if should_stop and should_stop():
+                return _err("搜索已取消。")
+            result = _format_search_results(github_results, query, cfg, limit, allow_fetch, source="GitHub")
+            if result is not None:
+                return result
+            github_status = "GitHub 仓库接口没有返回符合条件的结果。"
+
+    if should_stop and should_stop():
+        return _err("搜索已取消。")
+
+    backend = (cfg.search_backend or "auto").strip().lower() or "auto"
+    has_ddgs = network.search_client_available()
+    has_http = network.client_available()
+    api_cfg = network.configured_search_api(backend if backend in ("bocha", "tavily") else "")
+    if backend in ("bocha", "tavily") and api_cfg is None:
+        env_hint = "PERSONAI_BOCHA_API_KEY" if backend == "bocha" else "PERSONAI_TAVILY_API_KEY"
+        return _err(github_status + f"已指定 {backend} 搜索，但未配置环境变量 {env_hint}。")
+    if not has_ddgs and not has_http:
         return _err(
-            "缺少 ddgs 包，搜索不可用。装一下：uv sync --locked --extra web"
-            "（或只用 web_fetch 直接读你给的链接）"
+            github_status + "缺少 ddgs 和 httpx 包，网页搜索不可用。装一下：uv sync --locked --extra web"
+            + ("（或只用 web_fetch 直接读你给的链接）" if allow_fetch else "")
         )
 
-    backend = cfg.search_backend or "auto"
+    # 失败计数只限制通用搜索后端。GitHub 接口独立尝试。
+    if _search_failure_count() >= SEARCH_FAILURE_LIMIT:
+        return _err(github_status + SEARCH_UNAVAILABLE)
+
+    region = search_region(query, cfg.search_region)
+    search_query = f"{github_query} site:github.com" if github_query else query
     try:
-        with DDGS(timeout=int(cfg.timeout_seconds)) as ddgs:
-            raw_results = list(
-                ddgs.text(query, backend=backend, max_results=limit * 2)
+        # ddgs 不读系统代理，显式传入适配器读取的代理设置。
+        if should_stop is None:
+            raw_results = _search_direct(
+                search_query,
+                proxy=_system_proxy(),
+                backend=backend,
+                region=region,
+                max_results=limit * 2,
+                timeout=cfg.timeout_seconds,
+                has_ddgs=has_ddgs,
+                api_cfg=api_cfg,
             )
+        else:
+            raw_results = network.search_web(search_query, proxy=_system_proxy(), backend=backend,
+                                             region=region, max_results=limit * 2,
+                                             deadline=deadline, should_stop=should_stop)
+    except network.SearchCancelled:
+        return _err("搜索已取消。")
+    except TimeoutError:
+        return _search_failed(github_status + "网页搜索已达到总超时。已有来源时请据实汇总，本轮不要重复同一查询。")
     except Exception as exc:  # noqa: BLE001
-        return _err(f"搜索失败：{type(exc).__name__}: {exc}")
+        return _search_failed(github_status + f"搜索失败：{type(exc).__name__}: {exc}")
 
     if not raw_results:
-        return _ok(f"没搜到 {query!r} 的结果。")
+        return _search_failed(github_status + f"没搜到 {query!r} 的结果。", ok=True)
+    counter = _search_failures.get()
+    if counter is not None:
+        counter.clear()
+    result = _format_search_results(raw_results, query, cfg, limit, allow_fetch)
+    return result if result is not None else _ok(f"搜到结果但都被域名门控挡掉了（query={query!r}）。")
 
-    lines = [f"搜索 {query!r} 的结果："]
+
+def _format_search_results(
+    raw_results: list[dict], query: str, cfg: WebAccessConfig, limit: int, allow_fetch: bool, *, source: str = "",
+) -> Optional[ToolResult]:
+    lines = [f"{source} 搜索 {query!r} 的结果：" if source else f"搜索 {query!r} 的结果："]
     shown = 0
     for item in raw_results:
         if shown >= limit:
@@ -519,49 +686,57 @@ def tool_web_search(args: dict[str, Any]) -> ToolResult:
             lines.append(f"    {body}")
 
     if shown == 0:
-        return _ok(f"搜到结果但都被域名门控挡掉了（query={query!r}）。")
+        return None
 
-    lines.append("\n提示：需要细节时用 web_fetch 读上面某个链接的正文。")
+    if allow_fetch:
+        lines.append("\n提示：需要细节时用 web_fetch 读上面某个链接的正文。")
+    else:
+        lines.append("\n以上仅为搜索摘要，未读取网页全文。资料足够时直接汇总并附来源链接；"
+                     "确有缺口再针对缺失信息搜索，不将摘要说成已核实全文。")
     return _ok("\n".join(lines))
 
 
 # ── 注册 ──
 
 
-def maybe_register_web_tools(registry: Any) -> None:
-    """仅当 tools.webAccess.enabled 时注册联网工具。"""
-    try:
-        if not load_webaccess_config().enabled:
-            return
-    except Exception:  # noqa: BLE001
-        return
-
-    registry.register(
-        ToolSpec(
-            name="web_search",
-            description=(
-                "联网搜索关键词，返回标题 / 链接 / 摘要列表。"
-                "适合回答需要新信息或你不确定的问题；拿到链接后可用 web_fetch 读正文。"
-                "此工具出现即代表用户已开启联网；受域名黑白名单限制、拒绝内网地址。"
-            ),
-            parameters={
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "搜索关键词"},
-                    "max_results": {
-                        "type": "integer",
-                        "description": "最多返回条数（受配置上限约束）",
-                    },
-                },
-                "required": ["query"],
-                "additionalProperties": False,
-            },
-            handler=tool_web_search,
+def web_search_spec() -> ToolSpec:
+    """The built-in web_search definition. A new object each call."""
+    return ToolSpec(capabilities=ToolCapabilities(network=True),
+        name="web_search",
+        description=(
+            "联网搜索关键词，返回标题 / 链接 / 摘要列表。"
+            "适合回答需要新信息或你不确定的问题；拿到链接后可用 web_fetch 读正文。"
+            "查开源软件项目时，用项目名称作为 query，source 选 github。"
+            "受域名黑白名单限制、拒绝内网地址。"
         ),
-        replace=True,
+        parameters={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "搜索关键词。查开源项目时填项目名称"},
+                "source": {
+                    "type": "string",
+                    "enum": ["web", "github"],
+                    "description": "github 优先查询公开仓库。web 用于通用网页搜索，省略时识别以 GitHub 结尾的项目查询",
+                },
+                "max_results": {
+                    "type": "integer",
+                    "description": "最多返回条数（受配置上限约束）",
+                },
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+        handler=tool_web_search,
+        cancellable_handler=tool_web_search,
+        parallel_read=True,
     )
+
+
+def maybe_register_web_tools(registry: Any) -> None:
+    """注册联网工具（0020 起总是注册；名字保留给现有调用方）。"""
+    registry.register(web_search_spec(), replace=True)
     registry.register(
-        ToolSpec(
+        ToolSpec(capabilities=ToolCapabilities(network=True),
             name="web_fetch",
             description=(
                 "抓取指定 URL 的网页并返回正文纯文本（自动去掉导航/广告等噪音）。"
@@ -580,6 +755,7 @@ def maybe_register_web_tools(registry: Any) -> None:
                 "additionalProperties": False,
             },
             handler=tool_web_fetch,
+            parallel_read=True,
         ),
         replace=True,
     )

@@ -17,7 +17,6 @@ from personai.workspace import task_service
 from personai.agent.harness import HarnessController, HarnessRuntime, HarnessSpec
 from personai.agent.host import get_agent_host
 from personai.agent.runtime import RuntimeEvents, RuntimeLaunchError
-from personai.agent.collaboration_events import DiscussionEvents
 from personai.prompts.assistant_identity import ASSISTANT_ID, assistant_identity
 
 
@@ -28,77 +27,6 @@ def _member_ids(values: Optional[Iterable[object]]) -> list[str]:
         if member_id and member_id not in out:
             out.append(member_id)
     return out
-
-
-class _TaskCollaborationBridge(QObject):
-    """多 Agent 委派信号桥：后台回调 → 主线程任务状态。"""
-
-    sig_summary = Signal(str)
-    sig_error = Signal(str)
-    sig_finished = Signal()
-
-    def __init__(
-        self,
-        participant_ids: set[str],
-        on_finished_cb: Callable[["_TaskCollaborationBridge"], None],
-        *,
-        summary_target: Callable[[str], None],
-        error_target: Callable[[str], None],
-    ) -> None:
-        super().__init__()
-        self.participant_ids = set(participant_ids)
-        self._on_finished_cb = on_finished_cb
-        self._summary_target = summary_target
-        self._error_target = error_target
-        self._harness = HarnessRuntime()
-        self._session_id = ""
-
-        self.sig_summary.connect(self._on_summary)
-        self.sig_error.connect(self._on_error)
-        self.sig_finished.connect(self._on_finished)
-
-    def start(
-        self,
-        topic: str,
-        participants: list[dict],
-        *,
-        workspace_id: str = "",
-    ) -> None:
-        events = DiscussionEvents(
-            on_summary=self.sig_summary.emit,
-            on_error=self.sig_error.emit,
-            on_finished=self.sig_finished.emit,
-        )
-
-        try:
-            result = self._harness.start(
-                HarnessSpec(
-                    objective=topic,
-                    strategy="sequential",
-                    workspace_id=workspace_id,
-                    participant_ids=tuple(str(member["id"]) for member in participants),
-                ),
-                collaboration_events=events,
-            )
-            self._session_id = result["sessionId"]
-        except Exception as exc:
-            self.sig_error.emit(str(exc))
-            self.sig_finished.emit()
-
-    def cancel(self) -> None:
-        if self._session_id:
-            self._harness.cancel(self._session_id)
-
-    def _on_summary(self, text: str) -> None:
-        self._summary_target(text)
-
-    def _on_error(self, message: str) -> None:
-        self._error_target(message)
-
-    def _on_finished(self) -> None:
-        self._session_id = ""
-        if self._on_finished_cb:
-            self._on_finished_cb(self)
 
 
 class _TaskRunBridge(QObject):
@@ -145,6 +73,8 @@ class _TaskRunBridge(QObject):
                                 task_contract=task.get("taskContract"),
                                 approved_plan=task_planning.approved_snapshot(task) if plan else None,
                                 runtime_kind=str(task.get("runtimeKind") or "chat_api"),
+                                approval_available=task.get("approvalAvailable", True) is True,
+                                task_origin=str(task.get("origin") or "unknown"),
                                 file_policy={"root": str(task.get("workspaceRoot") or ""),
                                              "preset": str(task.get("filePreset") or "read-only")}),
                     runtime_events=RuntimeEvents(
@@ -204,6 +134,8 @@ class _TaskRunBridge(QObject):
                     system_prompt=system,
                     title=title,
                     workspace_id=str(task.get("id") or ""),
+                    approval_available=task.get("approvalAvailable", True) is True,
+                    task_origin=str(task.get("origin") or "unknown"),
                 ),
                 runtime_events=runtime_events,
             )
@@ -263,12 +195,16 @@ class WorkspaceManager(QObject):
 
     def has_running_tasks(self) -> bool:
         """有任务桥在跑（供互聊等后台行为判断「是否空闲」）。"""
-        return bool(self._task_bridges)
+        return bool(self._task_bridges) or bool(get_agent_host().startup_continuation.task_sessions())
 
     def task_overview(self) -> list[dict]:
+        task_service.sweep_legacy_scheduler_tasks()
+        recovered_tasks = get_agent_host().startup_continuation.task_sessions()
         out: list[dict] = []
         assistant = assistant_identity()
         for task in task_service.list_tasks():
+            if str(task.get("origin") or "") == "scheduler":
+                continue
             task_id = str(task.get("id") or "")
             links = self._task_links.setdefault(
                 task_id,
@@ -288,7 +224,7 @@ class WorkspaceManager(QObject):
                 item['planReview'] = view(task)
             item["assistantId"] = ASSISTANT_ID
             item["assistantName"] = assistant["name"]
-            item["running"] = task_id in self._task_bridges
+            item["running"] = task_id in self._task_bridges or task_id in recovered_tasks
             item["status"] = (
                 "running"
                 if item["running"]
@@ -339,9 +275,12 @@ class WorkspaceManager(QObject):
 
     def plan_canvas_task(self, task_id: str, revision: int, feedback: str = '') -> dict:
         from personai.agent import planning as task_planning
+        from personai.services.model_access import get_model_service
         if task_id in self._task_bridges:
             raise ValueError('任务正在执行，不能重新规划')
-        return task_planning.request(task_id, revision, feedback)
+        # Resolved now so a stopped model plugin refuses before the plan starts.
+        complete = task_planning.model_completion(get_model_service().complete_chat)
+        return task_planning.request(task_id, revision, feedback, complete=complete)
 
     def approve_canvas_plan(self, task_id: str, revision: int) -> bool:
         from personai.agent import planning as task_planning
@@ -354,12 +293,12 @@ class WorkspaceManager(QObject):
     def stop_canvas_task(self, task_id: str) -> bool:
         normalized_id = str(task_id or "").strip()
         if normalized_id not in self._task_bridges:
-            return False
+            return get_agent_host().startup_continuation.stop_task(normalized_id)
         self._stop_task(normalized_id)
         return True
 
     def _start_task(self, task_id: str, *, approved: bool = False) -> bool:
-        if not task_id or task_id in self._task_bridges:
+        if not task_id or task_id in self._task_bridges or get_agent_host().startup_continuation.task_sessions().get(task_id):
             return False
         task = task_service.get_task(task_id)
         if task is None:

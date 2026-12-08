@@ -3,7 +3,7 @@
   "name": "Unity 开发",
   "description": "Unity 游戏开发的常见错误、调试套路和工程约定。",
   "version": "0.1.0",
-  "enabled": true,
+  "enabled": false,
   "keywords": [
     "unity",
     "c#",

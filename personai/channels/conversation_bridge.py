@@ -13,10 +13,9 @@ __all__ = ['ConversationBridge', 'ConversationEvents']
 
 
 class ConversationBridge:
-    def __init__(self, *, channel='desktop', workspace_id='', harness=None):
-        if harness is None:
-            from personai.agent.harness import HarnessRuntime
-            harness = HarnessRuntime()
+    def __init__(self, *, harness, channel='desktop', workspace_id=''):
+        # The adapter's composition root supplies the Harness. Building one here
+        # made this channel boundary import the whole agent package.
         self._channel = harness.open_conversation(channel=channel, workspace_id=workspace_id)
 
     @property
@@ -53,6 +52,10 @@ class ConversationBridge:
     def cancel(self, session_id):
         return self._channel.cancel(session_id)
 
+    def delete(self, session_id):
+        """Permanently delete a conversation owned by this channel."""
+        return self._channel.delete(session_id)
+
     def pending(self, session_id):
         return self._channel.pending(session_id)
 
@@ -70,9 +73,3 @@ class ConversationBridge:
 
     def confirmation_reply(self, text, interaction=None, *, voice=True):
         return self._channel.confirmation_reply(text, interaction, voice=voice)
-
-    def confirmation_requires_passphrase(self, interaction):
-        return self._channel.confirmation_requires_passphrase(interaction)
-
-    def confirmation_reprompt(self, interaction=None):
-        return self._channel.confirmation_reprompt(interaction)

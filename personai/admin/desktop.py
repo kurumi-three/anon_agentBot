@@ -13,21 +13,17 @@ from urllib.parse import quote
 from PySide6.QtCore import QObject, Qt, QUrl, QUrlQuery, Signal, Slot
 from PySide6.QtWidgets import QMessageBox
 
+from personai.admin.workbench import ADMIN_PAGES as PAGES, resolve_admin_page as page_target
 from personai.common import event_bus
 
-PAGES = {'overview': 'settings', 'coding': 'projects', 'models': 'settings', 'settings': 'settings', 'memory': 'memories', 'memories': 'memories',
-         'pet': 'appearance', 'workspace': 'projects', 'system': 'diagnostics',
-         'workspaces': 'projects', 'projects': 'projects', 'capabilities': 'permissions',
-         **{key: key for key in ('logs', 'usage', 'vision', 'speech', 'appearance',
-             'recall', 'qq', 'packs', 'plugins', 'data', 'diagnostics', 'deliveries',
-             'permissions', 'decision', 'behavior', 'privacy', 'execution')}}
 _preview_lock = threading.RLock()
 _previews = {}
 _desktop_count = 0
 
 
-def admin_url(service, page='models', *, embedded: bool = False):
-    if page not in PAGES:
+def admin_url(service, page='general', *, embedded: bool = False):
+    target = page_target(page)
+    if target is None:
         raise ValueError('未知的管理页面')
     if not service.running or not service._admin_token:
         raise ValueError('管理后台尚未启动')
@@ -39,11 +35,11 @@ def admin_url(service, page='models', *, embedded: bool = False):
     if ':' in host:
         host = '[' + host + ']'
     entry = '/admin/embed' if embedded else '/admin/'
-    return f'http://{host}:{service.settings.port}{entry}?page={PAGES[page]}#token={quote(service._admin_token, safe="")}'
+    return f'http://{host}:{service.settings.port}{entry}?page={target}#token={quote(service._admin_token, safe="")}'
 
 
-def ensure_admin_url(page='models', *, embedded: bool = False):
-    if page not in PAGES:
+def ensure_admin_url(page='general', *, embedded: bool = False):
+    if page_target(page) is None:
         raise ValueError('未知的管理页面')
     from dataclasses import replace
     from personai.services.agent_api_service import get_agent_api_service
@@ -75,7 +71,7 @@ class AdminLauncher(QObject):
             window.shutdown()
 
     def open(self, page=None):
-        if page is not None and page not in PAGES:
+        if page is not None and page_target(page) is None:
             raise ValueError('未知的管理页面')
         if self._closed:
             return
@@ -87,7 +83,7 @@ class AdminLauncher(QObject):
         def start():
             url, error = '', ''
             try:
-                url = ensure_admin_url(self._requested_page or 'models')
+                url = ensure_admin_url(self._requested_page or 'general')
             except Exception as exc:
                 error = str(exc) if isinstance(exc, ValueError) else '无法启动管理后台，请查看运行日志。'
             try:
@@ -103,7 +99,7 @@ class AdminLauncher(QObject):
             return
         if not error:
             try:
-                page = PAGES.get(self._requested_page)
+                page = page_target(self._requested_page) if self._requested_page else None
                 target = QUrl(url)
                 if page is not None:
                     query = QUrlQuery(target)
@@ -178,13 +174,18 @@ class DesktopAdminBridge(QObject):
         try:
             if event['type'] == 'admin.settings_changed':
                 section = payload.get('section')
-                if section == 'vision' and callable(tray._on_vision_changed):
+                if section == 'models':
+                    tray._pet.chat.refresh_model_status()
+                elif section == 'vision' and callable(tray._on_vision_changed):
                     tray._on_vision_changed()
                 elif section == 'projects' and callable(tray._on_workspace_changed):
                     tray._on_workspace_changed()
                 elif section == 'appearance':
                     from personai.desktop.qt_runtime import install_theme
                     install_theme()
+                    refresh_icon = getattr(tray, 'refresh_tray_icon', None)
+                    if callable(refresh_icon):
+                        refresh_icon()
                 bridge = getattr(tray._task_canvas, 'bridge', None)
                 if bridge is not None:
                     bridge._publish_snapshot_now()

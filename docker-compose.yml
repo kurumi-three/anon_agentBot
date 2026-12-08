@@ -1,0 +1,28 @@
+services:
+  personai:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      # 中国大陆服务器可按需启用镜像源加速构建：
+      # args:
+      #   NPM_REGISTRY: https://registry.npmmirror.com
+      #   PIP_INDEX_URL: https://pypi.tuna.tsinghua.edu.cn/simple
+      #   APT_MIRROR: mirrors.tuna.tsinghua.edu.cn
+    container_name: personai-web
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      PERSONAI_DATA_DIR: /data/.personai
+      # 可选：自定义主加密密钥（不设也会自动在 /data/.personai/.secret-key 生成并持久化）
+      # PERSONAI_SECRET_KEY: "change-me-to-a-long-random-string"
+      # 可选：国内联网搜索 API Key（优先博查 Bocha，其次 Tavily；不填也会自动用国内免 Key 兜底）
+      # PERSONAI_BOCHA_API_KEY: "sk-..."
+      # PERSONAI_TAVILY_API_KEY: "tvly-..."
+    ports:
+      # 默认仅绑定服务器本机 127.0.0.1（推荐配合 SSH 隧道或 Nginx HTTPS 反代访问，避免明文暴露 Token）
+      # 若在局域网或内网防火墙保护下直接测试，可改为 "8765:8765"
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - ./data:/data
+    # 适配 2核2G 云服务器的安全资源上限（无头模式日常实际仅占约 100~160MB 内存）
+    mem_limit: 1200m

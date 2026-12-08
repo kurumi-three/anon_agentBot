@@ -12,6 +12,7 @@
   工具调用卡片加一句「还没读完」。
 """
 from __future__ import annotations
+from personai.tools.capabilities import ToolCapabilities, path_read, study_read, document_write
 
 import os
 import tempfile
@@ -37,7 +38,8 @@ class SandboxErrorTextTest(unittest.TestCase):
     def test_scope_escape_points_at_exact_escalation_or_new_session(self) -> None:
         text = sandbox_error_text(PathSandboxError("path escapes workspace root"))
         self.assertIn("path escapes workspace root", text)
-        self.assertIn("sandbox_permissions", text)
+        self.assertNotIn("sandbox_permissions", text)
+        self.assertIn("直接发起审批", text)
         self.assertNotIn("request_workspace_access", text)
         self.assertIn("不是文件不存在", text)
         self.assertIn("不会成功", text, "要明确劝阻换写法重试")
@@ -46,7 +48,8 @@ class SandboxErrorTextTest(unittest.TestCase):
 
     def test_outside_allowed_paths_gets_the_same_route(self) -> None:
         text = sandbox_error_text(PathSandboxError("path is outside allowedPaths: docs/x.md"))
-        self.assertIn("sandbox_permissions", text)
+        self.assertNotIn("sandbox_permissions", text)
+        self.assertIn("直接发起审批", text)
         self.assertNotIn("request_workspace_access", text)
 
     def test_denied_is_not_an_authorization_problem(self) -> None:
@@ -78,7 +81,8 @@ class ListFilesErrorIsActionableTest(unittest.TestCase):
             result = builtin.tool_list_files({"path": str(outside)}, config=cfg)
 
         self.assertFalse(result.ok)
-        self.assertIn("sandbox_permissions", result.error)
+        self.assertNotIn("sandbox_permissions", result.error)
+        self.assertIn("直接发起审批", result.error)
         self.assertIn("新会话", result.error)
         self.assertNotIn("request_workspace_access", result.error)
         self.assertNotIn("PathSandboxError:", result.error, "别把异常类名丢给模型")
@@ -94,14 +98,15 @@ class ListFilesErrorIsActionableTest(unittest.TestCase):
             result = builtin.tool_read_file({"path": str(outside / "secret.txt")}, config=cfg)
 
         self.assertFalse(result.ok)
-        self.assertIn("sandbox_permissions", result.error)
+        self.assertNotIn("sandbox_permissions", result.error)
+        self.assertIn("直接发起审批", result.error)
         self.assertIn("新会话", result.error)
         self.assertNotIn("request_workspace_access", result.error)
 
     def test_other_failures_keep_their_exception_type(self) -> None:
         registry = ToolRegistry()
         registry.register(
-            ToolSpec(
+            ToolSpec(capabilities=ToolCapabilities(),
                 name="boom", description="d",
                 parameters={"type": "object", "properties": {}},
                 handler=lambda _a: (_ for _ in ()).throw(RuntimeError("kaboom")),
@@ -148,6 +153,34 @@ class MaxRoundsBudgetTest(unittest.TestCase):
             from personai.tools.policy import load_tools_config
 
             self.assertEqual(load_tools_config().max_rounds, 12)
+
+    def test_workbench_has_no_round_cap_while_unattended_and_pet_remain_bounded(self) -> None:
+        from personai.tools.capabilities import ToolCapabilities
+        from personai.tools.loop import run_tool_loop
+        from personai.tools.policy import load_tools_config
+        from personai.tools.registry import ToolRegistry
+        from personai.tools.types import ChatCompletionResult, ToolCall, ToolSpec
+
+        self.assertIsNone(load_tools_config({}, workbench=True).max_rounds)
+        self.assertEqual(load_tools_config({}, unattended_task=True).max_rounds, 24)
+        self.assertEqual(load_tools_config({"tools": {"maxRounds": 999}}, unattended_task=True).max_rounds, 32)
+        self.assertEqual(load_tools_config({}).max_rounds, 8)
+
+        steps: list[int] = []
+        reg = ToolRegistry()
+        reg.register(ToolSpec(name="step_tool", description="step", parameters={},
+                              capabilities=ToolCapabilities(),
+                              handler=lambda _args: steps.append(len(steps) + 1) or f"ok-{len(steps)}"))
+
+        def complete(messages, **_kwargs):
+            if len(steps) >= 16:
+                return ChatCompletionResult(content="done after 16 unbounded steps")
+            return ChatCompletionResult(tool_calls=[ToolCall(f"c-{len(steps)}", "step_tool", {})])
+
+        reply = run_tool_loop([{"role": "user", "content": "work"}], registry=reg,
+                              complete_fn=complete, max_rounds=None, pause_on_budget=True)
+        self.assertEqual(reply, "done after 16 unbounded steps")
+        self.assertEqual(len(steps), 16)
 
 
 if __name__ == "__main__":

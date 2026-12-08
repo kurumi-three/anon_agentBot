@@ -9,14 +9,15 @@ from __future__ import annotations
 
 import threading
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
 
 from personai.agent import sessions as agent_sessions
 from personai.common import event_bus
-from personai.prompts import protocols as prompt_protocols
 from personai.agent.runtime import (
+    INTERACTION_DECISIONS,
+    QUESTION_ANSWER_MAX_LENGTH,
     AgentTargetDisabled,
     AgentTargetNotFound,
     RuntimeAdapterRegistry,
@@ -24,8 +25,13 @@ from personai.agent.runtime import (
     RuntimeEvents,
     RuntimeLaunchError,
     RuntimeRequest,
+    interaction_reply_error,
 )
 from personai.agent.targets import AgentTargetCatalog, get_agent_target_catalog
+
+if TYPE_CHECKING:
+    from personai.agent.context_service import ContextService
+    from personai.tools.hooks import BeforeToolCallHooks
 
 CancelCallback = Callable[[], None]
 SendInputCallback = Callable[[str], Any]
@@ -59,24 +65,65 @@ class AgentHost:
         store: Any = agent_sessions,
         target_catalog: Optional[AgentTargetCatalog] = None,
         runtime_registry: Optional[RuntimeAdapterRegistry] = None,
+        context_service=None,
+        memory_service=None,
+        models=None,
     ) -> None:
+        """models: returns the current ModelService and is called per use, by the
+        default chat runtime (once per turn) and by model_service(). Without it
+        both refuse. The default chat runtime is only built when runtime_registry
+        is not supplied."""
+        from personai.agent.context_service import ContextService
+        from personai.agent.memory_service import MemoryService
+        self._memory_service = (memory_service if memory_service is not None else
+                                context_service.memory if context_service is not None else MemoryService())
+        self._context_service = context_service if context_service is not None else ContextService(memory=self._memory_service)
+        if self._context_service.memory is not self._memory_service:
+            raise ValueError('Host 和 ContextService 必须共享同一个记忆服务')
         self._store = store
         self._targets = target_catalog or get_agent_target_catalog()
+        self._models = models
         if runtime_registry is None:
             from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
             from personai.agent.runtimes.codex_cli import CodexCliRuntimeAdapter
 
+            # Without a resolver the chat runtime refuses turns ("未装配模型服务");
+            # the application wires the default Host's resolver in assemble_agent_host().
             runtime_registry = RuntimeAdapterRegistry()
-            runtime_registry.register(ChatApiRuntimeAdapter())
+            runtime_registry.register(ChatApiRuntimeAdapter(models=models))
             runtime_registry.register(CodexCliRuntimeAdapter())
         self._runtime_registry = runtime_registry
         self._runtime_lock = threading.RLock()
         self._interaction_lock = threading.RLock()
         self._submit_lock = threading.RLock()
-        self._handoff_lock = threading.RLock()
+        from personai.agent.command_jobs import CommandJobs
+        from personai.agent.subagents import Subagents
+        self.subagents = Subagents(self)
+        self.command_jobs = CommandJobs()
+        from personai.agent.startup_continuation import StartupContinuation
+        self.startup_continuation = StartupContinuation(self)
+        self._goal_turns: dict[str, str] = {}
         self._runtimes: dict[str, RuntimeBinding] = {}
         self._pending_interactions: dict[tuple[str, str], dict[str, Any]] = {}
-        self._interaction_responses: dict[tuple[str, str], dict[str, Any]] = {}
+        self._interaction_responses: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+    @property
+    def memory_service(self):
+        return self._memory_service
+
+    @property
+    def context_service(self) -> ContextService:
+        """The host's existing context builder, shared with trusted service adapters."""
+        return self._context_service
+
+    def model_service(self):
+        """ModelService for host-owned model calls outside a runtime turn (task summaries).
+
+        Resolved per call, so a stopped model plugin refuses it like a new turn.
+        """
+        if self._models is None:
+            raise RuntimeLaunchError('Host 未装配模型服务')
+        return self._models()
 
     # ---- canonical lifecycle -------------------------------------------------
 
@@ -97,7 +144,6 @@ class AgentHost:
         parent_session_id: str = "",
         parent_turn_id: str = "",
         root_session_id: str = "",
-        handoff_id: str = "",
         harness_spec: Optional[dict] = None,
     ) -> dict:
         session = self._store.create_session(
@@ -112,7 +158,6 @@ class AgentHost:
             parent_session_id=parent_session_id,
             parent_turn_id=parent_turn_id,
             root_session_id=root_session_id,
-            handoff_id=handoff_id,
             **({"harness_spec": harness_spec} if harness_spec is not None else {}),
         )
         content = str(initial_content or "")
@@ -381,7 +426,8 @@ class AgentHost:
         root_session_id: str,
     ) -> dict[str, Any]:
         payload = dict(interaction or {})
-        if str(payload.get("type") or "") != "confirmation":
+        kind = str(payload.get("type") or "")
+        if kind not in {"confirmation", "question"}:
             return payload
         status = str(payload.get("status") or "").strip().lower()
         interaction_id = str(payload.get("interactionId") or "").strip()
@@ -399,7 +445,7 @@ class AgentHost:
                 "targetId": target_id,
                 "parentSessionId": parent_session_id,
                 "rootSessionId": root_session_id or session_id,
-                "type": "confirmation",
+                "type": kind,
                 "status": "waiting",
                 "title": str(payload.get("title") or "需要你的确认"),
                 "message": str(payload.get("message") or "当前操作需要确认后才能继续。"),
@@ -409,9 +455,15 @@ class AgentHost:
                     if isinstance(payload.get("action"), dict)
                     else {}
                 ),
+                "notes": [str(note) for note in payload.get("notes") or [] if str(note).strip()][:6]
+                if isinstance(payload.get("notes"), list) else [],
                 "createdAt": str(payload.get("createdAt") or "")
                 or datetime.now(timezone.utc).isoformat(),
             }
+            if kind == "question":
+                pending["maxLength"] = QUESTION_ANSWER_MAX_LENGTH
+            elif isinstance(payload.get("approvalScope"), dict):
+                pending["approvalScope"] = dict(payload["approvalScope"])
             with self._interaction_lock:
                 self._pending_interactions[key] = pending
         else:
@@ -462,11 +514,12 @@ class AgentHost:
         normalized_interaction = str(interaction_id or "").strip()
         normalized_decision = str(decision or "").strip().lower()
         submit_id = str(client_submit_id or "").strip()
-        if normalized_decision not in {"approve", "reject", "revise"}:
+        note = str(content or "").strip()
+        if normalized_decision not in INTERACTION_DECISIONS:
             return {"ok": False, "reason": "invalid_decision", "sessionId": normalized_session}
         if not normalized_session or not normalized_interaction or not submit_id:
             return {"ok": False, "reason": "invalid_request", "sessionId": normalized_session}
-        response_key = (normalized_session, submit_id)
+        response_key = (normalized_session, normalized_interaction, submit_id)
         interaction_key = (normalized_session, normalized_interaction)
         with self._interaction_lock:
             duplicate = self._interaction_responses.get(response_key)
@@ -485,6 +538,10 @@ class AgentHost:
                     "reason": "interaction_stale",
                     "sessionId": normalized_session,
                 }
+            error = interaction_reply_error(pending["type"], normalized_decision, note,
+                                            scoped_approval=bool(pending.get("approvalScope")))
+            if error:
+                return {"ok": False, "reason": error, "sessionId": normalized_session}
             binding = self._runtime_binding(normalized_session)
             if binding is None or binding.respond_interaction is None:
                 return {
@@ -497,7 +554,7 @@ class AgentHost:
             outcome = binding.respond_interaction(
                 normalized_interaction,
                 normalized_decision,
-                str(content or "").strip(),
+                note,
             )
         except Exception as exc:  # noqa: BLE001
             outcome = {"ok": False, "reason": "response_failed", "error": str(exc)}
@@ -513,24 +570,26 @@ class AgentHost:
                 else "response_failed",
                 "sessionId": normalized_session,
             }
-        response_text = {
-            "approve": "已允许 Agent 执行该操作。",
-            "reject": "已拒绝 Agent 执行该操作。",
-            "revise": "已要求 Agent 修改方案后重新确认。",
-        }[normalized_decision]
-        note = str(content or "").strip()
-        if note:
-            response_text += f"\n补充要求：{note}"
-        try:
-            self.append_message(
-                str(pending.get("rootSessionId") or normalized_session),
-                role="user",
-                kind="interaction_response",
-                content=response_text,
-                agent_id=str(pending.get("targetId") or ""),
-            )
-        except Exception:
-            pass
+        if normalized_decision != "answer":
+            response_text = {
+                "approve": "已允许 Agent 执行该操作。",
+                "approve_session": "已选择本会话允许此工具写入该目录。",
+                "approve_workspace": "已选择在此工作区记住该目录的写入权限。",
+                "reject": "已拒绝 Agent 执行该操作。",
+                "revise": "已要求 Agent 修改方案后重新确认。",
+            }[normalized_decision]
+            if note:
+                response_text += f"\n补充要求：{note}"
+            try:
+                self.append_message(
+                    str(pending.get("rootSessionId") or normalized_session),
+                    role="user",
+                    kind="interaction_response",
+                    content=response_text,
+                    agent_id=str(pending.get("targetId") or ""),
+                )
+            except Exception:
+                pass
         result = {
             "ok": True,
             "reason": "accepted",
@@ -648,7 +707,6 @@ class AgentHost:
         parent_session_id: str = "",
         parent_turn_id: str = "",
         root_session_id: str = "",
-        handoff_id: str = "",
         client_submit_id: str = "",
         mode: str = "default",
         max_tokens: Optional[int] = None,
@@ -656,8 +714,16 @@ class AgentHost:
         events: Optional[RuntimeEvents] = None,
         harness_spec: Optional[dict] = None,
         attachments: Optional[list] = None,
+        delegation=None,
     ) -> dict:
+        if kind == "subagent" and (delegation is None or delegation.parent_session != parent_session_id
+                                   or delegation.parent_turn != parent_turn_id):
+            raise ValueError("子任务需要本轮父会话委派")
         target = self._require_target(target_id)
+        if kind == "subagent" and delegation.review_config is not None:
+            review = delegation.review_config
+            target = {**target, "providerId": review.provider_id, "defaultModel": review.model,
+                      "capabilities": {**(target.get("capabilities") or {}), "tools": review.supports_tools}}
         launch_spec = harness_spec or {}
         requested_runtime = str(launch_spec.get("runtimeKind") or "").strip()
         if requested_runtime and requested_runtime not in {"chat_api", "codex_cli"}:
@@ -719,7 +785,6 @@ class AgentHost:
             parent_session_id=normalized_parent_id,
             parent_turn_id=normalized_parent_turn_id,
             root_session_id=normalized_root_id,
-            handoff_id=str(handoff_id or "").strip(),
             harness_spec=harness_spec,
         )
         return self._submit_runtime_turn(
@@ -735,6 +800,8 @@ class AgentHost:
             events=events,
             operation="create",
             attachments=attachments,
+            arm_goal=self._goal_round_limit(session) > 1,
+            delegation=delegation,
         )
 
     def send_input(
@@ -789,6 +856,47 @@ class AgentHost:
             attachments=attachments,
         )
 
+    def _goal_round_limit(self, session: dict) -> int:
+        if (self._store is not agent_sessions or session.get("kind") != "chat"
+                or session.get("runtime_kind") != "chat_api" or session.get("parent_session_id")):
+            return 0
+        spec = self.get_harness_spec(session["id"]) or {}
+        cap = spec.get("goalRoundLimit")
+        return cap if type(cap) is int and 1 <= cap <= 5 and (
+            spec.get("conversation") or {}
+        ).get("channel") == "desktop" else 0
+
+    def _goal_can_continue_after_retry(self, session: dict, latest: dict) -> bool:
+        limit = self._goal_round_limit(session)
+        if limit < 3:
+            return False
+        first = self._store.list_turns(session["id"], limit=1)
+        current = latest
+        # The retry being submitted consumes one of the remaining rounds.
+        for _ in range(limit - 2):
+            if not current or current["session_id"] != session["id"]:
+                return False
+            if first and current["id"] == first[0]["id"]:
+                return True
+            current = self.get_turn(current.get("retry_of_turn_id") or "")
+        return False
+
+    def _finish_goal_turn(self, session_id: str, turn_id: str, *, continue_goal: bool) -> None:
+        with self._submit_lock:
+            if self._goal_turns.get(session_id) != turn_id:
+                return
+            del self._goal_turns[session_id]
+            if not continue_goal:
+                return
+            session = self.get_session(session_id)
+            if not session or session.get("archived_at") or session.get("status") != "interrupted":
+                return
+            try:
+                self.retry_turn(session_id, turn_id=turn_id, client_submit_id=f"goal-continuation:{turn_id}")
+            except (RuntimeBusyError, RuntimeLaunchError, ValueError):
+                # Recovery rejected a stale turn or published a launch error.
+                return
+
     def retry_turn(self, session_id: str, *, turn_id: str = "", client_submit_id: str,
                    events: Optional[RuntimeEvents] = None) -> dict:
         """Start a new attempt in the same session; keep prior attempts immutable."""
@@ -815,6 +923,7 @@ class AgentHost:
                 client_submit_id=client_submit_id, mode="default", max_tokens=None,
                 timeout=60.0, events=events, operation="send_input",
                 retry_of_turn_id=latest["id"], recovery_context=context,
+                arm_goal=self._goal_can_continue_after_retry(session, latest),
             )
 
     def resume_session(
@@ -835,6 +944,8 @@ class AgentHost:
                 raise RuntimeBusyError(
                     f"agent session already has an active runtime: {normalized_id}"
                 )
+            if session.get("kind") == "subagent":
+                raise ValueError("请从父会话重新委派子任务")
             active_turns = self._store.list_active_turns(normalized_id)
             if not active_turns:
                 raise ValueError(
@@ -933,32 +1044,6 @@ class AgentHost:
             "messages": messages,
         }
 
-    def send_agent(
-        self,
-        session_id: str,
-        content: str,
-        **kwargs: Any,
-    ) -> dict:
-        """Tutti-style naming alias for provider-neutral send_input()."""
-        return self.send_input(session_id, content, **kwargs)
-
-    def share_resource(
-        self,
-        session_id: str,
-        *,
-        kind: str,
-        uri: str,
-        label: str = "",
-        metadata: Optional[dict[str, Any]] = None,
-    ) -> dict:
-        return self._store.share_resource(
-            session_id,
-            kind=kind,
-            uri=uri,
-            label=label,
-            metadata=metadata,
-        )
-
     def list_shared_resources(
         self,
         session_id: str,
@@ -971,297 +1056,6 @@ class AgentHost:
             kind=kind,
             limit=limit,
         )
-
-    def list_active_peers(self, session_id: str) -> dict:
-        session = self.get_session(session_id)
-        if session is None:
-            return {
-                "sessionId": str(session_id or "").strip(),
-                "rootSessionId": "",
-                "sessions": [],
-                "handoffs": [],
-                "resources": [],
-            }
-        root_id = (
-            str(session.get("root_session_id") or "").strip()
-            or str(session.get("id") or "")
-        )
-        related = self._store.list_related_sessions(root_id)
-        return {
-            "sessionId": str(session.get("id") or ""),
-            "rootSessionId": root_id,
-            "sessions": [
-                item
-                for item in related
-                if str(item.get("id") or "") != str(session.get("id") or "")
-                and str(item.get("status") or "") == "running"
-            ],
-            "handoffs": self._store.list_handoffs(
-                root_session_id=root_id,
-                status="running",
-                limit=500,
-            ),
-            "resources": self._store.list_shared_resources(
-                root_session_id=root_id,
-                limit=500,
-            ),
-        }
-
-    def handoff_agent(
-        self,
-        source_session_id: str,
-        target_id: str,
-        instruction: str,
-        *,
-        source_turn_id: str = "",
-        context: str = "",
-        resources: Optional[Iterable[Any]] = None,
-        client_submit_id: str = "",
-        title: str = "",
-        mode: str = "default",
-        max_tokens: Optional[int] = None,
-        timeout: float = 60.0,
-        events: Optional[RuntimeEvents] = None,
-    ) -> dict:
-        with self._handoff_lock:
-            return self._handoff_agent_locked(
-                source_session_id,
-                target_id,
-                instruction,
-                source_turn_id=source_turn_id,
-                context=context,
-                resources=resources,
-                client_submit_id=client_submit_id,
-                title=title,
-                mode=mode,
-                max_tokens=max_tokens,
-                timeout=timeout,
-                events=events,
-            )
-
-    def _handoff_agent_locked(
-        self,
-        source_session_id: str,
-        target_id: str,
-        instruction: str,
-        *,
-        source_turn_id: str = "",
-        context: str = "",
-        resources: Optional[Iterable[Any]] = None,
-        client_submit_id: str = "",
-        title: str = "",
-        mode: str = "default",
-        max_tokens: Optional[int] = None,
-        timeout: float = 60.0,
-        events: Optional[RuntimeEvents] = None,
-    ) -> dict:
-        """Durably hand work from one session to a new child Agent session."""
-        source_id = str(source_session_id or "").strip()
-        source = self.get_session(source_id)
-        if source is None:
-            raise ValueError(f"unknown source session: {source_id}")
-        normalized_submit_id = str(client_submit_id or "").strip()
-        existing_getter = getattr(
-            self._store,
-            "get_handoff_by_client_submit_id",
-            None,
-        )
-        if normalized_submit_id and callable(existing_getter):
-            existing = existing_getter(source_id, normalized_submit_id)
-            if existing is not None:
-                return {
-                    "handoff": existing,
-                    "handoffId": str(existing.get("id") or ""),
-                    "sessionId": str(existing.get("target_session_id") or ""),
-                    "turnId": str(existing.get("target_turn_id") or ""),
-                    "targetId": str(existing.get("target_id") or ""),
-                    "duplicate": True,
-                    "runtimeStarted": False,
-                }
-        target = self._require_target(target_id)
-        normalized_source_turn_id = str(source_turn_id or "").strip()
-        if normalized_source_turn_id:
-            source_turn = self._store.get_turn(normalized_source_turn_id)
-            if (
-                source_turn is None
-                or str(source_turn.get("session_id") or "") != source_id
-            ):
-                raise ValueError("source_turn_id does not belong to source_session_id")
-        normalized_instruction = str(instruction or "").strip()
-        if not normalized_instruction:
-            raise ValueError("handoff instruction must not be empty")
-        context_text = str(context or "").strip()
-        if not context_text:
-            recent = self._store.list_messages(source_id, limit=12)
-            context_text = "\n\n".join(
-                f"[{str(message.get('role') or 'message')}] "
-                f"{str(message.get('content') or '')}"
-                for message in recent
-                if str(message.get("content") or "")
-            )[-6000:]
-        handoff = self._store.create_handoff(
-            source_id,
-            str(target.get("id") or ""),
-            normalized_instruction,
-            source_turn_id=normalized_source_turn_id,
-            context=context_text,
-            client_submit_id=normalized_submit_id,
-        )
-        handoff_id = str(handoff.get("id") or "")
-        root_id = (
-            str(source.get("root_session_id") or "").strip()
-            or source_id
-        )
-        try:
-            for resource in resources or []:
-                if isinstance(resource, str):
-                    spec = {"kind": "file", "uri": resource}
-                elif isinstance(resource, dict):
-                    spec = dict(resource)
-                else:
-                    raise ValueError(
-                        "handoff resources must be strings or dictionaries"
-                    )
-                self._store.share_resource(
-                    source_id,
-                    root_session_id=root_id,
-                    kind=str(spec.get("kind") or "file"),
-                    uri=str(spec.get("uri") or spec.get("path") or ""),
-                    label=str(spec.get("label") or ""),
-                    metadata=(
-                        spec.get("metadata")
-                        if isinstance(spec.get("metadata"), dict)
-                        else {}
-                    ),
-                )
-        except Exception as exc:
-            self._store.update_handoff(
-                handoff_id,
-                status="failed",
-                error=str(exc),
-            )
-            raise
-        shared = self._store.list_shared_resources(
-            root_session_id=root_id,
-            limit=100,
-        )
-        resource_text = "\n".join(
-            f"- {item.get('label') or item.get('uri')} "
-            f"({item.get('kind')}): {item.get('uri')}"
-            for item in shared
-        )
-        prompt_parts = [f"交接要求：\n{normalized_instruction}"]
-        if context_text:
-            prompt_parts.append(f"来源会话上下文：\n{context_text}")
-        if resource_text:
-            prompt_parts.append(f"共享资源：\n{resource_text}")
-        prompt = "\n\n".join(prompt_parts)
-        downstream = events or RuntimeEvents()
-        state_lock = threading.RLock()
-        state = {
-            "status": "",
-            "error": "",
-            "sessionId": "",
-            "turnId": "",
-        }
-
-        def safe(callback: Optional[Callable[..., Any]], *args: Any) -> None:
-            if not callable(callback):
-                return
-            try:
-                callback(*args)
-            except Exception:
-                return
-
-        def on_error(error: str) -> None:
-            with state_lock:
-                state["error"] = str(error or "")
-            safe(downstream.on_error, str(error or ""))
-
-        def on_finished(status: str) -> None:
-            normalized = str(status or "failed")
-            with state_lock:
-                state["status"] = normalized
-                error = state["error"]
-                target_session = state["sessionId"]
-                target_turn = state["turnId"]
-            self._store.update_handoff(
-                handoff_id,
-                status=normalized,
-                target_session_id=target_session or None,
-                target_turn_id=target_turn or None,
-                error=error,
-            )
-            safe(downstream.on_finished, normalized)
-
-        combined_events = RuntimeEvents(
-            on_started=lambda: safe(downstream.on_started),
-            on_delta=lambda text: safe(downstream.on_delta, text),
-            on_message=lambda text: safe(downstream.on_message, text),
-            on_interaction=lambda value: safe(
-                downstream.on_interaction,
-                value,
-            ),
-            on_error=on_error,
-            on_finished=on_finished,
-        )
-        try:
-            result = self.start_agent(
-                str(target.get("id") or ""),
-                content=prompt,
-                system_prompt=prompt_protocols.build_handoff_prompt(
-                    source_session_id=source_id,
-                    root_session_id=root_id,
-                    target_name=str(
-                        target.get("name") or target.get("id") or "目标 Agent"
-                    ),
-                ),
-                title=str(title or "").strip() or normalized_instruction[:80],
-                workspace_id=str(source.get("workspace_id") or ""),
-                kind="handoff",
-                parent_session_id=source_id,
-                parent_turn_id=normalized_source_turn_id,
-                root_session_id=root_id,
-                handoff_id=handoff_id,
-                client_submit_id=normalized_submit_id,
-                mode=mode,
-                max_tokens=max_tokens,
-                timeout=timeout,
-                events=combined_events,
-            )
-        except Exception as exc:
-            target_session = str(getattr(exc, "session_id", "") or "")
-            target_turn = str(getattr(exc, "turn_id", "") or "")
-            self._store.update_handoff(
-                handoff_id,
-                status="failed",
-                target_session_id=target_session or None,
-                target_turn_id=target_turn or None,
-                error=str(exc),
-            )
-            raise
-        with state_lock:
-            state["sessionId"] = str(result.get("sessionId") or "")
-            state["turnId"] = str(result.get("turnId") or "")
-            final_status = state["status"]
-            final_error = state["error"]
-        handoff = self._store.update_handoff(
-            handoff_id,
-            status=final_status or "running",
-            target_session_id=state["sessionId"],
-            target_turn_id=state["turnId"],
-            error=final_error,
-        ) or handoff
-        return {
-            **result,
-            "handoff": handoff,
-            "handoffId": handoff_id,
-            "duplicate": False,
-        }
-
-    def handoff(self, *args: Any, **kwargs: Any) -> dict:
-        """Short alias matching the user-facing collaboration command."""
-        return self.handoff_agent(*args, **kwargs)
 
     def _submit_runtime_turn(
         self,
@@ -1281,7 +1075,11 @@ class AgentHost:
         attachments: Optional[list] = None,
         retry_of_turn_id: str = "",
         recovery_context: Optional[list] = None,
+        arm_goal: bool = False,
+        delegation=None,
     ) -> dict:
+        if session.get("kind") == "subagent" and delegation is None:
+            raise ValueError("子任务已结束，请从父会话重新委派")
         with self._submit_lock:
             session_id = str(session.get("id") or "")
             prompt = str(content or "").strip()
@@ -1330,19 +1128,18 @@ class AgentHost:
             messages = self._runtime_messages(session_id, conversation, exclude_failed=bool(recovery_context))
             if recovery_context:
                 messages[-1:-1] = recovery_context
-            return self._launch_runtime_turn(
-                session,
-                target,
-                turn,
-                adapter,
-                messages=messages,
-                mode=mode,
-                max_tokens=max_tokens,
-                timeout=timeout,
-                events=events,
-                operation=operation,
-                conversation=conversation,
-            )
+            if arm_goal:
+                self._goal_turns[session_id] = turn["id"]
+            try:
+                return self._launch_runtime_turn(
+                    session, target, turn, adapter, messages=messages, mode=mode,
+                    max_tokens=max_tokens, timeout=timeout, events=events,
+                    operation=operation, conversation=conversation, delegation=delegation,
+                )
+            except Exception:
+                if self._goal_turns.get(session_id) == turn["id"]:
+                    del self._goal_turns[session_id]
+                raise
 
     def _launch_runtime_turn(
         self,
@@ -1358,277 +1155,23 @@ class AgentHost:
         events: Optional[RuntimeEvents],
         operation: str,
         conversation: Optional[dict] = None,
+        delegation=None,
     ) -> dict:
-        session_id = str(session.get("id") or "")
-        turn_id = str(turn.get("id") or "")
-        target_id = str(target.get("id") or "")
-        runtime_kind = str(target.get("runtimeKind") or "").strip()
-        parent_session_id = str(session.get("parent_session_id") or "").strip()
-        root_session_id = (
-            str(session.get("root_session_id") or "").strip()
-            or session_id
-        )
+        from personai.agent.runtime_turn import RuntimeTurn
+
         token = f"runtime-{uuid.uuid4().hex}"
-        downstream = events or RuntimeEvents()
-        state_lock = threading.RLock()
-        state = {"closed": False, "message": False, "error": False}
-
-        def safe_callback(callback: Optional[Callable[..., Any]], *args: Any) -> None:
-            if not callable(callback):
-                return
-            try:
-                callback(*args)
-            except Exception:
-                return
-
-        def is_current() -> bool:
-            return self._is_current_runtime(session_id, token)
-
-        def on_started() -> None:
-            if not is_current():
-                return
-            event_bus.publish(
-                "agent.runtime.started",
-                {
-                    "sessionId": session_id,
-                    "turnId": turn_id,
-                    "targetId": target_id,
-                    "runtimeKind": runtime_kind,
-                    "parentSessionId": parent_session_id,
-                    "rootSessionId": root_session_id,
-                },
-                source="agent_host",
-            )
-            safe_callback(downstream.on_started)
-
-        def on_delta(text: str) -> None:
-            if not is_current():
-                return
-            value = str(text or "")
-            if not value:
-                return
-            event_bus.publish(
-                "agent.runtime.delta",
-                {
-                    "sessionId": session_id,
-                    "turnId": turn_id,
-                    "targetId": target_id,
-                    "parentSessionId": parent_session_id,
-                    "rootSessionId": root_session_id,
-                    "text": value,
-                },
-                source="agent_host",
-            )
-            safe_callback(downstream.on_delta, value)
-
-        def on_message(text: str) -> None:
-            value = str(text or "")
-            if not value:
-                on_error("runtime returned an empty assistant message")
-                return
-            with state_lock:
-                if state["closed"] or state["message"] or not is_current():
-                    return
-                state["message"] = True
-            try:
-                self.append_message(
-                    session_id,
-                    role="assistant",
-                    kind="response",
-                    content=value,
-                    agent_id=str(target.get("memberId") or target_id),
-                    turn_id=turn_id or None,
-                )
-            except Exception as exc:  # noqa: BLE001
-                with state_lock:
-                    state["message"] = False
-                on_error(f"failed to persist runtime response: {exc}")
-                return
-            safe_callback(downstream.on_message, value)
-
-        def on_interaction(interaction: dict[str, Any]) -> None:
-            if not is_current():
-                return
-            payload = self._track_runtime_interaction(
-                dict(interaction or {}),
-                session_id=session_id,
-                turn_id=turn_id,
-                target_id=target_id,
-                parent_session_id=parent_session_id,
-                root_session_id=root_session_id,
-            )
-            event_bus.publish(
-                "agent.runtime.interaction",
-                {
-                    "sessionId": session_id,
-                    "turnId": turn_id,
-                    "targetId": target_id,
-                    "parentSessionId": parent_session_id,
-                    "rootSessionId": root_session_id,
-                    "interaction": payload,
-                },
-                source="agent_host",
-            )
-            safe_callback(downstream.on_interaction, payload)
-
-        def on_tool_evidence(evidence: dict[str, Any]) -> None:
-            # Serialize with generation settlement so a late callback cannot
-            # insert a new running row after cancellation or a replacement turn.
-            with state_lock:
-                if state["closed"] or not is_current():
-                    return
-                if self._store is agent_sessions:
-                    from personai.agent import tool_evidence
-                    tool_evidence.record(session_id, turn_id, evidence)
-            safe_callback(downstream.on_tool_evidence, evidence)
-
-        def on_error(message: str) -> None:
-            value = str(message or "runtime failed")
-            with state_lock:
-                if state["closed"] or state["error"] or not is_current():
-                    return
-                state["error"] = True
-            try:
-                self.append_message(
-                    session_id,
-                    role="system",
-                    kind="error",
-                    content=value,
-                    agent_id=str(target.get("memberId") or target_id),
-                    turn_id=turn_id or None,
-                    status="failed",
-                )
-            except Exception:
-                pass
-            event_bus.publish(
-                "agent.runtime.error",
-                {
-                    "sessionId": session_id,
-                    "turnId": turn_id,
-                    "targetId": target_id,
-                    "parentSessionId": parent_session_id,
-                    "rootSessionId": root_session_id,
-                    "error": value,
-                },
-                source="agent_host",
-            )
-            safe_callback(downstream.on_error, value)
-
-        def on_provider_session_id(value: str) -> None:
-            if not is_current():
-                return
-            updater = getattr(self._store, "update_session_runtime", None)
-            if not callable(updater):
-                return
-            try:
-                updater(session_id, agent_target_id=target_id, runtime_kind=runtime_kind,
-                        provider_session_id=str(value or "").strip())
-            except Exception:
-                return
-
-        def finalize(status: str) -> None:
-            normalized = str(status or "failed").strip().lower()
-            if normalized not in {"completed", "failed", "cancelled", "interrupted"}:
-                normalized = "failed"
-            missing_message = False
-            with state_lock:
-                if state["closed"] or not is_current():
-                    return
-                if normalized == "completed" and state["error"]:
-                    normalized = "failed"
-                elif normalized == "completed" and not state["message"]:
-                    normalized = "failed"
-                    missing_message = not state["error"]
-                    state["error"] = True
-                state["closed"] = True
-            if missing_message:
-                value = "runtime completed without a final assistant message"
-                try:
-                    self.append_message(
-                        session_id,
-                        role="system",
-                        kind="error",
-                        content=value,
-                        agent_id=str(target.get("memberId") or target_id),
-                        turn_id=turn_id or None,
-                        status="failed",
-                    )
-                except Exception:
-                    pass
-                safe_callback(downstream.on_error, value)
-            persistence_error = ""
-            if self._store is agent_sessions:
-                try:
-                    from personai.agent import tool_evidence
-                    tool_evidence.settle(session_id, turn_id=turn_id, reason=normalized)
-                except Exception as exc:  # Evidence cleanup must not strand the session.
-                    persistence_error = str(exc)
-            try:
-                self._store.finish_turn(turn_id, normalized)
-                # Keep the binding installed until both writes finish. A new
-                # turn therefore cannot start between old-turn and session
-                # settlement and be overwritten by this generation.
-                self._store.finish_session(session_id, normalized)
-                if normalized == "completed" and not persistence_error and self._store is agent_sessions:
-                    from personai.memory.recall import capture_completed_turn
-                    capture_completed_turn(session_id, turn_id, request.conversation)
-            except Exception as exc:  # noqa: BLE001
-                persistence_error = str(exc)
-            finally:
-                self.unregister_runtime(session_id, token=token)
-            event_bus.publish(
-                "agent.runtime.finished",
-                {
-                    "sessionId": session_id,
-                    "turnId": turn_id,
-                    "targetId": target_id,
-                    "parentSessionId": parent_session_id,
-                    "rootSessionId": root_session_id,
-                    "status": normalized,
-                    "persistenceError": persistence_error,
-                },
-                source="agent_host",
-            )
-            safe_callback(downstream.on_finished, normalized)
-
-        runtime_events = RuntimeEvents(
-            on_started=on_started,
-            on_delta=on_delta,
-            on_message=on_message,
-            on_interaction=on_interaction,
-            on_tool_evidence=on_tool_evidence,
-            on_error=on_error,
-            on_finished=finalize,
-            on_provider_session_id=on_provider_session_id,
+        run = RuntimeTurn(
+            self, session=session, target=target, turn=turn, token=token, downstream=events,
+            goal_armed=self._goal_turns.get(session["id"]) == turn["id"],
         )
-        spec_reader = getattr(self._store, "get_harness_spec", None)
-        launch_spec = (spec_reader(session_id) or {}) if callable(spec_reader) else {}
-        file_policy = None
-        try:
-            from personai.agent.file_permissions import get as get_file_policy
-            file_policy = get_file_policy(session_id)
-        except Exception:
-            file_policy = None
-        profile = conversation if conversation is not None else launch_spec.get("conversation")
-        request = RuntimeRequest(
-            pause_on_tool_budget=(
-                launch_spec.get("pauseOnToolBudget") is True
-                or not profile and not parent_session_id
-            ),
-            conversation=conversation if conversation is not None else launch_spec.get("conversation"),
-            task_contract=launch_spec.get("taskContract"),
-            approved_plan=launch_spec.get('approvedPlan'),
-            session_id=session_id,
-            turn_id=turn_id,
-            target=dict(target),
-            messages=[dict(message) for message in messages],
-            mode=str(mode or "default"),
-            max_tokens=max_tokens,
-            timeout=float(timeout),
-            provider_session_id=str(session.get("provider_session_id") or ""),
-            workspace_root=str((file_policy or {}).get("root") or ""),
-            file_policy=file_policy,
-        )
+        session_id, turn_id = run.session_id, run.turn_id
+        request = self._runtime_request(session, target, turn, messages=messages, mode=mode,
+                                        max_tokens=max_tokens, timeout=timeout,
+                                        conversation=conversation, operation=operation)
+        if delegation is not None:
+            request = replace(request, delegation=delegation)
+        run.conversation = request.conversation
+        runtime_events = run.events()
 
         try:
             if operation == "create":
@@ -1643,28 +1186,7 @@ class AgentHost:
                 raise TypeError("runtime adapter returned a handle without start()")
         except Exception as exc:  # noqa: BLE001
             value = str(exc) or exc.__class__.__name__
-            try:
-                self.append_message(
-                    session_id,
-                    role="system",
-                    kind="error",
-                    content=value,
-                    agent_id=str(target.get("memberId") or target_id),
-                    turn_id=turn_id or None,
-                    status="failed",
-                )
-            except Exception:
-                pass
-            try:
-                self._store.finish_turn(turn_id, "failed")
-            except Exception:
-                pass
-            try:
-                self._store.finish_session(session_id, "failed")
-            except Exception:
-                pass
-            safe_callback(downstream.on_error, value)
-            safe_callback(downstream.on_finished, "failed")
+            run.fail_launch(value)
             raise RuntimeLaunchError(
                 value,
                 session_id=session_id,
@@ -1688,15 +1210,15 @@ class AgentHost:
                 runtime_responder if callable(runtime_responder) else None
             ),
             turn_id=turn_id,
-            target_id=target_id,
-            runtime_kind=runtime_kind,
+            target_id=run.target_id,
+            runtime_kind=run.runtime_kind,
             token=token,
             handle=handle,
             adapter=adapter,
-            finalize=finalize,
+            finalize=run.finalize,
         )
         try:
-            if not is_current():
+            if not run.is_current():
                 return self._execution_result(
                     session,
                     target,
@@ -1708,15 +1230,15 @@ class AgentHost:
             if callable(updater):
                 updated = updater(
                     session_id,
-                    agent_target_id=target_id,
-                    runtime_kind=runtime_kind,
+                    agent_target_id=run.target_id,
+                    runtime_kind=run.runtime_kind,
                     provider_session_id=str(
                         getattr(handle, "provider_session_id", "") or ""
                     ),
                 )
                 if updated is not None:
                     session = updated
-            if not is_current():
+            if not run.is_current():
                 return self._execution_result(
                     session,
                     target,
@@ -1727,8 +1249,8 @@ class AgentHost:
             handle.start()
         except Exception as exc:  # noqa: BLE001
             value = str(exc) or exc.__class__.__name__
-            on_error(value)
-            finalize("failed")
+            run.on_error(value)
+            run.finalize("failed")
             try:
                 adapter.cancel(handle)
             except Exception:
@@ -1746,6 +1268,104 @@ class AgentHost:
             runtime_started=True,
         )
 
+    def _runtime_request(
+        self,
+        session: dict,
+        target: dict,
+        turn: dict,
+        *,
+        messages: list[dict[str, str]],
+        mode: str,
+        max_tokens: Optional[int],
+        timeout: float,
+        conversation: Optional[dict],
+        operation: str,
+    ) -> RuntimeRequest:
+        """What the adapter gets for one turn: identity, policy, profile and history."""
+        session_id = str(session.get("id") or "")
+        parent_session_id = str(session.get("parent_session_id") or "").strip()
+        spec_reader = getattr(self._store, "get_harness_spec", None)
+        launch_spec = (spec_reader(session_id) or {}) if callable(spec_reader) else {}
+        file_policy = None
+        try:
+            from personai.agent.file_permissions import get as get_file_policy
+            file_policy = get_file_policy(session_id)
+        except Exception:
+            file_policy = None
+        profile = conversation if conversation is not None else launch_spec.get("conversation")
+        from personai.channels.route_manager import scoped_conversation_profile
+        profile = scoped_conversation_profile(profile, str(session.get('workspace_id') or ''))
+        if profile and conversation is None and operation != 'create':
+            profile.pop('viaVoice', None)  # Input modality belongs only to its originating turn.
+        approval_available = launch_spec.get('approvalAvailable', True) is True
+        if parent_session_id and callable(spec_reader):
+            approval_available = approval_available and (spec_reader(parent_session_id) or {}).get('approvalAvailable', True) is True
+        from personai.agent.session_identity import SessionIdentity
+        identity = SessionIdentity.from_session(session, profile, workspace_root=(file_policy or {}).get('root') or '')
+        desktop_chat = identity.channel == 'desktop' and (profile or {}).get('channel') == 'desktop'
+        pet_or_qq_chat = (
+            identity.channel in ('pet', 'qq') and not parent_session_id and session.get('kind') == 'chat'
+        )
+        task_session = session.get('kind') == 'task' and not parent_session_id
+        subagent_session = session.get('kind') == 'subagent' and bool(parent_session_id)
+        manual_task = (identity.channel == 'task' and task_session
+                       and launch_spec.get('taskOrigin') == 'manual')
+        tool_output_budget = (
+            self._store is agent_sessions
+            and session.get('runtime_kind') == 'chat_api'
+            and (
+                (desktop_chat and not parent_session_id and session.get('kind') == 'chat')
+                or task_session
+                or subagent_session
+            )
+        )
+        workbench = (self._store is agent_sessions and not parent_session_id and file_policy is not None
+                        and session.get("runtime_kind") == "chat_api"
+                        and ((desktop_chat and session.get("kind") == "chat"
+                              and (launch_spec.get("conversation") or {}).get("channel") == "desktop") or manual_task))
+        context_compaction = (
+            self._store is agent_sessions
+            and session.get('runtime_kind') == 'chat_api'
+            and not turn.get('retry_of_turn_id')
+            and operation != 'resume'
+            and (
+                (desktop_chat and not parent_session_id and session.get('kind') == 'chat')
+                or pet_or_qq_chat
+                or task_session
+            )
+        )
+        return RuntimeRequest(
+            identity=identity,
+            context_compaction=context_compaction,
+            tool_output_budget=tool_output_budget,
+            workbench=workbench,
+            subagents=self.subagents if workbench else None,
+            command_jobs=self.command_jobs if self._store is agent_sessions and not parent_session_id and (desktop_chat or manual_task) else None,
+            command_output_preview=not parent_session_id and (desktop_chat or manual_task),
+            context_builder=self._context_service.prepare,
+            approval_available=approval_available,
+            question_available=not parent_session_id and (desktop_chat or manual_task),
+            widget_available=self._store is agent_sessions and not parent_session_id and (desktop_chat or manual_task),
+            pause_on_tool_budget=(
+                launch_spec.get("pauseOnToolBudget") is True
+                or not profile and not parent_session_id
+            ),
+            conversation=profile,
+            task_contract=launch_spec.get("taskContract"),
+            approved_plan=launch_spec.get('approvedPlan'),
+            session_id=session_id,
+            turn_id=str(turn.get("id") or ""),
+            target=dict(target),
+            messages=[dict(message) for message in messages],
+            mode=str(mode or "default"),
+            reasoning_effort=str(session.get("reasoning_effort") or "default"),
+            max_tokens=max_tokens,
+            timeout=float(timeout),
+            provider_session_id=str(session.get("provider_session_id") or ""),
+            workspace_root=str((file_policy or {}).get("root") or ""),
+            file_policy=file_policy,
+        )
+
     def cancel_turn(self, turn_id: str) -> dict:
         normalized_turn_id = str(turn_id or "").strip()
         turn = self._store.get_turn(normalized_turn_id)
@@ -1756,12 +1376,18 @@ class AgentHost:
                 "turnId": normalized_turn_id,
             }
         session_id = str(turn.get("session_id") or "")
+        with self._submit_lock:
+            if self._goal_turns.get(session_id) == normalized_turn_id:
+                del self._goal_turns[session_id]
+        stopped_jobs = self.command_jobs.cancel(session_id, normalized_turn_id)
         if str(turn.get("status") or "") not in {
             "submitted",
             "running",
             "waiting",
             "settling",
         }:
+            if stopped_jobs:
+                return {"ok": True, "reason": "cancel_requested", "sessionId": session_id, "turnId": normalized_turn_id}
             return {
                 "ok": False,
                 "reason": "not_running",
@@ -1810,10 +1436,19 @@ class AgentHost:
 
     def cancel_session(self, session_id: str) -> dict:
         normalized_id = str(session_id or "").strip()
-        session = self.get_session(normalized_id)
+        with self._submit_lock:
+            disarmed_goal = self._goal_turns.pop(normalized_id, None)
+            if self._store is agent_sessions:
+                from personai.agent.startup_continuation import cancel_pending
+                disarmed_goal = cancel_pending(normalized_id) or disarmed_goal
+            session = self.get_session(normalized_id)
         if session is None:
             return {"ok": False, "reason": "not_found", "sessionId": normalized_id}
+        stopped_jobs = self.command_jobs.cancel(normalized_id)
+        self._memory_service.cancel(normalized_id)
         if session.get("status") not in {"running", "pausing", "paused"}:
+            if disarmed_goal or stopped_jobs:
+                return {"ok": True, "reason": "cancel_requested", "sessionId": normalized_id, "turnIds": []}
             return {
                 "ok": False,
                 "reason": "not_running",
@@ -1869,91 +1504,26 @@ class AgentHost:
     def recover(self, *, stale_session_status: str = "failed", local_only: bool = False) -> dict:
         """Settle durable running sessions that have no live runtime binding.
 
-        Call this before accepting new work. A process-local runtime cannot be
-        reconstructed from SQLite, so stale active turns become interrupted and
-        the compatibility session projection becomes terminal.
-
+        Call this before accepting new work; see startup_recovery for the rules.
         Desktop startup calls local_only=True while holding the data-directory
-        instance lock, before creating any new work. Unknown adapters are left
-        untouched because their external executions may outlive this process.
+        instance lock, before creating any new work.
         """
-        terminal_status = str(stale_session_status or "failed").strip()
-        if terminal_status not in {"failed", "cancelled", "interrupted"}:
-            raise ValueError("stale_session_status must be failed, cancelled or interrupted")
-        recovered: list[dict] = []
-        skipped: list[str] = []
-        active_sessions: dict[str, dict] = {}
-        for session in self._store.list_recovery_candidates():
-            active_sessions[str(session.get("id") or "")] = session
-        # Do not infer the death of external/custom runtimes from a missing
-        # in-process binding. Protect their whole active session tree.
-        # Retired coding_cli runs were local too; settle stale historical runs
-        # even though that adapter is no longer available for new work.
-        protected_roots = {
-            str(item.get("root_session_id") or item.get("id") or "")
-            for item in active_sessions.values()
-            if self.has_runtime(str(item.get("id") or "")) or (
-                local_only and str(item.get("runtime_kind") or "") not in {"", "chat_api", "coding_cli"}
-            )
-        }
-        for session in active_sessions.values():
-            session_id = str(session.get("id") or "")
-            if not session_id:
-                continue
-            root_id = str(session.get("root_session_id") or session_id)
-            if self.has_runtime(session_id) or root_id in protected_roots:
-                skipped.append(session_id)
-                continue
-            turns = self._store.list_active_turns(session_id)
-            for turn in turns:
-                turn_id = str(turn.get("id") or "")
-                if turn_id:
-                    self._store.finish_turn(turn_id, "interrupted")
-            self._store.finish_session(session_id, terminal_status)
-            if self._store is agent_sessions:
-                from personai.agent import tool_evidence
-                tool_evidence.settle(session_id, reason="runtime_lost")
-            if terminal_status == "interrupted":
-                self._store.append_message(
-                    session_id, role="system", kind="lifecycle",
-                    content="启动恢复：上次应用运行未完成收尾，本地执行连接已不可恢复。会话标记为已中断，原讨论记录保留；未自动重试。",
-                    status="interrupted",
-                )
-            fail_commands = getattr(
-                self._store,
-                "fail_active_session_commands",
-                None,
-            )
-            if callable(fail_commands):
-                fail_commands(
-                    session_id,
-                    status="failed",
-                    error="runtime_controller_lost",
-                )
-            recovered.append(
-                {
-                    "sessionId": session_id,
-                    "turnIds": [
-                        str(turn.get("id") or "")
-                        for turn in turns
-                        if str(turn.get("id") or "")
-                    ],
-                    "status": terminal_status,
-                }
-            )
-        event_bus.publish(
-            "agent.host.recovered",
-            {"recovered": recovered, "skippedSessionIds": skipped},
-            source="agent_host",
+        from personai.agent.startup_recovery import recover_stale_sessions
+
+        if local_only and self._store is agent_sessions:
+            self.command_jobs.recover()
+        return recover_stale_sessions(
+            self._store,
+            is_live=self.has_runtime,
+            stale_session_status=stale_session_status,
+            local_only=local_only,
         )
-        return {
-            "recovered": recovered,
-            "skippedSessionIds": skipped,
-        }
 
     def clear_runtime_bindings(self) -> None:
         """Drop process-local bindings; intended for orderly shutdown/tests."""
-        with self._runtime_lock:
+        self.startup_continuation.stop()
+        with self._submit_lock, self._runtime_lock:
+            self._goal_turns.clear()
             self._runtimes.clear()
         with self._interaction_lock:
             self._pending_interactions.clear()
@@ -1964,4 +1534,20 @@ _default_host = AgentHost()
 
 
 def get_agent_host() -> AgentHost:
+    return _default_host
+
+
+def assemble_agent_host(models: Callable[[], Any], *, tool_hooks: BeforeToolCallHooks | None = None) -> AgentHost:
+    """Composition-root wiring: give the default Host's chat runtime its model resolver.
+
+    Called once by each application entry point before any turn can start.
+    Keeping the resolver out of this module is what keeps the agent package
+    from importing the plugin assembly (and the plugins importing it back).
+    The registered adapter is replaced, so an adapter a test registered on the
+    default Host stays in place only if it is installed after this call.
+    """
+    from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
+
+    _default_host._models = models
+    _default_host.register_runtime_adapter(ChatApiRuntimeAdapter(models=models, tool_hooks=tool_hooks), replace=True)
     return _default_host

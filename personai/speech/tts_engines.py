@@ -10,7 +10,7 @@ import asyncio
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Callable, Coroutine, Protocol, TypeVar
 from urllib.parse import urlsplit
 
 import httpx
@@ -41,6 +41,38 @@ class TtsSynthesisError(RuntimeError):
     """TTS 服务调用或音频写入失败。"""
 
 
+class TtsSynthesisCancelled(TtsSynthesisError):
+    """The caller stopped this synthesis request."""
+
+
+_T = TypeVar("_T")
+
+
+def _run_synthesis(
+    operation: Callable[[], Coroutine[Any, Any, _T]],
+    should_stop: Callable[[], bool] | None,
+) -> _T:
+    if should_stop is None:
+        return asyncio.run(operation())
+
+    async def run() -> _T:
+        if should_stop():
+            raise TtsSynthesisCancelled()
+        task = asyncio.create_task(operation())
+        try:
+            while not should_stop():
+                done, _ = await asyncio.wait((task,), timeout=0.05)
+                if done and not should_stop():
+                    return task.result()
+            raise TtsSynthesisCancelled()
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    return asyncio.run(run())
+
+
 @dataclass(frozen=True)
 class TtsServiceStatus:
     state: str
@@ -51,8 +83,10 @@ class TtsEngine(Protocol):
     engine_id: str
     file_extension: str
 
-    def synthesize(self, text: str, target: Path) -> Path:
-        """同步合成到 target；调用者负责放到后台线程。"""
+    def synthesize(
+        self, text: str, target: Path, *, should_stop: Callable[[], bool] | None = None,
+    ) -> Path:
+        """同步合成到 target。调用者负责后台执行和清理临时文件。"""
 
 
 def tts_engine_id(config: dict[str, Any]) -> str:
@@ -225,7 +259,9 @@ class EdgeTtsEngine:
     engine_id: str = "edge"
     file_extension: str = ".mp3"
 
-    def synthesize(self, text: str, target: Path) -> Path:
+    def synthesize(
+        self, text: str, target: Path, *, should_stop: Callable[[], bool] | None = None,
+    ) -> Path:
         if not text.strip():
             raise TtsSynthesisError("Edge TTS 合成文本不能为空")
         try:
@@ -235,7 +271,9 @@ class EdgeTtsEngine:
                 communicate = edge_tts.Communicate(text, self.voice, rate=self.rate)
                 await communicate.save(str(target))
 
-            asyncio.run(run())
+            _run_synthesis(run, should_stop)
+        except TtsSynthesisCancelled:
+            raise
         except Exception as exc:  # noqa: BLE001
             raise TtsSynthesisError(f"Edge TTS 合成失败: {exc}") from exc
         if not target.is_file() or target.stat().st_size == 0:
@@ -259,7 +297,9 @@ class GptSovitsEngine:
     def endpoint(self) -> str:
         return normalize_gpt_sovits_url(self.base_url)
 
-    def synthesize(self, text: str, target: Path) -> Path:
+    def synthesize(
+        self, text: str, target: Path, *, should_stop: Callable[[], bool] | None = None,
+    ) -> Path:
         if not text.strip():
             raise TtsSynthesisError("GPT-SoVITS 合成文本不能为空")
         if not self.reference_audio.is_file():
@@ -274,12 +314,13 @@ class GptSovitsEngine:
             "streaming_mode": False,
             "media_type": "wav",
         }
+
+        async def request() -> httpx.Response:
+            async with httpx.AsyncClient(timeout=self.timeout_seconds, trust_env=False) as client:
+                return await client.post(self.endpoint, json=payload)
+
         try:
-            with httpx.Client(
-                timeout=self.timeout_seconds,
-                trust_env=False,
-            ) as client:
-                response = client.post(self.endpoint, json=payload)
+            response = _run_synthesis(request, should_stop)
         except httpx.TimeoutException as exc:
             raise TtsSynthesisError(
                 f"GPT-SoVITS 合成超时（{self.timeout_seconds:g} 秒）"
@@ -299,6 +340,8 @@ class GptSovitsEngine:
             preview = audio[:160].decode("utf-8", errors="replace").strip()
             suffix = f": {preview}" if preview else ""
             raise TtsSynthesisError(f"GPT-SoVITS 返回的不是有效音频{suffix}")
+        if should_stop is not None and should_stop():
+            raise TtsSynthesisCancelled()
         try:
             target.write_bytes(audio)
         except OSError as exc:

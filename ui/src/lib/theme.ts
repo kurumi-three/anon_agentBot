@@ -17,6 +17,9 @@ const BRAND_VARS: ReadonlyArray<[keyof ThemeState, string]> = [
   ['brandSoft', '--brand-soft'],
 ];
 
+/** 品牌层 CSS 变量名。跨帧同步主题时需要按这份名单读取行内值。 */
+export const BRAND_CSS_VARS: ReadonlyArray<string> = BRAND_VARS.map(([, cssVar]) => cssVar);
+
 /**
  * 从主题状态挑出要写入的 CSS 变量。
  *

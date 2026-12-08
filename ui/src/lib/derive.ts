@@ -2,7 +2,6 @@
 // 原则不变:runtime 事件只做即时动画,detail 重拉才是持久真相。
 
 import type {
-  AcceptanceState,
   AgentEvent,
   AgentSessionCard,
   AgentSessionDetail,
@@ -68,65 +67,6 @@ export function sessionKindLabel(kind: string): string {
   return kind || '会话';
 }
 
-// ── 验收状态（与执行状态分开显示）──
-
-export function acceptanceState(card: Pick<AgentSessionCard, 'status' | 'evaluation'> & { kind?: string }): AcceptanceState {
-  if (card.status !== 'completed' || card.kind === 'chat') return '';
-  const evaluation = card.evaluation;
-  if (!evaluation) return 'pending';
-  if (evaluation.stale) return 'stale';
-  const status = evaluation.status;
-  if (status === 'evaluating' || status === 'accepted' || status === 'rejected' || status === 'blocked') {
-    return status;
-  }
-  return 'pending';
-}
-
-export function acceptanceLabel(state: AcceptanceState): string {
-  const labels: Record<string, string> = {
-    pending: '待验收',
-    evaluating: '验收中',
-    accepted: '已通过',
-    rejected: '未通过',
-    blocked: '受阻',
-    stale: '待重新验收',
-  };
-  return labels[state] || '';
-}
-
-export function acceptanceTone(state: AcceptanceState): 'pending' | 'running' | 'done' | 'error' | 'review' {
-  if (state === 'accepted') return 'done';
-  if (state === 'rejected' || state === 'blocked') return 'error';
-  if (state === 'evaluating') return 'running';
-  if (state === 'pending' || state === 'stale') return 'review';
-  return 'pending';
-}
-
-export function evaluationActionMessage(reason: string): string {
-  const labels: Record<string, string> = {
-    artifact_not_found: '关联成果已不存在或不属于当前任务，请重新核对',
-    invalid_artifact_links: '成果关联无效，每条条件最多关联 20 项',
-    criterion_not_found: '原验收条件已变化，请重新打开验收记录',
-    evaluation_started: '已开始验收，请逐条核对后给出结论',
-    already_started: '这份产出已经在验收中',
-    evaluation_updated: '验收结论已记录',
-    evaluation_stale: '这份产出已经更新，旧的验收不再有效，请重新开始验收',
-    evaluation_not_started: '还没有开始验收',
-    execution_not_completed: '执行还没有完成，暂时不能验收',
-    session_not_found: '这场会话已经不存在',
-    invalid_evaluation_status: '验收结论无效',
-    rework_task_created: '已按验收意见生成返工委托，确认后即可开始',
-    session_active: '会话还在运行，先等它结束',
-    review_started: '已交给独立评审节点，结论稍后写入验收记录',
-    review_in_flight: '这份产出正在自动验收中',
-    already_judged_by_user: '你已经给出结论，自动验收不会覆盖；需要时可重新开始验收',
-    auto_reviewed: '自动验收已给出结论',
-    not_root_session: '只对根会话做自动验收',
-    invalid_response: '验收请求没有收到有效响应',
-  };
-  return labels[reason] || '这次验收操作没有成功，请稍后重试';
-}
-
 // Creating Intl formatters per row dominates rendering long histories.
 const sessionTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
   month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
@@ -152,7 +92,10 @@ export function clockTime(value?: string | null): string {
 export function friendlySessionError(text?: string | null): string {
   const value = (text || '').trim().toLowerCase();
   if (!value) return '本轮没有正常完成，执行记录已保留，可以在此会话重试。';
+  if (value.includes('tool_no_progress:')) return value.slice(value.indexOf('tool_no_progress:') + 'tool_no_progress:'.length).trim();
+  if (value.includes('tool_context_limit:')) return '下一次模型请求超出上下文预算，已保存工具执行记录。点击继续，沿用已有进度。';
   if (value.includes('tool_round_limit:')) return '本轮工具请求已达到上限，已保留读取记录。点击继续执行，处理剩余部分。';
+  if (value.includes('question_timeout:')) return '等待回答超时，本轮已经停止。你可以在原对话补充要求后继续。';
   if (value.includes('工具指令写进了正文') || value.includes('工具调用兼容性')) {
     return '模型未能生成有效答复，执行记录已保留。可以在此会话重试，或检查模型的工具调用兼容性。';
   }
@@ -242,7 +185,12 @@ export function sessionActionMessage(reason: string): string {
 
 export function discussionControlMessage(reason: string): string {
   const labels: Record<string, string> = {
-    instruction_queued: '已收到新要求，等待当前步骤结束后应用',
+    instruction_queued: '已加入排队消息，当前步骤结束后处理',
+    command_updated: '已更新排队消息',
+    command_removed: '已删除排队消息',
+    command_steered: '已切换为插话发送，将在下一检查点立即应用',
+    already_started: '操作未生效：这条消息可能已经开始发送',
+    steer_requires_running: '仅运行中可插话发送，请先继续执行',
     accepted: '已收到消息，正在继续处理',
     invalid_attachments: '图片已丢失、损坏或引用无效，请重新粘贴后发送',
     attachments_unsupported: '这类历史记录暂不支持图片，请新建对话发送',
@@ -280,7 +228,12 @@ export type LiveRun = {
   interactionTitle: string;
   interactionRisk: string;
   interactionAction: Record<string, unknown>;
+  // The waiting confirmation as received (message with notes, action label),
+  // for a card that shows it in full; null when nothing is waiting.
+  interaction?: Record<string, unknown> | null;
   toolText: string;
+  // Decision 0018: the fallback model answering this turn, '' when the default does.
+  fallbackTo?: string;
   messageId: string;
   revision: number;
 };
@@ -297,13 +250,13 @@ function eventText(payload: Record<string, unknown>, key: string): string {
   return typeof value === 'string' ? value : '';
 }
 
-function confirmationInteraction(
+function pendingInteraction(
   payload: Record<string, unknown>,
 ): Record<string, unknown> | null {
   const interaction = payload.interaction;
   if (!interaction || typeof interaction !== 'object') return null;
   const record = interaction as Record<string, unknown>;
-  return record.type === 'confirmation' ? record : null;
+  return record.type === 'confirmation' || record.type === 'question' ? record : null;
 }
 
 export function interactionText(payload: Record<string, unknown>): string {
@@ -326,6 +279,10 @@ const TOOL_LABELS: Record<string, string> = {
   read_file: '读取文件',
   list_files: '列出文件',
   search_knowledge: '查本地知识',
+  ask_user: '澄清要求',
+  run_command: '运行命令',
+  write_file: '写入文件',
+  edit_file: '修改文件',
 };
 
 // tool_call 事件是「进行中的动作」而非「等待你确认」。返回 running 提示串；
@@ -343,6 +300,7 @@ export function toolCallText(payload: Record<string, unknown>): string | null {
 }
 
 export function runtimeEventReducer(state: LiveRuns, event: AgentEvent): LiveRuns {
+  if (event.type === 'bridge.resync') return { bySession: {}, revision: state.revision + 1 };
   if (!event.type.startsWith('agent.runtime.')) return state;
   const payload = event.payload || {};
   const sessionId = eventText(payload, 'sessionId');
@@ -370,7 +328,9 @@ export function runtimeEventReducer(state: LiveRuns, event: AgentEvent): LiveRun
     interactionTitle: prior?.interactionTitle || '',
     interactionRisk: prior?.interactionRisk || '',
     interactionAction: prior?.interactionAction || {},
+    interaction: prior?.interaction || null,
     toolText: prior?.toolText || '',
+    fallbackTo: prior?.fallbackTo || '',
     messageId: `runtime:${sessionId}:${turnId || sessionId}`,
     revision,
   };
@@ -384,7 +344,9 @@ export function runtimeEventReducer(state: LiveRuns, event: AgentEvent): LiveRun
     base.interactionTitle = '';
     base.interactionRisk = '';
     base.interactionAction = {};
+    base.interaction = null;
     base.toolText = '';
+    base.fallbackTo = '';
   } else if (event.type === 'agent.runtime.delta') {
     const chunk = eventText(payload, 'text');
     if (!chunk) return state;
@@ -396,12 +358,19 @@ export function runtimeEventReducer(state: LiveRuns, event: AgentEvent): LiveRun
     base.interactionTitle = '';
     base.interactionRisk = '';
     base.interactionAction = {};
+    base.interaction = null;
     base.toolText = '';
   } else if (event.type === 'agent.runtime.interaction') {
-    if ((payload.interaction as Record<string, unknown> | undefined)?.type === 'response_reset') {
+    const kind = (payload.interaction as Record<string, unknown> | undefined)?.type;
+    if (kind === 'response_reset') {
       base.text = '';
       base.thinking = true;
       base.toolText = '';
+      return { bySession: { ...state.bySession, [sessionId]: base }, revision };
+    }
+    if (kind === 'model_fallback') {
+      const to = (payload.interaction as Record<string, unknown>).to;
+      base.fallbackTo = typeof to === 'string' ? to : '';
       return { bySession: { ...state.bySession, [sessionId]: base }, revision };
     }
     // tool_call 是进行中的动作，走独立的 toolText 提示；不冻结为「等待确认」
@@ -411,21 +380,22 @@ export function runtimeEventReducer(state: LiveRuns, event: AgentEvent): LiveRun
       base.thinking = false;
       base.toolText = tool;
     } else {
-      const confirmation = confirmationInteraction(payload);
-      if (!confirmation) return state;
-      const status = String(confirmation.status || '').toLowerCase();
-      const interactionId = String(confirmation.interactionId || '');
+      const interaction = pendingInteraction(payload);
+      if (!interaction) return state;
+      const status = String(interaction.status || '').toLowerCase();
+      const interactionId = String(interaction.interactionId || '');
       if (status === 'waiting') {
         base.status = 'waiting';
         base.thinking = false;
         base.interactionText = interactionText(payload);
         base.interactionId = interactionId;
-        base.interactionTitle = String(confirmation.title || '需要你的确认');
-        base.interactionRisk = String(confirmation.risk || 'medium');
+        base.interactionTitle = String(interaction.title || (interaction.type === 'question' ? '桌宠有个问题' : '需要你的确认'));
+        base.interactionRisk = String(interaction.risk || 'medium');
         base.interactionAction =
-          confirmation.action && typeof confirmation.action === 'object'
-            ? (confirmation.action as Record<string, unknown>)
+          interaction.action && typeof interaction.action === 'object'
+            ? (interaction.action as Record<string, unknown>)
             : {};
+        base.interaction = { ...interaction };
         base.toolText = '';
       } else if (prior?.interactionId === interactionId) {
         base.status = 'running';
@@ -435,6 +405,7 @@ export function runtimeEventReducer(state: LiveRuns, event: AgentEvent): LiveRun
         base.interactionTitle = '';
         base.interactionRisk = '';
         base.interactionAction = {};
+        base.interaction = null;
         base.toolText = '';
       } else {
         return state;
@@ -452,6 +423,7 @@ export function runtimeEventReducer(state: LiveRuns, event: AgentEvent): LiveRun
     base.interactionTitle = '';
     base.interactionRisk = '';
     base.interactionAction = {};
+    base.interaction = null;
     base.toolText = '';
   } else {
     return state;

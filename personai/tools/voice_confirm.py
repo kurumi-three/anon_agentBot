@@ -252,24 +252,9 @@ def _question_body(interaction: dict[str, Any]) -> str:
     args = action.get("arguments")
     args = args if isinstance(args, dict) else {}
 
-    if name == "set_capability":
-        from .policy import capability_label
-
-        capability = str(args.get("capability") or "").strip()
-        label = capability_label(capability) or capability or "某项能力"
-        raw_enabled = args.get("enabled")
-        opening = raw_enabled is True or str(raw_enabled).strip().lower() in (
-            "true",
-            "1",
-            "yes",
-            "on",
-        )
-        verb = "开启" if opening else "关闭"
-        return f"我想{verb}{label}，可以吗？"
-
     if name == "learn_skill":
         skill = str(args.get("name") or "").strip() or "一个新技能"
-        return f"我想学会『{skill}』，学完会记进我的知识库，可以吗？"
+        return f"我想学会『{skill}』，学完会存进我的技能库，可以吗？"
 
     if name == "import_study_material":
         from pathlib import Path
@@ -310,16 +295,36 @@ def _question_body(interaction: dict[str, Any]) -> str:
         tail = f"「{target}」" if target else "那条定时任务"
         return f"我把{tail}删掉，可以吗？"
 
+    if name == "save_document":
+        filename = str(args.get("filename") or "").strip()
+        tail = f"「{filename}」" if filename else ""
+        return f"我把内容存成新文档{tail}，放进工作区的 deliverables 文件夹，可以吗？"
+
     title = str(interaction.get("message") or interaction.get("title") or "").strip()
+    label = str(action.get("label") or "").strip()
+    if label:
+        return f"我想执行{label}，可以吗？"
     if name:
         return f"我想执行 {name}，可以吗？"
     return title or "我想执行一个需要你同意的操作，可以吗？"
 
 
-def build_confirm_question(interaction: dict[str, Any]) -> str:
-    """按待确认的工具调用生成一句能念出来的问题。"""
+def build_confirm_question(interaction: dict[str, Any], *, passphrase: bool = True) -> str:
+    """按待确认的工具调用生成一句能念出来的问题。
+
+    passphrase=False 用于按钮确认：点击发生在本机界面上，不需要跟念数字。
+    """
     interaction = interaction if isinstance(interaction, dict) else {}
     question = _question_body(interaction)
+
+    # 工具按本次参数写的确认正文（例如命令原文、工作目录）：按钮确认时原样附上，
+    # 用户点之前要看得到授权的是什么（0009）。语音太长念不了，不附。
+    detail = str(interaction.get("detail") or "").strip()
+    if detail and not passphrase:
+        question = f"{question}\n{detail}"
+    scope = interaction.get("approvalScope")
+    if not passphrase and scope:
+        question += f"\n记住的范围：{scope['tool']} · {scope['directory']}"
 
     # 升格确认（本轮读到过注入尝试）：先把理由说清楚，再问要不要做。
     # 不解释原因的话，用户会觉得「刚才没问现在怎么突然问了」。
@@ -327,17 +332,18 @@ def build_confirm_question(interaction: dict[str, Any]) -> str:
     if reason:
         question = f"{reason}{question}"
 
+    # 来源、检测结果与输出去向，按钮确认时一并显示在问题下方；不新增确认。
+    # 语音问题要念出来，这几句太长，只在按钮确认时附上。
+    notes = interaction.get("notes")
+    if not passphrase and isinstance(notes, list):
+        lines = [str(note).strip() for note in notes if str(note).strip()]
+        if lines:
+            question = question + "\n" + "\n".join(lines)
+
     # 强确认：光答「可以」不够，要跟念数字，证明是本人当场同意。
-    if requires_passphrase(interaction):
+    if passphrase and requires_passphrase(interaction):
         question = f"{question}{_STRONG_ASK.format(words=passphrase_words(interaction))}"
     return question
-
-
-def reprompt_text(interaction: Any = None) -> str:
-    """没听清时再补一句；强确认要提醒念数字，别只催「回答可以」。"""
-    if requires_passphrase(interaction):
-        return f"没听清。请跟我念这三个数字：{passphrase_words(interaction)}。"
-    return "没听清，回答可以，或者不行，就好。"
 
 
 def approval_from_reply(

@@ -1,0 +1,198 @@
+:root {
+  color-scheme: light;
+
+  /* —— 品牌层（运行时由 Python 下发的 theme 覆盖）—— */
+  --brand: #3b82f6;
+  --brand-accent: #7c6ee6;
+  --brand-fill: #edf3ff;
+  --brand-soft: #dce8fe;
+  --brand-line: #bfd6fb;
+  --brand-ink: #1d4ed8;
+
+  --bg: #f6f7f9;
+  --panel: #ffffff;
+  --panel-soft: #f3f5f8;
+  --bubble: #ffffff;
+  --mine-1: #f3f5f8;
+  --mine-2: #e9ecf2;
+  --ink: #181b22;
+  --muted: #727a8a;
+  --line: #eaedf2;
+  --line-strong: #d8dee8;
+
+  /* —— 语义层：ink 是基色，fill/line 由它派生 —— */
+  --gold: #d99b26;
+  --pink: #e26d96;
+  --green: #189960;
+  --red: #dc4c42;
+  --blue: #3b82f6;
+  --purple: #7c6ee6;
+
+  --gold-ink: #94620a;
+  --pink-ink: #9d2f58;
+  --green-ink: #137247;
+  --red-ink: #b4322a;
+  --blue-ink: #1d4ed8;
+  --purple-ink: #5646b8;
+
+  --gold-fill: color-mix(in srgb, var(--gold) 13%, var(--panel));
+  --pink-fill: color-mix(in srgb, var(--pink) 12%, var(--panel));
+  --green-fill: color-mix(in srgb, var(--green) 11%, var(--panel));
+  --red-fill: color-mix(in srgb, var(--red) 10%, var(--panel));
+  --blue-fill: color-mix(in srgb, var(--blue) 11%, var(--panel));
+  --purple-fill: color-mix(in srgb, var(--purple) 12%, var(--panel));
+
+  --gold-line: color-mix(in srgb, var(--gold) 32%, var(--panel));
+  --pink-line: color-mix(in srgb, var(--pink) 30%, var(--panel));
+  --green-line: color-mix(in srgb, var(--green) 28%, var(--panel));
+  --red-line: color-mix(in srgb, var(--red) 28%, var(--panel));
+  --blue-line: color-mix(in srgb, var(--blue) 28%, var(--panel));
+  --purple-line: color-mix(in srgb, var(--purple) 30%, var(--panel));
+
+  --shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+  --shadow-lift: 0 10px 30px rgba(15, 23, 42, 0.11);
+
+  --glow-pink: rgba(226, 109, 150, 0.05);
+  --glow-gold: rgba(217, 155, 38, 0.05);
+  --glow-gold-strong: rgba(217, 155, 38, 0.16);
+  --glow-red-strong: rgba(220, 76, 66, 0.14);
+  --glow-brand: rgba(59, 130, 246, 0.12);
+  --shadow-card: rgba(15, 23, 42, 0.10);
+  --panel-translucent: rgba(255, 255, 255, 0.86);
+  --panel-translucent-strong: rgba(255, 255, 255, 0.92);
+  --scrim: rgba(15, 23, 42, 0.36);
+
+  --fill-soft: #f8f9fb;
+  --fill-warm: #f5f7fa;
+  --fill-strong: #eef1f6;
+}
+
+/* 深色石墨分层：靠干净的冷灰亮度梯度区分背景、侧栏与卡片，避免暖黄脏光晕。 */
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --brand: #60a5fa;
+  --brand-accent: #a78bfa;
+  --brand-fill: #1f2d46;
+  --brand-soft: #283b5e;
+  --brand-line: #2e4772;
+  --brand-ink: #c3dafd;
+
+  --bg: #121419;
+  --panel: #17191f;
+  --panel-soft: #1e2129;
+  --bubble: #1e2129;
+  --mine-1: #222631;
+  --mine-2: #292e3b;
+  --ink: #eceef4;
+  --muted: #868e9f;
+  --line: #272b35;
+  --line-strong: #343a47;
+
+  --gold: #ebb955;
+  --pink: #f09bb9;
+  --green: #58d39c;
+  --red: #f28b82;
+  --blue: #8ab4f8;
+  --purple: #b9a8f0;
+
+  --gold-ink: #ebb955;
+  --pink-ink: #f09bb9;
+  --green-ink: #58d39c;
+  --red-ink: #f28b82;
+  --blue-ink: #8ab4f8;
+  --purple-ink: #b9a8f0;
+
+  --gold-fill: color-mix(in srgb, var(--gold-ink) 15%, var(--panel));
+  --pink-fill: color-mix(in srgb, var(--pink-ink) 14%, var(--panel));
+  --green-fill: color-mix(in srgb, var(--green-ink) 14%, var(--panel));
+  --red-fill: color-mix(in srgb, var(--red-ink) 14%, var(--panel));
+  --blue-fill: color-mix(in srgb, var(--blue-ink) 14%, var(--panel));
+  --purple-fill: color-mix(in srgb, var(--purple-ink) 15%, var(--panel));
+
+  --gold-line: color-mix(in srgb, var(--gold-ink) 32%, var(--panel));
+  --pink-line: color-mix(in srgb, var(--pink-ink) 30%, var(--panel));
+  --green-line: color-mix(in srgb, var(--green-ink) 28%, var(--panel));
+  --red-line: color-mix(in srgb, var(--red-ink) 28%, var(--panel));
+  --blue-line: color-mix(in srgb, var(--blue-ink) 28%, var(--panel));
+  --purple-line: color-mix(in srgb, var(--purple-ink) 30%, var(--panel));
+
+  --shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  --shadow-lift: 0 12px 34px rgba(0, 0, 0, 0.52);
+
+  --glow-pink: rgba(240, 155, 185, 0.05);
+  --glow-gold: rgba(235, 185, 85, 0.05);
+  --glow-gold-strong: rgba(0, 0, 0, 0.45);
+  --glow-red-strong: rgba(0, 0, 0, 0.45);
+  --glow-brand: rgba(96, 165, 250, 0.18);
+  --shadow-card: rgba(0, 0, 0, 0.48);
+  --panel-translucent: rgba(23, 25, 31, 0.86);
+  --panel-translucent-strong: rgba(23, 25, 31, 0.92);
+  --scrim: rgba(0, 0, 0, 0.56);
+
+  --fill-soft: #1c1f27;
+  --fill-warm: #1f222b;
+  --fill-strong: #242833;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: 'Segoe UI Variable Text', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI', sans-serif;
+  font-size: var(--font-sm);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: var(--brand-soft);
+  color: var(--brand-ink);
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+input,
+textarea,
+select {
+  background: var(--bubble);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  padding: 8px 10px;
+  outline: none;
+}
+
+input:focus,
+textarea:focus,
+select:focus {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px var(--glow-brand);
+}
+

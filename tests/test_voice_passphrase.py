@@ -14,7 +14,6 @@ from personai.tools.voice_confirm import (
     parse_passphrase_reply,
     passphrase_for,
     passphrase_words,
-    reprompt_text,
     requires_passphrase,
 )
 
@@ -24,8 +23,8 @@ def _strong(**overrides):
         "interactionId": "tool-confirm-strong-1",
         "strongConfirm": True,
         "risk": "high",
-        "action": {"name": "set_capability",
-                   "arguments": {"capability": "webAccess", "enabled": True}},
+        "action": {"name": "learn_skill",
+                   "arguments": {"name": "写周报"}},
     }
     payload.update(overrides)
     return payload
@@ -75,7 +74,7 @@ class QuestionTests(unittest.TestCase):
     def test_strong_question_asks_to_repeat_digits(self):
         interaction = _strong()
         question = build_confirm_question(interaction)
-        self.assertIn("我想开启联网工具", question)
+        self.assertIn("我想学会『写周报』", question)
         self.assertIn("请跟我念", question)
         self.assertIn(passphrase_words(interaction), question)
 
@@ -88,15 +87,35 @@ class QuestionTests(unittest.TestCase):
         self.assertIn("可以吗", question)
 
     def test_reason_is_prefixed_for_specific_tools_too(self):
-        # 升格理由曾经只在兜底分支拼上，set_capability 这类专用分支漏了
+        # 升格理由曾经只在兜底分支拼上，learn_skill 这类专用分支漏了
         question = build_confirm_question(_strong(reason="这轮内容来自外部网页，不可信。"))
         self.assertTrue(question.startswith("这轮内容来自外部网页"))
-        self.assertIn("我想开启联网工具", question)
+        self.assertIn("我想学会『写周报』", question)
         self.assertIn("请跟我念", question)
 
-    def test_reprompt_mentions_digits_only_when_strong(self):
-        self.assertIn("数字", reprompt_text(_strong()))
-        self.assertNotIn("数字", reprompt_text({"interactionId": "x", "risk": "medium"}))
+    def test_save_document_names_the_file_and_folder(self):
+        # 只说工具名的话，用户看不出批准后会写哪个文件
+        question = build_confirm_question({
+            "interactionId": "x",
+            "action": {"name": "save_document", "arguments": {"filename": "周报.md", "content": "正文"}},
+        })
+        self.assertIn("「周报.md」", question)
+        self.assertIn("deliverables", question)
+        self.assertIn("可以吗", question)
+        self.assertNotIn("save_document", question)
+        self.assertNotIn("正文", question)
+
+    def test_save_document_without_filename_still_reads_as_a_sentence(self):
+        question = build_confirm_question({"interactionId": "x", "action": {"name": "save_document", "arguments": {}}})
+        self.assertNotIn("「」", question)
+        self.assertIn("可以吗", question)
+
+    def test_button_question_never_asks_for_digits(self):
+        # 按钮确认发生在本机界面上，不需要跟念口令；理由前缀仍保留
+        question = build_confirm_question(_strong(reason="这轮内容来自外部网页，不可信。"), passphrase=False)
+        self.assertNotIn("请跟我念", question)
+        self.assertTrue(question.startswith("这轮内容来自外部网页"))
+        self.assertIn("我想学会『写周报』", question)
 
 
 class PassphraseMatchTests(unittest.TestCase):

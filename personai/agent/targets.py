@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from personai.workspace import member_profiles, members
-from personai.providers import provider_client
+from personai.providers import model_config
 from personai.config import atomic_write_json, get_personai_dir, load_app_config
 from personai.prompts.assistant_identity import ASSISTANT_ID, ASSISTANT_TARGET_ID, assistant_identity
 
@@ -38,7 +38,7 @@ class AgentTargetCatalog:
         self,
         *,
         member_source: Any = members,
-        provider_source: Any = provider_client,
+        provider_source: Any = model_config,
         store_path: Optional[Path] = None,
     ) -> None:
         self._members = member_source
@@ -104,11 +104,16 @@ class AgentTargetCatalog:
                 self._save_records(records)
             return records
 
-    def _default_model(self, provider_id: str) -> str:
+    def _resolve_active_provider(self, provider_id: str) -> Any:
         try:
             providers = list(self._providers.load_providers())
         except Exception:  # noqa: BLE001
-            return ""
+            return None
+        from personai.providers.model_config import is_non_chat_model
+        providers = [
+            provider for provider in providers
+            if not is_non_chat_model(getattr(provider, "model", ""), getattr(provider, "name", ""))
+        ]
         selected_id = provider_id
         if not selected_id:
             config = load_app_config()
@@ -118,17 +123,26 @@ class AgentTargetCatalog:
                 (
                     provider
                     for provider in providers
-                    if str(getattr(provider, "id", "")) == selected_id
+                    if str(getattr(provider, "id", "")) == selected_id and bool(getattr(provider, "enabled", True))
                 ),
                 None,
             )
             if match is not None:
-                return str(getattr(match, "model", "") or "")
-        active = next(
+                return match
+        return next(
             (provider for provider in providers if bool(getattr(provider, "enabled", True))),
             None,
         )
+
+    def _default_model(self, provider_id: str) -> str:
+        active = self._resolve_active_provider(provider_id)
         return str(getattr(active, "model", "") or "") if active is not None else ""
+
+    def _supports_tools(self, provider_id: str) -> bool:
+        active = self._resolve_active_provider(provider_id)
+        if active is None:
+            return True
+        return bool(getattr(active, "supports_tools", True))
 
     def _project(self, member: dict, record: dict) -> dict:
         provider_id = str(member.get("providerId") or "").strip()
@@ -146,8 +160,8 @@ class AgentTargetCatalog:
                 "cancel": True,
                 "multiTurn": True,
                 "resume": True,
-                # 只读 function calling；全局 tools.enabled=false 时仍会被关掉
-                "tools": True,
+                # 只读 function calling；全局 tools.enabled=false 或该模型关闭工具调用时关掉
+                "tools": self._supports_tools(provider_id),
             },
             # Presentation hints are copied for clients, but remain owned by Member.
             "description": profile["description"],
@@ -188,7 +202,7 @@ class AgentTargetCatalog:
             "enabled": True,
             "capabilities": {
                 "streaming": True, "cancel": True, "multiTurn": True,
-                "resume": True, "tools": True,
+                "resume": True, "tools": self._supports_tools(""),
             },
             "avatar": {},
         }

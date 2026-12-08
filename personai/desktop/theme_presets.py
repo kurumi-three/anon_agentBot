@@ -8,11 +8,12 @@ brand（主色，导航栏/主按钮/选中态）与 accent（强调色，次要
 """
 from __future__ import annotations
 
-from personai.common.storage import serialized_app_config
-
+import os
+import sys
 from typing import Any
 
-from personai.config import load_app_config
+from personai.common.storage import serialized_app_config
+from personai.config import get_personai_dir, load_app_config
 from personai.common.settings_store import save_app_config
 
 # ── 预设表 ──────────────────────────────────────────────────────────────
@@ -53,20 +54,36 @@ THEME_PRESETS: dict[str, dict[str, Any]] = {
 
 DEFAULT_PRESET_ID = "personai"
 
-# 与 qfluentwidgets 的字面量一致（qfluentwidgets/common/config.py:18-23 的
-# Theme 枚举经 EnumSerializer 存盘为 "Light"/"Dark"/"Auto"）。
+# 存盘字面量统一为 "Light" / "Dark" / "Auto"；
 # 写错不会报错，只会静默退回默认，所以这里集中定义。
 THEME_MODES = ("Light", "Dark", "Auto")
 DEFAULT_MODE = "Auto"
 
 
 # ── 存储 ────────────────────────────────────────────────────────────────
+_ui_theme_cache: tuple[tuple[object, ...], dict[str, str]] | None = None
+
+
+def _config_file_signature() -> tuple[object, ...]:
+    cfg_path = get_personai_dir() / "app-config.json"
+    key = os.path.normcase(os.fspath(cfg_path))
+    try:
+        st = cfg_path.stat()
+        return (key, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    except OSError:
+        return (key, None)
+
+
 def load_ui_theme() -> dict[str, str]:
     """读外观设置；缺失/损坏/取值非法一律回退默认，绝不抛。
 
     单一键（而非 presetId 与 mode 分开存）是为了避免出现
     「预设已换、模式还是旧的」这种半更新状态。
     """
+    global _ui_theme_cache
+    sig = _config_file_signature()
+    if _ui_theme_cache is not None and _ui_theme_cache[0] == sig:
+        return dict(_ui_theme_cache[1])
     raw = load_app_config().get("uiTheme")
     if isinstance(raw, str):
         # 容错：允许只存 presetId 的简写形式
@@ -75,15 +92,18 @@ def load_ui_theme() -> dict[str, str]:
         raw = {}
     preset_id = str(raw.get("presetId") or "").strip()
     mode = str(raw.get("mode") or "").strip()
-    return {
+    result = {
         "presetId": preset_id if preset_id in THEME_PRESETS else DEFAULT_PRESET_ID,
         "mode": mode if mode in THEME_MODES else DEFAULT_MODE,
     }
+    _ui_theme_cache = (sig, dict(result))
+    return result
 
 
 @serialized_app_config
 def save_ui_theme(preset_id: str, mode: str) -> None:
     """写外观设置。非法取值归一化后再落盘，不抛异常。"""
+    global _ui_theme_cache
     normalized = {
         "presetId": preset_id if preset_id in THEME_PRESETS else DEFAULT_PRESET_ID,
         "mode": mode if mode in THEME_MODES else DEFAULT_MODE,
@@ -91,6 +111,7 @@ def save_ui_theme(preset_id: str, mode: str) -> None:
     cfg = load_app_config()
     cfg["uiTheme"] = normalized
     save_app_config(cfg)
+    _ui_theme_cache = None
 
 
 # ── 解析与派生 ──────────────────────────────────────────────────────────
@@ -120,22 +141,47 @@ def preset_options() -> list[dict[str, str]]:
     return options
 
 
+def _detect_system_dark_mode() -> bool:
+    """检测操作系统当前是否为深色主题，不依赖第三方 GPL 控件库。"""
+    if sys.platform == "win32":
+        try:
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            ) as key:
+                value, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+                return value == 0
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QGuiApplication
+
+        app = QGuiApplication.instance()
+        if app is not None:
+            scheme = app.styleHints().colorScheme()
+            if scheme == Qt.ColorScheme.Dark:
+                return True
+            if scheme == Qt.ColorScheme.Light:
+                return False
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
 def resolve_dark_mode(mode: str) -> bool:
     """把 "Light"/"Dark"/"Auto" 解析成最终明暗布尔值。
 
-    解析只在这一处做：Qt 侧用 qfluentwidgets 自己的判断，
+    解析只在这一处做：Python 侧统一读取系统明暗偏好，
     React 侧只消费这个结果，不做第二套系统判断。
     """
     if mode == "Dark":
         return True
     if mode == "Light":
         return False
-    try:
-        from qfluentwidgets.common.config import isDarkThemeMode
-
-        return bool(isDarkThemeMode())
-    except Exception:  # noqa: BLE001
-        return False
+    return _detect_system_dark_mode()
 
 
 def snapshot_theme() -> dict[str, Any]:
@@ -152,8 +198,8 @@ def snapshot_theme() -> dict[str, Any]:
     colors = resolve_colors(theme["presetId"], dark)
     brand = colors["brand"]
     accent = colors["accent"]
-    # 填充/描边的混合底：浅色往白混、深色往深面板混
-    base = "#24232a" if dark else "#fffdf9"
+    # 填充/描边的混合底：浅色往纯白面板混、深色往石墨面板混
+    base = "#17191f" if dark else "#ffffff"
     return {
         "presetId": theme["presetId"],
         "mode": theme["mode"],
@@ -181,7 +227,7 @@ def blend(color: str, alpha: float, *, base: str = "#ffffff") -> str:
     """把 color 以 alpha 混到 base 上，返回 #rrggbb。
 
     用于派生选中态/药丸的填充色：直接输出不透明色（而非 rgba）是为了
-    在 qfluentwidgets 的 QSS 里叠加时不依赖父容器底色。
+    在原生 Qt QSS 里叠加时不依赖父容器底色。
     """
     try:
         fr, fg, fb = _hex_to_rgb(color)

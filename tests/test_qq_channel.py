@@ -15,7 +15,12 @@ from personai.prompts.assistant_identity import ASSISTANT_TARGET_ID
 from personai.agent.harness import HarnessController, HarnessRuntime
 from personai.channels.conversation_bridge import ConversationBridge
 from personai.agent.runtime import RuntimeAdapterRegistry
-from personai.channels.qq_channel import PrivateMessage, QQRouter, QQSettings, QQStore, load_qq_settings, parse_private_message, save_qq_settings
+# The official plugins live outside the personai package since decision
+# 0014; load them from the source tree under personai_official.
+from personai.plugins.official import load_sources_for_development  # noqa: E402
+
+load_sources_for_development()
+from personai_official.qq.channel import PrivateMessage, QQRouter, QQSettings, QQStore, load_qq_settings, parse_private_message, save_qq_settings
 from personai.agent.runtimes.chat_api import ChatApiRuntimeAdapter
 
 
@@ -28,10 +33,21 @@ def incoming(text='你好', mid='1', **overrides):
             'message_id':mid, 'message':[{'type':'text','data':{'text':text}}], **overrides}
 
 
+def setUpModule():
+    from unittest.mock import patch
+    from personai_official.qq.channel import QQRouter
+    unittest.enterModuleContext(patch.multiple(QQRouter, private_window=(0, 0), group_window=(0, 0)))
+
+
 class QQChannelTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
+        # QQ turns are assembled and checked by the running builtin.qq plugin
+        # (decisions 0013, 0014); register its channel as the plugin's start does.
+        from personai.channels import plugin_channels
+        from personai_official.qq.turns import plugin_channel
+        self.addCleanup(plugin_channels.register_channel(plugin_channel()))
         self.env = patch.dict(os.environ, {'PERSONAI_DATA_DIR':self.temp.name})
         self.env.start()
         self.addCleanup(self.env.stop)
@@ -61,8 +77,8 @@ class QQChannelTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'nt', 'Windows credential persistence')
     def test_saved_token_is_protected_and_blank_keeps_it(self):
-        with patch('personai.channels.qq_channel.protect_secret', return_value='encrypted-only') as encrypt, patch(
-            'personai.channels.qq_channel.unprotect_secret', return_value=self.config.token), patch.dict(os.environ, {'PERSONAI_QQ_ACCESS_TOKEN':''}):
+        with patch('personai_official.qq.channel.protect_secret', return_value='encrypted-only') as encrypt, patch(
+            'personai_official.qq.channel.unprotect_secret', return_value=self.config.token), patch.dict(os.environ, {'PERSONAI_QQ_ACCESS_TOKEN':''}):
             save_qq_settings(self.config, new_token=self.config.token)
             raw = (Path(self.temp.name) / 'qq-channel.json').read_text('utf-8')
             self.assertNotIn(self.config.token, raw)
@@ -126,7 +142,7 @@ class QQChannelTest(unittest.TestCase):
             seen.append(messages)
             return '桌宠回复'
         router, host = self._router_with_host(stream)
-        with patch('personai.agent.conversation.build_conversation_prompt', return_value='same pet identity'):
+        with patch('personai.prompts.service.build_conversation_prompt', return_value='same pet identity'):
             message = parse_private_message(incoming(), self.config)
             router.handle(message)
             sid = self.store.binding(message.bot_id, message.peer_id)
@@ -234,7 +250,7 @@ class QQChannelTest(unittest.TestCase):
 
     def test_environment_token_wins_without_decrypting_or_opening_settings_ui(self):
         with patch.dict(os.environ, {'PERSONAI_QQ_ACCESS_TOKEN':self.config.token}), patch(
-                'personai.channels.qq_channel.unprotect_secret') as decrypt:
+                'personai_official.qq.channel.unprotect_secret') as decrypt:
             self.assertEqual(load_qq_settings().token, self.config.token)
             self.assertEqual(load_qq_settings(with_token=False).token, '')
             decrypt.assert_not_called()

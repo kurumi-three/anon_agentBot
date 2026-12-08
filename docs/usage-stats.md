@@ -12,10 +12,12 @@
 | `personai/metrics/usage_values.py` | token 字段归一化、纯文本估算和单价校验；不依赖数据库或界面 |
 | `personai/metrics/usage_store.py` | `usage.db` 的建表、写入、保留期清理和只读游标 |
 | `personai/metrics/usage_stats.py` | 按日、模型和来源聚合，匹配单价；供空间桥接读取 |
+| `personai/metrics/model_prices.py` | 原厂标价：随包价表 `model-prices.json`、按名字匹配、阶梯价、后台每日刷新与美元汇率 |
+| `personai/providers/balances.py` | 余额卡片：官方服务按地址识别、中转站探测、访问令牌查账户、一分钟缓存与上次读数 |
 | `personai/metrics/reporting_time.py` | 仪表盘、用量页和日记共用的凌晨 4 点日界线 |
 
-日常模块只标注来源，不重复记账；新增模型 HTTP 出口调用 `record_call` 一次。
-主程序 `provider_client` 与视觉 sidecar 使用同一套归一化和估算规则。
+日常模块只标注来源，经 `ModelService` 调用模型，由内部请求出口调用 `record_call` 一次。
+主程序与视觉摘要共用该出口以及同一套归一化和估算规则。
 原有 `usage.record`、`usage.parse_usage`、`usage.usage_overview` 等公开入口仍可调用。
 数据库文件及表结构兼容已有记录，不需要迁移或清空用量。
 
@@ -24,8 +26,8 @@
 已收到成功 HTTP 响应的 `/chat/completions` 调用结束后记一行：来源、会话、provider、模型、输入/输出/缓存命中/
 推理 token、是否估算、是否流式、状态、耗时、时间。**只记用量，不记提示词与回复正文**。
 
-- 出口只有 `provider_client`（非流式、SSE 流式各一条路径），所以主程序里所有调用都覆盖；
-  屏幕感知走 sidecar 的 `summarize.generate_summary`，在同进程服务里也记一笔。
+- LLM 请求通过 `ModelService`，内部 `providers/requests.py` 统一记录非流式与流式用量；
+  屏幕感知的 `summarize.generate_summary` 同样使用该服务，只标注 `vision` 来源，不再单独记第二笔。
 - 来源靠 `usage.usage_source("diary")` 这类上下文标注，不靠改每个函数签名。新线程不继承
   上下文，漏标的调用落进 `other`——仪表盘上看到 `其它` 就说明有新调用忘了标注。
   桌宠闲聊和工作台对话共同归入 `desktop`。现有来源：`desktop` `qq` `task` `diary` `memory` `study` `evaluation` `skill`
@@ -65,14 +67,54 @@ Anthropic 中转的 `input_tokens/output_tokens + cache_read_input_tokens`
 
 ## 花费
 
-按「设置 → 模型」里每个模型填的单价（元/百万 token）估算，可填输入、输出、缓存命中三项；
-缓存命中留空按输入价算。**未填单价的调用不计入花费**，页面上显示「—」并注明「N 次调用没有
-填单价」，不显示成 0 元。
+不需要手填单价。做法照 [magpie](https://github.com/yetone/magpie)（`internal/catalog`）：
+每次调用按**模型原厂的标价**估算，价格来自 [models.dev](https://models.dev)（MIT），美元/百万 token。
 
-单价按 `(provider_id, model)` 匹配后在读取时套用：同一模型先用后补价也能算出历史花费，代价是改价会重算历史金额，
-页脚对此有说明。缓存命中的输入只按缓存价计一次，不会既算缓存价又算输入价。
-若同一个 provider 配置改成另一个模型，旧模型记录保留 token，但缺少匹配单价时不计入花费。
-不再把新模型的价格套给旧模型。NaN、无穷大和负单价会被过滤。
+- **价从哪来**：只取 models.dev 里「模型原厂自己的 API」那一家（`deepseek`、`xai`、`alibaba-cn` 等：
+  provider id 等于 `canonical_model_id` 的厂商，或厂商加地区）。中转站的价表不用，所以走中转站的调用
+  按原厂价估算，页面写「≈ 标价」。
+- **匹配**：模型名去掉路径、Bedrock 地区前缀后比较；也认 `canonical_model_id`、点和横线互换、
+  快照日期后缀（`-1017`）、窗口标记（`[1m]`）和中转站的频道前缀（`claude-deepseek-v4.1-flash`）。
+  两家原厂给同一名字报不同价时不认任何一家。$0 的条目（免费额度）不算标价。
+- **阶梯价**：整次请求按其输入（含缓存）所在的最高一档计价，和 models.dev / magpie 一致。
+- **换成人民币**：汇率取自 open.er-api.com，12 小时更新；还没取到时按 7.2 估算，总价悬停处会注明。
+- **被换模型**：回复里的模型确实是另一个（见「回复模型」一节）时，按实际回答的模型计价。
+- **倍率**：「设置 → 模型」里每个服务可填「标价倍率」（中转站的 0.5 倍等），标价乘它。
+- **自填单价**（可选，元/百万 token）：填了就用它、不乘倍率，用于原厂价表里没有的模型或包月折算。
+  缓存命中留空按输入价算。
+- **找不到价**的调用不计入花费，页面显示「—」并注明次数，不显示成 0 元。
+
+价表随包附带一份（`personai/metrics/model-prices.json`，`tools/model_prices.py` 生成，只留原厂条目，
+约 30 KB）。打开用量页时若数据目录 `cache/` 里的副本超过一天，后台线程从 models.dev 取新的；
+读取从不等网络，取失败 30 分钟内不重试。`PERSONAI_PRICE_REFRESH=0` 关掉刷新（本地测试套件默认如此）。
+
+价格在读取时套用，所以价表更新、改倍率或改单价都会重算历史金额，页脚有说明。
+缓存命中的输入只按缓存价计一次，不会既算缓存价又算输入价。NaN、无穷大和负单价会被过滤。
+
+## 余额卡片
+
+用量页顶部每个账户一张余额卡，做法照 magpie（`internal/provider/balance.go`、`balance_probe.go`）。
+同一地址和密钥的多个模型服务合并成一张。停用的、没有密钥的、本机或内网地址的服务不查。
+
+- **官方服务按地址识别**，用服务的 API Key 问它自己的余额接口：DeepSeek（`/user/balance`，人民币和美元
+  分别列出，有赠送额时拆成赠送 / 充值）、Kimi（`.cn` 元 / `.ai` 美元）、OpenRouter（额度减已用）、
+  硅基流动（该接口已于 2026-08 停用，卡片说明去控制台看）、阶跃、智谱与 Z.ai（Coding Plan 地址不查）、
+  魔搭（魔粒）、AiHubMix。
+- **中转站自动探测**：先 sub2api 的 `/v1/usage`（`remaining`，美元），再 new-api / one-api 的
+  `/api/usage/token`（`data.total_available`，new-api 额度 500000 = 1 美元）。答过的接口记一天，
+  都没有的记六小时、期间不再问，也不出卡片。
+- **不限额度的令牌**：new-api 令牌设成不限额度时，按令牌查到的剩余没有意义（常为负数）。有的站会在同一回复里附上
+  账户额度（`user_quota`），就显示它；否则卡片提示到「设置 → 模型 → 余额查询」填该站的**访问令牌和用户 ID**，
+  改问 `/api/user/self`（`data.quota`，带 `New-Api-User` 头）；该地址不存在时再试 sub2api 的
+  `/api/v1/user/profile`（`data.balance`）。访问令牌和 API Key 一样加密保存（Windows DPAPI，
+  `balance-secrets.json`），不写进 `model-providers.json`，界面也不回显。
+- 请求都是对服务自己的地址（或厂商文档里的余额地址）发 GET，10 秒超时，不跟随重定向；唯一例外是同一地址末尾
+  加斜杠的跳转（有的中转站把 `/api/usage/token` 301 到 `/api/usage/token/`）。
+- 结果缓存一分钟，页面的「刷新」会强制重查；保存服务设置后也会重查。超时、429、5xx、连不上时显示上次查到的值
+  并注明时间，密钥被拒（401/403）则直接报错。读数缓存在数据目录的 `cache/balances.json`，
+  探测结果在 `cache/balance-probes.json`（按地址和密钥的摘要记录，不含密钥本身）。
+- 桌宠空间经 `providerBalances` 槽在后台线程查询，结果从 `balancesReady` 信号带请求号回来；
+  管理后台经 `GET /api/v1/admin/balances`。
 
 ## 读路径
 
@@ -101,5 +143,8 @@ Anthropic 中转的 `input_tokens/output_tokens + cache_read_input_tokens`
 
 侧栏「工作记录」组内的「用量统计」页（`ui/src/components/UsagePage.tsx`）：
 4 张 KPI（花费、输入、输出、调用次数）、Token 折线、每日花费折线、按模型表、按来源占比条。
+按模型表的每一行在有记录时写出回复自报的模型名（「实际回答：deepseek-ai/DeepSeek-V4.1-Flash-1017」，
+最多两个，悬停看各自次数），不论是否被换；真的换成了另一个模型时另有一行警告。
+11-16 之前的记录、或不在回复里报模型名的服务，没有这一行。管理后台的用量页显示同样的内容。
 纵轴刻度用 `compactTokens` 写成「30万」，因为原来只画消息数的 `LineChart`
 左留白放不下六位数字。

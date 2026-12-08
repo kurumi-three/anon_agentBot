@@ -14,7 +14,7 @@
 - 主模块是 `main.py`、`personai/` 与 `ui/`；感知库位于 `personai/perception/`。
   `anon_harness/` 是独立 Rust workspace；Python 与 Rust 的通信契约尚未定型。
 - `personai/agent/harness.py` 属于 Python 任务系统，不等同于 Rust `anon_harness/`。
-  `harness-backup/` 是历史代码，新增能力放入活跃模块。
+  历史模型层原型仅保留在 Git 历史提交 `fd9a3c7`，新增能力一律放入活跃模块。
 - `personai/` 顶层只保留 `app.py`、`config.py` 和 `__init__.py`；业务代码进入对应职责目录，不在顶层继续堆放模块。
 - 渠道放 `channels/`，模型接入放 `providers/`，语音放 `speech/`，感知放 `perception/`，提示词放 `prompts/`；其余归属见目录文档。
 - 新子包的 `__init__.py` 不聚合导出业务对象；移动模块时同步实际导入、动态路径、资源加载与本地测试，不增加旧路径转发壳。
@@ -23,6 +23,12 @@
   `ui/src/admin/api.ts` 和 `personai/admin/` 的 HTTP 接口。预览 mock 不进入真实运行路径。
 - Rust ABI 变更须检查版本、布局、所有权、panic 和动态库生命周期；
   现有 `RawService` 的 unsafe 约束不能被当成通用稳定 ABI 保证。
+
+## 维护性与演化
+
+- 新增代码及当前迁移边界遵循 [维护性约束](docs/development-standards.md#_8-代码维护性与演化约束)；按职责、依赖和生命周期拆分，不按行数机械切割，也不新增只转发的层。
+- 全局服务解析集中在组合入口；业务依赖显式传入，状态有唯一权威所有者。旧 getter 和反向依赖是需记录移除条件的过渡债，不继续扩散。
+- 取消、超时、迟到写入和清理状态必须形成闭环；高风险行为改动必须做针对性回归。提交前完成开发规范第 9 节维护性检查，不为形式合规全库重写。
 
 ## 数据与依赖
 

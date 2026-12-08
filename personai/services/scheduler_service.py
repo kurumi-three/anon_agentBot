@@ -4,7 +4,7 @@
 把三种动作分派下去，并且**先记账再执行**——动作失败也算跑过，
 避免一条坏任务在每一轮里反复重试。
 
-开关：app-config `scheduler.enabled`，默认 true。
+0020 去掉了全局开关 `scheduler.enabled`：不想跑的任务删掉或停用那一条。
 """
 from __future__ import annotations
 
@@ -14,19 +14,11 @@ from typing import Any, Optional
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from personai.workspace import scheduled_tasks
-from ..config import load_app_config
 from personai.common.log import get_logger
 
 _log = get_logger("services.scheduler")
 
 _CHECK_INTERVAL_MS = 30_000  # 半分钟看一眼；真正频率由每条任务的 schedule 决定
-
-
-def _scheduler_enabled() -> bool:
-    cfg = load_app_config().get("scheduler")
-    if not isinstance(cfg, dict):
-        return True
-    return bool(cfg.get("enabled", True))
 
 
 class SchedulerService(QObject):
@@ -60,9 +52,7 @@ class SchedulerService(QObject):
         except Exception:  # noqa: BLE001
             _log.warning("播默认定时任务失败", exc_info=True)
 
-        _log.info(
-            "定时任务心跳启动（当前%s）", "开启" if _scheduler_enabled() else "关闭"
-        )
+        _log.info("定时任务心跳启动")
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
         self._timer.start(_CHECK_INTERVAL_MS)
@@ -76,8 +66,6 @@ class SchedulerService(QObject):
 
     def _tick(self) -> None:
         try:
-            if not _scheduler_enabled():
-                return  # 设置页关掉后立即停摆
             for job in scheduled_tasks.due_jobs():
                 job_id = str(job.get("id") or "")
                 with self._lock:
@@ -86,6 +74,9 @@ class SchedulerService(QObject):
                 # 先记账再执行：失败也算跑过，不在每轮里反复重试
                 scheduled_tasks.record_run(job_id)
                 self.run_job(job)
+            from personai.services import companion_life
+
+            companion_life.maybe_tick_bio_surf(coordinator=self._workspace)
         except Exception:  # noqa: BLE001 — 心跳不能被单轮异常打死
             _log.warning("定时任务判定异常，跳过本轮", exc_info=True)
 
@@ -101,7 +92,7 @@ class SchedulerService(QObject):
         elif kind == "diary":
             self._do_diary(job)
         elif kind == "task":
-            self._do_task(action, name)
+            self._do_task(action, name, job_id=str(job.get("id") or ""))
         elif kind == "github_trending":
             self._do_github_trending(job, action)
         elif kind == "github_study":
@@ -179,8 +170,10 @@ class SchedulerService(QObject):
 
             try:
                 from personai.learning import github_study
+                from personai.services.model_access import get_model_service
 
                 result = github_study.run_daily_study(
+                    complete=get_model_service().complete_chat,
                     days=int(action.get("days") or 7),
                     min_stars=int(action.get("minStars") or 50),
                     language=str(action.get("language") or ""),
@@ -220,26 +213,21 @@ class SchedulerService(QObject):
         else:
             _log.info("（无桌宠可播报）%s", text)
 
-    def _do_task(self, action: dict[str, Any], name: str) -> None:
-        """创建委托并交给唯一桌宠执行。"""
+    def _do_task(self, action: dict[str, Any], name: str, *, job_id: str = "") -> None:
+        """在后台独立会话执行定时委托，不加入工作区任务卡或工作区会话列表。"""
         if self._workspace is None:
-            _log.warning("没有 workspace_manager，定时任务 %s 无法建卡", name)
+            _log.warning("没有 workspace_manager，定时任务 %s 跳过启动", name)
             return
         try:
-            from personai.workspace import task_service
+            from personai.services.scheduled_job_runner import launch_scheduled_task_session
 
-            task = task_service.create_task(
-                str(action.get("title") or name),
-                str(action.get("desc") or ""),
-                source="scheduler",
-            )
-            task_id = str(task.get("id") or "")
-            started = bool(self._workspace.start_canvas_task(task_id))
+            title = str(action.get("title") or name or "定时任务")
+            desc = str(action.get("desc") or "")
+            session_id = launch_scheduled_task_session(title, desc, job_id=job_id)
             _log.info(
-                "定时任务 %s → 任务 %s（%s）",
+                "定时任务 %s → 后台独立会话 %s（不加入工作区）",
                 name,
-                task_id,
-                "已开工" if started else "留在任务列表",
+                session_id or "启动失败",
             )
         except Exception:  # noqa: BLE001
-            _log.warning("定时任务建卡失败", exc_info=True)
+            _log.warning("定时任务启动失败", exc_info=True)

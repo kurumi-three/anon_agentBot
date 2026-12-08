@@ -172,6 +172,135 @@ def add_job(
     return job
 
 
+def upsert_job(
+    draft: dict[str, Any],
+    *,
+    path: Optional[Path] = None,
+) -> Optional[dict[str, Any]]:
+    """新建或更新一条定时委托（保留既有 createdAt 与 lastRunAt）。"""
+    if not isinstance(draft, dict):
+        return None
+    target_id = str(draft.get("id") or "").strip()
+    with _lock:
+        jobs = load_jobs(path)
+        if target_id:
+            for idx, existing in enumerate(jobs):
+                if existing.get("id") == target_id:
+                    merged = normalize_job(
+                        {
+                            **existing,
+                            **draft,
+                            "id": target_id,
+                            "createdAt": existing.get("createdAt") or _now_iso(),
+                            "lastRunAt": draft.get("lastRunAt", existing.get("lastRunAt") or ""),
+                        }
+                    )
+                    if merged is None:
+                        return None
+                    jobs[idx] = merged
+                    save_jobs(jobs, path)
+                    return merged
+        created = normalize_job({k: v for k, v in draft.items() if k != "id"})
+        if created is None:
+            return None
+        jobs.append(created)
+        save_jobs(jobs, path)
+        return created
+
+
+def set_job_enabled(
+    job_id: str,
+    enabled: bool,
+    *,
+    path: Optional[Path] = None,
+) -> Optional[dict[str, Any]]:
+    target = str(job_id or "").strip()
+    if not target:
+        return None
+    with _lock:
+        jobs = load_jobs(path)
+        updated: Optional[dict[str, Any]] = None
+        for job in jobs:
+            if job.get("id") == target:
+                job["enabled"] = bool(enabled)
+                updated = dict(job)
+                break
+        if updated is None:
+            return None
+        save_jobs(jobs, path)
+        return updated
+
+
+def next_run_iso(job: dict[str, Any], *, now: Optional[datetime] = None) -> str:
+    """估算该定时委托下一次触发时间（停用时返回空字符串）。"""
+    if not isinstance(job, dict) or not job.get("enabled", True):
+        return ""
+    current = now or datetime.now()
+    schedule = job.get("schedule") or {}
+    last_run = _parse_last_run(job)
+    kind = str(schedule.get("kind") or "daily")
+
+    if kind == "interval":
+        try:
+            minutes = max(5, min(int(schedule.get("everyMinutes") or 60), 24 * 60))
+        except (TypeError, ValueError):
+            minutes = 60
+        anchor = last_run
+        if anchor is None:
+            raw_created = str(job.get("createdAt") or "").strip()
+            try:
+                anchor = datetime.fromisoformat(raw_created) if raw_created else current
+            except ValueError:
+                anchor = current
+        candidate = anchor + timedelta(minutes=minutes)
+        if candidate < current:
+            candidate = current
+        return candidate.replace(microsecond=0).isoformat(timespec="seconds")
+
+    hour, minute = _parse_hhmm(schedule.get("at"))
+    if kind == "weekly":
+        try:
+            weekday = max(0, min(int(schedule.get("weekday") or 0), 6))
+        except (TypeError, ValueError):
+            weekday = 0
+        days_ahead = (weekday - current.weekday()) % 7
+        candidate = current.replace(hour=hour, minute=minute, second=0, microsecond=0) + timedelta(days=days_ahead)
+        if days_ahead == 0:
+            already_ran = last_run is not None and last_run >= candidate
+            missed_window = current > candidate + timedelta(minutes=CATCHUP_WINDOW_MINUTES)
+            if already_ran or missed_window:
+                candidate += timedelta(days=7)
+            elif current >= candidate:
+                candidate = current.replace(microsecond=0)
+        return candidate.isoformat(timespec="seconds")
+
+    candidate = current.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    already_ran = last_run is not None and last_run >= candidate
+    missed_window = current > candidate + timedelta(minutes=CATCHUP_WINDOW_MINUTES)
+    if already_ran or missed_window:
+        candidate += timedelta(days=1)
+    elif current >= candidate:
+        candidate = current.replace(microsecond=0)
+    return candidate.isoformat(timespec="seconds")
+
+
+def list_enriched_jobs(
+    *,
+    now: Optional[datetime] = None,
+    path: Optional[Path] = None,
+    seed_if_missing: bool = True,
+) -> list[dict[str, Any]]:
+    target_path = path or _store_path()
+    with _lock:
+        if seed_if_missing and not target_path.exists():
+            seeded = default_jobs()
+            if seeded:
+                save_jobs(seeded, target_path)
+        jobs = load_jobs(target_path)
+    current = now or datetime.now()
+    return [{**job, "nextRunAt": next_run_iso(job, now=current)} for job in jobs]
+
+
 def remove_job(job_id: str, *, path: Optional[Path] = None) -> bool:
     target = str(job_id or "").strip()
     with _lock:
@@ -223,9 +352,20 @@ def job_due(job: dict[str, Any], *, now: Optional[datetime] = None) -> bool:
             minutes = int(schedule.get("everyMinutes") or 60)
         except (TypeError, ValueError):
             minutes = 60
-        if last_run is None:
-            return False  # 首次交给下一个整间隔，开机不炸
-        return (current - last_run).total_seconds() >= max(5, minutes) * 60
+        anchor = last_run
+        if anchor is None:
+            raw_created = str(job.get("createdAt") or "").strip()
+            if not raw_created:
+                return False
+            try:
+                anchor = datetime.fromisoformat(raw_created)
+            except ValueError:
+                return False
+        if anchor.tzinfo is not None and current.tzinfo is None:
+            anchor = anchor.astimezone().replace(tzinfo=None)
+        elif anchor.tzinfo is None and current.tzinfo is not None:
+            current = current.astimezone().replace(tzinfo=None)
+        return (current - anchor).total_seconds() >= max(5, minutes) * 60
 
     if kind == "weekly":
         try:

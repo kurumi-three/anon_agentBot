@@ -106,6 +106,11 @@ export function useSessionView({ detail, focusedCard, agentTargets, liveRuns, sn
       )
       .sort((a, b) => b.revision - a.revision)[0];
     if (live) {
+      const notes = live.interaction?.notes;
+      const question = live.interaction?.type === 'question';
+      const maxLength = live.interaction?.maxLength;
+      const scope = live.interaction?.approvalScope as AgentPendingInteraction['approvalScope'];
+      const approvalScope = typeof scope?.tool === 'string' && typeof scope?.directory === 'string' ? scope : undefined;
       return {
         interactionId: live.interactionId,
         sessionId: live.sessionId,
@@ -113,12 +118,15 @@ export function useSessionView({ detail, focusedCard, agentTargets, liveRuns, sn
         targetId: live.targetId,
         parentSessionId: live.parentSessionId,
         rootSessionId: live.rootSessionId || rootSessionId,
-        type: 'confirmation',
+        type: question ? 'question' : 'confirmation',
         status: 'waiting',
         title: live.interactionTitle || '需要你的确认',
         message: live.interactionText || '当前操作需要确认后才能继续。',
         risk: live.interactionRisk || 'medium',
         action: live.interactionAction,
+        ...(Array.isArray(notes) ? { notes: notes.map(String) } : {}),
+        ...(question && typeof maxLength === 'number' ? { maxLength } : {}),
+        ...(!question && approvalScope ? { approvalScope } : {}),
         createdAt: '',
       };
     }
@@ -145,23 +153,21 @@ export function useSessionView({ detail, focusedCard, agentTargets, liveRuns, sn
   );
   const focusedDetail =
     detail && detail.session.id === focusedCard?.id ? detail : null;
-  // 验收看的是"当前产出"：卡片上的记录带 stale 标记，详情里带历史。
-  const focusedEvaluation = focusedCard?.evaluation ?? focusedDetail?.evaluation ?? null;
-  const focusedEvaluationHistory = focusedDetail?.evaluationHistory || [];
-  const focusedDeliverable = useMemo(() => {
-    if (!focusedDetail) return '';
-    const sorted = [...focusedDetail.messages].sort((a, b) => b.version - a.version);
-    const summary = sorted.find((item) => item.kind === 'summary');
-    if (summary) return summary.content || '';
-    const reply = sorted.find(
-      (item) => item.role === 'assistant' && !['error', 'lifecycle'].includes(item.kind) && item.content,
-    );
-    return reply?.content || '';
-  }, [focusedDetail]);
   const focusedControllerAvailable = Boolean(
     focusedCard && sessionIsActive(focusedCard.status) &&
       focusedCard?.controllable !== false &&
       focusedDetail?.controllable !== false,
+  );
+  const queuedCommands = useMemo(
+    () =>
+      focusedDetail
+        ? focusedDetail.commands.filter(
+            (command) =>
+              command.command_type === 'append_instruction' &&
+              command.status === 'pending',
+          )
+        : [],
+    [focusedDetail],
   );
   const pendingControlCount =
     focusedCard?.pendingCommandCount ??
@@ -192,5 +198,5 @@ export function useSessionView({ detail, focusedCard, agentTargets, liveRuns, sn
     focusedMultiAgentActive,
   ]);
 
-  return { stageState, chatItems, members, selectedHelper, selectedHelperSessions, latestErrorMessage, waitingInteraction, pendingInteractionKey, canContinueFocusedSession, focusedMultiAgentActive, focusedDetail, focusedEvaluation, focusedEvaluationHistory, focusedDeliverable, focusedControllerAvailable, pendingControlCount, composerMode };
+  return { stageState, chatItems, members, selectedHelper, selectedHelperSessions, latestErrorMessage, waitingInteraction, pendingInteractionKey, canContinueFocusedSession, focusedMultiAgentActive, focusedDetail, focusedControllerAvailable, pendingControlCount, queuedCommands, composerMode };
 }

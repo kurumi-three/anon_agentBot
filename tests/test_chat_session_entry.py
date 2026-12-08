@@ -18,7 +18,6 @@ from personai.agent.harness import (
 )
 from personai.agent.host import AgentHost
 from personai.agent.runtime import RuntimeEvents
-from personai.agent.session_service import acceptance_state
 from personai.common.log import close_file_handlers
 
 
@@ -71,7 +70,8 @@ class StartConversationTest(unittest.TestCase):
         self.assertEqual(kwargs['kind'], 'chat')
         self.assertNotIn('task_contract', kwargs)
         self.assertEqual(kwargs['content'], '帮我看看这个仓库')
-        self.assertTrue(kwargs['title'].startswith('桌面聊天'))
+        self.assertEqual(kwargs['title'], '帮我看看这个仓库')
+        self.assertFalse(kwargs['title'].startswith('桌面聊天'))
 
     def test_never_opens_a_plan_gate(self) -> None:
         with patch.object(self.host, 'start_agent', self._record):
@@ -95,16 +95,6 @@ class StartConversationTest(unittest.TestCase):
 
         _, kwargs = self.calls[0]
         self.assertEqual(kwargs['kind'], 'task')
-
-
-class ChatSessionAcceptanceTest(unittest.TestCase):
-    """对话不显示验收状态，委托仍然要等判定。"""
-
-    def test_chat_sessions_never_show_acceptance(self) -> None:
-        self.assertEqual(acceptance_state({'status': 'completed', 'kind': 'chat'}), '')
-
-    def test_task_sessions_still_need_a_verdict(self) -> None:
-        self.assertEqual(acceptance_state({'status': 'completed', 'kind': 'task'}), 'pending')
 
 
 class WorkspaceChoiceTest(unittest.TestCase):

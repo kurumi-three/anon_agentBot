@@ -20,11 +20,9 @@ function context(overrides: Partial<Context> = {}): Context {
     snapshot: emptySnapshot,
     sessions: [],
     attentionCount: 0,
-    reviewCount: 0,
     focusComposer: () => undefined,
     openSession: () => undefined,
     openAttention: () => undefined,
-    openReview: () => undefined,
     navigate: () => undefined,
     startTask: () => undefined,
     stopTask: () => undefined,
@@ -56,9 +54,9 @@ describe('space registry', () => {
       id: 'plugin-later', title: '插件页', description: '', icon: 'usage',
       group: 'primary', order: 30,
     });
-    expect(value.pagesInGroup('primary').map(page => page.id)).toEqual(['workspace', 'tasks', 'plugin-later']);
-    expect(value.pagesInGroup('more').map(page => page.id)).toEqual(['dashboard', 'usage']);
-    expect(value.pagesInGroup('secondary').map(page => page.id)).toEqual(['archive']);
+    expect(value.pagesInGroup('primary').map(page => page.id)).toEqual(['workspace', 'plugin-later']);
+    expect(value.pagesInGroup('secondary').map(page => page.id)).toEqual(['tasks']);
+    expect(value.pagesInGroup('more').map(page => page.id)).toEqual(['life', 'archive']);
   });
 
   it('only accepts navigation targets that are actually registered', () => {
@@ -70,8 +68,8 @@ describe('space registry', () => {
 
   it('uses the first registered settings section as the sidebar landing page', () => {
     const value = registry();
-    expect(value.defaultSettingsPage()).toBe('models');
-    expect(value.settingsSections().map(section => section.adminPage)).toEqual(['models', 'speech', 'vision']);
+    expect(value.defaultSettingsPage()).toBe('general');
+    expect(value.settingsSections().map(section => section.adminPage)).toEqual(['general', 'models', 'speech', 'vision']);
   });
 
   it('renders registered page bodies through the registry, not id conditionals', () => {
@@ -83,15 +81,7 @@ describe('space registry', () => {
 
     const tasks = value.page('tasks')?.render?.(context());
     expect(renderToStaticMarkup(createElement('div', null, tasks)))
-      .toContain('aria-label="任务计划"');
-
-    const dashboard = value.page('dashboard')?.render?.(context());
-    expect(renderToStaticMarkup(createElement('div', null, dashboard)))
-      .toContain('概览');
-
-    const usage = value.page('usage')?.render?.(context());
-    expect(renderToStaticMarkup(createElement('div', null, usage)))
-      .toContain('用量');
+      .toContain('aria-label="定时委托"');
   });
 
   it('passes shell actions and readiness into pages without pages knowing the shell', () => {
@@ -102,7 +92,8 @@ describe('space registry', () => {
       value.page('tasks')?.render?.(context({ bridge: {} as never }))));
     // 页面只拿到布尔式就绪语义，不自己判断连接对象
     expect(offline).toContain('disabled');
-    expect(online).not.toContain('发起委托" disabled');
+    expect(online).toContain('新建定时委托');
+    expect(online).not.toMatch(/disabled=""[^>]*>(?:(?!<\/button>).)*新建定时委托/);
   });
 });
 

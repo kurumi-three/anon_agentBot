@@ -1,0 +1,19 @@
+{
+  "id": "plugin-creator",
+  "name": "插件创作助手（Creator Mode）",
+  "description": "指导 Agent 按 PersonAI 规范在工作区编写、冒烟测试并加载本地 MCP 插件与内嵌 Skill。",
+  "version": "1.0.0",
+  "enabled": true,
+  "keywords": [
+    "插件",
+    "写插件",
+    "做插件",
+    "创建插件",
+    "开发插件",
+    "plugin",
+    "mcp",
+    "plugin.json",
+    "creator",
+    "skill"
+  ]
+}

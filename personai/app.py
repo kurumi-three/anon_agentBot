@@ -40,25 +40,10 @@ def acquire_instance_lock(data_dir):
 
 
 def _app_info_dialog(title: str, message: str) -> None:
-    """手动构造 QMessageBox.information 替代，避免深色主题下文字不可见。"""
-    from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QMessageBox
+    """使用与主题同步的现代圆角消息弹窗。"""
+    from personai.desktop.menu_style import show_themed_message_box
 
-    dialog = QMessageBox()
-    dialog.setWindowTitle(title)
-    dialog.setIcon(QMessageBox.Icon.Information)
-    dialog.setTextFormat(Qt.TextFormat.PlainText)
-    dialog.setText(message)
-    dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
-    dialog.setDefaultButton(QMessageBox.StandardButton.Ok)
-    dialog.setStyleSheet(
-        "QMessageBox{background:#2d2d30;color:#e8eaed}"
-        "QMessageBox QLabel{color:#e8eaed}"
-        "QMessageBox QPushButton{min-width:72px;min-height:28px;border:1px solid #5a5a5e;"
-        "border-radius:4px;background:#3c3c3c;color:#e8eaed;padding:0 16px}"
-        "QMessageBox QPushButton:hover{background:#505050;border-color:#7a7a7e}"
-    )
-    dialog.exec()
+    show_themed_message_box(title, message)
 
 
 def run() -> int:
@@ -96,10 +81,13 @@ def run() -> int:
 
     # Only recover after acquiring the data-directory lock and before any
     # windows or background services can create new work.
-    from personai.agent.host import get_agent_host
+    from personai.agent.host import assemble_agent_host
+    from personai.services.plugin_host_service import get_application_plugins
 
+    application_plugins = get_application_plugins()
+    host = assemble_agent_host(application_plugins.model_service, tool_hooks=application_plugins.host.tool_hooks)
     try:
-        recovery = get_agent_host().recover(stale_session_status="interrupted", local_only=True)
+        recovery = host.recover(stale_session_status="interrupted", local_only=True)
         _log.info("会话启动恢复：标记中断 %d 场，保留待核实 %d 场",
                   len(recovery["recovered"]), len(recovery["skippedSessionIds"]))
     except Exception:
@@ -111,8 +99,11 @@ def run() -> int:
     first_run_pending = first_run_needed()
     # 首次配置也在独立 Web 管理窗口完成，避免出现两套设置模型。
 
-    pet = PetWindow()
-    pet.show()
+    from .agent.harness import HarnessRuntime
+    from .config import is_companion_live2d_enabled
+    pet = PetWindow(harness=HarnessRuntime())
+    if is_companion_live2d_enabled():
+        pet.show()
 
     # GUI 线程卡死看门狗:桌宠是置顶窗口,主线程一卡,它盖住的那片屏幕
     # 会连带失去响应,而日志里什么都不会留下。独立线程盯心跳,超时打主线程栈。
@@ -137,14 +128,13 @@ def run() -> int:
 
     # 桌宠空间的能力协作运行管理；主桌宠仍然只有上面的 PetWindow 一个。
     workspace_manager = WorkspaceManager()
+    from personai.admin.workbench import set_workbench_coordinator
+
+    set_workbench_coordinator(workspace_manager)
     # 书桌笺巡检：往 .personai/desk/ 丢便签 = 派活（自动建任务卡并开工）。
     from .services.desk_watcher_service import DeskWatcherService
 
     desk_watcher = DeskWatcherService(workspace_manager)
-    # 自动验收：委托完成后由独立评审节点先审一遍（默认关闭，设置页开启）。
-    from .services.auto_review_service import AutoReviewService
-
-    auto_review = AutoReviewService()
     # 定时任务：到点发通知 / 写日记 / 建任务卡（触发与动作解耦）。
     from .services.scheduler_service import SchedulerService
 
@@ -152,8 +142,8 @@ def run() -> int:
     # 可选的本机/局域网 Agent API 与桌宠共用同一个进程内 AgentHost。
     # 默认关闭；启用后由独立 daemon 线程运行 Uvicorn，不占用 Qt 主线程。
     agent_api = get_agent_api_service()
-    from .services.qq_channel_service import get_qq_channel_service
-    qq_channel = get_qq_channel_service()
+    from .services.local_embedding_service import get_local_embedding_service
+    local_embeddings = get_local_embedding_service()
 
     # 托盘的「项目」窗切换活跃项目后，重启 watcher 去监听新项目；
     # 「模型设置」改了屏幕感知配置后，重启 vision_watcher 让其立即生效。
@@ -169,6 +159,7 @@ def run() -> int:
     from .services import notification_service
 
     notification_service.register_tray(tray)
+    tray.watch_health(application_plugins.health)
 
     from personai.perception.privacy_coordinator import PrivacyCoordinator
 
@@ -181,20 +172,25 @@ def run() -> int:
     lifecycle = ApplicationLifecycle()
     # 先拆可见 Qt/WebEngine，再停止所有生产新工作的服务，最后取消运行时。
     # 统一入口确保托盘退出、系统退出和测试触发都只执行一次。
+    lifecycle.add("启动任务接续", host.startup_continuation.stop)
     lifecycle.add("聊天和麦克风", pet.chat.shutdown)
+    lifecycle.add("桌宠语音播放", pet.shutdown_voice)
     lifecycle.add("托盘和桌宠空间", tray.shutdown)
     lifecycle.add("GUI 看门狗", ui_watchdog.stop)
     lifecycle.add("定时任务", scheduler.stop)
-    lifecycle.add("自动验收", auto_review.stop)
     lifecycle.add("书桌便签", desk_watcher.stop)
     lifecycle.add("环境感知", env.stop)
     lifecycle.add("屏幕感知", vision_watcher.stop)
     lifecycle.add("资源诊断", resource_monitor.stop)
     lifecycle.add("代码监听", code_watcher.stop)
     lifecycle.add("Agent API", agent_api.stop)
-    lifecycle.add("QQ 渠道", qq_channel.stop)
+    lifecycle.add("插件入站", application_plugins.stop_ingress)
+    lifecycle.add("命令作业", host.command_jobs.shutdown)
     lifecycle.add("任务运行时", workspace_manager.shutdown)
-    from .plugins.manager import shutdown_plugins
+    lifecycle.add("内置服务插件", application_plugins.shutdown)
+    lifecycle.add("本地向量服务", local_embeddings.stop)
+    from .common.event_bus import get_event_bus
+    from .plugins.manager import get_plugin_manager, shutdown_plugins
     lifecycle.add("插件进程", shutdown_plugins)
     lifecycle.add("Live2D", Live2DRenderer.instance().dispose)
     app.aboutToQuit.connect(lifecycle.shutdown)
@@ -204,12 +200,19 @@ def run() -> int:
     def _prune_sessions_once() -> None:
         try:
             from personai.agent import sessions as agent_sessions
+            from personai.common.scratch import DEFAULT_SCRATCH_RETENTION_DAYS, prune_scratch_dirs
             from .config import load_app_config
 
-            days = int(load_app_config().get("agentSessionRetentionDays", 60) or 0)
-            removed = agent_sessions.prune_old_sessions(keep_days=days)
+            cfg = load_app_config()
+            days = int(cfg.get("agentSessionRetentionDays", 60) or 0)
+            max_count = int(cfg.get("agentSessionMaxCount", 200) or 0)
+            removed = agent_sessions.prune_old_sessions(keep_days=days, max_count=max_count)
             if removed:
-                _log.info("会话保留策略：清理了 %d 场过期终态会话", removed)
+                _log.info("会话保留策略：清理了 %d 场过期或超限终态会话", removed)
+            scratch_days = int(cfg.get("scratchRetentionDays", DEFAULT_SCRATCH_RETENTION_DAYS) or 0)
+            pruned_files = prune_scratch_dirs(keep_days=scratch_days)
+            if pruned_files:
+                _log.info("临时草稿清理：移除了 %d 个过期 scratch 文件", pruned_files)
         except Exception as exc:  # noqa: BLE001 — 清理失败绝不影响启动
             _log.warning("会话清理跳过: %s", exc)
 
@@ -223,18 +226,34 @@ def run() -> int:
         # 首帧之前就退出了(托盘退出/秒关)时不再拉起任何后台线程
         if lifecycle.did_shutdown:
             return
-        for name, start in (
+        from .config import load_app_config
+
+        cfg = load_app_config()
+        # 本机桌宠默认保持零自动调用(不自启定时任务/B站冲浪/书桌巡检/断点续跑)，
+        # 24 小时挂机职责交给服务端 `main.py web`；仅当显式开启 desktopBackgroundAutomation 时才在桌面端跑。
+        auto_bg = bool(cfg.get("desktopBackgroundAutomation", False))
+        auto_resume = bool(cfg.get("desktopAutoResumeSessions", False))
+        services: list[tuple[str, object]] = [
+            ("社区插件事件", lambda: get_plugin_manager().start_events(get_event_bus())),
             ("代码监听", code_watcher.start),
-            ("书桌便签", desk_watcher.start),
-            ("自动验收", auto_review.start),
-            ("定时任务", scheduler.start),
             # 网络服务永远是可选能力，异常不能阻止桌宠主进程启动。
+            ("本地向量服务", local_embeddings.start_background),
             ("Agent API", agent_api.start),
-            ("QQ 渠道", qq_channel.start),
+            ("内置服务插件", application_plugins.start_background),
             ("环境感知", env.start),
-        ):
+        ]
+        if auto_bg:
+            services.extend(
+                [
+                    ("书桌便签", desk_watcher.start),
+                    ("定时任务", scheduler.start),
+                ]
+            )
+        if auto_resume:
+            services.append(("启动任务接续", host.startup_continuation.start))
+        for name, start in services:
             try:
-                start()
+                start()  # type: ignore[operator]
             except Exception as exc:  # noqa: BLE001
                 _log.error("%s 启动跳过 (%s)", name, type(exc).__name__)
         import threading as _threading
@@ -242,6 +261,22 @@ def run() -> int:
         _threading.Thread(
             target=_prune_sessions_once, name="session-prune", daemon=True
         ).start()
+
+    def _warm_interactive_surfaces() -> None:
+        # 桌宠首帧稳定后，在空闲期静默拉起本机回环设置服务；
+        # 隐藏工作台 WebEngine 默认不预热，避免开机拉起 Chromium GPU 进程与 Live2D 抢占上下文。
+        if lifecycle.did_shutdown:
+            return
+        import threading as _threading
+        from .config import load_app_config
+
+        _threading.Thread(
+            target=agent_api.warm_local_admin,
+            name="warm-local-admin",
+            daemon=True,
+        ).start()
+        if not first_run_pending and bool(load_app_config().get("desktopPrewarmWorkbench", False)):
+            tray.prewarm_task_canvas()
 
     def _start_vision_watcher() -> None:
         # 屏幕感知第一轮就要截图 + 调 vision 模型(vision 密钥读不到时还会加载
@@ -253,7 +288,8 @@ def run() -> int:
     QTimer.singleShot(400, _start_services)
     if first_run_pending:
         QTimer.singleShot(900, tray._open_web_admin)
-    QTimer.singleShot(2500, _start_vision_watcher)
+    QTimer.singleShot(1400, _warm_interactive_surfaces)
+    QTimer.singleShot(2800, _start_vision_watcher)
 
     # exec 返回后不走 QApplication 的 C++ 析构:开过 QWebEngineView 时,
     # Chromium 的全局清理偶发卡死在析构阶段(exec 已正常结束、界面全没了,

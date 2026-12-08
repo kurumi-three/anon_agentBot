@@ -14,9 +14,12 @@ threading.Event 做可被立即打断的 sleep（停止/重启时不必干等一
 from __future__ import annotations
 
 import json
+import os
 import threading
 from datetime import datetime, timezone, timedelta
 from typing import Optional
+
+import psutil
 
 from ..config import atomic_write_json, get_personai_dir
 from personai.common.runtime_status import now_iso, update_runtime_status
@@ -65,9 +68,13 @@ class VisionWatcherService:
         self._stop_event = threading.Event()
         self._paused = threading.Event()
         self._pause_revision = 0
+        self._process_started_at = psutil.Process(os.getpid()).create_time()
 
     def _write_status(self, **values) -> None:
         values.setdefault("paused", self._paused.is_set())
+        values.setdefault("running", bool(self._thread and self._thread.is_alive() and not self._stop_event.is_set()))
+        values["processId"] = os.getpid()
+        values["processStartedAt"] = self._process_started_at
         try:
             update_runtime_status("vision_watcher", values)
         except Exception as e:  # noqa: BLE001
@@ -77,6 +84,11 @@ class VisionWatcherService:
 
     def start(self) -> None:
         """按 sidecar-config.json 的 vision_watcher.enabled 决定是否真的启动。"""
+        # 同一时刻只允许一个截图线程:启动延迟期间 restart() 可能已先起了一份,
+        # 再起第二份时 stop() 只能停掉后者,前者会继续截图并请求视觉模型。
+        thread = self._thread
+        if thread is not None and thread.is_alive() and not self._stop_event.is_set():
+            return
         # 延迟导入：未装 mss/pillow 时不影响主程序启动，只是这个功能不可用。
         try:
             from personai.perception.vision_watcher.config import load_config
@@ -155,7 +167,7 @@ class VisionWatcherService:
     def _resolve_ocr():
         """本地 OCR 可用则返回服务实例;未装 rapidocr/加载失败返回 None。"""
         try:
-            from ..automation.ocr_service import get_ocr_service
+            from ..perception.ocr_service import get_ocr_service
         except Exception:  # noqa: BLE001
             return None
         service = get_ocr_service()

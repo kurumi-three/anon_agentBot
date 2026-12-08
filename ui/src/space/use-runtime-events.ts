@@ -8,8 +8,6 @@ const controlMessages: Record<string, string> = {
   'discussion.instruction.applied': '新要求已进入当前协作',
   'discussion.agent.retrying': '正在让指定能力帮手补充一轮',
   'discussion.reconverging': '主桌宠正在重新整理交付',
-  'agent.evaluation.started': '已开始验收',
-  'agent.evaluation.updated': '验收结论已更新',
 };
 
 /** Runtime events animate the UI; persisted session details remain authoritative. */
@@ -18,7 +16,7 @@ export function useRuntimeEvents(bridge: TaskBridgeClient | null, onNotice: (mes
   useEffect(() => {
     if (!bridge) return;
     return bridge.subscribeAgentEvents(event => {
-      if (event.type.startsWith('agent.runtime.')) dispatchLiveRun(event);
+      if (event.type.startsWith('agent.runtime.') || event.type === 'bridge.resync') dispatchLiveRun(event);
       if (controlMessages[event.type]) onNotice(controlMessages[event.type]);
     });
   }, [bridge, onNotice]);

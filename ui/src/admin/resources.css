@@ -1,20 +1,32 @@
 .resource-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.resource-row { display: flex; align-items: flex-start; gap: 18px; padding: 20px 0; border-bottom: 1px solid #edf0f4; }
+.resource-row { display: flex; align-items: flex-start; gap: 18px; padding: 20px 0; border-bottom: 1px solid var(--border); }
 .resource-row:last-child { border-bottom: 0; padding-bottom: 0; }
 .resource-main { flex: 1; min-width: 0; }
-.resource-main p { margin: 8px 0; line-height: 1.6; }
-.resource-path { overflow-wrap: anywhere; font-size: 13px; }
+.resource-main p { margin: 8px 0; line-height: 1.65; }
+.resource-path { overflow-wrap: anywhere; font-size: 12px; font-family: Consolas, "Cascadia Code", monospace; color: var(--muted); }
 .resource-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
 .resource-details { margin: 0; display: grid; gap: 12px; }
 .resource-detail { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 12px; }
-.resource-detail dt { color: #718096; }
-.resource-detail dd { margin: 0; overflow-wrap: anywhere; }
-.status-badge { display: inline-block; border-radius: 6px; padding: 4px 8px; background: #eef1f5; color: #53637a; font-size: 12px; font-weight: 500; white-space: nowrap; }
-.status-badge.good { background: #eaf6ee; color: #27653f; }
-.status-badge.bad { background: #fff0ee; color: #b42318; }
-.resource-extra { margin-top: 14px; color: #53637a; }
+.resource-detail dt { color: var(--secondary); font-size: 12px; }
+.resource-detail dd { margin: 0; overflow-wrap: anywhere; font-size: 13px; }
+.status-badge { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 3px 10px; background: var(--subtle); color: var(--secondary); border: 1px solid var(--border); font-size: 11px; font-weight: 500; white-space: nowrap; }
+.status-badge.good { background: var(--success-bg); color: var(--success); border-color: transparent; }
+.status-badge.bad { background: var(--danger-bg); color: var(--danger); border-color: transparent; }
+.resource-extra { margin-top: 12px; color: var(--secondary); font-size: 12px; }
 .resource-extra summary { cursor: pointer; }
-.resource-extra p { margin: 10px 0 0; }
-.resource-tags { display: flex; flex-wrap: wrap; gap: 6px; }
-.resource-tags span { color: #53637a; border: 1px solid #e1e6ee; padding: 3px 8px; border-radius: 5px; font-size: 12px; }
+.resource-extra p { margin: 8px 0 0; }
+.resource-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.resource-tags span { color: var(--secondary); background: var(--subtle); border: 1px solid var(--border); padding: 2px 8px; border-radius: 6px; font-size: 11px; }
 @media (max-width: 750px) { .resource-row { flex-direction: column; } }
+.skill-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+.skill-toolbar > input { flex: 1 1 220px; }
+.skill-folder-import { display: flex; flex: 2 1 320px; gap: 8px; align-items: center; }
+.skill-folder-import input { flex: 1; min-width: 0; }
+.skill-editor-panel { display: grid; gap: 14px; margin-bottom: 16px; }
+.skill-editor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 12px; }
+.skill-editor-grid label, .skill-editor-body { display: grid; gap: 6px; font-size: 12.5px; color: var(--secondary); }
+.skill-editor-body textarea { font-family: Consolas, "Cascadia Code", monospace; font-size: 12.5px; line-height: 1.55; }
+.skill-editor-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.skill-id-code { font-size: 11.5px; padding: 1px 6px; border-radius: 5px; background: var(--subtle); color: var(--secondary); }
+.skill-body-preview { margin: 8px 0 0; padding: 10px 12px; border-radius: 8px; background: var(--subtle); border: 1px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; max-height: 220px; overflow: auto; }
+.skill-dir-foot { margin: 16px 0 0; padding-top: 12px; border-top: 1px solid var(--border); font-size: 12px; }

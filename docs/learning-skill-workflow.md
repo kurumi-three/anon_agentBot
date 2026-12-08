@@ -1,5 +1,7 @@
 # 项目内的学习 Skill 工作流
 
+> 历史文档。这里记录的是已移除的内置学习工具。当前可在 [后台的知识包入口](admin-web.md) 启停学习知识包。
+
 教学行为由 `personai/skills/learning-system/SKILL.md` 和同目录 `references/` 管理。
 这是 PersonAI 桌宠使用的项目资源；读写操作仍由 `personai/learning/` 工具与数据库执行。
 

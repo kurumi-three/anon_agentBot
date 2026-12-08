@@ -2,21 +2,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AgentSessionCard, DashboardStats, Snapshot } from '../types';
 import type { TaskBridgeClient } from '../bridge';
-import { acceptanceRate, axisLabels, formatDuration, formatPercent, seriesValues, sortToolsByFailures, toolFailureRate } from '../lib/stats';
+import { axisLabels, formatDuration, formatPercent, seriesValues, sortToolsByFailures, toolFailureRate, toolSuccessRate } from '../lib/stats';
 import { sessionKindLabel, sessionStatusLabel, sessionTime, sessionTone, taskIsRunning } from '../lib/derive';
 import { LineChart } from './LineChart';
 import { SpaceIcon } from './SpaceNav';
 
 type Props = {
   bridge: TaskBridgeClient | null; snapshot: Snapshot;
-  sessions: AgentSessionCard[]; attentionCount: number; reviewCount: number;
+  sessions: AgentSessionCard[]; attentionCount: number;
   onCreate: () => void; onSession: (id: string) => void;
-  onAttention: () => void; onReview: () => void; onTasks: () => void; onArchive: () => void;
+  onAttention: () => void; onTasks: () => void; onArchive: () => void;
 };
 const RANGES = [7, 14, 30] as const;
 
-export function Dashboard({ bridge, snapshot, sessions, attentionCount, reviewCount,
-  onCreate, onSession, onAttention, onReview, onTasks, onArchive }: Props) {
+export function Dashboard({ bridge, snapshot, sessions, attentionCount,
+  onCreate, onSession, onAttention, onTasks, onArchive }: Props) {
   const [days, setDays] = useState<number>(14);
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [loading, setLoading] = useState(false);
@@ -57,8 +57,7 @@ export function Dashboard({ bridge, snapshot, sessions, attentionCount, reviewCo
       </div>
       <div className="overview-inbox" aria-label="待办快捷入口"><h3>接下来可以处理</h3>
         <button disabled={!attentionCount} onClick={onAttention}><SpaceIcon name="alert" size={17} /><span>需要你处理</span><strong>{attentionCount}</strong><SpaceIcon name="arrow" size={15} /></button>
-        <button disabled={!reviewCount} onClick={onReview}><SpaceIcon name="check" size={17} /><span>等待验收</span><strong>{reviewCount}</strong><SpaceIcon name="arrow" size={15} /></button>
-        <button onClick={onTasks}><SpaceIcon name="tasks" size={17} /><span>待处理委托</span><strong>{pending}</strong><SpaceIcon name="arrow" size={15} /></button>
+        <button onClick={onTasks}><SpaceIcon name="tasks" size={17} /><span>定时委托与计划</span><strong>{pending}</strong><SpaceIcon name="arrow" size={15} /></button>
       </div>
     </div>
     <div className="dashboard-toolbar"><div><h3>工作概况</h3><span className="dashboard-hint">累计状态与所选时间段统计分开展示</span></div>
@@ -92,7 +91,7 @@ export function Dashboard({ bridge, snapshot, sessions, attentionCount, reviewCo
         </button>)}{!sessions.length && <div className="chart-empty">还没有工作记录，发起一个新委托吧。</div>}</div>
       </article>
       <article className="dashboard-panel"><div className="panel-heading"><div><h3>执行质量</h3><p>所选 {days} 天内的现存记录</p></div></div>
-        <div className="quality-grid"><div><span>工具失败率</span><strong>{formatPercent(toolFailureRate(stats))}</strong></div><div><span>验收通过率</span><strong>{formatPercent(acceptanceRate(stats))}</strong></div></div>
+        <div className="quality-grid"><div><span>工具失败率</span><strong>{formatPercent(toolFailureRate(stats))}</strong></div><div><span>工具成功率</span><strong>{formatPercent(toolSuccessRate(stats))}</strong></div></div>
         <h4 className="tool-summary-title">工具调用 · 失败优先</h4>
         <div className="tool-summary">{tools.slice(0, 5).map(tool => <div key={tool.toolName}><span title={tool.toolName}>{tool.toolName}</span><small>{tool.runs} 次 · {tool.failures} 次失败 · {formatDuration(tool.avgDurationMs)}</small></div>)}</div>
         {!tools.length && <div className="chart-empty">{loading ? '读取中…' : '暂无工具统计'}</div>}

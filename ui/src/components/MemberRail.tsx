@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { type ReactNode } from 'react';
 import type {
   AgentPendingInteraction,
   AgentSessionCard,
@@ -6,8 +6,6 @@ import type {
   AgentTarget,
   Helper,
   KnowledgeCard,
-  InteractionDecision,
-  SessionEvaluation,
 } from '../types';
 import {
   compact,
@@ -20,7 +18,6 @@ import {
 import { stageActivityLabel, type StageSync } from '../lib/stage';
 import { PetAvatar } from './PetAvatar';
 import { SessionDiagnostics } from './SessionDiagnostics';
-import { EvaluationPanel, type EvaluationVerdict } from './EvaluationPanel';
 
 type MemberView = {
   id: string;
@@ -57,8 +54,6 @@ function memberStatus(
 // 当前任务的状态、人工操作和按需展开的历史资料。
 export function MemberRail(props: {
   context?: ReactNode;
-  taskContract?: import('../types').TaskContract;
-  artifacts?: import('../types').Artifact[];
   card: AgentSessionCard | null;
   stage: StageSync;
   coordinator: MemberView;
@@ -77,24 +72,10 @@ export function MemberRail(props: {
   onDeleteSession: (id: string) => void;
   deleteBusy: boolean;
   controllerUnavailable: boolean;
+  // Answered in the chat (InteractionCard); the rail only points there.
   waitingInteraction: AgentPendingInteraction | null;
-  interactionBusy: InteractionDecision | null;
-  onRespondInteraction: (decision: InteractionDecision, content: string) => void;
   onRetryAsTask: () => void;
   retryBusy: boolean;
-  // 验收
-  evaluation: SessionEvaluation | null;
-  evaluationHistory: SessionEvaluation[];
-  deliverable: string;
-  evaluationBusy: string | null;
-  onBeginEvaluation: (criteria: string[]) => void;
-  onSubmitEvaluation: (
-    verdict: EvaluationVerdict,
-    results: Array<Record<string, unknown>>,
-    summary: string,
-  ) => void;
-  onRework: (note: string) => void;
-  onAutoReview: () => void;
   // 成员操作
   canControl: boolean;
   controlBusy: string | null;
@@ -122,18 +103,8 @@ export function MemberRail(props: {
     knowledgeBusyId,
     controllerUnavailable,
     waitingInteraction,
-    interactionBusy,
-    onRespondInteraction,
     onRetryAsTask,
     retryBusy,
-    evaluation,
-    evaluationHistory,
-    deliverable,
-    evaluationBusy,
-    onBeginEvaluation,
-    onSubmitEvaluation,
-    onRework,
-    onAutoReview,
     canControl,
     controlBusy,
     onRetryAgent,
@@ -146,22 +117,10 @@ export function MemberRail(props: {
   } = props;
 
   const helperById = new Map(helpers.map((h) => [h.id, h]));
-  const [interactionNote, setInteractionNote] = useState('');
-  useEffect(() => {
-    setInteractionNote('');
-  }, [waitingInteraction?.interactionId]);
   const singleAgentSession = Boolean(card && ['agent', 'task', 'chat'].includes(card.kind));
   const activityLabel = card ? (sessionIsActive(card.status) ? stageActivityLabel(card.kind, stage) : sessionStatusLabel(card.status, card.kind)) : '';
   const taskKnowledge = card ? knowledge.filter(item => item.sessionId === card.id) : [];
   const historicalMembers = members.filter(member => member.id !== coordinator.id);
-  const interactionArguments =
-    waitingInteraction?.action.arguments &&
-    typeof waitingInteraction.action.arguments === 'object'
-      ? (waitingInteraction.action.arguments as Record<string, unknown>)
-      : {};
-  const interactionTarget = ['filename', 'path', 'task', 'uri', 'command']
-    .map((key) => interactionArguments[key])
-    .find((value) => typeof value === 'string' && value.trim());
 
   // ── 能力帮手资料卡 ──
   if (profileHelper && !waitingInteraction) {
@@ -261,18 +220,18 @@ export function MemberRail(props: {
       {card?.status === 'failed' && (
         <section className="rail-section warn-card failed">
           <div className="warn-title">重新发起</div>
-          <div className="warn-copy">检查上方诊断后，可将这份要求重新放回任务计划。</div>
+          <div className="warn-copy">检查上方诊断后，可将这份要求重新放回委托列表。</div>
           <button className="toolbar-btn tiny danger" onClick={onRetryAsTask} disabled={retryBusy}>
-            {retryBusy ? '放回中…' : '重新放回任务计划'}
+            {retryBusy ? '放回中…' : '重新放回委托列表'}
           </button>
         </section>
       )}
       {card?.status === 'cancelled' && (
         <section className="rail-section warn-card">
           <div className="warn-title">任务已取消</div>
-          <div className="warn-copy">可以基于这份记录重新放回任务计划再来一次。</div>
+          <div className="warn-copy">可以基于这份记录重新放回委托列表再来一次。</div>
           <button className="toolbar-btn tiny" onClick={onRetryAsTask} disabled={retryBusy}>
-            {retryBusy ? '放回中…' : '重新放回任务计划'}
+            {retryBusy ? '放回中…' : '重新放回委托列表'}
           </button>
         </section>
       )}
@@ -287,76 +246,10 @@ export function MemberRail(props: {
           <div className="warn-title">
             {waitingInteraction.title || 'Agent 正在等待你的确认'}
           </div>
-          <div className="warn-copy">
-            {waitingInteraction.message || '当前运行需要你确认后才能继续。'}
-          </div>
-          <div className="interaction-facts">
-            <span className={`risk-chip ${waitingInteraction.risk || 'medium'}`}>
-              {waitingInteraction.risk === 'high'
-                ? '高风险'
-                : waitingInteraction.risk === 'low'
-                  ? '低风险'
-                  : '需审查'}
-            </span>
-            <span className="interaction-action">
-              {String(waitingInteraction.action.name || '受控操作')}
-              {interactionTarget ? ` · ${String(interactionTarget)}` : ''}
-            </span>
-          </div>
-          {waitingInteraction.action.name === 'save_document' && <details className="eval-artifact-links">
-            <summary>查看待保存文档（deliverables 目录，仅新建）</summary>
-            <pre className="document-approval-preview">{String(interactionArguments.content || '').slice(0, 4000)}</pre>
-            {String(interactionArguments.content || '').length > 4000 && <small>这里只预览前 4000 字；授权将保存完整正文。不符合要求可点“要求修改”。</small>}
-          </details>}
-          <textarea
-            className="interaction-note"
-            value={interactionNote}
-            onChange={(event) => setInteractionNote(event.target.value)}
-            placeholder="需要调整时，在这里写下修改要求"
-            disabled={Boolean(interactionBusy)}
-          />
-          <div className="interaction-actions">
-            <button
-              className="toolbar-btn tiny primary"
-              onClick={() => onRespondInteraction('approve', '')}
-              disabled={Boolean(interactionBusy) || !bridgeReady}
-            >
-              {interactionBusy === 'approve' ? '允许中…' : '允许'}
-            </button>
-            <button
-              className="toolbar-btn tiny"
-              onClick={() => onRespondInteraction('revise', interactionNote.trim())}
-              disabled={Boolean(interactionBusy) || !interactionNote.trim() || !bridgeReady}
-            >
-              {interactionBusy === 'revise' ? '发送中…' : '要求修改'}
-            </button>
-            <button
-              className="toolbar-btn tiny danger"
-              onClick={() => onRespondInteraction('reject', interactionNote.trim())}
-              disabled={Boolean(interactionBusy) || !bridgeReady}
-            >
-              {interactionBusy === 'reject' ? '拒绝中…' : '拒绝'}
-            </button>
-          </div>
+          <div className="warn-copy">{waitingInteraction.type === 'question'
+            ? '问题在左侧对话的最下方。回答后，桌宠会继续本轮。'
+            : '确认卡在左侧对话的最下方，请在那里查看完整内容并选择允许或拒绝。'}</div>
         </section>
-      )}
-
-      {/* ── 验收：执行完成后才出现，与执行状态分开 ── */}
-      {card && card.kind !== 'chat' && card.status === 'completed' && (
-        <EvaluationPanel
-          taskContract={props.taskContract}
-          artifacts={props.artifacts}
-          card={card}
-          evaluation={evaluation}
-          history={evaluationHistory}
-          deliverable={deliverable}
-          busy={evaluationBusy}
-          bridgeReady={bridgeReady}
-          onBegin={onBeginEvaluation}
-          onSubmit={onSubmitEvaluation}
-          onRework={onRework}
-          onAutoReview={onAutoReview}
-        />
       )}
 
       {props.context}

@@ -8,7 +8,3 @@ export function taskContractDraft(scope: string, constraints: string, criteria: 
   }
   return { scope: scope.trim(), constraints: constraints.trim(), acceptanceCriteria };
 }
-
-export function originalCriteria(contract?: TaskContract): Array<{ id: string; label: string; required: boolean }> {
-  return (contract?.acceptanceCriteria || []).map((label, i) => ({ id: `contract-${i + 1}`, label, required: true }));
-}

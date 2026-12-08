@@ -24,22 +24,16 @@ _index_gate = threading.Lock()
 MAX_CONTEXT_CHARS = 3200
 
 
+def is_group_conversation() -> bool:
+    context = _context.get()
+    return bool(context and context.get('channel') == 'qq'
+                and str(context.get('scope') or '').startswith('qq:group:'))
+
+
 def _scope(session: dict, profile: dict) -> tuple[str, str]:
-    channel = str(profile.get('channel') or '')
-    workspace = str(session.get('workspace_id') or '')
-    if channel == 'pet':
-        channel = 'desktop'
-    if channel == 'qq':
-        # 好友（非主人）会话：记忆完全隔离到「该好友自己的命名空间」。
-        # 主人的长期记忆、偏好、事实对好友不可见；好友之间也互不可见。
-        sender = str(profile.get('senderId') or '')
-        if sender:
-            return channel, f'qq-friend:{sender}'
-        if not workspace.startswith('qq:'):
-            # Old/imported QQ sessions without a verified peer namespace stay local
-            # to that session. Channel metadata alone never grants cross-peer recall.
-            workspace = 'session:' + str(session.get('id') or '')
-    return channel, workspace
+    from personai.agent.session_identity import SessionIdentity
+    identity = SessionIdentity.from_session(session, profile)
+    return identity.channel, identity.memory_scope
 
 
 @contextmanager
@@ -62,7 +56,8 @@ def runtime_context(session_id: str, profile: dict | None, *, should_stop=lambda
 def capture_completed_turn(session_id: str, turn_id: str, profile: dict | None = None, *, index=True) -> bool:
     """Called only after Host durably finishes the turn. No LLM call here."""
     try:
-        if not memory_embeddings.load_settings()['recordEnabled']:
+        settings = memory_embeddings.load_settings()
+        if not settings['recordEnabled']:
             return False
         with agent_sessions.read_snapshot():
             turn = agent_sessions.get_turn(turn_id)
@@ -88,7 +83,7 @@ def capture_completed_turn(session_id: str, turn_id: str, profile: dict | None =
         inserted = memory_store.insert(session_id=session_id, turn_id=turn_id,
             channel=channel, scope=scope, created_at=turn['completed_at'] or turn['started_at'],
             user_text=user, assistant_text=answer)
-        if inserted and index and memory_embeddings.load_settings()['embeddingEnabled']:
+        if inserted and index and settings['embeddingEnabled']:
             schedule_index()
         return inserted
     except Exception as exc:
@@ -114,13 +109,16 @@ def _snippet(text: str, query: str, *, limit=1100) -> str:
 
 def recall(query: str, *, limit=4, exclude_turns=()) -> list[dict]:
     context = _context.get()
-    if context is None or context['should_stop']() or not query.strip() or not memory_embeddings.load_settings()['enabled']:
+    if context is None or context['should_stop']() or not query.strip():
+        return []
+    settings = memory_embeddings.load_settings()
+    if not settings['enabled']:
         return []
     try:
         lexical = memory_store.search(query, channel=context['channel'], scope=context['scope'], exclude_turns=exclude_turns)
         semantic = []
         try:
-            config = memory_embeddings.configured()
+            config = memory_embeddings.configured(settings=settings)
             # Queries are sent only when this scope has a matching vector index.
             if config and memory_store.has_vectors(config.key, channel=context['channel'], scope=context['scope']):
                 vectors = memory_embeddings.embed([redact_text(query, limit=2000)], config, query=True,
@@ -172,11 +170,14 @@ def build_context(query: str, *, exclude_turns=()) -> str:
     return header + '\n'.join(sections) if sections else ''
 
 
-def context_for_turn(query: str, session_id: str) -> str:
-    """Optional enrichment must never stop an otherwise usable conversation."""
+def context_for_turn(query: str, session_id: str, *, history_limit: int) -> str:
+    """Optional enrichment must never stop an otherwise usable conversation.
+
+    history_limit is the caller's short-term window; those turns are already in
+    the prompt and are excluded from recall.
+    """
     try:
-        from personai.agent.conversation import history_limit
-        recent = agent_sessions.list_conversation_messages(session_id, limit=history_limit())
+        recent = agent_sessions.list_conversation_messages(session_id, limit=history_limit)
         return build_context(query, exclude_turns={row['turn_id'] for row in recent})
     except Exception as exc:
         _log.info('本轮记忆上下文跳过（%s）', type(exc).__name__)
@@ -205,7 +206,9 @@ def _index_pending(*, root=None, batches=1, should_stop=lambda: False) -> int:
         current = memory_embeddings.configured(root=root)
         if current is None or current.key != config.key:
             break
-        rows = memory_store.unembedded(config.key, root=root)
+        # Small local CPU models process bounded batches within the indexing deadline.
+        from personai.memory.local_embeddings import uses_local_model
+        rows = memory_store.unembedded(config.key, root=root, limit=2 if uses_local_model(config) else 16)
         if not rows:
             break
         vectors = memory_embeddings.embed(['用户：' + row['user_text'] + '\n助手当时回复：' + row['assistant_text']

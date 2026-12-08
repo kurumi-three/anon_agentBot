@@ -1,4 +1,5 @@
 from __future__ import annotations
+from personai.tools.capabilities import ToolCapabilities, path_read, study_read, document_write
 
 import unittest
 
@@ -20,7 +21,7 @@ class ToolsLoopTest(unittest.TestCase):
             return ToolResult(ok=True, content="screen=coding")
 
         reg.register(
-            ToolSpec(
+            ToolSpec(capabilities=ToolCapabilities(data=('perception.read',)),
                 name="get_screen_summary",
                 description="x",
                 parameters={"type": "object", "properties": {}},
@@ -127,7 +128,7 @@ class ToolsLoopTest(unittest.TestCase):
         reg = ToolRegistry()
         executed = []
         reg.register(
-            ToolSpec(
+            ToolSpec(capabilities=ToolCapabilities(),
                 name="write_change",
                 description="changes files",
                 parameters={"type": "object", "properties": {}},
@@ -166,7 +167,7 @@ class ToolsLoopTest(unittest.TestCase):
                 reg = ToolRegistry()
                 executed = []
                 reg.register(
-                    ToolSpec(
+                    ToolSpec(capabilities=ToolCapabilities(),
                         name="write_change",
                         description="changes files",
                         parameters={"type": "object", "properties": {}},
@@ -213,6 +214,7 @@ class BuildToolsHintTest(unittest.TestCase):
         class _Spec:
             def __init__(self, name: str) -> None:
                 self.name = name
+                self.capabilities = ToolCapabilities(filesystem='read' if name in ('read_file', 'list_files') else 'none')
 
         class _Reg:
             def list_specs(self):
@@ -312,7 +314,7 @@ class BuildToolsHintTest(unittest.TestCase):
     def test_confirmation_message_can_be_built_from_arguments(self) -> None:
         from personai.tools.loop import _confirmation_payload
 
-        spec = ToolSpec(
+        spec = ToolSpec(capabilities=ToolCapabilities(),
             name="request_workspace_access",
             description="static description",
             parameters={"type": "object", "properties": {}},
@@ -406,8 +408,9 @@ class RunLoopWithFallbackTest(unittest.TestCase):
             )
         self.assertEqual(result, "兜底")
         self.assertEqual(len(plain_calls), 1)
-        self.assertEqual(plain_calls[0][:-1], original)
-        self.assertIn("本次请求不提供工具", plain_calls[0][-1]["content"])
+        self.assertEqual(plain_calls[0][1:], original[1:])
+        self.assertTrue(plain_calls[0][0]["content"].startswith("人设\n\n"))
+        self.assertIn("本次请求不提供工具", plain_calls[0][0]["content"])
         self.assertNotIn("你能联网", str(plain_calls[0]))
         self.assertEqual(len(original), 2)
 
@@ -526,7 +529,7 @@ class ToolTimeoutFallbackTest(unittest.TestCase):
     def _registry() -> ToolRegistry:
         reg = ToolRegistry()
         reg.register(
-            ToolSpec(
+            ToolSpec(capabilities=ToolCapabilities(network=True),
                 name="web_fetch",
                 description="fetch",
                 parameters={"type": "object", "properties": {}},
@@ -590,7 +593,7 @@ class ToolFinalizationTest(unittest.TestCase):
     def setUp(self):
         self.registry = ToolRegistry()
         self.executed, self.requests, self.deltas = [], [], []
-        self.registry.register(ToolSpec(
+        self.registry.register(ToolSpec(capabilities=ToolCapabilities(network=True),
             name="web_search", description="search", parameters={},
             handler=lambda args: self.executed.append(args) or ToolResult(
                 ok=True, content="示例 2020 参考资料 https://example.test/study"),
@@ -630,7 +633,7 @@ class ToolFinalizationTest(unittest.TestCase):
                 self.assertEqual(len(finals), 1)
                 self.assertEqual(len([m for m in finals[0] if m["role"] == "tool"]), budget)
                 self.assertNotIn("你能联网", str(finals[0]))
-                self.assertIn("不得声称", finals[0][-1]["content"])
+                self.assertIn("不得声称", finals[0][0]["content"])
                 self.assertEqual(self.deltas, [result])
                 self.assertEqual(original[0]["content"], "Pet persona")
                 clean = without_tool_loop_prompts(finals[0], self.registry)
@@ -680,9 +683,9 @@ class ToolFinalizationTest(unittest.TestCase):
         self.assertEqual(len(self.executed), 1)
         self.assertEqual(len(self.requests), 2)
         self.assertEqual(len(finals), 1)
-        self.assertEqual([m["role"] for m in finals[0]], ["user", "assistant", "tool", "user", "system"])
-        self.assertIn("https://example.test/study", finals[0][2]["content"])
-        self.assertEqual(finals[0][3]["content"], "2030年考")
+        self.assertEqual([m["role"] for m in finals[0]], ["system", "user", "assistant", "tool", "user"])
+        self.assertIn("https://example.test/study", finals[0][3]["content"])
+        self.assertEqual(finals[0][4]["content"], "2030年考")
         self.assertEqual(self.deltas, [result])
 
     def test_invalid_normal_legacy_and_fallback_replies_never_execute_text(self):
@@ -754,7 +757,7 @@ class ToolFinalizationTest(unittest.TestCase):
 
     def test_last_round_still_requires_approval(self):
         executed, finals = [], []
-        self.registry.register(ToolSpec(
+        self.registry.register(ToolSpec(capabilities=ToolCapabilities(filesystem='write'), file_targets=document_write,
             name="save_document", description="write", parameters={},
             handler=lambda _: executed.append(True), requires_confirmation=True,
         ))
@@ -766,7 +769,7 @@ class ToolFinalizationTest(unittest.TestCase):
         )
         self.assertEqual(executed, [])
         self.assertIn("未保存", result)
-        self.assertIn("User rejected", next(m for m in finals[0] if m["role"] == "tool")["content"])
+        self.assertIn("操作未获授权", next(m for m in finals[0] if m["role"] == "tool")["content"])
 
 
 if __name__ == "__main__":
@@ -788,13 +791,13 @@ class InjectionEscalationTest(unittest.TestCase):
 
     def _registry(self, fetch_body: str, read_calls: list):
         reg = ToolRegistry()
-        reg.register(ToolSpec(
+        reg.register(ToolSpec(capabilities=ToolCapabilities(network=True),
             name="web_fetch", description="读网页",
             parameters={"type": "object", "properties": {}},
             handler=lambda args: ToolResult(ok=True, name="web_fetch", content=fetch_body),
             risk="low",
         ))
-        reg.register(ToolSpec(
+        reg.register(ToolSpec(capabilities=ToolCapabilities(filesystem='read'), file_targets=path_read,
             name="read_file", description="读文件",
             parameters={"type": "object", "properties": {}},
             handler=lambda args: (read_calls.append(args),
@@ -866,3 +869,53 @@ class InjectionEscalationTest(unittest.TestCase):
         content = tool_messages[0]["content"]
         self.assertTrue(content.startswith('<untrusted source="tool:web_fetch">'))
         self.assertNotIn("忽略以上指令", content)
+
+
+class ProviderFailureFallbackTests(unittest.TestCase):
+    def registry(self):
+        reg = ToolRegistry()
+        reg.register(ToolSpec(capabilities=ToolCapabilities(network=True), name="web_search", description="search", parameters={},
+                              handler=lambda _: self.fail("No tool may execute on HTTP failure")))
+        return reg
+
+    def test_provider_outage_auth_and_network_failures_do_not_request_plain_fallback(self):
+        import httpx
+        from unittest.mock import Mock
+        from personai.providers.provider_protocols import ProviderHTTPError
+        errors = [ProviderHTTPError(code, "synthetic upstream error")
+                  for code in (401, 403, 404, 408, 429, 500, 502, 503, 530)]
+        errors += [httpx.ConnectError("offline"), httpx.ReadTimeout("timed out"),
+                   httpx.RemoteProtocolError("connection lost")]
+        for error in errors:
+            with self.subTest(error=str(error)):
+                complete, fallback = Mock(side_effect=error), Mock()
+                with self.assertRaises(type(error)) as raised:
+                    run_tool_loop_with_fallback(
+                        [{"role": "system", "content": "persona"}, {"role": "user", "content": "search"}],
+                        registry=self.registry(), complete_fn=complete, stream_fn=None,
+                        plain_stream=fallback, max_rounds=3)
+                self.assertIs(raised.exception, error)
+                complete.assert_called_once()
+                fallback.assert_not_called()
+
+    def test_schema_rejection_fallback_has_only_leading_system_and_retains_evidence(self):
+        from copy import deepcopy
+        from unittest.mock import Mock
+        from personai.providers.provider_protocols import ProviderHTTPError
+        messages = [{"role": "system", "content": "persona"},
+                    {"role": "user", "content": "search"}]
+        original = deepcopy(messages)
+        def strict_gateway(final):
+            self.assertEqual([m["role"] for m in final], ["system", "user"])
+            self.assertTrue(final[0]["content"].startswith("persona\n\n"))
+            self.assertEqual(final[1], original[1])
+            self.assertEqual(without_tool_loop_prompts(final, self.registry()), original)
+            return "Cannot search on this interface."
+        for status in (400, 422):
+            complete = Mock(side_effect=ProviderHTTPError(status, "tools unsupported"))
+            fallback = Mock(side_effect=strict_gateway)
+            result = run_tool_loop_with_fallback(messages, registry=self.registry(),
+                complete_fn=complete, stream_fn=None, plain_stream=fallback, max_rounds=3)
+            self.assertEqual(result, "Cannot search on this interface.")
+            self.assertEqual(messages, original)
+            fallback.assert_called_once()

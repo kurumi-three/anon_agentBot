@@ -44,6 +44,34 @@ DEFAULT_WS_QUEUE_SIZE = 256
 DEFAULT_WS_TICKET_TTL = 30.0
 WS_HEARTBEAT_SECONDS = 20.0
 
+
+def _upload_limit(method: str, path: str) -> tuple[int, bool] | None:
+    """(byte limit, streamed) for authenticated routes that accept large bodies.
+
+    Streamed endpoints write to disk and enforce the same limit while reading,
+    so the guard checks Content-Length but does not buffer the body in memory.
+    """
+    if method != "POST":
+        return None
+    from personai.plugins import package_hooks
+    limit = package_hooks.upload_limit(path)  # installed plugin packages (0014)
+    if limit is not None:
+        return limit
+    if path == API_PREFIX + "/admin/restore/preview":
+        from personai.backups.archive import MAX_UPLOAD
+        return MAX_UPLOAD, True
+    if path == API_PREFIX + "/admin/appearance/live2d/import":
+        from personai.desktop.live2d_library import MAX_ARCHIVE_BYTES
+        return MAX_ARCHIVE_BYTES, True
+    if path == API_PREFIX + "/admin/skills/import":
+        from personai.prompts.skill_loader import MAX_SKILL_ARCHIVE_BYTES
+        return MAX_SKILL_ARCHIVE_BYTES, True
+    if path == API_PREFIX + "/workbench/rpc":
+        return 512 * 1024, False
+    if path == API_PREFIX + "/workbench/upload-image":
+        return 16 * 1024 * 1024, False
+    return None
+
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _BEARER_VALUE_RE = re.compile(
     r"(?i)\bbearer\s+[A-Za-z0-9._~+\-/=]{8,}"
@@ -55,18 +83,44 @@ _CREDENTIAL_VALUE_RE = re.compile(
 _EVENT_TYPES = {
     "agent.runtime.started",
     "agent.runtime.delta",
+    "agent.runtime.reasoning",
     "agent.runtime.interaction",
     "agent.runtime.error",
     "agent.runtime.finished",
+    "agent.interaction.responded",
     "agent.message.created",
     "agent.session.created",
+    "agent.session.policy_changed",
+    "agent.session.deleted",
     "agent.session.cancel_requested",
+    "agent.session.control_dispatched",
+    "agent.session.control_ready",
     "agent.session.finished",
+    "agent.session.status_changed",
     "agent.turn.started",
     "agent.turn.finished",
+    "agent.turn.cancel_requested",
     "agent.handoff.created",
     "agent.handoff.updated",
     "agent.resource.shared",
+    "agent.command.created",
+    "agent.command.updated",
+    "agent.tool.updated",
+    "agent.tool.output",
+    "agent.thought.updated",
+    "agent.widget.updated",
+    "agent.job.updated",
+    "agent.artifact.updated",
+    "discussion.instruction.requested",
+    "discussion.instruction.applied",
+    "discussion.pause.requested",
+    "discussion.paused",
+    "discussion.resume.requested",
+    "discussion.resumed",
+    "discussion.agent.retry_requested",
+    "discussion.agent.retrying",
+    "discussion.reconverge.requested",
+    "discussion.reconverging",
     "task.created",
     "task.updated",
     "task.started",
@@ -74,6 +128,9 @@ _EVENT_TYPES = {
     "task.failed",
     "task.stopped",
     "task.removed",
+    "knowledge.updated",
+    "admin.settings_changed",
+    "service.health.changed",
 }
 _SENSITIVE_KEYS = {
     "apikey",
@@ -135,9 +192,9 @@ def _request_id(request: Request) -> str:
 def _known_redact_values(api_token: str) -> tuple[str, ...]:
     values = {str(api_token or "")}
     try:
-        from personai.providers import provider_client
+        from personai.providers import model_config
 
-        for provider in provider_client.load_providers():
+        for provider in model_config.load_providers():
             values.add(str(getattr(provider, "api_key", "") or ""))
     except Exception:
         pass
@@ -876,10 +933,12 @@ def create_agent_api_app(
                 response.headers["WWW-Authenticate"] = "Bearer"
                 response.headers["Connection"] = "close"
                 return response
+        upload = _upload_limit(request.method, request.url.path)
+        body_limit, streamed = upload if upload else (request_limit, False)
         content_length = request.headers.get("content-length")
         if content_length:
             try:
-                too_large = int(content_length) > request_limit
+                too_large = int(content_length) > body_limit
             except ValueError:
                 too_large = False
             if too_large:
@@ -887,21 +946,28 @@ def create_agent_api_app(
                     request,
                     413,
                     "request_too_large",
-                    f"Request body must not exceed {request_limit} bytes",
+                    f"Request body must not exceed {body_limit} bytes",
                 )
                 response.headers["X-Request-ID"] = _request_id(request)
                 response.headers["Connection"] = "close"
                 return response
+        if streamed:
+            # Authentication already passed; the endpoint streams the body to disk.
+            response = await call_next(request)
+            response.headers["X-Request-ID"] = _request_id(request)
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            return response
         chunks: list[bytes] = []
         received = 0
         async for chunk in request.stream():
             received += len(chunk)
-            if received > request_limit:
+            if received > body_limit:
                 response = _failure(
                     request,
                     413,
                     "request_too_large",
-                    f"Request body must not exceed {request_limit} bytes",
+                    f"Request body must not exceed {body_limit} bytes",
                 )
                 response.headers["Connection"] = "close"
                 return response
@@ -1056,6 +1122,28 @@ def create_agent_api_app(
         if detail is None:
             raise ApiProblem(404, "session_not_found", "The session was not found")
         return _success(request, detail)
+
+    @app.get(f"{API_PREFIX}/sessions/{{session_id}}/turns/{{turn_id}}/trace")
+    async def turn_trace(session_id: str, turn_id: str, request: Request,
+                         _: AuthContext = Depends(require_auth)):
+        query = request.query_params
+        trace = await run_in_threadpool(
+            sessions.get_turn_trace, session_id, turn_id,
+            after=_integer(query.get('after'), 'after', default=0, minimum=0, maximum=2_147_483_647),
+            limit=_integer(query.get('limit'), 'limit', default=100, minimum=1, maximum=200),
+        )
+        if trace is None:
+            raise ApiProblem(404, 'turn_not_found', 'The turn was not found in this session')
+        return _success(request, trace)
+
+    @app.get(f"{API_PREFIX}/sessions/{{session_id}}/turns/{{turn_id}}/diagnostics")
+    async def turn_diagnostics(session_id: str, turn_id: str, request: Request,
+                               _: AuthContext = Depends(require_auth)):
+        from personai.agent.diagnostics import turn_diagnostics as report
+        data = await run_in_threadpool(report, session_id, turn_id)
+        if data is None:
+            raise ApiProblem(404, 'turn_not_found', 'The turn was not found in this session')
+        return _success(request, data)
 
     @app.get(f"{API_PREFIX}/sessions/{{session_id}}/updates")
     async def session_updates(
@@ -1535,8 +1623,15 @@ def create_agent_api_app(
     def admin_success(request, data):
         return _success(request, admin_sanitizer(data))
 
-    register_admin_routes(app, require_auth=require_auth, success=admin_success,
-                          sanitizer=admin_sanitizer, tasks=tasks)
+    register_admin_routes(
+        app,
+        require_auth=require_auth,
+        success=admin_success,
+        sanitizer=admin_sanitizer,
+        tasks=tasks,
+        host=agent_host,
+        redact_values_fn=lambda: _known_redact_values(expected_token),
+    )
     register_admin_static(app, ui_dir=admin_ui_dir)
     return app
 

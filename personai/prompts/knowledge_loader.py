@@ -1,13 +1,16 @@
 """用户本地 knowledge/ 目录：加载、关键词打分、注入 system 提示词。
 
-与 pack 不同：knowledge/ 在仓库根（与 roles/ 同级），是用户自己的笔记/
-项目约定；packs 是可开关的领域扩展包。本模块**不做向量检索**，
-只用标题 + 路径 + 正文片段关键词打分，命中后截断注入。
+与标准技能（`.personai/skills/<id>/SKILL.md`）的分工：
+  - `knowledge/` 放「是什么」——用户自己的背景笔记、项目约定与 GitHub 项目精读笔记
+    （`knowledge/learned/`，同时兼容历史留存笔记），命中后直接摘录背景片段；
+  - `.personai/skills/` 放「怎么做」——可复用的方法论/工作流/SOP（含 `learn_skill`
+    自学的技能），只在提示词放一行索引，由模型按需 `read_file` 读取正文。
 
 目录约定（可递归）：
   knowledge/
     assistant/*.md
     project-notes/*.md
+    learned/*.md
     ...
 
 缺失目录或空消息 → 返回空串，绝不抛到对话链路。

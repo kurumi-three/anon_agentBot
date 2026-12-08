@@ -1,0 +1,160 @@
+/* Unified centered confirm modal (modeled after DeepSeek Harness ui-primitives Modal).
+   Uses CSS variable fallbacks so it adapts cleanly in both the workspace (styles.css)
+   and embedded admin pages (admin.css) across light and dark themes. */
+
+.pai-modal-root {
+  position: fixed;
+  inset: 0;
+  z-index: 1500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.pai-modal-mask {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 18, 26, 0.34);
+}
+
+.pai-modal-dialog {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: min(392px, 100%);
+  padding: 0 0 22px;
+  overflow: hidden;
+  border: 1px solid var(--line, var(--border, rgba(15, 23, 42, 0.12)));
+  border-radius: 20px;
+  background: var(--panel, var(--surface, #ffffff));
+  color: var(--ink, var(--text, #111827));
+  box-shadow: 0 20px 48px rgba(15, 23, 42, 0.22), 0 4px 12px rgba(15, 23, 42, 0.08);
+  animation: pai-modal-pop 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes pai-modal-pop {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.pai-modal-content {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+.pai-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 20px 14px 10px 24px;
+}
+
+.pai-modal-title {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+  color: var(--ink, var(--text, #111827));
+}
+
+.pai-modal-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted, #64748b);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.pai-modal-close:hover {
+  background: var(--panel-soft, var(--bg-subtle, rgba(15, 23, 42, 0.06)));
+  color: var(--ink, var(--text, #111827));
+}
+
+.pai-modal-description {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 24px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--muted, #475569);
+}
+
+.pai-modal-description p {
+  margin: 0;
+}
+
+.pai-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0 24px;
+}
+
+.pai-modal-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line, var(--border, rgba(15, 23, 42, 0.14)));
+  background: var(--panel-soft, var(--bg-subtle, #f8fafc));
+  color: var(--ink, var(--text, #111827));
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.pai-modal-btn:hover {
+  background: var(--panel, var(--surface, #ffffff));
+  border-color: var(--line-strong, var(--border-strong, rgba(15, 23, 42, 0.24)));
+}
+
+.pai-modal-btn:focus-visible {
+  outline: 2px solid var(--brand, var(--accent, #2563eb));
+  outline-offset: 2px;
+}
+
+.pai-modal-btn.danger {
+  border-color: rgba(220, 38, 38, 0.32);
+  background: rgba(220, 38, 38, 0.09);
+  color: var(--danger, #dc2626);
+}
+
+.pai-modal-btn.danger:hover {
+  border-color: var(--danger, #dc2626);
+  background: var(--danger, #dc2626);
+  color: #ffffff;
+}
+
+.pai-modal-btn.primary {
+  border-color: var(--brand, var(--accent, #2563eb));
+  background: var(--brand, var(--accent, #2563eb));
+  color: #ffffff;
+}
+
+.pai-modal-btn.primary:hover {
+  filter: brightness(1.06);
+}

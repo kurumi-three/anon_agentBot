@@ -1736,9 +1736,9 @@ cargo doc --manifest-path anon_harness/Cargo.toml --no-deps --open
 实测输出（2026-11-15，默认构建，`cargo build` 后跑 `-- __none__` 只走启动链路）：
 
 ```text
-[07:13:39] [INFO ] [host] 数据目录：/home/hanhan/.harness
-[07:13:39] [INFO ] [host] 配置：/home/hanhan/.harness/config.json
-[07:13:39] [INFO ] [host] 沙箱：文件围栏 workspace-write（工作区 /home/hanhan/.harness/workspace）
+[07:13:39] [INFO ] [host] 数据目录：/home/example/.harness
+[07:13:39] [INFO ] [host] 配置：/home/example/.harness/config.json
+[07:13:39] [INFO ] [host] 沙箱：文件围栏 workspace-write（工作区 /home/example/.harness/workspace）
 [07:13:39] [INFO ] [host] 内置启动代理：tui
 [07:13:39] [INFO ] [host] 内置工具：read_file、write_file
 [07:13:39] [INFO ] [host] 已加载插件：hello

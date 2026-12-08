@@ -52,11 +52,16 @@ docs/.vitepress/cache/
 
 # 本地设计与代理工作状态
 .superpowers/
+.workbuddy/
 
 # Python / Windows release artifacts
 build/
 dist/
 release/
+*.tar.gz
+
+# Local Docker Compose runtime volume (contains .personai secrets and SQLite DBs)
+/data/
 
 # 学习资料(个人内容,不进版本库;保留 README 说明)
 study/*
@@ -73,7 +78,8 @@ study/*
 # Local knowledge notes (including automatically learned notes)
 /knowledge/
 
-# Local tests, verification scripts and their reports
+# Local tests, verification scripts and their reports.
+# Audited, sanitized public CI suites are explicitly allowlisted below.
 test_*.py
 *_test.py
 *.test.ts
@@ -84,7 +90,13 @@ test_*.py
 *.spec.tsx
 *.spec.js
 *.spec.jsx
-tests/
+tests/*
+!tests/ci/
+!tests/ci/**
+tests/ci/**/__pycache__/
+tests/ci/**/*.py[cod]
+!ui/src/**/*.test.ts
+!ui/src/**/*.test.tsx
 __tests__/
 /tools/run_tests.py
 /tools/smoke_*.py
@@ -96,3 +108,6 @@ htmlcov/
 coverage/
 test-results/
 playwright-report/
+# Verification reports stay local; lasting conclusions go into the formal docs.
+/docs/reviews/
+/docs/*-report.md

@@ -4,9 +4,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
-from personai.agent import file_permissions, evaluation as agent_evaluation, sessions as agent_sessions
+from personai.agent import duration_estimates, file_changes, file_permissions, sessions as agent_sessions
 from personai.common import event_bus
 from personai.agent.host import get_agent_host
 from personai.agent.runtime import (
@@ -45,6 +45,7 @@ _SESSION_EVENT_TYPES = {
     "agent.message.created",
     "agent.runtime.started",
     "agent.runtime.delta",
+    "agent.runtime.reasoning",
     "agent.runtime.interaction",
     "agent.runtime.error",
     "agent.runtime.finished",
@@ -52,11 +53,13 @@ _SESSION_EVENT_TYPES = {
     "agent.handoff.created",
     "agent.handoff.updated",
     "agent.resource.shared",
-    "agent.evaluation.started",
-    "agent.evaluation.updated",
     "agent.command.created",
     "agent.command.updated",
     "agent.tool.updated",
+    "agent.tool.output",
+    "agent.thought.updated",
+    "agent.widget.updated",
+    "agent.job.updated",
     "agent.artifact.updated",
     "discussion.instruction.requested",
     "discussion.instruction.applied",
@@ -131,16 +134,17 @@ def _card(session: dict) -> dict:
         limit=500,
     )
     command_stats = agent_sessions.session_command_stats(session_id)
-    evaluation = agent_evaluation.project(
-        agent_evaluation.get(session_id),
-        session=session,
-        latest_version=stats["latestVersion"],
-    )
     pending_interactions = get_agent_host().list_pending_interactions(
         root_session_id=root_session_id,
     )
+    spec = agent_sessions.get_harness_spec(session_id)
+    conversation = spec.get("conversation") if isinstance(spec, dict) else None
     return {
         **session,
+        # The saved chat channel ("desktop", "pet", "qq", ...): the pet space
+        # lists outside channels in their own group, apart from project work.
+        "channel": str(conversation.get("channel") or "") if isinstance(conversation, dict) else "",
+        "taskOrigin": str(spec.get("taskOrigin") or "") if isinstance(spec, dict) else "",
         "participants": participants,
         "participantCount": len(participants),
         "childCount": len(children),
@@ -169,7 +173,6 @@ def _card(session: dict) -> dict:
         "errorReason": _error_reason(latest_error),
         "cancellable": get_agent_host().has_runtime(session_id),
         "controllable": get_agent_host().can_control_session(session_id),
-        "evaluation": evaluation,
         **stats,
     }
 
@@ -360,6 +363,19 @@ def restore_session(session_id: str) -> Optional[dict]:
     return _card(session) if session else None
 
 
+def rename_session(session_id: str, title: str) -> Optional[dict]:
+    session = agent_sessions.rename_session(session_id, title)
+    if session is None:
+        return None
+    card = _card(session)
+    event_bus.publish(
+        "agent.session.status_changed",
+        {"sessionId": str(session.get("id") or ""), "session": card},
+        source="session_service",
+    )
+    return card
+
+
 def list_archived(*, limit: int = 50) -> list[dict]:
     return [
         _card(session)
@@ -438,14 +454,12 @@ def get_session_detail(
     )
     stats = agent_sessions.message_stats(session_id)
     next_version = messages[-1]["version"] if messages else safe_after
-    evaluation_history = [
-        agent_evaluation.project(
-            item, session=session, latest_version=stats["latestVersion"],
-        )
-        for item in agent_evaluation.list_history(session_id)
-    ]
     from personai.agent import tool_evidence
     evidence_page = tool_evidence.page(session_id)
+    harness_spec = agent_sessions.get_harness_spec(session_id)
+    duration_estimate = duration_estimates.session_estimate(session, turns, harness_spec, participants)
+    if pending_interactions:
+        duration_estimate = None
     try:
         file_policy, file_policy_error = file_permissions.get(session_id), ''
     except (ValueError, OSError) as exc:
@@ -455,10 +469,10 @@ def get_session_detail(
         "filePolicy": file_policy,
         "filePolicyError": file_policy_error,
         "cancellable": get_agent_host().has_runtime(session_id),
-        "harnessSpec": agent_sessions.get_harness_spec(session_id),
+        "harnessSpec": harness_spec,
+        "durationEstimate": duration_estimate,
+        "fileChangeCounts": file_changes.turn_counts(session_id, turns),
         "controllable": get_agent_host().can_control_session(session_id),
-        "evaluation": evaluation_history[0] if evaluation_history else None,
-        "evaluationHistory": evaluation_history,
         "toolExecutions": evidence_page,
         "participants": participants,
         "turns": turns,
@@ -487,6 +501,19 @@ def get_session_detail(
             "pendingInteractions": len(pending_interactions),
         },
     }
+
+
+@agent_sessions.read_snapshot()
+def get_turn_trace(session_id: str, turn_id: str, *, after: int = 0, limit: int = 100) -> Optional[dict]:
+    turn = agent_sessions.get_turn(turn_id)
+    if turn is None or turn['session_id'] != session_id:
+        return None
+    page_size = max(1, min(int(limit), 200))
+    events = agent_sessions.list_turn_events(turn_id, after=after, limit=page_size)
+    cursor = events[-1]['sequence'] if events else max(0, int(after))
+    has_more = bool(agent_sessions.list_turn_events(turn_id, after=cursor, limit=1))
+    return {'sessionId': session_id, 'turnId': turn_id, 'events': events,
+            'nextSequence': cursor, 'hasMore': has_more}
 
 
 @agent_sessions.read_snapshot()
@@ -519,18 +546,8 @@ def get_session_updates(
     }
 
 
-def get_session_evaluation(session_id: str) -> Optional[dict]:
-    """Return the newest acceptance record, flagged stale if output moved on."""
-    return agent_evaluation.resolve(session_id)
-
-
-def list_session_evaluations(session_id: str) -> list[dict]:
-    """Return every acceptance record of a session, newest first."""
-    return agent_evaluation.resolve_history(session_id)
-
-
 def _latest_deliverable(session_id: str, latest_version: int) -> str:
-    """The text a reviewer judges: the final summary, else the last reply."""
+    """The final summary, else the last reply."""
     if latest_version <= 0:
         return ""
     window = agent_sessions.list_messages(
@@ -556,21 +573,9 @@ def _clip(text: str, limit: int) -> str:
     return value[: max(0, limit - 1)].rstrip() + "…"
 
 
-_VERDICT_LABELS = {
-    "accepted": "通过",
-    "rejected": "未通过",
-    "blocked": "受阻",
-    "evaluating": "验收中",
-}
-
-
 @agent_sessions.read_snapshot()
 def build_rework_request(session_id: str, *, note: str = "") -> dict:
-    """Compose a new delegation that carries the old ask, result and verdict.
-
-    Nothing is created here: the caller decides whether to make the task and
-    the user decides whether to start it. The source session is untouched.
-    """
+    """Compose a follow-up delegation carrying the old ask and result."""
     normalized = str(session_id or "").strip()
     session = agent_sessions.get_session(normalized)
     if session is None:
@@ -582,95 +587,44 @@ def build_rework_request(session_id: str, *, note: str = "") -> dict:
         spec.get("objective") or session.get("topic") or session.get("title") or ""
     ).strip()
     base_title = str(session.get("title") or spec.get("title") or objective[:40]).strip()
-    for prefix in ("返工：", "重试："):
+    for prefix in ("返工：", "重试：", "后续："):
         if base_title.startswith(prefix):
             base_title = base_title[len(prefix):].strip()
     stats = agent_sessions.message_stats(normalized)
     deliverable = _latest_deliverable(normalized, int(stats["latestVersion"]))
-    evaluation = agent_evaluation.project(
-        agent_evaluation.get(normalized),
-        session=session,
-        latest_version=stats["latestVersion"],
-    )
     parts = [f"【原要求】\n{objective or '（未记录）'}"]
+    from personai.agent import artifacts as agent_artifacts
     from personai.agent.contract import normalize_contract, contract_prompt
     contract = normalize_contract(spec.get("taskContract"))
     if contract:
         parts.append(contract_prompt(contract))
     if deliverable:
-        parts.append(f"【上次交付结果】\n{_clip(deliverable, 1200)}")
-    verdict = str((evaluation or {}).get("status") or "")
-    if evaluation is not None and verdict in _VERDICT_LABELS:
-        lines = [f"结论：{_VERDICT_LABELS[verdict]}"]
-        summary = str(evaluation.get("summary") or "").strip()
-        if summary:
-            lines.append(summary)
-        labels = {
-            str(item.get("id") or ""): str(item.get("label") or "")
-            for item in evaluation.get("criteria") or []
-        }
-        for result in evaluation.get("results") or []:
-            if not isinstance(result, dict):
-                continue
-            label = str(result.get("label") or labels.get(str(result.get("id") or "")) or "").strip()
-            note_text = str(result.get("note") or "").strip()
-            if label and result.get('passed') is False:
-                lines.append(f"未满足：{label}" + (f"（{note_text}）" if note_text else ""))
-            for evidence in result.get('evidence') or []:
-                lines.append('条件「' + label + '」关联成果（历史证据，不代表当前内容）：' + str(evidence.get('path') or '')
-                    + '；工具记录 ' + str(evidence.get('execution_id') or '')
-                    + '；SHA-256 ' + str(evidence.get('sha256') or '')
-                    + '；上次核实 ' + str((evidence.get('verification') or {}).get('status') or '未核实'))
-        parts.append("【验收意见】\n" + "\n".join(lines))
+        parts.append(f"【上次结果】\n{_clip(deliverable, 1200)}")
+    delivered_files = [
+        str(item.get("path") or "").strip()
+        for item in (agent_artifacts.page(normalized).get("items") or [])
+        if str(item.get("path") or "").strip()
+    ]
+    if delivered_files:
+        parts.append("【上次交付文件】\n" + "\n".join(f"- {path}" for path in delivered_files))
     extra = str(note or "").strip()
     if extra:
         parts.append(f"【补充要求】\n{extra}")
-    parts.append("【本次要求】\n请针对验收意见逐条修正后重新交付，并说明每条意见的处理方式；已经通过的部分保持不变。")
+    parts.append("【本次要求】\n请结合上次结果与补充要求继续完善并交付。")
     return {
         "ok": True,
         "reason": "rework_ready",
         "planFirst": bool(spec.get('approvedPlan')),
         "taskContract": contract,
         "sessionId": normalized,
-        "title": f"返工：{base_title or '未命名委托'}",
+        "title": f"后续：{base_title or '未命名委托'}",
         "desc": "\n\n".join(parts),
         "memberIds": [
             str(item.get("id") or "").strip()
             for item in agent_sessions.list_participants(normalized)
             if str(item.get("id") or "").strip()
         ],
-        "evaluationStatus": verdict,
     }
-
-
-def begin_session_evaluation(
-    session_id: str,
-    *,
-    criteria: Optional[Iterable[Any]] = None,
-    evaluator_id: str = "",
-) -> dict:
-    """Create an evaluating record without changing execution status."""
-    return agent_evaluation.begin(
-        session_id, criteria=criteria, evaluator_id=evaluator_id,
-    )
-
-
-def update_session_evaluation(
-    session_id: str,
-    *,
-    status: str,
-    results: Optional[Iterable[Any]] = None,
-    summary: str = "",
-    evaluator_id: Optional[str] = None,
-) -> dict:
-    """Persist an evaluator decision separately from the runtime result."""
-    return agent_evaluation.update(
-        session_id,
-        status=status,
-        results=results,
-        summary=summary,
-        evaluator_id=evaluator_id,
-    )
 
 @agent_sessions.read_snapshot()
 def session_snapshot(*, recent_limit: int = 20, exclude_conversation_channel: str = '') -> dict:
@@ -723,8 +677,10 @@ def _error_reason(error: object) -> str | None:
     text = str(error or "").strip().lower()
     if not text:
         return None
-    if "tool_round_limit:" in text:
+    if any(reason in text for reason in ("tool_round_limit:", "tool_context_limit:", "tool_no_progress:")):
         return "tool_budget"
+    if "question_timeout:" in text:
+        return "question_timeout"
     if "工具指令写进了正文" in text or "工具调用兼容性" in text:
         return "tool_protocol"
     text = re.sub(r"https?://\S+", "", text)
@@ -769,23 +725,6 @@ def _workspace_attention_reasons(card: Mapping[str, Any]) -> list[str]:
     return reasons
 
 
-def acceptance_state(card: Mapping[str, Any]) -> str:
-    """Display projection of acceptance, independent of execution status.
-
-    ``pending``: execution completed, nobody has judged the current output.
-    ``stale``: the newest verdict judged an older output of this session.
-    Otherwise the record's own status, or "" when acceptance does not apply.
-    """
-    if str(card.get("status") or "") != "completed" or card.get("kind") == "chat":
-        return ""
-    evaluation = card.get("evaluation")
-    if not isinstance(evaluation, Mapping):
-        return "pending"
-    if evaluation.get("stale"):
-        return "stale"
-    return str(evaluation.get("status") or "pending")
-
-
 def _workspace_fact(card: Mapping[str, Any]) -> dict[str, Any]:
     session_id = str(card.get("id") or "")
     status = str(card.get("status") or "")
@@ -796,7 +735,6 @@ def _workspace_fact(card: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "sessionId": session_id,
         "status": status,
-        "acceptance": acceptance_state(card),
         "active": active,
         "terminal": terminal,
         "needsAttention": bool(reasons),
@@ -833,7 +771,6 @@ def _workspace_artifact(
         "title": str(card.get("title") or card.get("topic") or "未命名讨论"),
         "topic": str(card.get("topic") or ""),
         "status": str(card.get("status") or ""),
-        "acceptance": acceptance_state(card),
         "participants": list(card.get("participants") or []),
         "participantCount": int(card.get("participantCount") or 0),
         "messageCount": int(card.get("messageCount") or 0),
@@ -914,13 +851,23 @@ def _workspace_event(event: Mapping[str, Any]) -> dict[str, Any]:
     elif event_type == "agent.artifact.updated":
         room_type = "workspace.artifact.updated"
         invalidated = [f"artifacts:{session_id}"] if session_id else []
+    elif event_type == "agent.job.updated":
+        room_type = "workspace.job.updated"
+        invalidated = []
+    elif event_type == "agent.tool.output":
+        room_type = "workspace.tool.output"
+        invalidated = []
+    elif event_type in {"agent.thought.updated", "agent.widget.updated"}:
+        room_type = "workspace.tool.updated"
+        invalidated = [f"tool_executions:{session_id}"] if session_id else []
     elif event_type == "agent.tool.updated":
         room_type = "workspace.tool.updated"
         invalidated = [f"tool_executions:{session_id}"] if session_id else []
     elif event_type in {
         "agent.session.created",
-    "agent.session.policy_changed", "agent.session.finished", "agent.session.status_changed",
-        "agent.evaluation.started", "agent.evaluation.updated",
+        "agent.session.policy_changed",
+        "agent.session.finished",
+        "agent.session.status_changed",
     }:
         room_type = "workspace.session.updated"
         invalidated = (
@@ -973,6 +920,7 @@ def dispatch_session_command(
     agent_id: str = "",
     client_submit_id: str = "",
     attachments: Optional[list] = None,
+    delivery: str = "queue",
 ) -> dict[str, Any]:
     """Route room/CLI/future QQ commands through one business entry point."""
     normalized_id = str(session_id or "").strip()
@@ -1008,6 +956,7 @@ def dispatch_session_command(
                 target=target,
                 client_submit_id=client_submit_id,
                 **({"attachments": attachments} if attachments else {}),
+                **({"delivery": delivery} if delivery and delivery != "queue" else {}),
             )
         elif normalized_type == "pause":
             result = agent_discussion_control_service.pause_session(
@@ -1042,3 +991,21 @@ def dispatch_session_command(
         "sessionId": normalized_id,
         "commandType": normalized_type,
     }
+
+
+def update_queued_instruction(
+    session_id: str,
+    command_id: str = "",
+    *,
+    action: str,
+    content: str = "",
+) -> dict[str, Any]:
+    """Edit, remove, or steer pending queued instructions through one entry point."""
+    from personai.agent import collaboration_control as agent_discussion_control_service
+
+    return agent_discussion_control_service.update_queued_instruction(
+        session_id,
+        command_id,
+        action=action,
+        content=content,
+    )

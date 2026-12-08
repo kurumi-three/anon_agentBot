@@ -10,7 +10,6 @@ readme = "README.md"
 requires-python = ">=3.10,<3.15"
 dependencies = [
     "PySide6>=6.6,<7",
-    "PySide6-Fluent-Widgets>=1.11",
     "httpx>=0.27,<1",
     "watchdog>=4.0",
     "psutil>=5.9",
@@ -23,11 +22,12 @@ dependencies = [
 [project.scripts]
 personai = "personai.app:run"
 personai-assistant-py = "personai.app:run"
+personai-web = "personai.serve:main"
 
 [project.optional-dependencies]
 # The local API is required by the Web management console and is in core.
 api = []
-qq = ["websockets>=15,<17"]
+qq = ["websockets>=15,<17", "pillow>=10.0"]
 web = ["ddgs>=9.0", "trafilatura>=2.0"]
 live2d = ["live2d-py>=0.7", "PyOpenGL>=3.1", "numpy>=2.0"]
 # Keep the wrapper and native core together; wrapper index metadata omits the core.
@@ -35,6 +35,8 @@ speech = ["numpy>=2.0", "sherpa-onnx==1.13.4", "sherpa-onnx-core==1.13.4", "pypi
 vision = ["mss>=9.0", "pillow>=10.0"]
 automation = ["mss>=9.0", "pillow>=10.0", "rapidocr>=3.9", "onnxruntime>=1.17"]
 memory = ["faiss-cpu>=1.13,<2"]
+# Opt-in CPU embedding model; checkpoints are installed explicitly.
+local-memory = ["personai-assistant[memory]", "fastembed>=0.9.1,<0.10"]
 security = ["keyring>=25.0"]
 study = ["pypdf>=5.0"]
 # Optional local model interface; checkpoints are downloaded only on explicit use.
@@ -44,6 +46,8 @@ full = ["personai-assistant[qq,web,live2d,speech,vision,automation,memory,securi
 
 [dependency-groups]
 build = ["pyinstaller>=6.12"]
+# Static checks: `uv run --locked --only-group lint tools/check.py`.
+lint = ["ruff==0.8.6", "import-linter==2.1"]
 
 [tool.uv]
 required-version = ">=0.9"
@@ -63,3 +67,88 @@ include = ["personai*"]
 [tool.setuptools.package-data]
 "personai" = ["skills/*/SKILL.md", "skills/*/workflow.json", "skills/*/references/*.md"]
 "personai.prompts.protocols" = ["*.md"]
+"personai.plugins" = ["official-plugins.json"]
+"personai.metrics" = ["model-prices.json"]
+
+[tool.ruff]
+target-version = "py310"
+extend-exclude = ["deliverables", "build", "dist", "release", "venv", "venv-mineru", "knowledge", "study"]
+
+[tool.ruff.lint]
+# Only rules that catch real defects: syntax and undefined names, shadowed imports,
+# invalid escapes, closures capturing loop variables, misleading strip().
+select = ["E9", "F63", "F7", "F82", "F811", "W605", "B005", "B023", "PLE"]
+
+[tool.ruff.lint.per-file-ignores]
+# The closure runs synchronously within the same loop iteration.
+"personai/agent/conversation_runner.py" = ["B023"]
+"personai/memory/consolidation.py" = ["B023"]
+
+[tool.importlinter]
+root_package = "personai"
+include_external_packages = false
+
+# Interfaces depend on the core, never the reverse. Listed edges are existing debt:
+# remove an entry when its import is gone; never add one for new code.
+[[tool.importlinter.contracts]]
+name = "Core does not import the desktop or admin interfaces"
+type = "forbidden"
+source_modules = [
+    "personai.agent", "personai.memory", "personai.tools", "personai.providers",
+    "personai.channels", "personai.speech", "personai.learning", "personai.prompts",
+    "personai.plugins", "personai.services", "personai.common", "personai.config",
+    "personai.security", "personai.workspace", "personai.perception",
+    "personai.metrics", "personai.attachments", "personai.backups",
+]
+forbidden_modules = ["personai.desktop", "personai.admin", "personai.app"]
+ignore_imports = [
+    "personai.agent.api -> personai.admin.api",
+    "personai.agent.api -> personai.admin.static",
+    "personai.agent.api -> personai.desktop.live2d_library",
+    "personai.agent.context_service -> personai.desktop.emotion",
+    "personai.memory.recall -> personai.desktop.emotion",
+]
+
+# Shared infrastructure stays at the bottom of the graph.
+[[tool.importlinter.contracts]]
+name = "Common and config depend only on each other"
+type = "forbidden"
+source_modules = ["personai.common", "personai.config"]
+forbidden_modules = [
+    "personai.agent", "personai.memory", "personai.tools", "personai.providers",
+    "personai.channels", "personai.speech", "personai.learning", "personai.prompts",
+    "personai.plugins", "personai.services", "personai.security", "personai.workspace",
+    "personai.perception", "personai.metrics", "personai.attachments",
+    "personai.backups", "personai.desktop", "personai.admin", "personai.app",
+]
+ignore_imports = [
+    "personai.common.data_manager -> personai.backups.archive",
+    "personai.common.diagnostics -> personai.perception.code_watcher.config",
+    "personai.common.diagnostics -> personai.perception.vision_watcher.config",
+    "personai.common.diagnostics -> personai.workspace.workspaces",
+]
+
+# Freeze direct tools -> agent edges, including function-local imports.
+# This is ownership debt, not a declaration that the indirect graph is clean.
+# Remove an exact exemption when its dependency disappears; never add new ones.
+[[tool.importlinter.contracts]]
+name = "Tools do not add direct dependencies on Agent"
+type = "forbidden"
+source_modules = ["personai.tools"]
+forbidden_modules = ["personai.agent"]
+allow_indirect_imports = true
+unmatched_ignore_imports_alerting = "error"
+ignore_imports = [
+    "personai.tools.approval -> personai.agent.file_permissions",
+    "personai.tools.approval -> personai.agent.tool_context",
+    "personai.tools.builtin -> personai.agent.tool_evidence",
+    "personai.tools.documents -> personai.agent.artifacts",
+    "personai.tools.file_sandbox -> personai.agent.artifacts",
+    "personai.tools.file_sandbox -> personai.agent.file_permissions",
+    "personai.tools.file_sandbox -> personai.agent.sessions",
+    "personai.tools.file_sandbox -> personai.agent.tool_context",
+    "personai.tools.learn_skill -> personai.agent.artifacts",
+    "personai.tools.policy_engine -> personai.agent.tool_context",
+    "personai.tools.registry -> personai.agent.tool_context",
+    "personai.tools.schedule -> personai.agent.artifacts",
+]

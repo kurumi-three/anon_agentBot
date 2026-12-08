@@ -64,6 +64,14 @@ def _slug(name: str) -> str:
     return s or "project"
 
 
+_INVALID_DIR_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def default_workspaces_root() -> Path:
+    """托管新建工作空间的默认父目录（不主动创建，直到用户新建工作空间）。"""
+    return (Path.home() / "PersonAI-Workspaces").resolve()
+
+
 def list_workspaces() -> list[dict]:
     """返回工作区列表（每个含 id/name/path/createdAt + is_active 标记）。"""
     store = _load()
@@ -139,3 +147,88 @@ def set_active(workspace_id: str) -> bool:
     store["activeId"] = workspace_id
     _save(store)
     return True
+
+
+def ensure_workspace(path: str, name: Optional[str] = None, *, activate: bool = True) -> dict:
+    """确保目录已登记到工作区列表；已存在则复用，可选设为当前活跃工作区。"""
+    p = Path(path).expanduser().resolve()
+    if not p.is_dir():
+        raise ValueError(f"目录不存在：{p}")
+
+    store = _load()
+    for w in store["workspaces"]:
+        try:
+            same = Path(w["path"]).resolve() == p
+        except OSError:
+            same = w["path"] == str(p)
+        if same:
+            if activate and store["activeId"] != w["id"]:
+                store["activeId"] = w["id"]
+                _save(store)
+            return {**w, "is_active": store["activeId"] == w["id"]}
+
+    display = (name or p.name).strip() or p.name
+    base_id = _slug(display)
+    existing_ids = {w["id"] for w in store["workspaces"]}
+    wid = base_id
+    i = 2
+    while wid in existing_ids:
+        wid = f"{base_id}-{i}"
+        i += 1
+
+    entry = {"id": wid, "name": display, "path": str(p), "createdAt": _now_iso()}
+    store["workspaces"].append(entry)
+    if activate or not store["activeId"]:
+        store["activeId"] = wid
+    _save(store)
+    return {**entry, "is_active": store["activeId"] == wid}
+
+
+def create_workspace(
+    name: str,
+    parent_dir: Optional[str] = None,
+    *,
+    activate: bool = True,
+    validator=None,
+) -> dict:
+    """新建本地工作空间文件夹并自动登记。
+
+    validator 若提供，签名为 (path_str) -> (resolved_path | None, error_reason)，
+    用于在保留空目录前校验安全策略；未通过时清理刚建的空目录。
+    """
+    clean_name = str(name or "").strip()
+    if not clean_name:
+        raise ValueError("请输入工作空间名称")
+    if len(clean_name) > 80:
+        raise ValueError("工作空间名称请控制在 80 个字符以内")
+    if clean_name in {".", ".."} or clean_name.endswith((".", " ")) or _INVALID_DIR_CHARS.search(clean_name):
+        raise ValueError("工作空间名称不能包含路径分隔符或系统保留字符")
+
+    if parent_dir and str(parent_dir).strip():
+        parent = Path(str(parent_dir).strip()).expanduser().resolve()
+        if not parent.is_dir():
+            raise ValueError(f"存放目录不存在：{parent}")
+    else:
+        parent = default_workspaces_root()
+        parent.mkdir(parents=True, exist_ok=True)
+
+    target = (parent / clean_name).resolve()
+    if target.parent != parent:
+        raise ValueError("工作空间名称无效")
+    if target.exists():
+        raise ValueError(f"目录已存在：{target}，请换个名称或直接打开本地文件夹")
+
+    target.mkdir(parents=False, exist_ok=False)
+    try:
+        if validator is not None:
+            checked, reason = validator(str(target))
+            if checked is None:
+                raise ValueError(reason or "该目录不能用作工作空间")
+            target = checked
+        return ensure_workspace(str(target), clean_name, activate=activate)
+    except Exception:
+        try:
+            target.rmdir()
+        except OSError:
+            pass
+        raise

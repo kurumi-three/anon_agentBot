@@ -5,12 +5,18 @@ import hashlib
 import hmac
 import json
 import re
-from datetime import datetime, timezone
 
-from personai.config import atomic_write_json, get_personai_dir, load_app_config
+from personai.config import get_personai_dir
+from personai.common import event_bus
 
 class EditConflict(ValueError):
     pass
+
+
+class ConfigFieldError(ValueError):
+    def __init__(self, field, message):
+        super().__init__(f"{field['label']}：{message}")
+        self.key = field['key']
 
 
 def revision(value) -> str:
@@ -23,97 +29,6 @@ def revision(value) -> str:
 def check_revision(value, expected: str) -> None:
     if not hmac.compare_digest(revision(value), expected):
         raise EditConflict('内容已经变化，请刷新后重新编辑。')
-
-
-def _stamp():
-    return datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
-
-
-def fact_rows():
-    from personai.memory import facts as memory
-    with memory._save_lock:
-        return _fact_rows(memory.load_memory())
-
-
-def _fact_rows(mem):
-    from personai.memory import facts as memory
-    rows = []
-    for bucket, label, kind in memory._BUCKET_META:
-        data = mem.get(bucket, {})
-        scopes = memory._migrate_project_context(data) if bucket == 'projectContext' else {'': data}
-        for scope, entries in scopes.items():
-            pairs = enumerate(entries) if isinstance(entries, list) else entries.items()
-            for key, raw in pairs:
-                item = raw if isinstance(raw, dict) else {'value': raw}
-                title = str(key)
-                text = str(item.get('value', ''))
-                if bucket == 'knowledgeBase':
-                    title, text = str(item.get('question', '')), str(item.get('solution', ''))
-                elif bucket == 'emotionStates':
-                    title, text = str(item.get('note') or ''), str(item.get('state', ''))
-                elif bucket == 'importantDates':
-                    text = str(item.get('date', ''))
-                locator = {'bucket': bucket, 'key': key, 'scope': scope}
-                rows.append({'locator': locator, 'label': label, 'title': title, 'text': text,
-                             'revision': revision([locator, raw])})
-    return rows
-
-
-def edit_fact(locator, expected, *, text=None, title=None, delete=False):
-    from personai.memory import facts as memory
-    with memory._save_lock:
-        mem = memory.load_memory()
-        rows = _fact_rows(mem)
-        row = next((r for r in rows if r['locator'] == locator), None)
-        if row is None or not hmac.compare_digest(row['revision'], expected):
-            raise EditConflict('记忆已变化或已删除，请刷新。')
-        bucket, key, scope = locator['bucket'], locator['key'], locator.get('scope', '')
-        if bucket == 'projectContext':
-            mem[bucket] = memory._migrate_project_context(mem[bucket])
-            target = mem[bucket][scope]
-        else:
-            target = mem[bucket]
-        if delete:
-            del target[key]
-        else:
-            old = target[key]
-            item = dict(old) if isinstance(old, dict) else {}
-            if bucket == 'knowledgeBase':
-                item.update(question=title or row['title'], solution=text)
-            elif bucket == 'emotionStates':
-                item.update(state=text, note=title or '')
-            elif bucket == 'importantDates':
-                item['date'] = text
-            else:
-                item.update(value=text, confidence=1.0, source='user_stated', timestamp=_stamp())
-            target[key] = item
-        atomic_write_json(memory._memory_path(), mem)
-
-
-def habit_rows():
-    from personai.memory import habits as habits
-    with habits._save_lock:
-        return [{'locator': {'key': key}, 'title': habits._DIMENSIONS.get(key, key),
-                 'text': str(value.get('value', '')), 'active': bool(value.get('active')),
-                 'revision': revision(value)} for key, value in habits.load_store()['habits'].items()]
-
-
-def edit_habit(locator, expected, *, text=None, delete=False):
-    from personai.memory import habits as habits
-    with habits._save_lock:
-        store = habits.load_store()
-        key = locator['key']
-        item = store['habits'].get(key)
-        if item is None:
-            raise EditConflict('习惯已删除，请刷新。')
-        check_revision(item, expected)
-        if delete:
-            del store['habits'][key]
-        else:
-            # A direct user edit is authoritative, not weak inferred evidence.
-            item.update(value=text, evidence=habits.MAX_EVIDENCE, active=True,
-                        source='user_feedback', updatedAt=_stamp())
-        atomic_write_json(habits._store_path(), store)
 
 
 def episode_rows(query, before, limit):
@@ -129,7 +44,7 @@ def episode_rows(query, before, limit):
 
 def edit_episode(locator, expected, *, text=None, title=None, delete=False):
     from personai.memory import store as store
-    from personai.learning.study_index import tokenize
+    from personai.common.tokenize import tokenize
     from personai.agent.tool_evidence import redact_text
     with store.connection(write=True) as conn:
         row = conn.execute('SELECT * FROM episodes WHERE turn_id=?', (locator['turnId'],)).fetchone()
@@ -181,38 +96,157 @@ def logs(query, level, offset, limit, sanitize):
     return {'items': items[offset:offset + limit], 'total': len(items), 'truncated': truncated}
 
 
+def _matched_list_pricing_cny(model_name: str) -> dict | None:
+    """Return auto-matched list price in CNY / 1M tokens from bundled models.dev catalog, or None."""
+    if not model_name or not str(model_name).strip():
+        return None
+    try:
+        from personai.metrics import model_prices
+
+        cost = model_prices.price_index().lookup(str(model_name))
+        if not cost:
+            return None
+        rate, _learnt = model_prices.cny_per_usd()
+        flat = model_prices.flat_price(cost, 0)
+        return {
+            'input': round(flat['input'] * rate, 4),
+            'output': round(flat['output'] * rate, 4),
+            'cachedInput': round(flat['cache_read'] * rate, 4),
+        }
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def settings_snapshot():
     from personai.common.settings_store import load_provider_settings
+    from personai.providers.model_config import context_window_value, detected_context_window, max_tokens_value
+    from personai.metrics.usage_values import normalize_pricing, price_rate_value
     settings = load_provider_settings()
     cfg = settings.app_config
     providers = [{key: p.get(key, default) for key, default in
                   (('id', ''), ('name', ''), ('baseUrl', ''), ('model', ''),
-                   ('temperature', 0.7), ('enabled', True), ('protocol', 'openai'), ('thinkingMode', 'default'), ('supportsImages', False))} |
-                 {'hasCredential': bool(p.get('apiKey') or p.get('apiKeyStored'))}
+                   ('temperature', 0.7), ('enabled', True), ('protocol', 'openai'), ('thinkingMode', 'default'), ('reasoningEffort', 'default'), ('supportsTools', True), ('supportsImages', False), ('codingModel', False))} |
+                 {'hasCredential': bool(p.get('apiKey') or p.get('apiKeyStored')),
+                  'contextWindow': context_window_value(p.get('contextWindow')),
+                  'maxTokens': max_tokens_value(p.get('maxTokens')),
+                  'detectedContextWindow': detected_context_window(p),
+                  'priceRate': price_rate_value(p.get('priceRate')),
+                  'pricing': normalize_pricing(p.get('pricing')),
+                  'matchedPricing': _matched_list_pricing_cny(str(p.get('model') or '')),
+                  'hasBalanceToken': bool(p.get('balanceToken')),
+                  'balanceUserId': str(p.get('balanceUserId') or '')}
                  for p in settings.providers]
     return {'revision': revision([cfg, settings.providers]), 'providers': providers,
-            'selectedProviderId': settings.selected_provider_id or '',
-            'autoMemoryEnabled': cfg.get('autoMemoryEnabled', True) is True,
-            'conversationHabitsEnabled': cfg.get('conversationHabitsEnabled', True) is True}
+            'selectedProviderId': settings.selected_provider_id or ''}
+
+
+def chat_models_snapshot():
+    """Small, credential-free projection for desktop model pickers."""
+    from personai.common import settings_store as store
+    from personai.providers.model_config import is_non_chat_model
+    import os
+
+    with store._settings_lock:
+        settings = store.load_provider_settings()
+        enabled = [
+            p for p in settings.providers
+            if p.get('enabled', True) and not is_non_chat_model(p.get('model', ''), p.get('name', ''))
+        ]
+        choices = [{key: str(p.get(key) or '') for key in ('id', 'name', 'model')}
+                   for p in enabled if p.get('id') and p.get('baseUrl') and p.get('model')]
+        active = next((p for p in enabled if p.get('id') == settings.selected_provider_id), None)
+        active = active or next(iter(enabled), None)
+        current = None
+        if active and active.get('baseUrl') and active.get('model'):
+            current = {key: str(active.get(key) or '') for key in ('id', 'name', 'model')}
+        elif os.environ.get('AI_MODEL') and not is_non_chat_model(os.environ['AI_MODEL']):
+            current = {'id': '', 'name': '环境变量', 'model': os.environ['AI_MODEL']}
+        return {'revision': revision([settings.app_config, settings.providers]),
+                'selectedProviderId': current['id'] if current else '',
+                'current': current, 'choices': choices}
+
+
+def select_chat_model(provider_id: str, expected: str):
+    """Change only the default selection under the same lock as full settings edits."""
+    from personai.common import settings_store as store
+    with store._settings_lock:
+        settings = store.load_provider_settings()
+        check_revision([settings.app_config, settings.providers], expected)
+        allowed = {p['id'] for p in chat_models_snapshot()['choices']}
+        if not provider_id or provider_id not in allowed:
+            raise ValueError('请选择已启用且配置完整的聊天模型；向量模型不能用于聊天。')
+        if settings.selected_provider_id != provider_id:
+            settings.app_config['selectedProviderId'] = provider_id
+            # A quick selection must never rewrite provider records or credentials.
+            store.save_app_config(settings.app_config)
+            event_bus.publish('admin.settings_changed', {'section': 'models'}, source='desktop')
+        return chat_models_snapshot()
 
 
 def save_settings(body):
     from personai.common import settings_store as store
+    from personai.providers.model_config import is_non_chat_model
     with store._settings_lock:
         settings = store.load_provider_settings()
         check_revision([settings.app_config, settings.providers], body.revision)
         if body.selectedProviderId and not any(p['id'] == body.selectedProviderId and p.get('enabled', True)
                                               for p in settings.providers):
             raise ValueError('请选择已启用的模型。')
+        if any(p.get('id') == body.selectedProviderId
+               and is_non_chat_model(p.get('model', ''), p.get('name', ''))
+               for p in settings.providers):
+            raise ValueError('向量/重排等被动模型仅用于后台记忆检索，不能设为默认对话模型。')
         settings.selected_provider_id = body.selectedProviderId or None
-        settings.app_config.update(autoMemoryEnabled=body.autoMemoryEnabled,
-                                   conversationHabitsEnabled=body.conversationHabitsEnabled)
         store.save_provider_settings(settings)
+        event_bus.publish('admin.settings_changed', {'section': 'models'}, source='admin')
         return settings_snapshot()
+
+
+def fallback_snapshot():
+    """Decision 0018: the ordered fallback list, what each entry is, and rests."""
+    from personai.common import settings_store as store
+    from personai.providers import fallback
+    from personai.providers.model_config import is_non_chat_model
+    with store._settings_lock:
+        settings = store.load_provider_settings()
+        chosen = fallback.load_settings(settings.app_config)
+        usable = {p['id'] for p in settings.providers if p.get('id') and p.get('enabled', True)
+                  and p.get('baseUrl') and p.get('model')
+                  and not is_non_chat_model(p.get('model', ''), p.get('name', ''))}
+        return {'revision': revision([settings.app_config, settings.providers]),
+                'enabled': chosen['enabled'], 'providers': chosen['providers'],
+                'unusable': [pid for pid in chosen['providers'] if pid not in usable],
+                'limit': fallback.MAX_FALLBACKS, 'rests': fallback.rests().snapshot()}
+
+
+def save_fallback(body):
+    from personai.common import settings_store as store
+    from personai.providers import fallback
+    with store._settings_lock:
+        settings = store.load_provider_settings()
+        check_revision([settings.app_config, settings.providers], body.revision)
+        allowed = {p['id'] for p in chat_models_snapshot()['choices']}
+        ids = list(dict.fromkeys(body.providers))
+        if len(ids) > fallback.MAX_FALLBACKS:
+            raise ValueError(f'备用模型最多 {fallback.MAX_FALLBACKS} 个。')
+        if any(pid not in allowed for pid in ids):
+            raise ValueError('备用模型只能选择已启用且配置完整的聊天模型。')
+        # 0020: the list is the switch; a stored "enabled" is no longer written.
+        settings.app_config['modelFallback'] = {'providers': ids}
+        store.save_app_config(settings.app_config)
+        event_bus.publish('admin.settings_changed', {'section': 'models'}, source='admin')
+    return fallback_snapshot()
+
+
+def lift_fallback_rest(provider_id: str):
+    from personai.providers import fallback
+    fallback.rests().lift(provider_id)
+    return fallback_snapshot()
 
 
 def save_provider(body):
     from personai.common import settings_store as store
+    from personai.providers.model_config import context_window_scope
     with store._settings_lock:
         settings = store.load_provider_settings()
         check_revision([settings.app_config, settings.providers], body.revision)
@@ -223,15 +257,70 @@ def save_provider(body):
         else:
             provider = {'id': store.new_provider_id()}
             settings.providers.append(provider)
+        prior_scope = context_window_scope(provider)
+        credential_changed = body.credential is not None and body.credential != provider.get('apiKey', '')
         provider.update(name=body.name, baseUrl=store.normalize_base_url(body.baseUrl),
                         model=body.model, temperature=body.temperature, enabled=body.enabled, protocol=body.protocol, thinkingMode=body.thinkingMode)
+        if 'reasoningEffort' in body.model_fields_set:
+            from personai.providers.reasoning import supports
+            if not supports(body.protocol, body.model, body.reasoningEffort):
+                raise ValueError('当前模型不支持此思考强度')
+            provider['reasoningEffort'] = body.reasoningEffort
+        elif context_window_scope(provider) != prior_scope:
+            from personai.providers.reasoning import supports
+            if not supports(body.protocol, body.model, provider.get('reasoningEffort', 'default')):
+                provider['reasoningEffort'] = 'default'
+        if 'codingModel' in body.model_fields_set:
+            provider['codingModel'] = body.codingModel
         # Older clients omit capabilities; keep an existing declaration on edit.
+        if 'supportsTools' in body.model_fields_set or 'supportsTools' not in provider:
+            provider['supportsTools'] = body.supportsTools
         if 'supportsImages' in body.model_fields_set or 'supportsImages' not in provider:
             provider['supportsImages'] = body.supportsImages
+        # 0016: same rule for the context window. An explicit null clears it.
+        if 'contextWindow' in body.model_fields_set:
+            if body.contextWindow is None:
+                provider.pop('contextWindow', None)
+            else:
+                provider['contextWindow'] = body.contextWindow
+        if 'maxTokens' in body.model_fields_set:
+            if body.maxTokens is None:
+                provider.pop('maxTokens', None)
+            else:
+                provider['maxTokens'] = body.maxTokens
+        scope = context_window_scope(provider)
+        if 'detectedContextWindow' in body.model_fields_set:
+            if body.detectedContextWindow is None:
+                provider.pop('detectedContextWindow', None)
+            else:
+                provider['detectedContextWindow'] = {**scope, 'tokens': body.detectedContextWindow}
+        elif scope != prior_scope or credential_changed:
+            provider.pop('detectedContextWindow', None)
+        # Same rule for prices: an older client leaves them as they are.
+        if 'priceRate' in body.model_fields_set:
+            if body.priceRate is None or body.priceRate == 1:
+                provider.pop('priceRate', None)
+            else:
+                provider['priceRate'] = body.priceRate
+        if 'pricing' in body.model_fields_set:
+            if body.pricing is None:
+                provider.pop('pricing', None)
+            else:
+                provider['pricing'] = body.pricing.model_dump(exclude_none=True)
+        if body.balanceToken is not None:
+            provider['balanceToken'] = body.balanceToken.strip()
+        if body.balanceUserId is not None:
+            if body.balanceUserId:
+                provider['balanceUserId'] = body.balanceUserId
+            else:
+                provider.pop('balanceUserId', None)
         if body.credential is not None:
             provider['apiKey'] = body.credential
             provider['apiKeyStored'] = bool(body.credential)
         store.save_provider_settings(settings)
+        from personai.providers.balances import forget_balances
+        forget_balances()
+        event_bus.publish('admin.settings_changed', {'section': 'models'}, source='admin')
         return settings_snapshot()
 
 
@@ -244,4 +333,5 @@ def delete_provider(provider_id, expected):
         if settings.selected_provider_id == provider_id:
             settings.selected_provider_id = None
         store.save_provider_settings(settings)
+        event_bus.publish('admin.settings_changed', {'section': 'models'}, source='admin')
         return settings_snapshot()

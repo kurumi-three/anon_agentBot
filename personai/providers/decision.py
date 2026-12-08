@@ -32,6 +32,91 @@ _DEFAULT_MODEL = "multilingual"
 # 这里先截一刀；调用方应自己把 state 精简到「专家看一眼就能判」的程度。
 _STATE_CLIP = 1500
 _LOG_STATE_CLIP = 300
+_REMOTE_SECRET_ID = "remote-decision"
+
+
+def _secret_store(root: Optional[Path] = None):
+    from personai.common.secret_store import ProviderSecretStore
+
+    base = Path(root) if root is not None else get_personai_dir()
+    return ProviderSecretStore(base / "decision-secrets.json", service="PersonAI Decision")
+
+
+def has_remote_api_key(*, root: Optional[Path] = None) -> bool:
+    try:
+        return _REMOTE_SECRET_ID in _secret_store(root).encrypted_ids()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def load_remote_api_key(*, root: Optional[Path] = None) -> str:
+    from personai.common.secret_store import SecretStoreError
+
+    try:
+        values, _ = _secret_store(root).load_all()
+        return str(values.get(_REMOTE_SECRET_ID) or "")
+    except SecretStoreError:
+        return ""
+
+
+def save_remote_api_key(credential: Optional[str], *, clear: bool = False) -> None:
+    from personai.common.secret_store import SecretStoreError
+
+    if credential is None and not clear:
+        return
+    store = _secret_store()
+    next_val = "" if clear else str(credential or "").strip()
+    if not store.available:
+        if next_val:
+            raise SecretStoreError("安全密钥存储不可用，无法保存决策模型密钥。")
+        return
+    store.update({_REMOTE_SECRET_ID: next_val}, valid_ids={_REMOTE_SECRET_ID}, preserve_ids=set())
+
+
+def normalize_decision_url(raw_url: str) -> str:
+    from urllib.parse import urlsplit, urlunsplit
+
+    value = (raw_url or "").strip().rstrip("/")
+    if not value:
+        return ""
+    for suffix in ("/decisions", "/chat/completions", "/completions", "/messages", "/responses"):
+        if value.lower().endswith(suffix):
+            value = value[: -len(suffix)].rstrip("/")
+    parsed = urlsplit(value)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("决策 API 地址须以 http:// 或 https:// 开头")
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError("请输入不含凭据或参数的 HTTP(S) 接口地址")
+    path = parsed.path.rstrip("/")
+    if not path:
+        path = "/v1"
+    return urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
+
+
+DECISION_PROTOCOLS = ("decisions", "openai", "openai-responses", "anthropic")
+
+
+def _infer_protocol(raw_proto: str, base_url: str, remote_model: str) -> str:
+    proto = (raw_proto or "").strip().lower()
+    url_low = (base_url or "").lower()
+    model_low = (remote_model or "").lower()
+    # Auto-detect native /v1/decisions gateways (e.g. emrank.tech, jev, clcf, laya)
+    # when upgrading from an older config that had no explicit protocol field.
+    if not proto:
+        if any(k in url_low for k in ("emrank", "/decisions", "systemone")) or any(
+            k in model_low for k in ("jev", "clcf", "decision", "laya")
+        ):
+            return "decisions"
+        if base_url and remote_model:
+            return "decisions"
+        return "decisions"
+    if proto == "openai" and (
+        "emrank.tech" in url_low
+        or url_low.endswith("/decisions")
+        or any(k in model_low for k in ("commandcode/jev", "jev-", "cloudflare/clcf", "luna-decision"))
+    ):
+        return "decisions"
+    return proto if proto in DECISION_PROTOCOLS else "decisions"
 
 
 def load_decision_config() -> dict[str, Any]:
@@ -41,20 +126,195 @@ def load_decision_config() -> dict[str, Any]:
     if model not in _SUBFOLDERS:
         model = _DEFAULT_MODEL
     device = str(cfg.get("device") or "auto").strip().lower()
-    enabled = bool(cfg.get("enabled", False))
-    # 环境变量覆盖:PERSONAI_DECISION_ENABLED=0 强制关(测试 / 临时排障),=1 强制开。
+    raw_mode = str(cfg.get("mode") or "").strip().lower()
+    remote_base_url = str(cfg.get("remoteBaseUrl") or "").strip()
+    remote_model = str(cfg.get("remoteModel") or "").strip()
+    remote_protocol = _infer_protocol(str(cfg.get("remoteProtocol") or ""), remote_base_url, remote_model)
+    if raw_mode not in {"off", "local", "remote"}:
+        if remote_base_url and remote_model:
+            raw_mode = "remote"
+        elif cfg.get("enabled") is True and available():
+            raw_mode = "local"
+        else:
+            raw_mode = "off"
     override = os.environ.get("PERSONAI_DECISION_ENABLED", "").strip().lower()
-    if override in ("0", "false", "off", "no"):
-        enabled = False
-    elif override in ("1", "true", "on", "yes"):
-        enabled = True
+    enabled = override not in ("0", "false", "off", "no")
     return {
         "enabled": enabled,
+        "mode": raw_mode,
         "model": model,
         "device": None if device in ("", "auto") else device,
+        "remoteBaseUrl": remote_base_url,
+        "remoteModel": remote_model,
+        "remoteProtocol": remote_protocol,
         "log": bool(cfg.get("log", True)),
         "preload": bool(cfg.get("preload", False)),
     }
+
+
+def save_decision_settings(
+    *,
+    mode: str,
+    remote_base_url: str = "",
+    remote_model: str = "",
+    remote_protocol: str = "decisions",
+    local_model: str = _DEFAULT_MODEL,
+) -> dict[str, Any]:
+    from personai.common import settings_store
+
+    norm_mode = mode if mode in {"off", "local", "remote"} else "off"
+    norm_local = local_model if local_model in _SUBFOLDERS else _DEFAULT_MODEL
+    norm_proto = remote_protocol if remote_protocol in DECISION_PROTOCOLS else "decisions"
+    app_cfg = load_app_config()
+    prev = app_cfg.get("decision")
+    prev = dict(prev) if isinstance(prev, dict) else {}
+    prev.update(
+        {
+            "mode": norm_mode,
+            "model": norm_local,
+            "remoteBaseUrl": remote_base_url.strip(),
+            "remoteModel": remote_model.strip(),
+            "remoteProtocol": norm_proto,
+        }
+    )
+    app_cfg["decision"] = prev
+    settings_store.save_app_config(app_cfg)
+    return load_decision_config()
+
+
+def _normalize_answers(raw_answers: Any) -> Optional[dict[str, dict[str, Any]]]:
+    if not isinstance(raw_answers, dict) or not raw_answers:
+        return None
+    normalized: dict[str, dict[str, Any]] = {}
+    for qid, val in raw_answers.items():
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            normalized[str(qid)] = {"type": "noul", "noul": float(val)}
+            continue
+        if not isinstance(val, dict):
+            continue
+        item = dict(val)
+        if "noul" not in item:
+            for alt in ("probability", "prob", "yes", "true", "value"):
+                cand = item.get(alt)
+                if isinstance(cand, (int, float)) and not isinstance(cand, bool):
+                    item["noul"] = float(cand)
+                    break
+        normalized[str(qid)] = item
+    return normalized or None
+
+
+def decide_remote(
+    state: Any,
+    questions: dict[str, dict[str, Any]],
+    *,
+    base_url: str,
+    model: str,
+    api_key: str = "",
+    scene: str = "",
+    timeout: float = 15.0,
+) -> tuple[dict[str, dict[str, Any]], str]:
+    """Call a native `POST {base_url}/decisions` System-One endpoint (e.g. EMRank Jev / CLCF / Laya).
+
+    Returns `(answers, served_model)` or raises `ProviderHTTPError` / `httpx.HTTPError` / `ValueError`.
+    """
+    from personai.metrics.usage import Usage, estimate_text_tokens, parse_usage, record
+    from personai.providers.provider_protocols import ProviderHTTPError
+    from personai.providers.provider_transport import post as _http_post
+
+    if not questions:
+        raise ValueError("questions 不能为空")
+    clean_url = normalize_decision_url(base_url)
+    clean_model = (model or "").strip()
+    if not clean_url or not clean_model:
+        raise ValueError("请填写决策 API 地址与模型 ID")
+
+    clipped = _clip_state(state, _STATE_CLIP)
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    payload = {
+        "model": clean_model,
+        "state": clipped,
+        "questions": questions,
+    }
+    started = time.perf_counter()
+    resp = _http_post(f"{clean_url}/decisions", headers=headers, json=payload, timeout=timeout)
+    if resp.status_code >= 400:
+        raise ProviderHTTPError(resp.status_code, resp.text)
+    data = resp.json()
+    if not isinstance(data, dict):
+        raise ValueError("服务未返回有效的 /v1/decisions JSON 对象")
+    if data.get("error"):
+        raise ValueError("上游决策网关返回错误状态，请检查模型名与权限")
+    raw_answers = data.get("answers")
+    if raw_answers is None and isinstance(data.get("data"), dict):
+        raw_answers = data["data"].get("answers")
+    answers = _normalize_answers(raw_answers)
+    if not answers:
+        raise ValueError("服务未返回 answers 字段，请确认该模型为「决策」类型（支持 POST /v1/decisions）")
+
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    served = str(data.get("model") or clean_model)
+    try:
+        measured = parse_usage(data.get("usage"))
+        if measured is None:
+            raw_prompt = json.dumps({"state": clipped, "questions": questions}, ensure_ascii=False)
+            measured = Usage(prompt_tokens=estimate_text_tokens(raw_prompt), completion_tokens=8, estimated=True)
+        record(
+            measured,
+            provider_id="standalone-decision",
+            provider_name="独立决策模型",
+            model=clean_model,
+            served_model=served,
+            source=scene or "decision",
+            streamed=False,
+            status="ok",
+            latency_ms=elapsed_ms,
+        )
+    except Exception:  # noqa: BLE001
+        _log.debug("记录决策用量失败", exc_info=True)
+
+    get_engine()._append_log(scene or "remote_decision", clipped, questions, answers, elapsed_ms)
+    return answers, served
+
+
+def resolve_remote_decision_config():
+    """Return a standalone chat `ModelConfig` ONLY when `mode == 'remote'` uses a chat protocol."""
+    from personai.providers.model_config import ModelConfig
+
+    cfg = load_decision_config()
+    if cfg["mode"] != "remote" or cfg["remoteProtocol"] == "decisions":
+        return None
+    base_url = cfg["remoteBaseUrl"]
+    model = cfg["remoteModel"]
+    if not base_url or not model:
+        return None
+    return ModelConfig(
+        base_url=base_url,
+        api_key=load_remote_api_key(),
+        model=model,
+        temperature=0.1,
+        provider_id="standalone-decision",
+        provider_name="独立决策模型",
+        protocol=cfg["remoteProtocol"],
+        supports_tools=False,
+    )
+
+
+def status_text() -> str:
+    cfg = load_decision_config()
+    if cfg["mode"] == "remote":
+        if cfg["remoteBaseUrl"] and cfg["remoteModel"]:
+            proto_note = "/v1/decisions 原生决策协议" if cfg["remoteProtocol"] == "decisions" else f"{cfg['remoteProtocol']} 对话协议"
+            return f"当前使用独立远程决策模型：{cfg['remoteModel']}（{proto_note}，不混入语言模型列表）。"
+        return "远程决策模型尚未填完接口地址或模型 ID。"
+    if cfg["mode"] == "local":
+        if not cfg["enabled"]:
+            return "本地 Laya 决策引擎已被环境变量 PERSONAI_DECISION_ENABLED 临时禁用。"
+        if available():
+            return f"当前使用本地 Laya 决策引擎（{cfg['model']}），零 Token 离线运行。"
+        return "已选本地 Laya 决策引擎，但当前环境未安装 laya / PyTorch，运行时将自动回退默认语言模型。"
+    return "当前未单独配置决策模型；群聊潜水插话与技能审查将按需复用默认语言模型。"
 
 
 def is_enabled() -> bool:
@@ -89,9 +349,9 @@ def _clip_state(state: Any, limit: int) -> Any:
 class DecisionEngine:
     """进程单例决策引擎，懒加载，首次推理时才拉权重、加载模型。
 
-    默认关闭（app-config `decision.enabled` = false）。关闭时 decide() 返回空字典，
-    调用方按无分诊走。开着但模型加载失败（没装 torch/laya、权重下载失败、显存不够…）
-    也返回空字典，同样降级。每次推理写一行 JSONL 到 logs/decisions.jsonl，
+    没有设置开关（0020）；只有显式调用才会加载。模型加载失败（没装 torch/laya、
+    权重下载失败、显存不够…）时 decide() 返回 None，调用方降级。环境变量
+    PERSONAI_DECISION_ENABLED=0 强制关闭。每次推理写一行 JSONL 到 logs/decisions.jsonl，
     是未来微调的数据集。
 
     检查点选择（app-config `decision.model`，默认 "multilingual"）：
@@ -153,7 +413,7 @@ class DecisionEngine:
             return True
 
     def preload(self) -> bool:
-        """启动时在后台线程调，把首次几秒的加载提前。未开启开关直接返回 False。"""
+        """在后台线程调，把首次几秒的加载提前。被环境变量强制关闭时返回 False。"""
         if not is_enabled():
             return False
         return self._ensure_loaded()
@@ -189,7 +449,7 @@ class DecisionEngine:
           choice → {"choice": str, "probabilities": {...}, "confidence": float}
           score  → {"score": float, "probabilities": {...}, "confidence": float}
           noul   → {"noul": float(为真概率), "confidence": float}
-        `force=True` 跳过开关检查（冒烟脚本 / 对比实验用）。
+        `force=True` 跳过环境变量的强制关闭（冒烟脚本 / 对比实验用）。
         """
         if not questions:
             return None
@@ -260,7 +520,27 @@ def decide(
     scene: str = "",
     force: bool = False,
 ) -> Optional[dict[str, Any]]:
-    """模块级快捷入口，见 `DecisionEngine.decide`。"""
+    """模块级快捷入口：优先走独立远程 `/v1/decisions` 决策网关，否则走本地 `DecisionEngine.decide`。"""
+    cfg = load_decision_config()
+    if (
+        cfg["mode"] == "remote"
+        and cfg["remoteProtocol"] == "decisions"
+        and cfg["remoteBaseUrl"]
+        and cfg["remoteModel"]
+    ):
+        try:
+            answers, _ = decide_remote(
+                state,
+                questions,
+                base_url=cfg["remoteBaseUrl"],
+                model=cfg["remoteModel"],
+                api_key=load_remote_api_key(),
+                scene=scene,
+            )
+            return answers
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("远程 /v1/decisions 决策调用失败（%s）: %s", scene or "?", exc)
+            return None
     return get_engine().decide(state, questions, scene=scene, force=force)
 
 

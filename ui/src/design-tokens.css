@@ -1,0 +1,47 @@
+/* ══ 共享设计 token ══
+   桌宠空间（styles.css）与管理后台（admin/admin.css）共用这一份。
+   两个入口此前各定义了一套字号与圆角，后台的强调色还写死成蓝色，
+   导致设置里换主题色时后台不跟随。这里只放「两套界面都该一致」的值，
+   各自独有的表面色、阴影、语义色仍留在各自文件里。
+
+   导入顺序要求：本文件必须在各入口的 :root 之前生效，
+   所以在 styles.css / admin.css 的第一行 @import。 */
+
+/* —— 字号梯度 —— */
+:root {
+  /* 11px 是可读下限：低于它的中文在 Windows 缩放下会糊成一片。 */
+  --font-2xs: 11px;
+  --font-xs: 12px;
+  --font-sm: 13px;
+  --font-md: 14px;
+  --font-lg: 16px;
+  --font-xl: 20px;
+
+  /* —— 圆角梯度 —— */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-pill: 999px;
+
+  /* —— 品牌层默认值 —— */
+  /* 运行时由 Python 下发的 ThemeState 覆盖（见 lib/theme.ts）。
+     后台把 --accent 指向这里，于是设置里的主题色对两个入口同时生效。 */
+  --brand: #3b82f6;
+  --brand-accent: #7c6ee6;
+  --brand-fill: #edf3ff;
+  --brand-soft: #dce8fe;
+  --brand-line: #bfd6fb;
+  --brand-ink: #1d4ed8;
+}
+
+[data-theme='dark'],
+:root[data-admin-theme='dark'] {
+  --brand: #60a5fa;
+  --brand-accent: #a78bfa;
+  --brand-fill: #1f2d46;
+  --brand-soft: #283b5e;
+  --brand-line: #2e4772;
+  --brand-ink: #c3dafd;
+}

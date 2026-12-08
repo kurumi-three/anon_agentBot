@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "task-status",
+  "name": "任务状态示例",
+  "version": "1.1.0",
+  "description": "接收任务结束事件，在插件卡片显示最近一次结果。",
+  "runtime": {"kind": "http", "url": "http://127.0.0.1:8931/mcp"},
+  "adminPage": {"label": "任务动态"},
+  "eventSubscriptions": ["agent.runtime.finished"],
+  "permissions": ["接收任务结束时间及结果"]
+}

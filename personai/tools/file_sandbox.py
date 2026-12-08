@@ -11,8 +11,6 @@ from pathlib import Path
 
 _override = ContextVar('file_policy_override', default=None)
 RESERVED = {'sandbox_permissions', 'justification'}
-FILE_TOOLS = {'list_files': 'read', 'read_file': 'read', 'search_workspace': 'read',
-              'search_study': 'read', 'import_study_material': 'write', 'save_document': 'write'}
 RANK = {'read-only': 0, 'workspace-write': 1, 'danger-full-access': 2}
 
 
@@ -32,13 +30,66 @@ def current_policy():
     return policy
 
 
+def current_session_id():
+    """The session of the running tool call (raises when there is none)."""
+    from personai.agent.tool_context import current
+    return current()[0]
+
+
+def capture_file_change(path, root, original, written, *, syntax=None):
+    from personai.agent.tool_context import capture_file_change as capture
+    return capture(path, root, original, written, syntax=syntax)
+
+
+def session_policy(session_id):
+    """A session's saved file policy by id, or None (0021: turn assembly asks
+    before any tool context is bound)."""
+    from personai.agent.file_permissions import get
+    return get(session_id)
+
+
+def receipt_for_written_file(path, *, config=None):
+    """A delivery receipt for a file a tool has just written (0019)."""
+    from personai.agent.artifacts import receipt_for_written_file as receipt
+    return receipt(path, config=config)
+
+
 def apply(config):
     policy = current_policy()
     if policy is None:
         return config
-    return replace(config, workspace_root=Path(policy['root']), allowed_paths=[], extra_roots=(),
-        read_scope='anywhere',
-        danger_full_access=policy['mode'] == 'danger-full-access')
+    root = Path(policy['root'])
+    # A config already bound to this session and narrowed to the workspace (a
+    # write target, 0022) keeps that narrowing: applying again must not widen it.
+    narrowed = config.workspace_root.resolve() == root and config.read_scope == 'workspace' and getattr(
+        config, 'session_bound', False)
+    return replace(config, workspace_root=root,
+        allowed_paths=config.allowed_paths if config.workspace_root.resolve() == root else [],
+        extra_roots=config.extra_roots if narrowed else (),
+        read_scope='workspace' if narrowed else SESSION_READ_SCOPE,
+        danger_full_access=policy['mode'] == 'danger-full-access', session_bound=True)
+
+
+def for_writing(config):
+    """Write targets stay in the session workspace (plus the session's own scratch dir in workspace-write mode) unless danger-full-access is active."""
+    applied = apply(config)
+    if applied.danger_full_access:
+        return applied
+    extra: tuple[Path, ...] = ()
+    policy = current_policy()
+    if policy is not None and policy.get('mode') == 'workspace-write':
+        from personai.common.scratch import ensure_session_scratch_dir
+        scratch_dir = ensure_session_scratch_dir(current_session_id())
+        if scratch_dir is not None:
+            extra = (scratch_dir,)
+    return replace(applied, read_scope='workspace', extra_roots=extra)
+
+
+# Decision 0022: as in DeepSeek Harness, a session reads anywhere on this
+# computer at every permission level; writes stay inside its project (the
+# policy engine narrows write targets to the workspace). Credentials, device
+# paths and PersonAI's own data stay refused for reads too.
+SESSION_READ_SCOPE = 'anywhere'
 
 
 def fingerprint(call):
@@ -107,54 +158,21 @@ def import_paths(args, cfg):
     return target, files, cfg.workspace_root / 'study'
 
 
-def check(call):
-    """Return a preflight failure, or None. No handler runs on denial/failure."""
-    if call.name not in FILE_TOOLS:
-        return None
-    try:
-        policy = current_policy()
-        if policy is None:
-            return None  # Non-Agent callers retain the existing explicit config contract.
-        from .policy import load_tools_config, locate_workspace_path, PathSandboxError
-        cfg = apply(load_tools_config())
-        path = ('deliverables/' + str(call.arguments.get('filename') or '')) if call.name == 'save_document' else (
-            'study' if call.name == 'search_study' else call.arguments.get('path', '.'))
-        try:
-            if call.name == 'import_study_material':
-                import_paths(call.arguments, cfg)
-            else:
-                # Read scope does not grant writes beyond the session root.
-                target_cfg = (replace(cfg, read_scope='workspace')
-                    if FILE_TOOLS[call.name] == 'write' and not cfg.danger_full_access else cfg)
-                locate_workspace_path(path, target_cfg)
-        except PathSandboxError as exc:
-            if 'escapes workspace root' not in str(exc) and 'outside allowedPaths' not in str(exc):
-                return failure(call, str(exc), 'hard-denial')
-            required = 'danger-full-access'
-        else:
-            required = 'workspace-write' if FILE_TOOLS[call.name] == 'write' and policy['mode'] == 'read-only' else ''
-        if not required:
-            return None
-        record_denial(call, required)
-        available = policy['approval'] == 'ask' and (required != 'danger-full-access' or policy['fullAccessAvailable'])
-        guidance = (f' 同一轮次直接原样重试一次，附 sandbox_permissions="{required}" 和一句 justification；系统会发起审批，不要先在正文另问一次。'
-            if available else ' 当前策略不允许升格；请说明限制。')
-        reason = ('当前只读允许读取文件，但本次操作需要写入权限。'
-            if required == 'workspace-write' else '本次操作需要写入会话工作区之外的目录。')
-        return failure(call, f'file access denied under {policy["mode"]} mode。' + reason + guidance, 'denial')
-    except Exception as exc:
-        return failure(call, str(exc))
 
+def prepare_escalation(call, spec):
+    """Validate/consume the previous exact denial before invoking an answerer.
 
-def prepare_escalation(call):
-    """Validate/consume the previous exact denial before invoking an answerer."""
+    The caller passes the spec it is about to execute; looking it up here in
+    the default registry would also pull every tool module into this one.
+    """
     target = call.arguments.get('sandbox_permissions')
     reason = call.arguments.get('justification')
     if reason is not None and target is None:
         return failure(call, 'justification 必须与 sandbox_permissions 一起提供', 'invalid-request'), None
     if target is None:
         return None, None
-    if call.name not in FILE_TOOLS or target not in ('workspace-write', 'danger-full-access'):
+    from .capabilities import file_tool
+    if not file_tool(spec) or target not in ('workspace-write', 'danger-full-access'):
         return failure(call, '这个工具或权限模式不支持升格', 'invalid-request'), None
     try:
         policy = current_policy()
@@ -198,11 +216,35 @@ def runtime_snapshot():
     escalation_modes = ([mode for mode in ('workspace-write', 'danger-full-access')
         if RANK[mode] > RANK[policy['mode']] and (mode != 'danger-full-access' or policy['fullAccessAvailable'])]
         if policy['approval'] == 'ask' else [])
+    from .approval import availability as approval_availability
+    attended = approval_availability()
+    if attended == 'unavailable':
+        escalation_modes = []
     return {'role': 'user', 'content': '[PersonAI 文件权限快照] ' + json.dumps({
         'root': policy['root'], 'mode': policy['mode'], 'approval': policy['approval'],
-        'revision': policy['revision'], 'readScope': 'anywhere', 'enforcement': 'partial/application',
+        'approvalAvailability': attended,
+        'revision': policy['revision'], 'readScope': SESSION_READ_SCOPE,
+        'networkTools': 'blocked' if policy['network_blocked'] else 'configured', 'enforcement': 'partial/application',
         'escalationModes': escalation_modes}, ensure_ascii=False) +
-        '\n读取、列目录和搜索支持工作区外的本地绝对路径，无需升格或新建会话；相对路径仍从 root 解析。'
-        '只读限制写入，不限制普通本地文件的读取；read-only 和 workspace-write 仍过滤敏感文件和禁止目录。'
-        '读取其他目录不会改变会话工作区或写入权限。按用户给出的路径正常调用工具，完成后汇总实际结果。'
-        '对于用户明确要求且已有工具支持的操作，先直接调用，不要在正文索要「点头」后才尝试。只在真实拒绝且返回升格指引后直接原样重试，由系统审批；escalationModes 为空时不得承诺可申请升格。已有会话写入根不能由模型调整，用户口头答应也不会改变策略。缺少编辑工具或工具不支持该文件时，说明能力限制并提供改动方案，不要把它说成「开权限就能写」。'}
+        '\n读文件、列目录、搜索可以用绝对路径访问这台电脑上的其他目录，不用申请权限；'
+        '凭据文件（密钥、.ssh、.env 等）与 PersonAI 自己的数据目录不能读。相对路径从本会话工作区算起。'
+        '文件写入取决于 mode（workspace-write 写本工作区，danger-full-access 可跨目录写）；专用记忆和学习记录仍走独立的范围及确认规则。'
+        '完全文件访问仍拒绝凭据文件与 PersonAI 数据目录，不会关闭本会话联网工具。'
+        '用户明确要求且已有工具支持时先直接调用；需要更高文件权限时，运行时会针对原调用直接发起审批。'
+        '不要添加 sandbox_permissions 或 justification，也不要为了触发审批重复调用。'
+        '审批不可用属于运行环境限制，不能通过修改参数、口头点头或重试绕过。'}
+
+
+def runtime_capability_snapshot():
+    """Remote/narrow registries get policy state without any local path details."""
+    from .approval import availability as approval_availability
+    try:
+        policy = current_policy()
+    except (ValueError, OSError):
+        return {'role': 'user', 'content': '[PersonAI 工具权限快照] 当前会话无法读取有效权限策略；联网工具不可用。不要请求文件升格，也不要猜测本地目录。'}
+    if policy is None:
+        return None
+    return {'role': 'user', 'content': '[PersonAI 工具权限快照] ' + json.dumps({
+        'networkTools': 'blocked' if policy['network_blocked'] else 'configured',
+        'approval': policy['approval'], 'approvalAvailability': approval_availability(),
+    }, ensure_ascii=False) + '\n联网工具仍受全局开关和域名规则限制。审批不可用时操作不会执行，修改参数或重试不能解除限制。'}

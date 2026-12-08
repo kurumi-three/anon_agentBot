@@ -31,7 +31,7 @@ export function useTaskActions({ bridge, snapshot, applySnapshot, runAction, set
         setPlanError(''); setPlanTaskId(taskId); return;
       }
       try { await runAction(() => bridge.startTask(taskId)); }
-      catch { setMessage('启动结果未确认，请查看任务计划后再重试。'); return; }
+      catch { setMessage('启动结果未确认，请查看委托列表后再重试。'); return; }
       onStarted();
       setMessage('桌宠已开始执行委托');
     },
@@ -61,8 +61,9 @@ export function useTaskActions({ bridge, snapshot, applySnapshot, runAction, set
   const submitTaskDialog = useCallback(
     async (title: string, desc: string, contract: TaskContract, planFirst: boolean,
       runtimeKind: string, workspaceRoot: string, filePreset: string) => {
-      if (!bridge || submitLock.current) return;
+      if (!bridge || submitLock.current) return false;
       submitLock.current = true;
+      let createdId = '';
       setTaskDialogBusy(true);
       setTaskDialogError('');
       try {
@@ -70,26 +71,36 @@ export function useTaskActions({ bridge, snapshot, applySnapshot, runAction, set
           : bridge.createConfirmedTask(title, desc, contract, runtimeKind, workspaceRoot, filePreset));
         applySnapshot(response.snapshot);
         if (!response.result.ok || !response.result.taskId) {
-          setTaskDialogError(response.result.error || '委托创建失败，请稍后重试');
-          return;
+          const error = response.result.error || '委托创建失败，请稍后重试';
+          setTaskDialogError(error); setMessage(error);
+          return false;
         }
+        createdId = response.result.taskId;
+        setTaskDialogOpen(false);
         if (planFirst) {
-          setView('tasks');
-          setTaskDialogOpen(false); setPlanTaskId(response.result.taskId); setPlanError('');
-          const planned = await bridge.reviewTaskPlan(response.result.taskId, 0, 'generate', '');
+          setPlanTaskId(createdId);
+          setPlanError('');
+          const planned = await bridge.reviewTaskPlan(createdId, 0, 'generate', '');
           applySnapshot(planned.snapshot);
-          if (!planned.result.ok) setPlanError(planned.result.error || '生成结果未确认，请核实任务计划');
+          if (!planned.result.ok) setPlanError(planned.result.error || '生成结果未确认，请核实委托列表');
           setMessage('委托进入规划阶段，批准前不会执行任务');
-          return;
+          return true;
         }
         const next = await bridge.startTask(response.result.taskId);
         applySnapshot(next);
-        setTaskDialogOpen(false);
+        if (next.tasks.find(task => task.id === createdId)?.status === 'error') {
+          setView('tasks'); setMessage('委托已保存，启动失败，可在委托中查看原因。');
+          return true;
+        }
         onStarted();
         setMessage('委托已交给桌宠，执行进度会在这里更新');
+        return true;
       } catch {
-        setMessage('发起结果未确认，请先查看任务计划和工作台。');
-        setTaskDialogError('发起结果未确认，请先查看任务计划和工作台，避免重复创建。');
+        const error = createdId ? '委托已保存，请到「更多 → 委托」核实进度。' : '创建结果未确认，请在委托列表核实后再试。';
+        setMessage(error);
+        if (createdId && planFirst) setPlanError(error);
+        else setTaskDialogError(error);
+        return Boolean(createdId);
       } finally {
         submitLock.current = false;
         setTaskDialogBusy(false);
@@ -101,7 +112,8 @@ export function useTaskActions({ bridge, snapshot, applySnapshot, runAction, set
   const openTaskDialog = useCallback(() => {
     setTaskDialogError('');
     setTaskDialogOpen(true);
-  }, []);
+    setView('tasks');
+  }, [setView]);
 
   const reviewPlan = async (action: 'generate' | 'approve' | 'cancel', feedback: string) => {
     if (!bridge || !planTask?.planReview || planLock.current) return;

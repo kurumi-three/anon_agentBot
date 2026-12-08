@@ -3,6 +3,7 @@
 
 import type {
   AgentSessionCard,
+  DurationEstimate,
   AttachmentRefJson,
   AgentSessionDetail,
   AgentTarget,
@@ -46,6 +47,12 @@ export type ChatMemberItem = {
   failed: boolean;
   toolText: string;
   internal: boolean;
+  turnId?: string;
+  // A live reply: when its turn started, and what it is doing right now
+  // ("思考中", "正在运行命令…", "等待你确认"), shown above the text.
+  startedAt?: string;
+  activity?: string;
+  durationEstimate?: DurationEstimate;
 };
 
 export type ChatActivityItem = {
@@ -64,10 +71,10 @@ export type ChatActivityItem = {
 export type ChatItem =
   | { type: 'time'; id: string; label: string }
   | ChatMemberItem
-  | { type: 'mine'; id: string; text: string; time: string; sessionId?: string; attachments?: AttachmentRefJson[] }
+  | { type: 'mine'; id: string; text: string; time: string; sessionId?: string; attachments?: AttachmentRefJson[]; turnId?: string }
   | { type: 'system'; id: string; text: string; time: string }
   | ChatActivityItem
-  | { type: 'summary'; id: string; sections: SummarySection[]; raw: string; time: string }
+  | { type: 'summary'; id: string; sections: SummarySection[]; raw: string; time: string; turnId?: string }
   | { type: 'error'; id: string; text: string; time: string; turnId?: string; raw?: string; budget?: boolean };
 
 const TIME_GAP_MS = 5 * 60 * 1000;
@@ -173,6 +180,7 @@ export function buildChatItems(args: {
       durableItems.push({
         type: 'summary',
         id: m.id,
+        ...(m.turn_id ? { turnId: m.turn_id } : {}),
         sections: parseSummary(content),
         raw: content,
         time: m.created_at,
@@ -183,15 +191,17 @@ export function buildChatItems(args: {
         id: m.id,
         turnId: m.turn_id || '',
         raw: content.slice(0, 1600),
-        budget: content.startsWith('tool_round_limit:'),
+        budget: ['tool_round_limit:', 'tool_context_limit:', 'tool_no_progress:'].some(prefix => content.startsWith(prefix)),
         text: friendlySessionError(content),
         time: m.created_at,
       });
     } else if (m.kind === 'instruction' || m.role === 'user') {
       durableItems.push({ type: 'mine', id: m.id, text: content, time: m.created_at,
+        ...(m.kind === 'prompt' && m.turn_id ? { turnId: m.turn_id } : {}),
         ...(m.attachments?.length ? { sessionId: m.session_id, attachments: m.attachments } : {}) });
     } else if (m.kind === 'speaker' && m.agent_id) {
       durableItems.push({
+        ...(m.turn_id ? { turnId: m.turn_id } : {}),
         type: 'member',
         id: m.id,
         agentId: m.agent_id,
@@ -221,6 +231,7 @@ export function buildChatItems(args: {
         failed: m.status === 'failed',
         toolText: '',
         internal: !singleAgent || m.session_id !== detail.session.id,
+        ...(m.turn_id && m.kind === 'response' ? { turnId: m.turn_id } : {}),
       });
     } else if (content) {
       durableItems.push({ type: 'system', id: m.id, text: content, time: m.created_at });
@@ -361,8 +372,10 @@ export function buildChatItems(args: {
     });
 
   // ── 流式追加:仅当会话仍在推进时把 live run 渲染成「正在输入」气泡 ──
+  // 只看助手这边落库的消息：用户的提问一发出就带着同一个 turn id 落库，
+  // 拿它判断会让「正在回复」在发出后立刻消失，界面毫无反馈。
   const persistedTurnIds = new Set(
-    messages.map((m) => m.turn_id || '').filter(Boolean),
+    messages.filter((m) => m.role !== 'user').map((m) => m.turn_id || '').filter(Boolean),
   );
 
   const liveCandidates = Object.values(liveRuns.bySession)
@@ -398,8 +411,15 @@ export function buildChatItems(args: {
   const streams = Array.from(byMember.entries()).sort(
     (a, b) => a[1].revision - b[1].revision,
   );
+  const turnStarts = new Map((detail.turns || []).map((turn) => [turn.id, turn.started_at]));
+  const promptTimes = new Map(messages.filter((m) => m.kind === 'prompt' && m.turn_id)
+    .map((m) => [m.turn_id as string, m.created_at]));
   for (const [memberId, run] of streams) {
     const text = run.status === 'running' ? assistantMessageText(run.text, true) : '';
+    const activity = run.status === 'waiting' ? (run.interaction?.type === 'question' ? '等待你回答' : '等待你确认')
+      : run.toolText ? run.toolText
+      : run.fallbackTo ? `默认模型不可用，由 ${run.fallbackTo} 代答`
+      : !text ? '思考中' : '';
     items.push({
       type: 'member',
       id: run.messageId,
@@ -413,6 +433,11 @@ export function buildChatItems(args: {
       failed: false,
       toolText: run.toolText || '',
       internal: !singleAgent || run.sessionId !== detail.session.id,
+      ...(run.turnId ? { turnId: run.turnId } : {}),
+      startedAt: turnStarts.get(run.turnId) || promptTimes.get(run.turnId) || '',
+      activity,
+      durationEstimate: run.status === 'running' && run.turnId === detail.durationEstimate?.turnId
+        ? detail.durationEstimate : undefined,
     });
   }
 
@@ -423,16 +448,15 @@ export function buildChatItems(args: {
 export type ProcessRecord = Extract<ChatItem, { type: 'member' | 'system' | 'activity' }>;
 export type ConversationItem = ChatItem | { type: 'process'; id: string; records: ProcessRecord[] };
 
-// 工具执行记录应该落在「本轮答复」之前：工具是先跑的，答复是后写的。
-// 会话级面板只有一个，所以锚到最后一条答复上；末尾不是答复（还在跑、或只有
-// 报错）就返回长度，由调用方落到末尾，不要把记录插到半截里。
-export function executionSlotIndex(conversation: ConversationItem[]): number {
-  for (let index = conversation.length - 1; index >= 0; index -= 1) {
-    const item = conversation[index];
-    if (item.type === 'time') continue;
-    return item.type === 'summary' || item.type === 'member' || item.type === 'error' ? index : conversation.length;
-  }
-  return conversation.length;
+// 每条消息自己那一轮的处理过程，紧跟在这条消息后面、它的回复前面
+// （工具先跑，回复后写）。返回 conversation 下标 → 那一轮的 turn id；
+// 只有带 turn id 的用户提问才有，补充要求与确认回答不单独成轮。
+export function turnSlots(conversation: ConversationItem[]): Map<number, string> {
+  const slots = new Map<number, string>();
+  conversation.forEach((item, index) => {
+    if (item.type === 'mine' && item.turnId) slots.set(index, item.turnId);
+  });
+  return slots;
 }
 
 // Keep source authors and ordering intact. Only the presentation is grouped.

@@ -19,7 +19,7 @@ from personai.agent.collaboration_events import (
 )
 from personai.prompts.protocols import build_worker_prompt
 from personai.prompts.prompt_builder import build_delivery_system_prompt
-from personai.providers.provider_client import ModelConfig, complete_chat
+from personai.providers.model_config import ModelConfig
 
 _log = logging.getLogger(__name__)
 
@@ -139,7 +139,7 @@ def cancel(exec_ctx: TaskExecution) -> None:
 def _run_sequential(exec_ctx: TaskExecution) -> None:
     """后台线程：顺序执行所有任务。"""
     try:
-        from personai.providers.provider_client import resolve_model_config
+        from personai.providers.model_config import resolve_model_config
         default_cfg = resolve_model_config()
 
         members_by_id = {
@@ -422,7 +422,7 @@ def _summarize_tasks(
 
         started = time.perf_counter()
         with usage_source("task", str(getattr(exec_ctx, "session_id", "") or "")):
-            summary = complete_chat(
+            summary = get_agent_host().model_service().complete_chat(
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},

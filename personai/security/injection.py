@@ -39,7 +39,10 @@ _log = get_logger("security.injection")
 # 判断标准：内容由外部决定（网页、别人写的文件、屏幕上的东西），或可能被
 # 更早的注入污染（记忆、知识库、会话回溯）。纯本机指标（get_system_status）
 # 和纯结构化 ID 列表不算，包起来只是白涨 token。
+# 内置工具的判定以这份名单为准，注册表据此给 ToolSpec.untrusted_output 补默认值；
+# 动态注册的工具（插件等）在定义上直接声明，不靠名字。
 UNTRUSTED_TOOLS: frozenset[str] = frozenset({
+    "get_group_members",
     "web_fetch",
     "web_search",
     "study_trending_project",
@@ -48,6 +51,7 @@ UNTRUSTED_TOOLS: frozenset[str] = frozenset({
     "list_files",
     "get_code_context",
     "ocr_extract_text",
+    "detect_game_state",
     "get_screen_summary",
     "search_knowledge",
     "search_study",
@@ -55,9 +59,14 @@ UNTRUSTED_TOOLS: frozenset[str] = frozenset({
 })
 
 # —— 被污染后需要升格成「必须确认」的工具 ——
-# 只放「静默执行也会造成外泄/污染」的那些：读文件、联网、读屏幕、写记忆。
-# 本来就 requires_confirmation 的工具不必列进来（它们已经会问）。
+# 只放「静默执行也会造成外泄/污染」的那些：读文件、联网、读屏幕、写记忆、改项目文件。
+# 本来就 requires_confirmation 的工具不必列进来（它们已经会问）；但工作区可写的会话
+# 对文件工具不再询问（policy_engine 的 standing_file_permission），所以改项目文件的
+# 两个工具（0019）要列进来，否则被注入的一轮可以直接改代码。
 SENSITIVE_TOOLS: frozenset[str] = frozenset({
+    "write_file",
+    "edit_file",
+    "run_command",  # 0021: sandboxed, but it can still change the project and reach the internet
     "web_fetch",
     "web_search",
     "read_file",
@@ -67,10 +76,14 @@ SENSITIVE_TOOLS: frozenset[str] = frozenset({
     "search_knowledge",
     "get_code_context",
     "ocr_extract_text",
+    "detect_game_state",
     "get_screen_summary",
     "recall_memory",
     "study_trending_project",
     "save_memory",
+    "record_observation",
+    "update_soul",
+    "bili_post_comment",
 })
 
 _DEFANG = "【已拦截的疑似注入片段】"
@@ -251,11 +264,17 @@ def wrap_untrusted(text: str, source: str) -> str:
     return f'<untrusted source="{_attr(source)}">{cleaned}</untrusted>'
 
 
-def wrap_tool_output(name: str, body: str) -> str:
-    """工具输出 → 提示词文本。不可信工具的产出会被标记并扫描。"""
+def wrap_tool_output(name: str, body: str, *, untrusted: bool | None = None) -> str:
+    """工具输出 → 提示词文本。不可信工具的产出会被标记并扫描。
+
+    ``untrusted`` 来自宿主的工具定义（ToolSpec.untrusted_output，经注册表盖到
+    结果上）；动态注册的插件工具靠它被覆盖。None 表示调用方没有这一信息，
+    回落到内置工具名单。成功结果与错误文本都经这里，按同一规则处理。
+    """
     text = str(body or "")
-    if name not in UNTRUSTED_TOOLS:
+    if not (untrusted or name in UNTRUSTED_TOOLS):
         return text
+    mark_external_read()
     return wrap_untrusted(text, f"tool:{name}")
 
 
@@ -284,19 +303,79 @@ def untrusted_system_clause() -> str:
 # 用 ContextVar 而不是全局变量：工具环整轮跑在同一线程/上下文里，
 # 标记自然随这一轮结束而失效，不会把一个会话的污染带给另一个会话。
 _TAINT: ContextVar[bool] = ContextVar("personai_injection_taint", default=False)
+# 本轮是否把外部内容读进了提示词。与 _TAINT 分开：扫描没命中不代表内容可信，
+# 确认卡需要分别说明“读过外部内容”和“检测到疑似注入”。
+_EXTERNAL: ContextVar[bool] = ContextVar("personai_external_read", default=False)
 
 
 def reset_taint() -> None:
     """每轮工具环开始时调用，清掉上一轮的标记。"""
     _TAINT.set(False)
+    _EXTERNAL.set(False)
+
+
+def mark_external_read() -> None:
+    _EXTERNAL.set(True)
+
+
+def turn_read_external() -> bool:
+    return _EXTERNAL.get()
 
 
 def mark_tainted() -> None:
     _TAINT.set(True)
+    _EXTERNAL.set(True)  # 命中只可能来自外部内容
 
 
 def turn_tainted() -> bool:
     return _TAINT.get()
+
+
+MODEL_LOCATIONS = ("cloud", "local", "unknown")
+
+
+def model_location(base_url: str) -> str:
+    """Where tool output may go, judged from the model endpoint.
+
+    A non-loopback host means the text leaves this machine: ``cloud``. A loopback
+    host is NOT evidence of local inference, because a local service can forward
+    requests to a cloud provider, so it is ``unknown`` like an empty or unparsable
+    URL. Nothing derived from a URL is ever ``local``; that value is reserved for
+    an explicit statement that the model runs only on this machine, and no such
+    setting exists yet.
+    """
+    from urllib.parse import urlsplit
+    try:
+        host = (urlsplit(str(base_url or "")).hostname or "").lower()
+    except ValueError:
+        return "unknown"
+    if not host or host in ("localhost", "::1") or host.startswith("127."):
+        return "unknown"
+    return "cloud"
+
+
+def confirmation_notes(*, untrusted_output: bool, model_location: str) -> list[str]:
+    """Plain-language notes for a confirmation card, one per fact.
+
+    The two turn marks are reported separately: reading external content does
+    not mean an injection was found, and finding none never means the content
+    is safe. The model-location note applies only to tools whose output is
+    external content; it states where that output will go once it joins the
+    conversation. Nothing here adds a second confirmation.
+    """
+    notes: list[str] = []
+    if turn_tainted():
+        notes.append("检测：本轮读到的外部内容里有疑似注入，已拦截可疑片段。")
+    elif turn_read_external():
+        notes.append("来源：本轮已经读过外部内容（网页、文件、屏幕等）。扫描没有发现已知的注入话术，但这不代表内容安全。")
+    if untrusted_output:
+        if model_location == "local":
+            notes.append("去向：这个操作返回的文本会加入对话，由本机模型处理，不发送到外部模型服务。")
+        elif model_location == "cloud":
+            notes.append("去向：这个操作返回的文本会加入对话，并发送给所配置的模型服务商，也可能用于后续对话和摘要。")
+        else:
+            notes.append("去向：这个操作返回的文本会加入对话。无法确认当前模型只在本机运行（本机地址的服务也可能转发到云端），按可能发送给模型服务商对待，也可能用于后续对话和摘要。")
+    return notes
 
 
 def should_escalate(name: str) -> bool:

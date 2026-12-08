@@ -16,13 +16,24 @@ from pathlib import Path, PurePosixPath
 
 from personai.agent import sessions as agent_sessions
 from personai.common import event_bus
+from personai.common.redaction import redact_text
 from personai.tools.policy import PathSandboxError, load_tools_config, resolve_in_workspace
 
 MAX_CHECK_BYTES = 2_000_000
 MAX_OUTPUTS = 20
-# Plain-text reading is limited to these suffixes and this many characters.
-TEXT_SUFFIXES = ('.md', '.markdown', '.txt')
+# Plain-text reading is limited to these suffixes and character caps.
+PREVIEW_SUFFIXES = ('.html', '.htm', '.svg')
+TEXT_SUFFIXES = (
+    '.md', '.markdown', '.txt', '.json', '.csv', '.yaml', '.yml',
+    '.py', '.ts', '.tsx', '.js', '.css',
+) + PREVIEW_SUFFIXES
+SAFE_OPEN_SUFFIXES = (
+    '.md', '.markdown', '.txt', '.html', '.htm', '.svg', '.pdf',
+    '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp',
+    '.csv', '.json', '.yaml', '.yml', '.xlsx', '.docx', '.pptx',
+)
 PREVIEW_CHARS = 8000
+HTML_PREVIEW_CHARS = 60000
 
 
 def _now() -> str:
@@ -31,7 +42,6 @@ def _now() -> str:
 
 def normalize_outputs(value, *, secrets=()) -> list[dict]:
     """Pure validation: no filesystem access, URLs, credentials or free text."""
-    from personai.agent.tool_evidence import redact_text
     outputs = []
     if not isinstance(value, list):
         return outputs
@@ -57,7 +67,11 @@ def normalize_outputs(value, *, secrets=()) -> list[dict]:
             continue
         if any(x['path'] == path and x['workspaceRoot'] == root for x in outputs):
             continue
-        outputs.append(dict(workspaceRoot=root, path=path, sha256=digest, sizeBytes=size, mtimeNs=mtime))
+        desc = redact_text(raw.get('description'), secrets=secrets, limit=240).strip() if isinstance(raw.get('description'), str) else ''
+        outputs.append({
+            **dict(workspaceRoot=root, path=path, sha256=digest, sizeBytes=size, mtimeNs=mtime),
+            **({'description': desc} if desc else {}),
+        })
     return outputs
 
 
@@ -117,11 +131,11 @@ def safe_local_path(root: Path, relative: str, config) -> Path:
     parts = PurePosixPath(relative).parts
     if not parts or relative.startswith('/') or '\\' in relative or ':' in relative or '..' in parts:
         raise PathSandboxError('路径无效')
-    lowered = {p.lower() for p in parts}
-    if lowered & {'.git', '.personai', 'venv', '.venv', 'node_modules'}:
-        raise PathSandboxError('禁止读取敏感或依赖目录')
-    if any(p.startswith('.env') or p.endswith(('.pem', '.key')) for p in lowered):
-        raise PathSandboxError('禁止读取凭据文件')
+    from personai.security.paths import sensitive_path, excluded_path, unsafe_local_path
+    if sensitive_path(root / relative) or unsafe_local_path(root / relative):
+        raise PathSandboxError('禁止读取凭据或非本地文件')
+    if excluded_path(root / relative):
+        raise PathSandboxError('禁止读取依赖目录')
     # Check each ancestor before resolve(), so reparse targets are never followed.
     target = root.joinpath(*parts)
     for item in reversed([target, *target.parents]):
@@ -139,9 +153,24 @@ def safe_local_path(root: Path, relative: str, config) -> Path:
     return resolved
 
 
+_SELECT_ARTIFACT_COLUMNS = """
+    SELECT a.*,
+           COALESCE(e.turn_id, '') AS turn_id,
+           COALESCE(e.tool_name, '') AS tool_name
+      FROM agent_artifacts a
+      LEFT JOIN agent_tool_executions e ON e.id = a.execution_id
+"""
+
+
 def _item(row) -> dict:
     value = dict(row)
     value['verification'] = json.loads(value.pop('verification_json'))
+    tool_name = str(value.get('tool_name') or '')
+    value['presented'] = bool(
+        value.get('presented')
+        or tool_name in ('present', 'save_document')
+        or value.get('description')
+    )
     return value
 
 
@@ -149,15 +178,38 @@ def record_outputs(conn, execution: dict, outputs: list[dict]) -> list[dict]:
     """Same transaction as the terminal tool receipt; no partial evidence save."""
     if execution['status'] != 'completed' or execution['executed'] is not True:
         return []
+    is_present = 1 if execution.get('tool_name') in ('present', 'save_document') else 0
     registered = []
     for output in outputs:
-        identity = 'artifact-' + uuid.uuid5(uuid.NAMESPACE_URL, execution['id'] + ':' + output['path']).hex
-        conn.execute('''INSERT OR IGNORE INTO agent_artifacts
-            (id, session_id, execution_id, workspace_root, path, sha256, size_bytes, mtime_ns, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
-            (identity, execution['session_id'], execution['id'], output['workspaceRoot'], output['path'],
-             output['sha256'], output['sizeBytes'], output['mtimeNs'], execution['completed_at']))
-        registered.append(_item(conn.execute('SELECT * FROM agent_artifacts WHERE id=?', (identity,)).fetchone()))
+        desc = str(output.get('description') or '').strip()
+        existing = conn.execute(
+            '''SELECT a.id, a.description, a.presented, COALESCE(e.turn_id, '') AS prev_turn_id
+                 FROM agent_artifacts a
+                 LEFT JOIN agent_tool_executions e ON e.id = a.execution_id
+                WHERE a.session_id=? AND a.workspace_root=? AND a.path=?''',
+            (execution['session_id'], output['workspaceRoot'], output['path']),
+        ).fetchone()
+        if existing is not None:
+            identity = existing['id']
+            same_turn = str(existing['prev_turn_id'] or '') == str(execution.get('turn_id') or '')
+            merged_desc = desc or (str(existing['description'] or '') if same_turn else '')
+            merged_present = 1 if (is_present or (same_turn and existing['presented'])) else 0
+            conn.execute(
+                '''UPDATE agent_artifacts
+                   SET execution_id=?, sha256=?, size_bytes=?, mtime_ns=?, created_at=?,
+                       description=?, presented=?, verification_json='{}'
+                   WHERE id=?''',
+                (execution['id'], output['sha256'], output['sizeBytes'], output['mtimeNs'],
+                 execution['completed_at'], merged_desc, merged_present, identity),
+            )
+        else:
+            identity = 'artifact-' + uuid.uuid5(uuid.NAMESPACE_URL, execution['id'] + ':' + output['path']).hex
+            conn.execute('''INSERT OR IGNORE INTO agent_artifacts
+                (id, session_id, execution_id, workspace_root, path, sha256, size_bytes, mtime_ns, created_at, description, presented)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                (identity, execution['session_id'], execution['id'], output['workspaceRoot'], output['path'],
+                 output['sha256'], output['sizeBytes'], output['mtimeNs'], execution['completed_at'], desc, is_present))
+        registered.append(_item(conn.execute(f'{_SELECT_ARTIFACT_COLUMNS} WHERE a.id=?', (identity,)).fetchone()))
     return registered
 
 
@@ -166,8 +218,8 @@ def page(session_id: str, *, before: int = 0, limit: int = 50) -> dict:
     size = max(1, min(int(limit), 100))
     with agent_sessions._connect() as conn:
         total = conn.execute('SELECT COUNT(*) FROM agent_artifacts WHERE session_id=?', (session_id,)).fetchone()[0]
-        rows = conn.execute('''SELECT * FROM agent_artifacts WHERE session_id=?
-            AND (? <= 0 OR sequence < ?) ORDER BY sequence DESC LIMIT ?''',
+        rows = conn.execute(f'''{_SELECT_ARTIFACT_COLUMNS} WHERE a.session_id=?
+            AND (? <= 0 OR a.sequence < ?) ORDER BY a.sequence DESC LIMIT ?''',
             (session_id, before, before, size + 1)).fetchall()
     items = [_item(row) for row in reversed(rows[:size])]
     return dict(sessionId=session_id, items=items, total=total, hasMore=len(rows) > size,
@@ -176,7 +228,7 @@ def page(session_id: str, *, before: int = 0, limit: int = 50) -> dict:
 
 def get(session_id: str, artifact_id: str):
     with agent_sessions._connect() as conn:
-        row = conn.execute('SELECT * FROM agent_artifacts WHERE session_id=? AND id=?', (session_id, artifact_id)).fetchone()
+        row = conn.execute(f'{_SELECT_ARTIFACT_COLUMNS} WHERE a.session_id=? AND a.id=?', (session_id, artifact_id)).fetchone()
     return _item(row) if row else None
 
 
@@ -248,7 +300,7 @@ def verify(session_id: str, artifact_id: str, *, config=None) -> dict:
     return dict(ok=True, artifact=item)
 
 
-def read_text(session_id: str, artifact_id: str, *, config=None, limit: int = PREVIEW_CHARS) -> dict:
+def read_text(session_id: str, artifact_id: str, *, config=None, limit: int | None = None) -> dict:
     """Bounded plain-text read for people and the reviewer.
 
     Text is returned only when the current file still matches its receipt; the
@@ -259,7 +311,8 @@ def read_text(session_id: str, artifact_id: str, *, config=None, limit: int = PR
     item = get(session_id, artifact_id)
     if item is None:
         return dict(ok=False, reason='artifact_not_found')
-    if not item['path'].lower().endswith(TEXT_SUFFIXES):
+    lower_path = item['path'].lower()
+    if not lower_path.endswith(TEXT_SUFFIXES):
         return dict(ok=False, reason='not_text', artifact=item)
     checked = _check_for_session(session_id, item, config, keep_data=True)
     data = checked.pop('data', None)
@@ -272,32 +325,39 @@ def read_text(session_id: str, artifact_id: str, *, config=None, limit: int = PR
         text, decode_errors = data.decode('utf-8-sig'), False
     except UnicodeDecodeError:
         text, decode_errors = data.decode('utf-8-sig', errors='replace'), True
-    size = max(1, min(int(limit), PREVIEW_CHARS))
+    cap = HTML_PREVIEW_CHARS if lower_path.endswith(PREVIEW_SUFFIXES) else PREVIEW_CHARS
+    size = cap if limit is None else max(1, min(int(limit), cap))
     return dict(ok=True, artifact=item, text=text[:size], truncated=len(text) > size,
                 totalChars=len(text), decodeErrors=decode_errors)
 
 
-@agent_sessions.read_snapshot()
-def link_results(session_id: str, results: list[dict], criteria: list[dict]) -> list[dict]:
-    """Save server-resolved historical evidence, never trust client path/hash claims."""
-    allowed = {c['id'] for c in criteria}
-    out = []
-    for raw in results:
-        item = dict(raw)
-        ids = item.pop('artifactIds', [])
-        item.pop('evidence', None)
-        if not isinstance(ids, list) or len(ids) > 20 or any(not isinstance(i, str) for i in ids):
-            raise ValueError('invalid_artifact_links')
-        if ids and item.get('id') not in allowed:
-            raise ValueError('criterion_not_found')
-        links = []
-        for identity in dict.fromkeys(ids):
-            artifact = get(session_id, identity)
-            if not artifact:
-                raise ValueError('artifact_not_found')
-            links.append({key: artifact[key] for key in ('id', 'path', 'workspace_root', 'execution_id', 'sha256', 'size_bytes', 'verification')})
-        if links:
-            item['artifactIds'] = list(dict.fromkeys(ids))
-            item['evidence'] = links
-        out.append(item)
-    return out
+def open_local(session_id: str, artifact_id: str, *, mode: str = 'reveal', config=None) -> dict:
+    """Reveal a delivered file in Explorer, or open safe document/media files with default app."""
+    if mode not in ('reveal', 'open'):
+        return dict(ok=False, reason='invalid_mode')
+    item = get(session_id, artifact_id)
+    if item is None:
+        return dict(ok=False, reason='artifact_not_found')
+    if mode == 'open' and not item['path'].lower().endswith(SAFE_OPEN_SUFFIXES):
+        return dict(ok=False, reason='unsafe_extension', artifact=item)
+    try:
+        from personai.agent.file_permissions import tools_config
+        from personai.platform_adapter import desktop as desktop_adapter
+        cfg = config if config is not None else tools_config(session_id, load_tools_config())
+        if not cfg.enabled:
+            return dict(ok=False, reason='restricted', artifact=item)
+        resolved = safe_local_path(Path(item['workspace_root']), item['path'], cfg)
+        info = resolved.stat()
+        if not stat.S_ISREG(info.st_mode):
+            return dict(ok=False, reason='unavailable', artifact=item)
+        if mode == 'reveal':
+            desktop_adapter.reveal_in_file_manager(resolved)
+        else:
+            desktop_adapter.open_with_default_app(resolved)
+        return dict(ok=True, artifact=item)
+    except FileNotFoundError:
+        return dict(ok=False, reason='missing', artifact=item)
+    except PathSandboxError:
+        return dict(ok=False, reason='restricted', artifact=item)
+    except OSError:
+        return dict(ok=False, reason='unavailable', artifact=item)

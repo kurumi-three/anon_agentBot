@@ -23,6 +23,7 @@ export function SessionDiagnostics({ card, rawError, onDelete, deleteBusy, bridg
   const lost = Boolean(card && sessionIsActive(card.status) && card.cancellable === false);
   const interrupted = card?.status === 'interrupted';
   const budget = card?.errorReason === 'tool_budget';
+  const questionTimedOut = card?.errorReason === 'question_timeout';
   if (!card || (card.status !== 'failed' && !lost && !interrupted)) return null;
   const reason = card.errorReason || 'execution_error';
   const copyError = async () => {
@@ -36,10 +37,10 @@ export function SessionDiagnostics({ card, rawError, onDelete, deleteBusy, bridg
   return (
     <section className="rail-section warn-card failed" aria-label="会话诊断" key={card.id}>
       <div className="warn-title">
-        {budget ? '等待继续' : interrupted ? '上次运行已中断' : lost ? '未找到运行连接' : workspaceAttentionLabel([reason])}
+        {budget ? '等待继续' : questionTimedOut ? '等待回答超时' : interrupted ? '上次运行已中断' : lost ? '未找到运行连接' : workspaceAttentionLabel([reason])}
       </div>
       <div className="warn-copy">
-        {budget ? '本轮已达到工具请求上限，读取记录已保留，可在原会话点击继续执行。' : interrupted ? '应用启动时已收尾上次遗留的本地会话。原讨论记录保留，未自动重试；需要时可重新发起。' : lost
+        {budget ? '本轮已达到工具请求上限，读取记录已保留，可在原会话点击继续执行。' : questionTimedOut ? '提问已关闭。你可以在原对话补充要求后继续。' : interrupted ? '应用启动时已收尾上次遗留的本地会话。原讨论记录保留，未自动重试；需要时可重新发起。' : lost
           ? '记录仍标为运行中，但当前应用未找到执行连接。可能是重启遗留；删除前后台会再次检查关联运行。'
           : suggestions[reason]}
       </div>

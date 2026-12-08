@@ -11,32 +11,31 @@ animation_name、以及自带的拖动/点击/右键处理——所以 pet_windo
 from __future__ import annotations
 
 import math
+from pathlib import Path
+import random
 from typing import Optional
 
 import time
 
-from PySide6.QtCore import Qt, QPoint, QTimer
+from PySide6.QtCore import Qt, QPoint, QTimer, Signal
 from PySide6.QtGui import QCursor, QImage, QPainter
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QWidget
 
+from personai.common.settings_store import save_app_config
+from personai.common.storage import serialized_app_config
+from personai.config import load_app_config
 from personai.desktop.live2d_render import Live2DRenderer
 from .drag_gesture import abort_drag_event, end_drag, left_button_down, poll_drag_release
 from personai.desktop import emotion as emotion_map
 from personai.desktop.gesture import GestureEngine
+from personai.desktop.live2d_profile import build_profile
 from personai.common.log import get_logger
 
 _log = get_logger("live2d_pet")
 
-# 事件名 → Live2D motion 组名的默认映射。不同模型组名各异，命中不到就安全 no-op；
-# 框架阶段先给 Cubism 样板模型常见的组名，真机可按所用模型再调。
-_DEFAULT_MOTION_MAP: dict[str, str] = {
-    "idle": "Idle",
-    "thinking": "Idle",
-    "cheerful": "TapBody",
-    "waving": "TapBody",
-    "serious": "Idle",
-    "shy": "TapBody",
-}
+# 事件名 → Live2D motion 组名的映射由模型档案按自带组名推导（live2d_profile.
+# resolve_motion_map），换模型不改代码。这里不再写死 Idle / TapBody：组名五花八门
+# （idle_01 / 待机 / tap_body / m01），写死的表在多数模型上等于什么都不播。
 
 # 立绘默认宽高比（无模型 canvas 信息时用）：全身 Live2D 模型通常 2:1 竖向。
 _DEFAULT_ASPECT = 2.0
@@ -87,48 +86,6 @@ def _crop_visible_frame(image: QImage, width: int, height: int) -> QImage:
     return visible
 
 
-def _load_model_refs(model_path: str) -> dict:
-    """安全读取 model3.json 的 FileReferences,失败返回空 dict。"""
-    try:
-        import json
-        from pathlib import Path
-
-        data = json.loads(Path(model_path).read_text(encoding="utf-8"))
-        refs = data.get("FileReferences", {})
-        return refs if isinstance(refs, dict) else {}
-    except Exception:  # noqa: BLE001
-        return {}
-
-
-def _existing_expressions(model_path: str, candidates: list[str]) -> list[str]:
-    """从 model3.json 里筛出模型真实存在的表情名（SetExpression 不存在的名字会顶掉当前表情）。"""
-    names = {e.get("Name") for e in _load_model_refs(model_path).get("Expressions", [])}
-    return [c for c in candidates if c in names]
-
-
-def _existing_motion_groups(model_path: str) -> set[str]:
-    """model3.json 里声明的动作组名集合。"""
-    motions = _load_model_refs(model_path).get("Motions")
-    return set(motions.keys()) if isinstance(motions, dict) else set()
-
-
-def _load_part_names(model_path: str) -> dict[str, str]:
-    """cdi3.json 的 部件ID→显示名(中文)。没有 cdi3 时空表,摸哪都是默认反应。"""
-    try:
-        import json
-        from pathlib import Path
-
-        mp = Path(model_path)
-        data = json.loads(mp.read_text(encoding="utf-8"))
-        cdi = data.get("FileReferences", {}).get("DisplayInfo")
-        if not cdi:
-            return {}
-        d = json.loads((mp.parent / cdi).read_text(encoding="utf-8"))
-        return {p["Id"]: p.get("Name", "") for p in d.get("Parts", [])}
-    except Exception:  # noqa: BLE001
-        return {}
-
-
 # 点击部位 → 情绪反应。按顺序匹配部件显示名关键词,先命中先用。
 # 只把头部(摸头/捏脸/耳朵/尾巴)当抚摸区;身体/裙子不拦——留给默认行为(开关聊天),
 # 否则点哪儿都是摸,聊天就没有入口了。
@@ -139,9 +96,39 @@ _TOUCH_RULES: list[tuple[tuple[str, ...], str]] = [
     (("头", "发", "帽"), "开心"),
 ]
 
+_TOUCH_LINES: dict[str, tuple[str, ...]] = {
+    "调皮": ("唔…别揉耳朵啦~", "耳朵很痒诶~"),
+    "惊讶": ("呀！别拽尾巴~", "尾巴不能乱碰！"),
+    "害羞": ("干嘛捏脸呀…", "唔…脸要红了~"),
+    "开心": ("蹭蹭~", "摸头最舒服啦~", "在呢在呢~"),
+}
+
+
+def _model_toggle_key(model_path: str) -> str:
+    return Path(model_path).stem or str(model_path)
+
+
+def _load_saved_toggles(model_path: str, valid_toggles: tuple[str, ...]) -> set[str]:
+    if not valid_toggles:
+        return set()
+    try:
+        raw_map = load_app_config().get("companionActiveToggles")
+    except Exception:  # noqa: BLE001
+        return set()
+    if not isinstance(raw_map, dict):
+        return set()
+    saved = raw_map.get(_model_toggle_key(model_path))
+    if not isinstance(saved, list):
+        return set()
+    allowed = set(valid_toggles)
+    return {str(item) for item in saved if isinstance(item, str) and item in allowed}
+
 
 class Live2DPet(QWidget):
     """渲染 Live2D 模型的主桌宠立绘；接口对齐 PetPlaceholder。"""
+
+    touch_reacted = Signal(str)
+    content_bounds_changed = Signal(float, float)
 
     def __init__(
         self,
@@ -152,12 +139,36 @@ class Live2DPet(QWidget):
         on_context_menu=None,
     ) -> None:
         super().__init__()
+        self._model_path = model_path
         self._renderer = Live2DRenderer.instance()
-        # 常驻初始表情:不同模型的隐藏水印开关命名不同,按模型实际有的表情过滤
+        # 模型档案:按模型自带的动作、表情、开关参数和物理结构决定怎么驱动,
+        # 换模型不改代码。读不到的文件只会减少能力,不会加载失败。
+        self._profile = build_profile(model_path)
+        if self._profile.notes:
+            _log.info("Live2D 模型档案：%s", "；".join(self._profile.notes))
+        self._base_persistent_expressions: tuple[str, ...] = tuple(
+            self._profile.persistent_expressions
+        )
+        self._user_toggles: set[str] = _load_saved_toggles(
+            model_path, self._profile.toggle_expressions
+        )
+        self._working_state = False
+        self._idle_prop_active = False
+        self._content_bounds: Optional[tuple[float, float, float, float]] = None
         self._handle = self._renderer.load_model(
             model_path,
-            init_expressions=_existing_expressions(model_path, ["关闭水印", "水印开关"]),
+            init_expressions=self._effective_persistent_expressions(),
+            channels=self._profile.channels,
         )
+        if self._handle is not None and self._base_persistent_expressions:
+            verified = self._renderer.verify_watermark_expressions(
+                self._handle, list(self._base_persistent_expressions)
+            )
+            self._base_persistent_expressions = tuple(verified)
+            if self._user_toggles:
+                self._renderer.set_persistent_expressions(
+                    self._handle, self._effective_persistent_expressions()
+                )
         self._on_drag_window = on_drag_window
         self._on_click = on_click
         self._on_context_menu = on_context_menu
@@ -183,15 +194,11 @@ class Live2DPet(QWidget):
         self._last_cursor = None
         self._liveness: dict = {}
         self._animation_name = ""
-        # 只保留模型真实存在的动作组,其余映射剔除(避免每帧 MotionGroup not found 刷屏)
-        groups = _existing_motion_groups(model_path)
-        self._motion_map = {
-            k: v for k, v in _DEFAULT_MOTION_MAP.items() if v in groups
-        }
-        # 模型有 Idle 但没有 TapBody 之类时,把落空的事件退回 Idle,至少有动作可播
-        if "Idle" in groups:
-            for k in _DEFAULT_MOTION_MAP:
-                self._motion_map.setdefault(k, "Idle")
+        # 动作映射来自模型自己的组名。模型没有任何动作组时两张表都是空的，
+        # set_animation 就退化成纯参数手势（面捕模型本来就没有 motion 文件）。
+        self._motion_map = dict(self._profile.motion_map)
+        if self._profile.motion_groups and not self._motion_map:
+            _log.warning("模型动作组无法映射到任何意图：%s", list(self._profile.motion_groups))
 
         # 宽高比：优先用模型 canvas，否则默认竖向。
         self._aspect = _DEFAULT_ASPECT
@@ -242,9 +249,13 @@ class Live2DPet(QWidget):
         # 参数手势:情绪触发大动作,空闲随机微动作(面捕模型没有 motion 文件也能动)
         self._gestures = GestureEngine()
         # 摸头摸尾巴:点击命中部件 → 部位反应(表情+手势)
-        self._part_names = _load_part_names(model_path)
+        self._part_names = self._profile.part_names
 
-        self.setCursor(QCursor(Qt.CursorShape.SizeAllCursor))
+        self._idle_prop_timer = QTimer(self)
+        self._idle_prop_timer.setSingleShot(True)
+        self._idle_prop_timer.timeout.connect(self._clear_idle_prop)
+
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setMouseTracking(True)  # 未按键也收 move 事件 → 眼神跟随
         self.setFixedDisplaySize(size)
@@ -368,22 +379,198 @@ class Live2DPet(QWidget):
     # —— 情绪表情(LLM 结构化输出驱动) ——
 
     def set_emotion(self, emotion: str) -> None:
-        """按情绪词切表情;"平静"/未知词清表情。10 秒后自动回默认脸。"""
+        """按情绪词切表情;"平静"/未知词清表情。10 秒后自动回默认脸。
+
+        映射优先级:app-config 的 companionEmotionMap 里本模型确实有的表情 →
+        模型档案(表情或开关参数) → 只做手势。旧配置是按某一个模型写的,
+        对别的模型不存在的表情名就忽略,不再让表情静默失效。
+        """
         if self._handle is None:
             return
         self._activate_animation()
-        expr = emotion_map.expression_for(emotion)
-        _log.info(f"情绪→表情: {emotion} → {expr}")
-        self._renderer.set_emotion_expression(self._handle, expr)
+        kind, target = self._emotion_target(emotion)
+        _log.info("情绪→表情: %s → %s", emotion, target or "仅手势")
+        self._renderer.set_emotion_expression(self._handle, target if kind == "expression" else None)
+        self._renderer.set_emotion_params(self._handle, target if kind == "params" else None)
         self._gestures.play_emotion(emotion)
-        if expr:
+        if target:
             self._emotion_revert.start()
         else:
             self._emotion_revert.stop()
 
+    def _emotion_target(self, emotion: str):
+        override = emotion_map.configured_expression(emotion)
+        if override is not None:
+            if override == "":
+                return None, None
+            if override in self._profile.expressions:
+                return "expression", override
+        return self._profile.emotion(emotion) or (None, None)
+
     def _clear_emotion(self) -> None:
         if self._handle is not None:
             self._renderer.set_emotion_expression(self._handle, None)
+            self._renderer.set_emotion_params(self._handle, None)
+
+    def set_raw_expression(self, expression_name: Optional[str]) -> None:
+        """直接叠加或清除模型原生 .exp3 表情（供大模型工具直接调用）。"""
+        if self._handle is None:
+            return
+        self._activate_animation()
+        target = str(expression_name or "").strip() or None
+        self._renderer.set_emotion_expression(self._handle, target)
+        self._renderer.set_emotion_params(self._handle, None)
+        if target:
+            self._emotion_revert.start()
+        else:
+            self._emotion_revert.stop()
+
+    def play_gesture(self, gesture_name: str) -> None:
+        """播放头部/身体微手势（nod/shake/tilt/bounce/shy/sway/surprise）。"""
+        gestures = getattr(self, "_gestures", None)
+        if gestures is not None:
+            gestures.play(gesture_name)
+            self._activate_animation()
+
+    def capability_snapshot(self) -> dict:
+        profile = getattr(self, "_profile", None)
+        toggles = self.available_toggles()
+        toggle_set = set(toggles)
+        persistent_set = set(getattr(self, "_base_persistent_expressions", ()) or getattr(profile, "persistent_expressions", ()) or ())
+        face_exprs = [
+            expr for expr in (getattr(profile, "expressions", ()) or ())
+            if expr not in toggle_set and expr not in persistent_set
+        ]
+        emotions = list((getattr(profile, "emotions", {}) or {}).keys())
+        active = [name for name in toggles if name in self.active_toggles()]
+        return {
+            "live2d": True,
+            "model_name": _model_toggle_key(getattr(self, "_model_path", "")),
+            "emotions": emotions,
+            "expressions": face_exprs,
+            "toggles": toggles,
+            "active_toggles": active,
+        }
+
+    # —— 装扮配件开关 & 工作/空闲道具联动 ——
+
+    def available_toggles(self) -> list[str]:
+        profile = getattr(self, "_profile", None)
+        return list(getattr(profile, "toggle_expressions", ()) or ())
+
+    def active_toggles(self) -> set[str]:
+        return set(getattr(self, "_user_toggles", set()))
+
+    def _effective_persistent_expressions(self) -> list[str]:
+        profile = getattr(self, "_profile", None)
+        if profile is None:
+            return []
+        base_persist = getattr(self, "_base_persistent_expressions", None)
+        if base_persist is None:
+            base_persist = getattr(profile, "persistent_expressions", ()) or ()
+        ordered: list[str] = list(base_persist)
+        user_toggles = getattr(self, "_user_toggles", set())
+        for expr in getattr(profile, "toggle_expressions", ()) or ():
+            if expr in user_toggles and expr not in ordered:
+                ordered.append(expr)
+        working_expr = getattr(profile, "working_expression", None)
+        idle_expr = getattr(profile, "idle_prop_expression", None)
+        if getattr(self, "_working_state", False) and working_expr:
+            if working_expr not in ordered:
+                ordered.append(working_expr)
+        elif getattr(self, "_idle_prop_active", False) and idle_expr:
+            if idle_expr not in ordered:
+                ordered.append(idle_expr)
+        return ordered
+
+    def _sync_persistent_expressions(self) -> None:
+        handle = getattr(self, "_handle", None)
+        renderer = getattr(self, "_renderer", None)
+        if handle is None or renderer is None:
+            return
+        setter = getattr(renderer, "set_persistent_expressions", None)
+        if callable(setter):
+            setter(handle, self._effective_persistent_expressions())
+            self._frame_pending = True
+            self._activate_animation()
+            self.update()
+
+    @serialized_app_config
+    def _persist_user_toggles(self) -> None:
+        model_path = getattr(self, "_model_path", "")
+        if not model_path:
+            return
+        try:
+            cfg = load_app_config()
+            raw_map = cfg.get("companionActiveToggles")
+            toggle_map = dict(raw_map) if isinstance(raw_map, dict) else {}
+            ordered_active = [
+                name for name in self.available_toggles() if name in getattr(self, "_user_toggles", set())
+            ]
+            key = _model_toggle_key(model_path)
+            if ordered_active:
+                toggle_map[key] = ordered_active
+            else:
+                toggle_map.pop(key, None)
+            cfg["companionActiveToggles"] = toggle_map
+            save_app_config(cfg)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def set_toggle_expression(self, name: str, enabled: bool) -> None:
+        """切换单个装扮/配件/水印开关，立即刷新立绘并持久化。"""
+        valid = set(self.available_toggles())
+        if name not in valid:
+            return
+        toggles = set(getattr(self, "_user_toggles", set()))
+        if enabled:
+            toggles.add(name)
+        else:
+            toggles.discard(name)
+        self._user_toggles = toggles
+        self._persist_user_toggles()
+        self._sync_persistent_expressions()
+
+    def reset_toggles(self) -> None:
+        """恢复模型默认装扮（清空手动勾选的装扮与配件）。"""
+        if not getattr(self, "_user_toggles", None):
+            return
+        self._user_toggles = set()
+        self._persist_user_toggles()
+        self._sync_persistent_expressions()
+
+    def set_working_state(self, working: bool) -> None:
+        """联动智能体思考/执行状态（如自动切入『记笔记』道具状态）。"""
+        target = bool(working)
+        if getattr(self, "_working_state", False) == target:
+            return
+        self._working_state = target
+        if target:
+            timer = getattr(self, "_idle_prop_timer", None)
+            if timer is not None:
+                timer.stop()
+            self._idle_prop_active = False
+        self._sync_persistent_expressions()
+
+    def play_idle_prop(self, duration_ms: int = 4200) -> bool:
+        """空闲陪伴时偶尔触发模型自带的小道具（如『看手机』）。"""
+        profile = getattr(self, "_profile", None)
+        idle_expr = getattr(profile, "idle_prop_expression", None)
+        if not idle_expr or getattr(self, "_working_state", False):
+            return False
+        if idle_expr in getattr(self, "_user_toggles", set()):
+            return False
+        self._idle_prop_active = True
+        timer = getattr(self, "_idle_prop_timer", None)
+        if timer is not None:
+            timer.start(max(800, int(duration_ms)))
+        self._sync_persistent_expressions()
+        return True
+
+    def _clear_idle_prop(self) -> None:
+        if getattr(self, "_idle_prop_active", False):
+            self._idle_prop_active = False
+            self._sync_persistent_expressions()
 
     # —— 语音口型(VoicePlayer.mouth_level 驱动) ——
 
@@ -521,7 +708,7 @@ class Live2DPet(QWidget):
             "dpr": round(float(self.devicePixelRatioF()), 3),
             "target_fps": round(1000 / self._timer.interval()),
             "render_ms": round(self._render_ms, 2),
-            "frame_preset": self._preset_name(),
+            "frame_preset": self._frame_preset,
         }
 
     def _ensure_animation_timer(self) -> None:
@@ -535,9 +722,9 @@ class Live2DPet(QWidget):
             return  # 透明：实际不会走到（pet_window 会回退 PetPlaceholder），仅防御
         offsets = self._gestures.sample()
         if not offsets and self._handle is not None:
-            # This model's Idle motion mostly drives tear/physics parameters;
-            # add a tiny head sway so the cropped chat portrait still visibly
-            # lives. Renderer applies it after gaze, so cursor tracking wins.
+            # Many models have no idle motion, or one that only drives physics;
+            # a tiny head sway keeps the cropped chat portrait visibly alive.
+            # The renderer adds it on top of gaze for this frame only.
             now = time.monotonic()
             offsets = {
                 "ParamAngleZ": 2.2 * math.sin(now * (2.0 * math.pi / 6.0)),
@@ -583,6 +770,41 @@ class Live2DPet(QWidget):
         self._frames += 1
         return image
 
+    @staticmethod
+    def _measure_alpha_bounds(
+        image: QImage, threshold: int = 12, step: int = 4
+    ) -> Optional[tuple[float, float, float, float]]:
+        """扫描首帧非透明像素边界，返回归一化的 (top, bottom, left, right)。"""
+        w, h = image.width(), image.height()
+        if w <= 0 or h <= 0:
+            return None
+        min_x, max_x = w, -1
+        min_y, max_y = h, -1
+        step = max(1, int(step))
+        for y in range(0, h, step):
+            for x in range(0, w, step):
+                if image.pixelColor(x, y).alpha() >= threshold:
+                    if x < min_x:
+                        min_x = x
+                    if x > max_x:
+                        max_x = x
+                    if y < min_y:
+                        min_y = y
+                    if y > max_y:
+                        max_y = y
+        if max_x < min_x or max_y < min_y:
+            return None
+        return (
+            round(min_y / h, 4),
+            round(min(1.0, (max_y + step) / h), 4),
+            round(min_x / w, 4),
+            round(min(1.0, (max_x + step) / w), 4),
+        )
+
+    @property
+    def content_bounds(self) -> Optional[tuple[float, float, float, float]]:
+        return getattr(self, "_content_bounds", None)
+
     def paintEvent(self, event) -> None:  # noqa: N802
         # Qt can repaint repeatedly for expose/layout without an animation
         # tick. Reuse those pixels instead of another model update/GL readback.
@@ -592,6 +814,16 @@ class Live2DPet(QWidget):
             self._frame_pending = False
             if image is not None and not image.isNull():
                 self._cached_frame, self._cached_frame_key = image, key
+                if getattr(self, "_content_bounds", None) is None and not self._bottom_crop:
+                    bounds = self._measure_alpha_bounds(image)
+                    if bounds is not None:
+                        self._content_bounds = bounds
+                        sig = getattr(self, "content_bounds_changed", None)
+                        if sig is not None:
+                            try:
+                                sig.emit(bounds[0], bounds[1])
+                            except Exception:  # noqa: BLE001
+                                pass
         if self._cached_frame is None or key != self._cached_frame_key:
             return
         painter = QPainter(self)
@@ -628,8 +860,33 @@ class Live2DPet(QWidget):
 
     # —— 鼠标处理（照搬 PetPlaceholder，保证 pet_window 拖动/eventFilter 行为不变）——
 
+    def _is_opaque_at(self, x: float, y: float, threshold: int = 12) -> bool:
+        """判断逻辑坐标 (x, y) 处是否有模型实体像素；无缓存帧时返回 True（兼容离屏单测）。"""
+        frame = getattr(self, "_cached_frame", None)
+        if frame is None or frame.isNull():
+            return True
+        dpr = float(frame.devicePixelRatio() or self.devicePixelRatioF() or 1.0)
+        px = int(round(x * dpr))
+        py = int(round(y * dpr))
+        if px < 0 or py < 0 or px >= frame.width() or py >= frame.height():
+            return False
+        return frame.pixelColor(px, py).alpha() >= threshold
+
+    def _sync_hover_cursor(self, x: float, y: float) -> None:
+        shape = (
+            Qt.CursorShape.PointingHandCursor
+            if self._is_opaque_at(x, y)
+            else Qt.CursorShape.ArrowCursor
+        )
+        if self.cursor().shape() != shape:
+            self.setCursor(QCursor(shape))
+
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
+            pos_local = event.position()
+            if not self._is_opaque_at(pos_local.x(), pos_local.y()):
+                event.ignore()
+                return
             self._dragging = True
             self._no_button_ticks = 0
             self._moved = False
@@ -641,6 +898,8 @@ class Live2DPet(QWidget):
         if self._dragging:
             if not event.buttons() & Qt.MouseButton.LeftButton or not left_button_down():
                 end_drag(self)
+                pos_local = event.position()
+                self._sync_hover_cursor(pos_local.x(), pos_local.y())
                 event.accept()
                 return
             pos = event.globalPosition().toPoint()
@@ -648,12 +907,15 @@ class Live2DPet(QWidget):
                 delta = pos - self._press_pos
                 if abs(delta.x()) > 4 or abs(delta.y()) > 4:
                     self._moved = True
+                    self.setCursor(QCursor(Qt.CursorShape.ClosedHandCursor))
             # 超过阈值才真的拖窗口:轻点(手抖 1~2px)算点击→摸头反应,不挪窗
             if self._moved:
                 self._on_drag_window(pos, False)
             event.accept()
             return
-        # 眼神跟随由 _tick 全局驱动(鼠标不在窗口上也跟),这里无需处理
+        pos_local = event.position()
+        self._sync_hover_cursor(pos_local.x(), pos_local.y())
+        # 眼神跟随由 _tick 全局驱动(鼠标不在窗口上也跟),这里无需额外处理
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         # 只认左键:右键松开(菜单)不该被当成"点击立绘",更不该顺手清掉拖动状态
@@ -662,11 +924,12 @@ class Live2DPet(QWidget):
             return
         was_click = self._dragging and not self._moved
         end_drag(self, event.globalPosition().toPoint())
+        pos = event.position()
+        self._sync_hover_cursor(pos.x(), pos.y())
         if self._suppress_next_click:
             # 双击序列的第二次松开:双击已经处理过了,别再当成一次单击
             self._suppress_next_click = False
         elif was_click:
-            pos = event.position()
             self._touch_react(pos.x(), pos.y())  # 单击 = 摸头,不开关聊天
         event.accept()
 
@@ -681,6 +944,10 @@ class Live2DPet(QWidget):
         if event.button() != Qt.MouseButton.LeftButton:
             super().mouseDoubleClickEvent(event)
             return
+        pos = event.position()
+        if not self._is_opaque_at(pos.x(), pos.y()):
+            event.ignore()
+            return
         self._suppress_next_click = True
         end_drag(self, event.globalPosition().toPoint())
         if self._on_click is not None:
@@ -688,17 +955,7 @@ class Live2DPet(QWidget):
         event.accept()
 
     def _touch_react(self, x: float, y: float) -> bool:
-        """播抚摸反应(摸头/捏脸/揪耳朵),返回是否命中了抚摸区。
-
-        只在**单击**时调用。开关聊天走双击,两个手势物理分开,所以这里
-        无论命不命中都不会挡住聊天入口。
-
-        历史教训:早先是"命中头部就吃掉点击",靠"身体/裙子不在抚摸规则里"
-        给单击开关聊天留入口。等立绘被裁成半身像(companionChatBottomCrop=0.7)
-        之后身体和裙子全没了,可见区域只剩前发/后发/脸/五官,于是每一次点击
-        都被吃掉,聊天窗再也开不了也关不掉——而那个关不掉的置顶透明窗还会
-        吃光它盖住那片屏幕的点击。手势分开之后这类冲突不可能再发生。
-        """
+        """播抚摸反应(摸头/捏脸/揪耳朵),返回是否命中了抚摸区。"""
         if self._handle is None:
             return False
         # 必须走渲染器代理:它会先切到 GL 上下文再调原生命中测试。
@@ -714,10 +971,21 @@ class Live2DPet(QWidget):
                 if any(k in name for k in keywords):
                     _log.info(f"摸到 {name}({pid}) → {emotion}")
                     self.set_emotion(emotion)
+                    sig = getattr(self, "touch_reacted", None)
+                    if sig is not None:
+                        lines = _TOUCH_LINES.get(emotion, ("嗯？",))
+                        try:
+                            sig.emit(random.choice(lines))
+                        except Exception:  # noqa: BLE001
+                            pass
                     return True
         return False
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802
+        pos = event.pos()
+        if not self._is_opaque_at(float(pos.x()), float(pos.y())):
+            event.ignore()
+            return
         if self._on_context_menu is not None:
             self._on_context_menu(event.globalPos())
             event.accept()

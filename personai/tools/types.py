@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
+from .capabilities import ToolCapabilities, FileTargets, file_tool
 
 
 @dataclass(frozen=True)
@@ -28,18 +29,25 @@ class ToolResult:
     artifacts: list[dict[str, Any]] = field(default_factory=list)
     # Local execution fact, never part of the model transcript.
     handler_executed: bool = False
+    # Stamped by the registry from ToolSpec.untrusted_output. None when the
+    # result did not come through a registry (the name list is used instead).
+    untrusted: Optional[bool] = None
+    command_output_ref: str = ""
 
     def as_tool_message(self) -> dict[str, str]:
         """OpenAI-style tool role message."""
         body = self.content if self.ok else (self.error or self.content or "tool failed")
-        # 工具输出进提示词的唯一收口：外部内容（网页/文件/屏幕/记忆）在这里被包进
-        # <untrusted> 块并扫一遍注入话术，见 personai/security/injection.py。
+        # 工具输出进提示词的唯一收口：外部内容（网页/文件/屏幕/记忆/插件）在这里
+        # 被包进 <untrusted> 块并扫一遍注入话术，成功结果与错误文本同样处理，
+        # 见 personai/security/injection.py。
         from personai.security.injection import wrap_tool_output
 
         msg: dict[str, str] = {
             "role": "tool",
-            "content": wrap_tool_output(self.name, body),
+            "content": wrap_tool_output(self.name, body, untrusted=self.untrusted),
         }
+        if self.command_output_ref:
+            msg["_command_output_ref"] = self.command_output_ref
         if self.call_id:
             msg["tool_call_id"] = self.call_id
         if self.name:
@@ -68,16 +76,44 @@ class ToolSpec:
     # Pure domain preflight, before any approval. Empty text means valid.
     argument_error: Optional[Callable[[dict[str, Any]], str]] = None
 
+    # None means undeclared; registration fails closed. Pure tools explicitly use ToolCapabilities().
+    capabilities: Optional[ToolCapabilities] = None
+    file_targets: Optional[FileTargets] = None
+    # Output (success text and error text alike) is external content: wrapped in
+    # <untrusted> and scanned for injection before it reaches the model. None
+    # takes the built-in default from personai.security.injection.UNTRUSTED_TOOLS
+    # at registration; dynamically registered tools (plugins) set it explicitly.
+    untrusted_output: Optional[bool] = None
+    # Name shown to the user on confirmation cards. Empty means the tool name.
+    # Dynamic tools set it so the card never shows a generated identifier.
+    display_name: str = ""
+    # 0015: a deferred tool is listed by name and summary each turn, and its
+    # full definition is sent only after the model activates it. Off by default,
+    # so existing tools are unchanged.
+    deferred: bool = False
+    scoped_write_approval: bool = False
+    # Host trust for local use does not grant access to remote guests.
+    remote_guest_allowed: bool = True
+    # Trusted host declaration: the handler supports concurrent independent reads.
+    # Plugin manifests and model arguments cannot opt tools into this contract.
+    parallel_read: bool = False
+
+    def summary_line(self) -> str:
+        """One line for the deferred-tool catalogue: name and the first sentence."""
+        text = " ".join(str(self.description or "").split())
+        for stop in ("。", "；", ". "):
+            head, sep, _ = text.partition(stop)
+            if sep:
+                text = head
+                break
+        return f"{self.name}：{text[:80]}".rstrip("：")
+
     def openai_tool(self) -> dict[str, Any]:
         from copy import deepcopy
-        from .file_sandbox import FILE_TOOLS
+        # Legacy sandbox permission fields stay accepted by ToolRegistry, but
+        # are deliberately not advertised: the host now asks on the original
+        # call, so the model never needs to manufacture a permission retry.
         parameters = deepcopy(self.parameters) or {"type": "object", "properties": {}, "additionalProperties": False}
-        if self.name in FILE_TOOLS:
-            parameters.setdefault('properties', {}).update({
-                'sandbox_permissions': {'type': 'string', 'enum': ['workspace-write', 'danger-full-access'],
-                    'description': '首次调用不要提供。仅在同轮真实文件拒绝后，按返回指引直接原样重试一次；系统负责审批，不要先在正文索要点头。'},
-                'justification': {'type': 'string', 'description': '本次升格的一句话理由；不能单独提供。'},
-            })
         return {
             "type": "function",
             "function": {

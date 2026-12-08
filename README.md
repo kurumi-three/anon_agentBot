@@ -1,158 +1,158 @@
+<div align="center">
+
 # PersonAI Assistant
 
-本地优先的桌面 AI 助手,以桌宠形态常驻桌面。通用底座 + Packs 扩展:核心只做
-模型接入、上下文感知、记忆、多 Agent 能力协作,领域能力(如 Unity 开发、写作)通过
-Pack 挂载,不硬编码进核心。
+**本地优先的桌面 AI 助手与 Agent 桌宠平台**
 
-Python + PySide6 实现,Windows 优先、跨平台可移植。前身是 Electron/Next.js
-原型(同构 `.personai/` 数据目录,迁移无成本)。
+通用模块化单体底座 · Live2D 桌宠与本地语音 · 可验证的工具审批与沙箱 · 官方插件与领域 Pack 扩展
 
-参与开发请先阅读 [贡献指南](CONTRIBUTING.md) 和 [开发与协作规范](docs/development-standards.md)。
-编码助手从 [AGENTS.md](AGENTS.md) 获取仓库约定；模块职责见 [代码结构与开发入口](docs/project-structure.md)。
+简体中文 | [English](README_EN.md)
 
-## 功能
+[![Version](https://img.shields.io/badge/version-0.3.0-2563eb.svg)](CHANGELOG.md)
+[![Python](https://img.shields.io/badge/python-3.10--3.14-3776ab.svg)](pyproject.toml)
+[![Frontend](https://img.shields.io/badge/UI-PySide6%20%2B%20React%2018-0ea5e9.svg)](ui/package.json)
+[![License: MIT](https://img.shields.io/badge/License-MIT-22c55e.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows%20First-0078d4.svg)](#windows-便携版)
 
-- **桌宠**:Live2D 模型渲染(可选,需 GPU;未配置或初始化失败时显示无需图片的占位外观),
-  托盘常驻,关窗不退出。
-  聊天区默认显示最近两段对话；更早气泡会逐渐淡出，但记录仍保留，可用鼠标滚轮向上恢复查看。
-  最近气泡停留一段时间后也会淡出；新消息追加到底部并自动滚动，长文本自动换行，不会被立绘或输入栏遮挡。
-- **统一桌宠空间**:只有一个持续存在的主桌宠和一套长期人设；需要推进任务时，
-  主桌宠可调度能力帮手进行讨论或委派。思考、讨论、执行、等待、交付和失败都是
-  任务运行状态，不是可切换人格。
-- **上下文感知**(注入对话提示词):
-  - 代码监听:watchdog 监听活跃项目文件改动 → `.personai/code-context.json`;
-  - 屏幕感知:定时截图 + vision 模型生成画面摘要 → `.personai/vision-context.json`
-    (默认关闭,「模型设置 → 屏幕感知」开启);
-  - 按用户设置进行前台窗口与全屏识别。
-- **看见并听见你**:可选屏幕感知让桌宠理解当前画面；聊天框麦克风录音后
-  默认由本地 sherpa-onnx 中文模型识别，说完停顿后自动发送；也可切换到
-  OpenAI 兼容语音转写接口。常驻监听默认关闭；开启后可配置“小喵/悠小喵”
-  唤醒词。打字发送后暂停自动开麦，点击麦克风恢复语音输入。
-  回复支持 Edge TTS 或本地 GPT-SoVITS，并继续驱动 Live2D 口型；朗读期间根据
-  KWS 可用性选择带唤醒门监听或暂停监听，文字输入状态下不会自动开麦。
-- **隐私与免打扰**：可选的全屏免打扰与截图排除应用，不按游戏或厂商维护名单；托盘保留手动关闭感知和隐藏桌宠。
-- **能力目录与本地建议**:内置工具和已启用插件通过统一注册表描述能力、参数与确认要求,
-  新能力通过工具目录接入。Laya 本地模型与显式调用接口保留，当前不自动参与聊天、任务或启动预热；工具由聊天模型选择。详见 [工具选择与本地模型接口](docs/triage.md)。
-- **长期记忆**:对话中自动抽取用户事实,`.personai/memory/long-term.json`。
-- **知识库与角色**:可选的本地 `knowledge/` 存用户知识(对话时按关键词命中注入提示词,不提交 Git、不随发行包分发),
-  `study/` 存教材讲义等大体量资料(不注入,桌宠用 `search_study` 按 BM25 相关度
-  检索后引用;PDF 可拖给桌宠导入,带公式的资料建议装 MinerU,见 `study/README.md`),
-  `roles/` 以 system / identity / soul / style 分层定义唯一主桌宠人设，
-  `.personai/packs/` 挂载领域 Pack(示例:unity-dev、writing-assistant)。
-  长期记忆中的「项目上下文」按当前活跃工作区隔离,切换项目不会串味。
-- **Provider 无关**:任意 OpenAI 兼容 `/v1` 接口,可保存多个 provider，
-  UI 内选择一个统一默认 provider。
+[快速开始](#快速开始) · [核心能力](#核心能力) · [架构总览](#架构总览) · [开发文档](docs/index.md) · [安全说明](SECURITY.md) · [更新日志](CHANGELOG.md)
+
+</div>
+
+---
+
+PersonAI Assistant 是一个以桌宠形态常驻桌面的**本地优先（Local-First）AI 助手**，采用 **Python + PySide6 + React/TypeScript** 构建，Windows 优先且保持跨平台可移植性。
+
+它的设计核心是 **「通用底座 + 受控扩展」**：核心只负责模型路由、上下文感知、长期记忆、工具能力与安全审批；QQ 渠道、游戏陪玩以官方插件包挂载，第三方工具通过 MCP 接入，领域工作流（如 Unity 开发、写作、学习）通过声明式 Pack 扩展，不硬编码进核心。
+
+## 界面形态
+
+| 场景入口 | 界面形态 | 说明 |
+| --- | --- | --- |
+| **桌面常驻桌宠** | PySide6 + 可选 Live2D（GPU） | 透明置顶常驻托盘、富文本聊天气泡、口型同步、本地语音唤醒与朗读 |
+| **桌宠空间工作台** | `QWebEngineView` + React 18 | 任务对话、折叠式处理过程、工具授权卡片、文件成果核验与斜杠命令 |
+| **Web 管理后台** | 同进程 FastAPI + WebSocket | 默认仅监听 `127.0.0.1`，统一管理模型路由、语音试听、官方/MCP 插件、记忆与备份 |
+
+## 核心能力
+
+- **统一桌宠身份与语音交互**
+  - 始终只有一个持续存在的主桌宠与一套分层人设（`roles/`：`system / identity / soul / style`）；思考、执行、等待确认与交付均为任务状态，而非人格切换。
+  - 支持可选 Live2D 渲染（自适应 30/60 FPS、零拷贝 FBO 回读、口型同步），未配置模型或无 GPU 时自动回退为无图占位外观。
+  - 语音输入默认使用本地 `sherpa-onnx` 中文模型（支持可选唤醒词与停顿自动发送，也可切换 OpenAI 兼容转写接口）；语音输出支持 **Edge TTS**（零配置）与本地 **GPT-SoVITS**。
+- **面向真实任务的 Agent 运行时**
+  - **Provider 无关与有序回退**：接入任意 OpenAI 兼容 `/v1` 接口，支持默认模型故障时按有序备用名单自动切换（[ADR 0018](docs/decisions/0018-model-fallback.md)）。
+  - **上下文与缓存优化**：稳定系统提示词与动态上下文分离以最大化前缀缓存命中率（[用量与缓存](docs/usage-and-cache.md)）；支持自动上下文压缩检查点（[ADR 0027](docs/decisions/0027-context-compaction.md)）、工具定义延迟加载（[ADR 0015](docs/decisions/0015-deferred-tool-definitions.md)）与原会话断点续跑。
+  - **人机协同**：支持执行中主动提问（`ask_user`，[ADR 0023](docs/decisions/0023-ask-user.md)）、工作区斜杠命令（`/help`、`/status` 及自定义模板）、任务交付清单核验与 SQLite 结构化执行事件日志。
+- **默认安全与边界隔离**
+  - 所有工具与插件经统一能力适配器（`personai/platform_adapter/`）访问系统，由 `PolicyEngine` 执行 `ALLOW / ASK / DENY` 决策。
+  - 支持 Windows **AppContainer + Job Object** 沙箱执行工作区命令与受限 MCP 插件（[ADR 0008](docs/decisions/0008-windows-sandboxed-plugin-execution.md)、[ADR 0021](docs/decisions/0021-sandboxed-workspace-shell.md)）。
+  - 内置提示注入防护（`<untrusted>` 隔离块与命中升格审批，见 [提示注入防护](docs/prompt-injection-defense.md)）；云端 API Key 使用 Windows DPAPI 加密存储。
+- **上下文感知、长期记忆、技能与知识边界**
+  - 代码监听（`watchdog`）、可选屏幕感知（定时截图 + vision 模型 / 本地 OCR），配合全屏免打扰与截图排除应用规则。
+  - 长期记忆、标准技能、本地参考资料与可选教材学习库各自职责单一、目录分离，避免概念重叠：
+
+| 层级 | 放什么（职责） | 保存位置 | 触发与管理方式 |
+| --- | --- | --- | --- |
+| **长期记忆** | 关于「你」的稳定偏好、称呼、作息与历史对话 | `.personai/memory/MEMORY.md`、`episodes.db` | 稳定前缀常驻注入 + FTS5/向量对话召回；后台「长期记忆」与 `save_memory` / `recall_memory` |
+| **标准技能 (Skills)** | **「怎么做」**——可复用的方法论、工作流、SOP（兼容 Claude Code / Codex / DSH） | `.personai/skills/<id>/SKILL.md` | 按中英文词项相关度仅注入一行轻量索引，模型按需 `read_file` 懒加载；后台「技能 (Skills)」与对话 `learn_skill` 自学统一归口 |
+| **本地知识库** | **「是什么」**——你的项目笔记、背景约定与每日 GitHub 开源项目精读笔记 | `knowledge/**/*.md`（含 `knowledge/learned/`） | 按标题与关键词打分直接摘录背景参考（`knowledge_loader` / `search_knowledge`），不作为操作步骤指令 |
+| **教材学习库（可选插件）** | 结构化教材、PDF 课件与学习进度 | `study/<合集>/<科目>/` | 安装官方 `study` 插件后启用 BM25 检索与 PDF 导入 |
+
+- **分层扩展体系**
+  - **官方插件包**（`plugins/qq/`、`plugins/gal/`、`plugins/bilibili/`、`plugins/study/`）：随版本附带摘要目录核对后按需安装（[ADR 0014](docs/decisions/0014-official-plugin-packages.md)），并可声明后台管理页面（[ADR 0017](docs/decisions/0017-plugin-admin-pages.md)）。
+  - **第三方 MCP 工具插件**：支持 `mcpServers` JSON、本地文件夹/ZIP 安装可信 Python/命令型/HTTP MCP 服务，默认显式授权执行（[插件使用与开发](docs/plugins.md)）。
+  - **标准技能（`SKILL.md`）**：放在 `.personai/skills/`，支持后台新建/导入（ZIP/文件夹）及对话 `learn_skill` 安全审查后自动沉淀，按需读取不撑提示词。
+
+---
 
 ## 快速开始
 
-本地插件入口：**设置 → 插件**，支持从文件夹/ZIP 安装可信 Python MCP 工具包。
-可先安装页面里的「文本示例」，确认启用后由同一个桌宠调用；每次工具操作仍需授权。
-兼容范围、数据保留及编写方法见 [插件使用与开发](docs/plugins.md)。
+### 方式一：Windows 便携版（推荐用户使用）
 
-性能、后台 OCR 开关、资源日志读法与已知限制见
-[性能与资源诊断](docs/performance-and-diagnostics.md)。
+前往 [GitHub Releases](../../releases) 下载最新的 `PersonAI-*-windows-portable.zip`（如尚未发布，可按下方「[Windows 便携版](#windows-便携版)」自行构建）：
 
-使用 [uv](https://docs.astral.sh/uv/getting-started/installation/) 管理 Python、依赖和 `.venv`，
-开发解释器由 `.python-version` 固定为 Python 3.13，`uv.lock` 锁定依赖版本。
+1. 解压到任意可写目录（目录内自带 `portable.flag`，数据默认保存在同级 `.personai/`）。
+2. 双击 `PersonAI.exe` 启动；首次启动会自动打开本地 Web 管理后台，配置你的 OpenAI 兼容模型地址与 API Key 即可开始使用。
+
+### 方式二：从源码运行（开发者）
+
+项目使用 [uv](https://docs.astral.sh/uv/getting-started/installation/) 管理 Python 依赖（`.python-version` 锁定 Python 3.13，`uv.lock` 锁定依赖版本），前端使用 Node.js 22+：
 
 ```powershell
+# 1. 同步 Python 依赖（full 包含常用桌面能力；仅跑核心可去掉 --extra full）
 uv sync --locked --extra full
-cd ui
-npm ci
-npm run build
-cd ..
+
+# 2. 构建 React 桌宠空间与管理后台前端（产出 ui/dist）
+npm --prefix ui ci
+npm --prefix ui run build
+
+# 3. 打包官方插件（QQ / Gal）到 build/official-plugins/
+uv run --locked python tools/official_plugins.py --package build/official-plugins
+
+# 4. 启动应用（也可用 uv run --locked personai）
 uv run --locked --extra full main.py
 ```
 
-只安装桌面核心和 Web 管理后台时用 `uv sync --locked`，启动用 `uv run --locked main.py`。
-也可用 `uv run --locked personai` 启动同一应用。首次启动会打开独立 Web 管理窗口，
-用于连接 OpenAI 兼容模型、配置语音和屏幕感知；云端 API Key 使用 Windows DPAPI 加密保存。
-托盘和桌宠空间的设置入口共用管理窗口，详见 [Web 管理后台](docs/admin-web.md)。
+> **提示**：
+> - QQ 连接与游戏陪玩是官方插件（[ADR 0014](docs/decisions/0014-official-plugin-packages.md)），程序不会直接从 `plugins/` 源码载入。打包后在管理后台「插件 → 官方插件」安装并重启即可生效（旧版本用户升级时会自动迁移）。
+> - 前端热更新开发：在 `ui/` 运行 `npm run dev` 后，设置环境变量 `PERSONAI_TASK_CANVAS_URL=http://127.0.0.1:5173`。
+> - 桌宠空间依赖 `PySide6.QtWebEngineWidgets`；官方完整 `PySide6` wheel 通常已包含，若导入失败请安装同版本 `PySide6-Addons`。
 
-可选能力用 `--extra` 选择，可重复传入。`full` 包含常用桌面功能，`decision` 单独安装：
+#### 可选能力 Extras
 
-| extra | 能力 |
+使用 `uv sync --locked --extra <name>` 按需组合，`full` 包含除 `decision` 外的全部常用桌面能力：
+
+| Extra | 能力说明 |
 | --- | --- |
-| `qq` | NapCat / OneBot v11 QQ 私聊 |
+| `qq` | NapCat、LLOneBot / OneBot v11 QQ 私聊与群聊 |
 | `web` | 联网搜索与网页正文抽取 |
-| `live2d` | Live2D 渲染 |
-| `memory` | FAISS/HNSW 向量检索加速 |
-| `speech` | sherpa-onnx 语音输入与 Edge TTS |
-| `vision` | 截图与屏幕感知 |
-| `automation` | 界面自动化与 OCR |
-| `study` | pypdf 文档读取 |
-| `security` | 系统密钥环支持 |
-| `decision` | Laya 本地决策接口，默认关闭；CPU PyTorch |
+| `live2d` | Live2D GPU 渲染（OpenGL + `live2d-py`） |
+| `memory` | FAISS 向量检索加速（另提供 `local-memory` 本地 CPU 向量模型） |
+| `speech` | `sherpa-onnx` 本地语音识别与 Edge TTS |
+| `vision` | 屏幕截图与视觉感知 |
+| `automation` | 桌面界面自动化与本地 RapidOCR |
+| `study` | `pypdf` PDF 文档读取与导入 |
+| `security` | 系统密钥环（`keyring`）支持 |
+| `decision` | 可选 Laya 本地决策接口（CPU PyTorch，默认关闭，需单独安装） |
 
-例如 `uv sync --locked --extra memory --extra speech`。更新依赖、导出兼容文件、运行测试和
-迁移旧环境见 [uv 环境管理](docs/python-environment.md)。
+依赖更新、环境迁移与导出细节见 [uv 环境管理](docs/python-environment.md)。
 
-**桌宠空间**依赖 `PySide6.QtWebEngineWidgets`（QWebEngineView 加载 `ui/`
-React/Vite 界面）；官方完整 `PySide6` wheel 通常已含 WebEngine。若 `import` 失败,请安装
-与 PySide6 版本对齐的 `PySide6-Addons`,或重装完整 PySide6。前端开发:
-
-```powershell
-cd ui
-npm install
-npm run build   # 产出 ui/dist,主程序自动加载
-# 开发热更: npm run dev 后设 PERSONAI_TASK_CANVAS_URL=http://127.0.0.1:5173
-```
+---
 
 ## Windows 便携版
 
-便携版使用 PyInstaller `onedir`，QWebEngine 的进程和资源文件会保留在
-`_internal/`，比单文件模式启动更稳定。构建环境先安装核心、需要随包携带的可选
-能力及构建依赖，然后执行：
+便携版使用 PyInstaller `onedir` 模式构建（QWebEngine 资源保留在 `_internal/`，启动更稳定）。默认生成核心版，可按需附加能力组：
 
 ```powershell
 uv sync --locked --group build
+
+# 默认核心版
 powershell -ExecutionPolicy Bypass -File tools\build_portable.ps1
-```
 
-脚本会先构建 `ui/dist`，再生成 `dist/PersonAI/`，并压缩为
-`release/PersonAI-0.3.0-windows-portable.zip`。目录中的 `portable.flag` 让运行时
-数据写到 exe 同级 `.personai/`；移除该标记后，打包程序改用
-`%LOCALAPPDATA%\PersonAI`。构建脚本先按锁文件同步打包工具和选定的可选能力，
-再使用项目 `.venv` 打包。默认生成核心版；需要附带可选能力时显式选择：
-
-```powershell
+# 附带常用桌面能力
 powershell -ExecutionPolicy Bypass -File tools\build_portable.ps1 `
-  -Features live2d,speech,vision
+  -Features live2d,speech,vision,qq,web,memory
 ```
 
-可选值：`api`、`qq`、`web`、`live2d`、`speech`、`vision`、`automation`、`memory`。
-即使构建环境安装了其他大型依赖，未选择的组也会从 PyInstaller 分析中排除。
+可选 `Features`：`api`、`qq`、`web`、`live2d`、`speech`、`vision`、`automation`、`memory`。未选择的重量级依赖会自动从 PyInstaller 分析中排除。
 
-## 语音输出
+产物位于 `dist/PersonAI/` 并压缩为 `release/PersonAI-0.3.0-windows-portable.zip`。目录含 `portable.flag` 时数据写入同级 `.personai/`；移除该标记后改用 `%LOCALAPPDATA%\PersonAI`。
 
-在「模型与能力 → 语音输出」中选择合成引擎。Edge TTS 是零配置默认项；
-GPT-SoVITS 需要先在本机启动官方 api_v2 服务（默认
-`http://127.0.0.1:9880`），再选择参考音频并填写与音频逐字对应的参考文本。
-设置会在下一次朗读时生效，不需要重启桌宠。
+> 打包同时会校验并打包受限插件运行时（`build/vendor/python-runtime/`，详见 [ADR 0008](docs/decisions/0008-windows-sandboxed-plugin-execution.md)）。推送 `v*` 标签或手动运行 `.github/workflows/release.yml` 可在 GitHub Actions 中自动下载校验该运行时并产出 Windows 便携版 Draft Release。
 
-“服务状态”右侧刷新按钮只检查引擎端点是否可达；“试听”输入框右侧播放按钮会
-使用当前尚未保存的配置完成真实合成、播放和主桌宠口型同步。试听期间同一按钮
-变为停止按钮。只有试听成功才能确认 GPT-SoVITS 音色模型和参考音频都可用。
+---
 
-GPT-SoVITS 模式不会在本地服务失败后自动转发到 Edge，避免用户选择本地语音后
-意外把待朗读文本发送到在线服务。音色模型训练仍在独立的 GPT-SoVITS 项目中完成；
-本项目只负责调用推理服务、播放音频和驱动口型。
+## 语音输出与 Agent 会话接口
 
-## Agent 会话接口
+### 语音输出
 
-QQ 私聊现已提供可选的本机 OneBot v11 接入：在「设置 → QQ 私聊」配置 NapCat
-WebSocket 地址、机器人账号、主人账号和口令；不依赖 AstrBot，也不需要启用下面的 HTTP API。
-支持文字连续对话、状态、停止和新对话，工具授权暂时仍在桌宠空间完成。
-安装与安全边界见 [QQ 渠道说明](docs/qq-channel.md)。
+在管理后台「**模型与能力 → 语音输出**」中切换合成引擎，修改在下一次朗读时即时生效：
+- **Edge TTS**：零配置默认项。
+- **GPT-SoVITS**：本机启动官方 `api_v2` 服务（默认 `http://127.0.0.1:9880`），选择参考音频与逐字参考文本后，点击「试听」可实时验证合成与主桌宠口型同步。失败时**不会**静默回退到在线 Edge TTS，避免本地隐私文本外泄。
 
-核心依赖已包含 FastAPI、uvicorn 和 WebSocket。桌面进程通过同进程 FastAPI + WebSocket
-服务，读取会话/增量消息、创建或续问
-单 Agent、取消运行会话，以及把任务放进桌宠空间的收件箱。当前供桌面端和本地
-开发客户端复用，手机端适配留到后续阶段。服务与桌宠共用同一个
-`AgentHost` 和 EventBus，不会另起一个争用 SQLite 的业务进程。
+### QQ 渠道与本地 Agent API
 
-网络服务默认只绑定 `127.0.0.1`；打开 Web 管理后台会按需启动服务。独立 Agent API 的自动启动默认关闭。开发期可在
-`.personai/app-config.json` 合并以下配置：
+- **QQ 接入（官方插件）**：在「设置 → 外部连接 → QQ」配置 NapCat / LLOneBot 的 OneBot v11 WebSocket 地址、机器人与主人账号；支持私聊与白名单群聊，群内严格隔离私人记忆与本机敏感操作。详见 [QQ 渠道说明](docs/qq-channel.md)。
+- **同进程 FastAPI + WebSocket**：与桌宠共享同一个 `AgentHost` 与 `EventBus`，默认仅绑定 `127.0.0.1` 并按需随管理后台启动。如需常驻开放独立 Agent API，可在 `.personai/app-config.json` 中配置（或使用 `PERSONAI_AGENT_API_*` 环境变量）：
 
 ```json
 {
@@ -165,153 +165,108 @@ WebSocket 地址、机器人账号、主人账号和口令；不依赖 AstrBot�
 }
 ```
 
-未显式配置 `apiToken` 时，会在 `.personai/agent-api-token` 生成并复用高熵 Token；
-Token 不会写入日志或 WebSocket URL。HTTP 业务接口使用 Bearer 鉴权，WebSocket
-先用 Bearer 换取 30 秒、单次消费的 ticket。也可用环境变量覆盖：
+未指定 `apiToken` 时会自动在 `.personai/agent-api-token` 生成高熵令牌；HTTP 使用 Bearer 鉴权，WebSocket 使用 Bearer 换取 30 秒单次 ticket。**请勿将 `allowLan=true` 暴露在公共 Wi-Fi 或不可信网络**（当前未内置 TLS，详见 [SECURITY.md](SECURITY.md)）。
+
+---
+
+## 架构总览
 
 ```text
-PERSONAI_AGENT_API_ENABLED
-PERSONAI_AGENT_API_HOST
-PERSONAI_AGENT_API_PORT
-PERSONAI_AGENT_API_TOKEN
-PERSONAI_AGENT_API_ALLOW_LAN
+桌宠聊天 / 语音 (desktop/) ─┐
+桌宠空间 (QWebChannel) ─────┼─→ channels/ (ConversationBridge / RouteManager)
+QQ 官方插件 / Agent API ────┘           │
+                                        ▼
+                         agent/ (HarnessRuntime → AgentHost → ChatApiRuntime)
+                           ├── providers/         多协议适配 & 有序备用模型回退
+                           ├── prompts/           稳定段进 system（前缀缓存），动态段后置
+                           ├── tools/ + security/ + platform_adapter/  能力契约、审批与沙箱
+                           ├── memory/ + learning/ 长期事实、FTS5/FAISS 召回、教材 BM25
+                           └── metrics/           Token、费用与缓存命中率统计
+
+后台常驻服务 (services/) → perception/ (代码监听、屏幕感知、本地 OCR、隐私免打扰)
 ```
 
-`allowLan=true` 只是受信任局域网的显式开发开关，当前尚未提供 TLS。手机配对、
-HTTPS/WSS 和证书指纹固定尚未实现，因此不要把端口开放到公共 Wi-Fi、互联网或
-不可信局域网。运行中多 Agent Discussion 也暂不支持即时插入新要求；客户端应等待
-安全检查点，当前接口会明确返回能力边界错误，而不会只写数据库假装运行中的讨论引擎已经收到。
+### 目录结构
 
-## 数据目录
+```text
+main.py                  Python 应用入口
+personai/                主应用后端（模块化单体，分层依赖受 import-linter 约束）
+  app.py / config.py     启动组装、生命周期管理与应用路径配置
+  agent/                 会话状态机、上下文压缩、执行、授权、证据与验收
+  channels/              公共会话入口、渠道路由与传输适配
+  providers/             模型协议、传输、客户端、回退路由与可选本地推理
+  speech/                本地/云端语音识别、TTS 合成与播放状态机
+  perception/            代码监听、屏幕感知、窗口识别、隐私免打扰与 OCR
+  prompts/               主桌宠身份、角色/知识加载与提示词协议
+  tools/ + security/ + platform_adapter/  统一能力接口、权限策略与 AppContainer 沙箱
+  plugins/               内置服务宿主、官方插件核对载入、MCP 插件与 Pack 加载器
+  memory/ + learning/    长期事实、对话召回、向量检索、教材索引与成长记录
+  workspace/ + metrics/  工作区、任务卡、定时任务、书桌笺与用量统计
+  desktop/ + admin/      Qt 桌宠、Live2D、WebChannel 与 Web 管理后台
+  services/ + backups/ + common/  常驻服务、备份恢复与基础设施
+ui/                      React 18 + TypeScript + Vite 前端（桌宠空间 & 管理后台）
+plugins/                 官方插件源码（qq/、gal/），打包校验后以 personai_official.* 载入
+roles/                   主桌宠分层人设模板
+packaging/               Windows PyInstaller 打包配置
+tools/                   构建、静态门禁（check.py）、官方插件打包与诊断脚本
+examples/                第三方 MCP 插件示例
+docs/                    VitePress 开发文档站与 27 篇架构决策记录（ADR）
+anon_harness/            [独立实验模块] Rust 原生动态库插件宿主与 TUI 外壳
+```
 
-源码运行时数据默认存 `<项目根>/.personai/`；便携版存 exe 同级 `.personai/`；
-没有 `portable.flag` 的打包程序使用 `%LOCALAPPDATA%\PersonAI`。环境变量
-`PERSONAI_DATA_DIR` 在所有模式下拥有最高优先级。
+> **关于 `anon_harness/`**：仓库中包含一个独立构建的 Rust Cargo Workspace（`anon_harness/`，含 `harness-api`、`harness-core`、`harness-local` 与示例插件），用于探索跨 dylib C ABI 的原生插件宿主、本地进程内模型与全屏 `ratatui` TUI 代理。它与 Python 主程序**完全解耦、互不导入源码**，也不影响 Python 主线的日常开发与使用；其早期模型层原型保留在 Git 历史提交 `fd9a3c7`。详见 [harness 模块](docs/harness.md)。
+> （注：`personai/agent/harness.py` 是 Python 任务控制模块，与 Rust `anon_harness/` 同名但无关。）
 
-| 文件 | 内容 |
+---
+
+## 数据目录与备份
+
+源码运行时数据默认位于 `<项目根>/.personai/`；便携版位于 `PersonAI.exe` 同级 `.personai/`；非便携打包版位于 `%LOCALAPPDATA%\PersonAI`。环境变量 `PERSONAI_DATA_DIR` 拥有最高优先级。
+
+| 文件 / 目录 | 说明 |
 | --- | --- |
-| `model-providers.json` | Provider 元数据，不保存明文 API Key |
-| `provider-secrets.json` | Windows DPAPI 密文，只能由当前 Windows 用户解密 |
-| `app-config.json` | 应用配置与统一默认 provider 选择 |
-| `discussion-members.json` | 帮手的职责、工作方式、介入条件、模型与形象配置；主桌宠人设仍由 `roles/` 管理 |
-| `agent-sessions.db` | Agent Session、Turn、Message、Handoff 与共享资源 |
-| `agent-api.db` | Agent API 创建命令的持久幂等回执 |
-| `agent-api-token` | 本地生成的高熵 API Token（不要分享或提交） |
-| `sidecar-config.json` | 感知模块配置(屏幕感知开关、间隔等) |
-| `code-context.json` / `vision-context.json` | 感知快照(消费端按新鲜度门读取) |
-| `packs/` | 领域 Pack |
-| `logs/personai.common.log` | 文件日志(DEBUG,轮转 1MB×3;控制台仅 INFO) |
+| `model-providers.json` / `provider-secrets.json` | Provider 元数据（无明文密钥）与 Windows DPAPI 加密密文 |
+| `app-config.json` / `sidecar-config.json` | 应用配置、统一默认模型、感知与免打扰设置 |
+| `agent-sessions.db` / `agent-api.db` | Agent 会话、轮次、事件日志、证据与幂等回执 |
+| `packs/` / `live2d-models/` | 领域 Pack 与用户导入的 Live2D 模型 |
+| `logs/personai.common.log` | 轮转调试日志（1 MB × 3） |
 
-Web 管理后台 → **系统 → 备份**：手动下载配置、记忆和运行记录的 ZIP 备份
-（保留配置、插件和项目登记）。同页可以上传 ZIP、检查内容并安排下次启动恢复。
-恢复覆盖同名文件，保留其他文件；开始前自动另存当前数据，失败或中断后回退。
-使用步骤及限制见 [备份与恢复](docs/backup-and-recovery.md)。
+Web 管理后台 → **系统 → 备份** 支持一键导出/上传 ZIP 备份，并在下次启动时执行预检与失败自动回退。详见 [备份与恢复](docs/backup-and-recovery.md)。
 
-## 模块与目录结构
+---
 
-仓库由两个独立构建的模块组成：**主模块**（仓库根，Python + uv）负责桌宠助手本体，
-**harness 模块**（`anon_harness/`，Rust cargo workspace）是一套自研的 agent harness，
-两者不互相导入源码，交互契约尚未定型，详见 [harness 模块](docs/harness.md)。
-harness 当前是**原生动态库插件宿主**：宿主负责加载插件、维护服务注册表与转发查找，
-并内置事件、模型目录、提供商、文件、执行五个默认件；业务能力由插件以服务形式提供，
-插件之间互相取用，插件注册同名身份即可接替默认件。
-文件读写与命令执行已经收口到两个服务：`harness:fs`（宿主内的文件围栏 + 原子写 + 审计）
-与 `harness:exec`（宿主内置：Linux 走 bwrap → Landlock，无后端时 fail-closed），
-详见 [沙箱系统](docs/sandbox.md)。主流平台开箱即用；插件用于扩展或接替
-（非主流 OS、容器、远程执行器）。
+## 文档、测试与贡献
 
-宿主自带一个**全屏 TUI 启动代理**（`cargo run -p harness-core` 即进入）：两栏界面 ——
-左栏上为对话记录、下为输入框，右栏为信息栏（占位）；对话层尚未接线，`Enter` 提交只回占位响应。
-
-```text
-main.py                  应用入口
-personai/
-  app.py                 启动组装、服务接线和退出
-  config.py              应用路径与基础配置
-  agent/                 会话、执行、授权、证据和验收
-  channels/              公共会话入口、渠道路由和 QQ 适配
-  providers/             模型协议、传输、客户端与可选本地推理
-  speech/                语音识别、合成和播放
-  perception/            代码监听、屏幕感知和桌面上下文
-  prompts/               主桌宠身份、角色/知识加载和提示词协议
-  workspace/             项目登记、帮手配置、任务卡和定时任务
-  learning/              学习流程、资料导入、检索和成长记录
-  memory/                记忆、决策卡、日记和向量索引
-  metrics/               用量记录、报表聚合和统计时间口径
-  common/                存储、日志、生命周期与诊断
-  desktop/               Qt 桌宠、窗口、托盘和 WebChannel
-  admin/                 Web 管理接口与窗口承载
-  services/              常驻服务启动、停止和接线
-  tools/                 工具注册、执行循环和权限
-  plugins/               可执行插件与领域 Pack 加载
-  automation/            窗口、输入、截图和 OCR
-  backups/               备份、恢复预检和回退
-  assets/、skills/        内置素材和技能资源
-ui/                      React/TypeScript 桌宠空间与管理后台
-roles/                   主桌宠的分层人设
-knowledge/、study/        可选本地资料（资料不入库）
-tests/                   本地 Python 测试（不入库）
-tools/                   构建、诊断与资料导入工具
-packaging/               Windows 打包配置
-examples/                通用插件示例
-docs/                    开发文档站
-anon_harness/                 harness 模块（Rust workspace，独立构建）
-  harness-api/           契约层：跨 dylib 边界类型、插件契约、服务与启动代理 API（零第三方依赖）
-  harness-core/          宿主：服务表 + 启动代理表、插件上下文与管理器、插件加载器、数据目录与入口
-    src/proxy/tui/       内置全屏 TUI 代理（两栏布局：对话 + 输入 / 信息栏）
-  harness-local/         本地进程内模型（candle）：bge 向量 / laya 判别 / qwen3 生成，不经 llama-server
-  harness-example-plugin/  示例插件（cdylib，测试用；也可注册同名服务接替宿主默认件）
-```
-
-模块职责、依赖方向和旧路径对应关系见 [代码结构与开发入口](docs/project-structure.md)；
-harness 模块的构建方式与边界见 [harness 模块](docs/harness.md)。
-
-主模块的 `personai/agent/harness.py` 是任务规格与控制子系统，与 Rust `anon_harness/` 模块同名但无关。
-
-## Prompt 结构
-
-主桌宠长期身份仍由 `roles/personal-work-partner/` 管理。内部能力帮手不保存
-独立人格或原始 System Prompt；界面中的职责预设会被渲染成结构化工作配置。
-
-多 Agent 运行时按顺序组合：
-
-1. `personai/prompts/protocols/base-agent.md` 的稳定运行边界；
-2. coordinator / worker / handoff 阶段协议；
-3. Session ID、当前委托、参与 Agent、历史参考与共享资源；
-4. 放在最后的严格输出契约。
-
-最终收敛阶段才重新注入主桌宠人设，并通过 `final-delivery.md` 向用户交付。
-
-## 文档
-
-- **开发文档站**（VitePress，源码就是仓库里的 Markdown）：
-
+- **开发文档站**（VitePress）：
   ```bash
-  cd docs && npm install && npm run dev      # http://localhost:5173
+  npm --prefix docs ci && npm --prefix docs run dev   # http://localhost:5173
   ```
-
-- **Rust 接口参考**（rustdoc）：宿主交互类示例用 `no_run` 保证可编译，纯语义类示例会真实运行：
-
+- **Rust 接口参考**（仅涉及 `anon_harness/` 时）：
   ```bash
   cargo doc --manifest-path anon_harness/Cargo.toml --no-deps --open
   ```
+- **静态检查与自动化测试**：
+  - Python 静态门禁（Ruff 缺陷、分层契约、最大导入环、官方插件与系统访问检查）：
+    ```powershell
+    uv run --locked --only-group lint tools/check.py
+    ```
+  - 公开 Python 核心单元测试（跨平台、无 Qt、离线脱敏套件，随 `.github/workflows/ci.yml` 在 CI 运行）：
+    ```powershell
+    uv run --locked python -m unittest discover -s tests/ci -v
+    ```
+  - 前端构建与 Vitest 单元测试：`npm --prefix ui run build && npm --prefix ui test`
+  - 其余本机完整回归套件（`tests/test_*.py`、`tools/run_tests.py`）暂留开发者本机，已有本地套件的环境可使用 `uv run --locked --extra full tools/run_tests.py` 分进程隔离运行。
+- **参与贡献**：请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)、[开发与协作规范](docs/development-standards.md) 与 [代码结构与开发入口](docs/project-structure.md)；AI 编码助手约定见 [AGENTS.md](AGENTS.md)。
 
-- **服务接口用法**（接口即 key、优先级接替、已知限制与可运行示例）：
-  [服务接口参考](docs/service-api.md)
-- **harness 模块契约**（ABI 版本、插件元数据、生命周期）：[harness 模块](docs/harness.md)
+---
 
-## 测试
+## 开源协议、合规说明与致谢
 
-Python 测试统一放在本地 `tests/`；前端测试保留在对应源码旁。独立测试、冒烟与基准脚本及报告只保留在开发者本机，
-不随 Git 仓库发布。全新克隆可按安装说明运行程序和构建前端；测试套件缺失应记录为未执行。
-现有 Rust 源码内嵌测试保留。
+本项目源代码基于 [MIT License](LICENSE) 开源。
 
-已保留本地 Python 套件的环境可使用 unittest 隔离运行器，每个模块单独进程与临时数据目录，
-避免 Qt 生命周期互相干扰或使用真实聊天配置：
-
-```powershell
-uv run --locked --extra full tools/run_tests.py
-uv run --locked --extra full tools/run_tests.py tests.test_conversation_bridge
-```
-
-前端在 `ui/` 执行 `npm run build`；有本地测试文件时另执行 `npm test`。验证约定见 [开发规范](docs/development-standards.md#6-按影响范围验证)。
+使用或二次分发包含第三方依赖的构建产物时，请一并遵守对应上游组件许可条款：
+- **PySide6** 遵循 LGPLv3 / 商业双许可；可选语音依赖 **edge-tts** 遵循 LGPLv3。
+- **Live2D Cubism SDK / 模型资源** 遵循 Live2D Inc. 许可协议与各模型作者的使用条款；本仓库不内置受版权限制的第三方 Live2D 模型文件。
+- **内置角色占位素材** 来自 [Kenney Shape Characters](personai/assets/companions/KENNEY_SHAPE_CHARACTERS_LICENSE.txt)（CC0 1.0）。
+- **外部渠道与合规说明**：QQ（OneBot v11 客户端）与 B 站等渠道均为可选扩展插件，默认关闭或只读，不内置也不维护任何第三方客户端逆向、注入或绕过风控的程序；使用时请仅限个人合规用途并遵守对应平台服务条款。
+- **致谢**：主题预设色板灵感参考了 [KroMiose/nekro-agent](https://github.com/KroMiose/nekro-agent)。

@@ -114,6 +114,7 @@ def _submit_command(
     content: str = "",
     session_status: str = "",
     attachments: Optional[list] = None,
+    delivery: str = "queue",
 ) -> dict:
     session_id = str(session.get("id") or "")
     previous_status = str(session.get("status") or "")
@@ -132,6 +133,7 @@ def _submit_command(
             client_submit_id=client_submit_id,
             session_status=session_status,
             **({"attachments": attachments} if attachments else {}),
+            **({"delivery": delivery} if delivery != "queue" else {}),
         )
     except (ValueError, TypeError):
         return _result(
@@ -201,6 +203,7 @@ def append_instruction(
     target: str = "coordinator",
     client_submit_id: str,
     attachments: Optional[list] = None,
+    delivery: str = "queue",
 ) -> dict:
     normalized_id = str(session_id or "").strip()
     submit_id = str(client_submit_id or "").strip()
@@ -267,7 +270,47 @@ def append_instruction(
         target_agent_id=normalized_target,
         content=instruction,
         **({"attachments": attachments} if attachments else {}),
+        **({"delivery": delivery} if delivery and delivery != "queue" else {}),
     )
+
+
+def update_queued_instruction(
+    session_id: str,
+    command_id: str = "",
+    *,
+    action: str,
+    content: str = "",
+) -> dict:
+    """Edit, remove, or steer pending queued instruction(s) on an active session."""
+    normalized_id = str(session_id or "").strip()
+    normalized_cmd = str(command_id or "").strip()
+    normalized_action = str(action or "").strip().lower()
+    if normalized_action not in {"edit", "remove", "steer"}:
+        return _result(ok=False, reason="unsupported_command", session_id=normalized_id)
+    session, error = _session_error(normalized_id)
+    if error is not None:
+        return error
+    if str(session.get("status") or "") not in _ACTIVE_STATUSES:
+        return _result(ok=False, reason="session_not_active", session_id=normalized_id)
+    if normalized_action == "edit":
+        text = str(content or "").strip()
+        if not text:
+            return _result(ok=False, reason="input_empty", session_id=normalized_id)
+        if len(text) > _MAX_INSTRUCTION_CHARS:
+            return _result(ok=False, reason="input_too_long", session_id=normalized_id)
+        return agent_sessions.edit_pending_session_command(normalized_id, normalized_cmd, text)
+    if normalized_action == "remove":
+        return agent_sessions.delete_pending_session_command(normalized_id, normalized_cmd)
+    # steer: requires an actively running session (not paused)
+    if str(session.get("status") or "") in {"pausing", "paused"}:
+        return _result(ok=False, reason="steer_requires_running", session_id=normalized_id)
+    result = agent_sessions.steer_pending_session_commands(normalized_id, normalized_cmd)
+    if result.get("ok"):
+        get_agent_host().control_session(
+            normalized_id,
+            {"id": normalized_cmd, "command_type": "steer"},
+        )
+    return result
 
 
 def pause_session(

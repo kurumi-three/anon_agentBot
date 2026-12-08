@@ -13,10 +13,17 @@ ROOT = Path(SPECPATH).resolve().parent
 
 # Local knowledge notes are user data and must not enter release bundles.
 required_data = (
+    (ROOT / "pyproject.toml", "."),
     (ROOT / "ui" / "dist", "ui/dist"),
     (ROOT / "roles", "roles"),
     (ROOT / "personai" / "skills", "personai/skills"),
     (ROOT / "personai" / "prompts" / "protocols", "personai/prompts/protocols"),
+    # The official plugin catalog the loader checks installed packages against (0014).
+    # build_portable.ps1 passes the one filtered to this build's features.
+    (Path(os.environ.get("PERSONAI_OFFICIAL_CATALOG") or ROOT / "personai" / "plugins" / "official-plugins.json"),
+     "personai/plugins"),
+    # Model list prices the usage page starts from offline (tools/model_prices.py).
+    (ROOT / "personai" / "metrics" / "model-prices.json", "personai/metrics"),
     (ROOT / "examples" / "plugins", "examples/plugins"),
     (ROOT / ".personai" / "packs", ".personai/packs"),
     (ROOT / "personai" / "assets" / "companions", "personai/assets/companions"),
@@ -33,13 +40,14 @@ datas = [(str(source), target) for source, target in required_data]
 binaries = []
 feature_packages = {
     "api": ("fastapi", "uvicorn", "websockets"),
-    "qq": ("websockets",),
+    "qq": ("websockets", "PIL"),
     "memory": ("faiss", "numpy"),
     "web": ("ddgs", "trafilatura"),
     "live2d": ("live2d", "OpenGL", "numpy"),
     "speech": ("sherpa_onnx", "edge_tts", "pypinyin", "numpy"),
     "vision": ("mss", "PIL"),
-    "automation": ("mss", "PIL", "rapidocr", "onnxruntime", "numpy"),
+    "automation": ("mss", "PIL", "rapidocr", "onnxruntime", "numpy", "win32ui"),
+    "study": ("pypdf",),
 }
 requested_features = {
     value.strip().lower()
@@ -63,6 +71,9 @@ selected_packages = {
 all_optional_packages = {
     package for packages in feature_packages.values() for package in packages
 }
+# The local CPU worker is currently a source-install feature, not a frozen entrypoint.
+# An opt-in development environment must not silently add its model stack to releases.
+all_optional_packages |= {"fastembed", "tokenizers", "huggingface_hub", "hf_xet", "py_rust_stemmers"}
 hiddenimports = [
     "PySide6.QtWebChannel",
     "PySide6.QtWebEngineCore",
@@ -73,6 +84,11 @@ hiddenimports += collect_submodules(
     "personai",
     filter=lambda name: ".test_" not in name,
 )
+# Official plugin code lives outside the personai package (decision 0014); these
+# stdlib or pywin32 modules are imported only there, so name them explicitly.
+hiddenimports += ["unicodedata", "win32gui", "win32api", "win32process"]
+if os.name == "nt":
+    hiddenimports += ["win32ui"]
 
 
 def include_optional(package: str) -> None:
@@ -84,8 +100,6 @@ def include_optional(package: str) -> None:
     hiddenimports.extend(package_hidden)
 
 
-# qfluentwidgets is imported statically by the UI and stores its resources in
-# Python modules. collect_all() would also pull its unused multimedia/QML tree.
 # Feature packages stay explicit so a full development venv cannot silently
 # produce a multi-gigabyte build.
 for optional_package in sorted(selected_packages):
@@ -100,7 +114,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", *sorted(all_optional_packages - selected_packages)],
+    excludes=["tkinter", "qfluentwidgets", *sorted(all_optional_packages - selected_packages)],
     noarchive=False,
     optimize=1,
 )

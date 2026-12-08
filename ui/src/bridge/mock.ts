@@ -11,22 +11,21 @@ import type {
   AgentTarget,
   DiscussionControlResponse,
   DashboardStats,
-  EvaluationResponse,
   Helper,
   InteractionResponse,
   KnowledgeCard,
   ReworkRequest,
   ReworkResponse,
   SessionCancelResponse,
-  SessionEvaluation,
   SessionInputResponse,
   Snapshot,
   Task,
   UsageStats,
+  BalanceCard,
 } from '../types';
 
-import type {TaskContract} from '../types';
-import {originalCriteria, taskContractDraft} from '../lib/task-contract';
+import type {TaskContract, ScheduledJob, ScheduledJobDraft} from '../types';
+import {taskContractDraft} from '../lib/task-contract';
 import type {NativeBridge, NativeCallback, AttachmentRefJson} from './types';
 import {asJson, parseJson} from './parse';
 
@@ -114,6 +113,29 @@ let sampleTasks: Task[] = [
   },
 ];
 
+let mockScheduledJobs: ScheduledJob[] = [
+  {
+    id: 'job-seed-diary',
+    name: '每天写日记',
+    enabled: true,
+    schedule: { kind: 'daily', at: '23:20' },
+    action: { kind: 'diary' },
+    lastRunAt: '',
+    nextRunAt: '2026-11-26T23:20:00',
+    createdAt: '2026-11-25T20:00:00',
+  },
+  {
+    id: 'job-seed-water',
+    name: '久坐喝水提醒',
+    enabled: true,
+    schedule: { kind: 'interval', everyMinutes: 60 },
+    action: { kind: 'notify', title: '起身活动一下', body: '已经专注一小时啦，喝口水休息两分钟吧~' },
+    lastRunAt: '',
+    nextRunAt: '2026-11-26T11:30:00',
+    createdAt: '2026-11-25T20:00:00',
+  },
+];
+
 type MockSession = AgentSessionCard & {
   _taskContract?: TaskContract;
   _messages: AgentSessionMessage[];
@@ -121,7 +143,6 @@ type MockSession = AgentSessionCard & {
   _commands?: AgentSessionCommand[];
   _retryQueue?: Array<{ agentId: string; commandId: string }>;
   _reconvergeCommandIds?: string[];
-  _evaluations?: SessionEvaluation[];
 };
 
 function nowIso(): string {
@@ -172,7 +193,12 @@ let mockKnowledge: KnowledgeCard[] = [
 
 const MOCK_WORKSPACE_A = 'E:\\mock-workspace\\personai';
 const MOCK_WORKSPACE_B = 'E:\\mock-workspace\\another-project';
+const MOCK_WORKSPACES_PARENT = 'E:\\mock-workspace';
 let mockWorkspaceRoot = MOCK_WORKSPACE_A;
+const mockWorkspaces = [
+  { id: 'demo', name: 'demo-project', path: MOCK_WORKSPACE_A, exists: true },
+  { id: 'another', name: 'another-project', path: MOCK_WORKSPACE_B, exists: true },
+];
 const mockFilePolicies = new Map<string, FilePolicy>();
 
 function mockFilePolicy(sessionId: string): FilePolicy {
@@ -186,9 +212,19 @@ function mockFilePolicy(sessionId: string): FilePolicy {
   return policy;
 }
 
+let mockDefaultPreset: FilePolicy['mode'] = 'workspace-write';
+
 function mockWorkspaceInfo() {
   const name = mockWorkspaceRoot.split(/[\\/]/).filter(Boolean).pop() || mockWorkspaceRoot;
-  return { root: mockWorkspaceRoot, name, readScope: 'anywhere', fullAccessAvailable: false };
+  return {
+    root: mockWorkspaceRoot,
+    name,
+    readScope: 'anywhere',
+    fullAccessAvailable: false,
+    defaultPreset: mockDefaultPreset,
+    defaultParent: MOCK_WORKSPACES_PARENT,
+    workspaces: mockWorkspaces.map(item => ({ ...item, isActive: item.path === mockWorkspaceRoot })),
+  };
 }
 
 let mockSessions: MockSession[] = [
@@ -406,7 +442,6 @@ function mockStats(days: number, sessionCount: number): DashboardStats {
       messages: series.reduce((sum, item) => sum + item.messages, 0),
       toolCalls: series.reduce((sum, item) => sum + item.toolCalls, 0),
       toolFailures: series.reduce((sum, item) => sum + item.toolFailures, 0),
-      evaluations: 0,
     },
     series,
     tools: [
@@ -414,11 +449,24 @@ function mockStats(days: number, sessionCount: number): DashboardStats {
       { toolName: 'list_files', runs: 8, failures: 0, avgDurationMs: 12 },
       { toolName: 'web_fetch', runs: 3, failures: 2, avgDurationMs: 1800 },
     ],
-    evaluations: { accepted: 0, rejected: 0, blocked: 0, evaluating: 0, total: 0 },
   };
 }
 
 /** 浏览器回退用的假用量：形状与 Python usage_overview 一致。 */
+function mockBalances(): BalanceCard[] {
+  const at = new Date().toISOString();
+  const card = (over: Partial<BalanceCard>): BalanceCard => ({
+    id: '', names: [], host: '', kind: 'official', ok: true, text: '', amount: null, currency: '', parts: [],
+    note: '', error: '', hint: '', checkedAt: at, stale: false, ...over,
+  });
+  return [
+    card({ id: 'p_mock_deepseek', names: ['DeepSeek'], host: 'api.deepseek.com', text: '¥86.40', amount: 86.4, currency: 'CNY' }),
+    card({ id: 'p_mock_relay', names: ['中转站'], host: 'relay.example.com', kind: 'relay', text: '$23.75', amount: 23.75, currency: 'USD', note: '账户余额' }),
+    card({ id: 'p_mock_unlimited', names: ['另一个中转'], host: 'api.example.net', kind: 'relay', ok: false,
+      error: '这个令牌不限额度，按令牌查不到账户余额', hint: '在「设置 → 模型 → 余额查询」里填这个站的访问令牌和用户 ID（站点「个人设置」里能找到）' }),
+  ];
+}
+
 function mockUsage(days: number): UsageStats {
   const total = Math.max(1, Math.min(days, 30));
   const series = Array.from({ length: total }, (_, index) => {
@@ -477,8 +525,19 @@ function mockUsage(days: number): UsageStats {
 }
 
 export function createMockBridge(): NativeBridge {
+  const reasoning = new Map<string, { effort: string; revision: number }>();
   const signal = new MockSignal();
   const eventSignal = new MockSignal();
+  const modelSignal = new MockSignal();
+  const balanceSignal = new MockSignal();
+  let modelVersion = 1;
+  const modelChoices = [
+    { id: 'preview-default', name: '预览服务', model: 'chat-default' },
+    { id: 'preview-fast', name: '预览服务', model: 'chat-fast' },
+  ];
+  let selectedModel = modelChoices[0];
+  const modelReply = () => ({ ok: true, selection: { revision: String(modelVersion),
+    selectedProviderId: selectedModel.id, current: selectedModel, choices: modelChoices } });
   let simTimers: ReturnType<typeof setTimeout>[] = [];
   let eventSequence = 0;
   const mockTheme = { presetId: 'personai', mode: 'Auto' };
@@ -612,7 +671,7 @@ export function createMockBridge(): NativeBridge {
       _commands,
       _retryQueue,
       _reconvergeCommandIds,
-      _evaluations,
+      _taskContract,
       ...card
     } = s;
     void _messages;
@@ -620,54 +679,19 @@ export function createMockBridge(): NativeBridge {
     void _commands;
     void _retryQueue;
     void _reconvergeCommandIds;
-    void _evaluations;
-    return { ...card, evaluation: projectEvaluation(s) };
-  }
-
-  // ── 验收(mock):记录绑定 latestVersion + completed_at;会话再跑一轮即 stale ──
-  function projectEvaluation(s: MockSession): SessionEvaluation | null {
-    const latest = (s._evaluations || [])[0];
-    if (!latest) return null;
-    return {
-      ...latest,
-      currentVersion: s.latestVersion,
-      stale:
-        s.status !== 'completed' ||
-        latest.execution_version !== s.latestVersion ||
-        latest.execution_completed_at !== (s.completed_at || ''),
-    };
-  }
-
-  function respondEvaluation(
-    callback: NativeCallback,
-    result: EvaluationResponse['result'],
-  ): void {
-    const response: EvaluationResponse = { result, snapshot: currentSnapshot() };
-    callback(asJson(response));
-    publish();
+    void _taskContract;
+    return card;
   }
 
   function buildRework(s: MockSession, note: string): ReworkRequest {
-    const evaluation = projectEvaluation(s);
-    const deliverable =
+    const latestOutput =
       [...s._messages].reverse().find((m) => m.kind === 'summary')?.content ||
       [...s._messages].reverse().find((m) => m.role === 'assistant')?.content ||
       '';
-    const verdictLabels: Record<string, string> = {
-      accepted: '通过', rejected: '未通过', blocked: '受阻', evaluating: '验收中',
-    };
     const parts = [`【原要求】\n${s.topic || s.title || '（未记录）'}`];
-    if (deliverable) parts.push(`【上次交付结果】\n${deliverable}`);
-    if (evaluation && verdictLabels[evaluation.status]) {
-      const lines = [`结论：${verdictLabels[evaluation.status]}`];
-      if (evaluation.summary) lines.push(evaluation.summary);
-      for (const r of evaluation.results) {
-        if (r.passed === false && r.label) lines.push(`未满足：${r.label}${r.note ? `（${r.note}）` : ''}`);
-      }
-      parts.push(`【验收意见】\n${lines.join('\n')}`);
-    }
+    if (latestOutput) parts.push(`【上次结果】\n${latestOutput}`);
     if (note.trim()) parts.push(`【补充要求】\n${note.trim()}`);
-    parts.push('【本次要求】\n请针对验收意见逐条修正后重新交付，并说明每条意见的处理方式；已经通过的部分保持不变。');
+    parts.push('【本次要求】\n请结合补充要求修正后重新交付，已经完成的部分保持不变。');
     return {
       ok: true,
       reason: 'rework_ready',
@@ -676,7 +700,6 @@ export function createMockBridge(): NativeBridge {
       title: `返工：${(s.title || s.topic || '未命名委托').replace(/^(返工|重试)：/, '')}`,
       desc: parts.join('\n\n'),
       memberIds: s.participants.map((p) => p.id),
-      evaluationStatus: evaluation?.status || '',
     };
   }
 
@@ -1174,6 +1197,17 @@ export function createMockBridge(): NativeBridge {
 
   return {
     snapshotChanged: signal,
+    chatModelsChanged: modelSignal,
+    chatModels(callback) { callback(JSON.stringify(modelReply())); },
+    selectChatModel(id, revision, callback) {
+      const chosen = modelChoices.find(p => p.id === id);
+      if (revision !== String(modelVersion) || !chosen) {
+        callback(JSON.stringify({ ...modelReply(), ok: false, error: '配置已变化，请重新选择。', conflict: true })); return;
+      }
+      selectedModel = chosen; ++modelVersion;
+      const raw = JSON.stringify(modelReply());
+      modelSignal.emit(raw); callback(raw);
+    },
     agentEvent: eventSignal,
     snapshot(callback) {
       callback(snapshotStr());
@@ -1194,6 +1228,36 @@ export function createMockBridge(): NativeBridge {
       ];
       callback(snapshotStr());
     },
+    slashCommands(name, callback) {
+      callback(asJson(!name ? { kind: 'catalog', directory: '', names: ['review'] }
+        : name === 'review' ? { kind: 'template', body: '请审查当前工作区的改动。\n\n审查重点：$ARGUMENTS' }
+          : { kind: 'unknown' }));
+    },
+    compactionFinished: (() => {
+      const listeners = new Set<NativeCallback>();
+      (globalThis as Record<string, unknown>).__mockCompactionEmit = (payload: string) => {
+        for (const fn of listeners) fn(payload);
+      };
+      return {
+        connect: (cb: NativeCallback) => listeners.add(cb),
+        disconnect: (cb: NativeCallback) => listeners.delete(cb),
+      };
+    })(),
+    compactSession(_sessionId, _focus, requestId, callback) {
+      callback(asJson({ ok: true }));
+      const emit = (globalThis as Record<string, unknown>).__mockCompactionEmit as ((p: string) => void) | undefined;
+      window.setTimeout(() => {
+        emit?.(asJson({ ok: true, compacted: true, compactedMessages: 4, beforeTokens: 4200, afterTokens: 1100, message: '已压缩较早的 4 条消息（估算上下文 4200 → 1100 tokens），完整记录仍保留。', requestId }));
+      }, 10);
+    },
+    setDefaultPermissionPreset(preset, callback) {
+      if (preset !== 'read-only' && preset !== 'workspace-write') {
+        callback(asJson({ ok: false, error: '预设不可用' }));
+        return;
+      }
+      mockDefaultPreset = preset;
+      callback(asJson({ ok: true, ...mockWorkspaceInfo() }));
+    },
     workspaceInfo(callback) {
       callback(asJson({ ok: true, ...mockWorkspaceInfo() }));
     },
@@ -1201,6 +1265,57 @@ export function createMockBridge(): NativeBridge {
       // 模拟选目录：在两个固定路径之间切换，方便在浏览器预览里看到联动。
       mockWorkspaceRoot = mockWorkspaceRoot === MOCK_WORKSPACE_A ? MOCK_WORKSPACE_B : MOCK_WORKSPACE_A;
       callback(asJson({ ok: true, ...mockWorkspaceInfo() }));
+    },
+    selectWorkspace(path, callback) {
+      const clean = String(path || '').trim();
+      if (!clean) {
+        callback(asJson({ ok: false, error: '路径不能为空' }));
+        return;
+      }
+      mockWorkspaceRoot = clean;
+      if (!mockWorkspaces.some(item => item.path === clean)) {
+        const name = clean.split(/[\\/]/).filter(Boolean).pop() || clean;
+        mockWorkspaces.push({ id: `ws-${mockWorkspaces.length + 1}`, name, path: clean, exists: true });
+      }
+      callback(asJson({ ok: true, ...mockWorkspaceInfo() }));
+    },
+    createWorkspace(name, parentDir, callback) {
+      const clean = String(name || '').trim();
+      if (!clean) {
+        callback(asJson({ ok: false, error: '请输入工作空间名称' }));
+        return;
+      }
+      const base = (parentDir || MOCK_WORKSPACES_PARENT).replace(/[\\/]+$/, '');
+      const full = `${base}\\${clean}`;
+      if (mockWorkspaces.some(item => item.path === full)) {
+        callback(asJson({ ok: false, error: `目录已存在：${full}` }));
+        return;
+      }
+      mockWorkspaces.push({ id: `ws-${mockWorkspaces.length + 1}`, name: clean, path: full, exists: true });
+      mockWorkspaceRoot = full;
+      callback(asJson({ ok: true, ...mockWorkspaceInfo() }));
+    },
+    pickWorkspaceParent(callback) {
+      callback(asJson({ ok: true, path: MOCK_WORKSPACES_PARENT }));
+    },
+    sessionReasoning(sessionId, callback) {
+      const state = reasoning.get(sessionId) || { effort: 'default', revision: 0 };
+      callback(asJson({ ok: true, preference: { ...state, sessionId, model: 'preview', effectiveEffort: state.effort,
+        editable: true, notice: '', options: [{ value: 'default', label: '模型默认' },
+          { value: 'off', label: '关闭' }, { value: 'low', label: '低' }, { value: 'high', label: '高' }] } }));
+    },
+    setSessionReasoning(sessionId, effort, revision, callback) {
+      const current = reasoning.get(sessionId) || { effort: 'default', revision: 0 };
+      if (!sessionId || current.revision !== revision) { callback(asJson({ ok: false, error: '请重新读取思考设置' })); return; }
+      reasoning.set(sessionId, { effort, revision: revision + 1 });
+      this.sessionReasoning!(sessionId, callback);
+    },
+    sendChatWithOptions(text, root, preset, attachmentsJson, effort, callback) {
+      this.sendChatWithPolicyAttachments!(text, root, preset, attachmentsJson, raw => {
+        const reply = parseJson<{ result?: { ok?: boolean; taskId?: string } }>(raw, {});
+        if (reply.result?.ok && reply.result.taskId) reasoning.set(reply.result.taskId, { effort, revision: 0 });
+        callback(raw);
+      });
     },
     sendChatWithPolicy(text, root, preset, callback) {
       if (!['read-only', 'workspace-write'].includes(preset)) {
@@ -1231,6 +1346,69 @@ export function createMockBridge(): NativeBridge {
       const note = refs.length ? `\n[图片×${refs.length}]` : '';
       (this as unknown as {continueSession: (...a: unknown[]) => void}).continueSession(sessionId, content ? content + note : `[图片×${refs.length}]`, clientSubmitId, callback);
     },
+    continueSessionWithAttachmentsDelivery(sessionId, content, clientSubmitId, attachmentsJson, delivery, callback) {
+      (this as unknown as {continueSessionWithAttachments: (...a: unknown[]) => void}).continueSessionWithAttachments(
+        sessionId,
+        content,
+        clientSubmitId,
+        attachmentsJson,
+        (raw: string) => {
+          const parsed = parseJson<SessionInputResponse>(raw, { result: { ok: false, reason: 'invalid_response', sessionId }, snapshot: currentSnapshot() });
+          const found = mockSessions.find(s => s.id === sessionId);
+          const cmd = found ? commandsFor(found).find(c => c.client_submit_id === clientSubmitId) : undefined;
+          if (cmd) cmd.delivery = delivery === 'steer' ? 'steer' : 'queue';
+          callback(asJson({ ...parsed, snapshot: currentSnapshot() }));
+        },
+      );
+    },
+    updateQueuedInstruction(sessionId, commandId, action, content, callback) {
+      const found = mockSessions.find(s => s.id === sessionId);
+      if (!found) {
+        respondControl(callback, { ok: false, reason: 'session_not_found', sessionId, commandId });
+        return;
+      }
+      const pending = commandsFor(found).filter(c => c.command_type === 'append_instruction' && c.status === 'pending');
+      if (action === 'edit') {
+        const target = pending.find(c => c.id === commandId);
+        const text = (content || '').trim();
+        if (!text) { respondControl(callback, { ok: false, reason: 'input_empty', sessionId, commandId }); return; }
+        if (!target) { respondControl(callback, { ok: false, reason: 'already_started', sessionId, commandId }); return; }
+        target.content = text;
+        target.updated_at = nowIso();
+        publishAgentEvent('agent.command.updated', { sessionId, command: target });
+        respondControl(callback, { ok: true, reason: 'command_updated', sessionId, commandId, command: target });
+        return;
+      }
+      if (action === 'remove') {
+        const target = pending.find(c => c.id === commandId);
+        if (!target) { respondControl(callback, { ok: false, reason: 'already_started', sessionId, commandId }); return; }
+        target.status = 'cancelled';
+        target.error = 'user_removed';
+        target.updated_at = nowIso();
+        publishAgentEvent('agent.command.updated', { sessionId, command: target });
+        respondControl(callback, { ok: true, reason: 'command_removed', sessionId, commandId, command: target });
+        return;
+      }
+      if (action === 'steer') {
+        if (['pausing', 'paused'].includes(found.status)) {
+          respondControl(callback, { ok: false, reason: 'steer_requires_running', sessionId, commandId });
+          return;
+        }
+        const targets = commandId ? pending.filter(c => c.id === commandId) : pending;
+        if (!targets.length) {
+          respondControl(callback, { ok: false, reason: 'already_started', sessionId, commandId });
+          return;
+        }
+        for (const item of targets) {
+          item.delivery = 'steer';
+          item.updated_at = nowIso();
+          publishAgentEvent('agent.command.updated', { sessionId, command: item });
+        }
+        respondControl(callback, { ok: true, reason: 'command_steered', sessionId, commandId: targets[0].id, command: targets[0] });
+        return;
+      }
+      respondControl(callback, { ok: false, reason: 'unsupported_command', sessionId, commandId });
+    },
     uploadImage(dataUrl, callback) {
       // 预览环境不落盘：返回一个稳定的假引用，让粘贴→预览→发送链路可验证。
       const match = /^data:(image\/[a-z+]+);base64,/.exec(dataUrl || '');
@@ -1257,6 +1435,23 @@ export function createMockBridge(): NativeBridge {
       callback(asJson({ok: true, policy: next}));
       publish();
     },
+    setSessionWorkspace(sessionId, path, revision, callback) {
+      const saved = mockFilePolicy(sessionId);
+      const clean = String(path || '').trim();
+      if (revision !== saved.revision || !clean) {
+        callback(asJson({ ok: false, error: '工作区已变化或路径无效，请刷新后重试' }));
+        return;
+      }
+      const next = clean === saved.root ? saved : { ...saved, root: clean, revision: saved.revision + 1 };
+      mockFilePolicies.set(sessionId, next);
+      mockWorkspaceRoot = clean;
+      if (!mockWorkspaces.some(item => item.path === clean)) {
+        const name = clean.split(/[\\/]/).filter(Boolean).pop() || clean;
+        mockWorkspaces.push({ id: `ws-${mockWorkspaces.length + 1}`, name, path: clean, exists: true });
+      }
+      callback(asJson({ ok: true, policy: next, workspace: { ok: true, ...mockWorkspaceInfo() } }));
+      publish();
+    },
     sendChat(text, callback) {
       // 对话不是委托：没有任务契约、不进委托箱、不要求验收。
       const content = (text || '').trim();
@@ -1276,7 +1471,7 @@ export function createMockBridge(): NativeBridge {
         root_session_id: id,
         handoff_id: '',
         kind: 'chat',
-        title: `桌面聊天 · ${content.slice(0, 40)}`,
+        title: content.slice(0, 40) || '新对话',
         topic: content,
         status: 'running',
         created_at: nowIso(),
@@ -1452,6 +1647,34 @@ export function createMockBridge(): NativeBridge {
         : target ? '' : '未找到该会话记录', snapshot: JSON.parse(snapshotStr()) }));
       publish();
     },
+    renameSession(sessionId, title, callback) {
+      const clean = title.trim();
+      const target = mockSessions.find((session) => session.id === sessionId);
+      if (!target || !clean) {
+        callback(asJson({ ok: false, error: !clean ? '会话标题不能为空。' : '未找到该会话记录', snapshot: JSON.parse(snapshotStr()) }));
+        return;
+      }
+      mockSessions = mockSessions.map((session) =>
+        session.id === sessionId ? { ...session, title: clean } : session,
+      );
+      callback(asJson({ ok: true, error: '', snapshot: JSON.parse(snapshotStr()) }));
+      publish();
+    },
+    archiveSession(sessionId, archived, callback) {
+      const target = mockSessions.find((session) => session.id === sessionId);
+      if (!target) {
+        callback(asJson({ ok: false, error: '未找到该会话记录', snapshot: JSON.parse(snapshotStr()) }));
+        return;
+      }
+      if (archived) {
+        mockSessions = mockSessions.filter((session) => session.id !== sessionId);
+      }
+      callback(asJson({ ok: true, error: '', snapshot: JSON.parse(snapshotStr()) }));
+      publish();
+    },
+    openWorkspaceFolder(_path, callback) {
+      callback(asJson({ ok: true, error: '' }));
+    },
     removeTask(taskId, callback) {
       sampleTasks = sampleTasks.filter((t) => t.id !== taskId);
       callback(snapshotStr());
@@ -1469,13 +1692,11 @@ export function createMockBridge(): NativeBridge {
         _commands,
         _retryQueue,
         _reconvergeCommandIds,
-        _evaluations,
         _taskContract,
         participants,
         participantCount,
         messageCount,
         latestVersion,
-        evaluation: _cardEvaluation,
         ...session
       } = s;
       void participantCount;
@@ -1483,20 +1704,12 @@ export function createMockBridge(): NativeBridge {
       void latestVersion;
       void _retryQueue;
       void _reconvergeCommandIds;
-      void _cardEvaluation;
-      const evaluationHistory = (_evaluations || []).map((item) => ({
-        ...item,
-        currentVersion: s.latestVersion,
-        stale: projectEvaluation({ ...s, _evaluations: [item] })?.stale ?? false,
-      }));
       const detail: AgentSessionDetail = {
         filePolicy: mockFilePolicy(sessionId),
         harnessSpec: { objective: s.topic || s.title, taskContract: _taskContract },
         session,
         cancellable: s.cancellable,
         controllable: s.controllable,
-        evaluation: evaluationHistory[0] || null,
-        evaluationHistory,
         participants,
         turns: _turns,
         commands: _commands || [],
@@ -1522,7 +1735,7 @@ export function createMockBridge(): NativeBridge {
       callback(asJson(detail));
     },
     toolExecutions(sessionId, _before, _limit, callback) {
-      callback(asJson({ sessionId, items: [], total: 0, hasMore: false, nextBefore: 0 }));
+      callback(asJson({ sessionId, items: [], thoughts: [], widgets: [], jobs: [], total: 0, hasMore: false, nextBefore: 0 }));
     },
     artifacts(sessionId, _before, _limit, callback) {
       callback(asJson({ sessionId, items: [], total: 0, hasMore: false, nextBefore: 0 }));
@@ -1532,6 +1745,9 @@ export function createMockBridge(): NativeBridge {
       callback(asJson({ ok: false, reason: 'preview_no_files' }));
     },
     artifactContent(_sessionId, _artifactId, _requestId, callback) {
+      callback(asJson({ ok: false, reason: 'preview_no_files' }));
+    },
+    openArtifact(_sessionId, _artifactId, _mode, _requestId, callback) {
       callback(asJson({ ok: false, reason: 'preview_no_files' }));
     },
     sessionUpdates(sessionId, afterVersion, limit, callback) {
@@ -1630,7 +1846,7 @@ export function createMockBridge(): NativeBridge {
           sessionId,
           interactionId,
           decision:
-            decision === 'approve' || decision === 'reject' || decision === 'revise'
+            decision === 'approve' || decision === 'reject' || decision === 'revise' || decision === 'answer'
               ? decision
               : undefined,
         },
@@ -2153,94 +2369,10 @@ export function createMockBridge(): NativeBridge {
     usageStats(days, callback) {
       callback(asJson({ ok: true, stats: mockUsage(days) }));
     },
-    beginEvaluation(sessionId, criteriaJson, callback) {
-      const found = mockSessions.find((s) => s.id === sessionId);
-      if (!found) {
-        respondEvaluation(callback, { ok: false, reason: 'session_not_found', sessionId });
-        return;
-      }
-      const current = projectEvaluation(found);
-      if (current && !current.stale) {
-        respondEvaluation(callback, {
-          ok: true, reason: 'already_started', sessionId, evaluation: current,
-        });
-        return;
-      }
-      if (found.status !== 'completed') {
-        respondEvaluation(callback, {
-          ok: false, reason: 'execution_not_completed', sessionId,
-          executionStatus: found.status,
-        });
-        return;
-      }
-      const extraCriteria = parseJson<Array<string | { id?: string; label?: string; required?: boolean }>>(
-        criteriaJson, [],
-      )
-        .map((raw, i) =>
-          typeof raw === 'string'
-            ? { id: `criterion-${i + 1}`, label: raw.trim(), required: true }
-            : { id: raw.id || `criterion-${i + 1}`, label: (raw.label || '').trim(), required: raw.required ?? true },
-        )
-        .filter((c) => c.label);
-      const baseline = originalCriteria(found._taskContract);
-      const criteria = [...baseline, ...extraCriteria.filter((c) => !baseline.some((b) => b.label === c.label))];
-      const now = nowIso();
-      found._evaluations = [
-        {
-          id: `mock-evaluation-${Date.now()}`,
-          session_id: sessionId,
-          status: 'evaluating',
-          criteria,
-          results: [],
-          summary: '',
-          evaluator_id: 'desktop-user',
-          execution_version: found.latestVersion,
-          execution_completed_at: found.completed_at || '',
-          created_at: now,
-          updated_at: now,
-          completed_at: null,
-        },
-        ...(found._evaluations || []),
-      ];
-      found.updated_at = now;
-      publishAgentEvent('agent.evaluation.started', { sessionId });
-      respondEvaluation(callback, {
-        ok: true, reason: 'evaluation_started', sessionId, evaluation: projectEvaluation(found),
-      });
-    },
-    submitEvaluation(sessionId, status, resultsJson, summary, callback) {
-      const found = mockSessions.find((s) => s.id === sessionId);
-      if (!found) {
-        respondEvaluation(callback, { ok: false, reason: 'session_not_found', sessionId });
-        return;
-      }
-      const current = projectEvaluation(found);
-      if (!current) {
-        respondEvaluation(callback, { ok: false, reason: 'evaluation_not_started', sessionId });
-        return;
-      }
-      if (current.stale) {
-        respondEvaluation(callback, {
-          ok: false, reason: 'evaluation_stale', sessionId, evaluation: current,
-        });
-        return;
-      }
-      if (!['evaluating', 'accepted', 'rejected', 'blocked'].includes(status)) {
-        respondEvaluation(callback, { ok: false, reason: 'invalid_evaluation_status', sessionId });
-        return;
-      }
-      const now = nowIso();
-      const record = (found._evaluations || [])[0];
-      record.status = status;
-      record.results = parseJson(resultsJson, []);
-      record.summary = summary.trim();
-      record.updated_at = now;
-      record.completed_at = status === 'evaluating' ? null : now;
-      found.updated_at = now;
-      publishAgentEvent('agent.evaluation.updated', { sessionId });
-      respondEvaluation(callback, {
-        ok: true, reason: 'evaluation_updated', sessionId, evaluation: projectEvaluation(found),
-      });
+    balancesReady: balanceSignal,
+    providerBalances(_refresh, requestId, callback) {
+      callback(asJson({ ok: true }));
+      window.setTimeout(() => balanceSignal.emit(asJson({ requestId, ok: true, cards: mockBalances() })), 300);
     },
     reworkRequest(sessionId, note, callback) {
       const found = mockSessions.find((s) => s.id === sessionId);
@@ -2281,71 +2413,158 @@ export function createMockBridge(): NativeBridge {
       callback(asJson(response));
       publish();
     },
-    autoReview(sessionId, callback) {
-      // mock：模拟独立评审节点延迟 900ms 后写入结论（evaluator=auto-reviewer）。
-      const found = mockSessions.find((s) => s.id === sessionId);
+    scheduledJobs(callback) {
+      callback(asJson({ ok: true, jobs: mockScheduledJobs }));
+    },
+    saveScheduledJob(draftJson, callback) {
+      const draft = parseJson<ScheduledJobDraft>(draftJson, {
+        name: '',
+        schedule: { kind: 'daily', at: '09:00' },
+        action: { kind: 'notify', title: '提醒', body: '' },
+      });
+      if (!draft.name.trim()) {
+        callback(asJson({ ok: false, jobs: mockScheduledJobs, error: '请填写定时委托名称' }));
+        return;
+      }
+      const existing = draft.id ? mockScheduledJobs.find((item) => item.id === draft.id) : undefined;
+      const saved: ScheduledJob = {
+        id: existing?.id || `job-${Date.now()}`,
+        name: draft.name.trim(),
+        enabled: draft.enabled ?? existing?.enabled ?? true,
+        schedule: draft.schedule,
+        action: draft.action,
+        lastRunAt: existing?.lastRunAt || '',
+        nextRunAt: nowIso(),
+        createdAt: existing?.createdAt || nowIso(),
+      };
+      mockScheduledJobs = existing
+        ? mockScheduledJobs.map((item) => (item.id === saved.id ? saved : item))
+        : [...mockScheduledJobs, saved];
+      callback(asJson({ ok: true, job: saved, jobs: mockScheduledJobs }));
+    },
+    toggleScheduledJob(jobId, enabled, callback) {
+      mockScheduledJobs = mockScheduledJobs.map((item) =>
+        item.id === jobId ? { ...item, enabled, nextRunAt: enabled ? nowIso() : '' } : item,
+      );
+      callback(asJson({ ok: true, jobs: mockScheduledJobs }));
+    },
+    removeScheduledJob(jobId, callback) {
+      mockScheduledJobs = mockScheduledJobs.filter((item) => item.id !== jobId);
+      callback(asJson({ ok: true, jobs: mockScheduledJobs }));
+    },
+    runScheduledJobNow(jobId, callback) {
+      const found = mockScheduledJobs.find((item) => item.id === jobId);
       if (!found) {
-        respondEvaluation(callback, { ok: false, reason: 'session_not_found', sessionId });
+        callback(asJson({ ok: false, error: '未找到该定时委托' }));
         return;
       }
-      if (found.status !== 'completed') {
-        respondEvaluation(callback, {
-          ok: false, reason: 'execution_not_completed', sessionId, executionStatus: found.status,
-        });
-        return;
-      }
-      const current = projectEvaluation(found);
-      if (
-        current && !current.stale &&
-        ['accepted', 'rejected', 'blocked'].includes(current.status) &&
-        current.evaluator_id !== 'auto-reviewer'
-      ) {
-        respondEvaluation(callback, {
-          ok: false, reason: 'already_judged_by_user', sessionId, evaluation: current,
-        });
-        return;
-      }
-      const now = nowIso();
-      const criteria = current && !current.stale ? current.criteria : originalCriteria(found._taskContract);
-      if (!current || current.stale) {
-        found._evaluations = [
+      mockScheduledJobs = mockScheduledJobs.map((item) =>
+        item.id === jobId ? { ...item, lastRunAt: nowIso() } : item,
+      );
+      callback(asJson({ ok: true, kind: found.action.kind, jobs: mockScheduledJobs, message: `已触发「${found.name}」` }));
+    },
+    companionLife(callback) {
+      callback(asJson({
+        ok: true,
+        assistant: {
+          name: 'anon',
+          active: false,
+          stage: '初生白纸',
+          soulPreview: '',
+          soulContent: '# anon 的人格演化档案\n',
+          historyCount: 0,
+          history: [],
+        },
+        vitals: {
+          isSurfing: false,
+          activeSessionId: '',
+          activeSessionTitle: '',
+          surfJobId: '',
+          surfJobEnabled: false,
+          nextSurfAt: '',
+          lastSurfAt: '',
+          mood: 76,
+          moodLabel: '自在惬意',
+          shareUrge: 48,
+          shareLabel: '攒了点小感悟',
+          hasSessdata: true,
+          sessdataSource: 'dedicated',
+          hasBiliJct: true,
+          commentMode: 'draft',
+          preferredTopics: '纪录片, 独立游戏, 科普',
+          seenCount: 2,
+          todayWatchedCount: 2,
+          todayObservationCount: 1,
+          todayPostedCount: 0,
+          draftCommentCount: 1,
+          maxDailyComments: 3,
+        },
+        timeline: [
           {
-            id: `mock-evaluation-${Date.now()}`, session_id: sessionId, status: 'evaluating',
-            criteria, results: [], summary: '', evaluator_id: 'auto-reviewer',
-            execution_version: found.latestVersion, execution_completed_at: found.completed_at || '',
-            created_at: now, updated_at: now, completed_at: null,
+            id: 'video-BV1xx411c7mD',
+            kind: 'video',
+            timestamp: nowIso(),
+            bvid: 'BV1xx411c7mD',
+            url: 'https://www.bilibili.com/video/BV1xx411c7mD',
+            title: '深夜便利店的灯光为什么让人安心？城市夜景摄影随谈',
+            author: '街角胶片馆',
+            cover: '',
+            duration: '08:42',
+            views: 38200,
+            likes: 4120,
+            observations: [
+              {
+                id: 'obs-demo-1',
+                createdAt: nowIso(),
+                source: '《深夜便利店的灯光为什么让人安心？》BV1xx411c7mD',
+                summary: 'UP主拍了凌晨两点的街角便利店和晚归行人的剪影，弹幕都在聊下班路上的热关东煮。',
+                reaction: '很喜欢这种不刻意煽情却有暖意的镜头，比起喧闹的网梗，安静讲日常细节的内容更让我着迷。',
+                expressionNote: '暖白灯把雨夜切出一小块落脚地',
+                score: 8,
+              },
+            ],
+            comments: [
+              {
+                id: 'cmt-demo-1',
+                createdAt: nowIso(),
+                bvid: 'BV1xx411c7mD',
+                message: '雨夜路过暖白灯光的便利店确实像有个临时避风港，03:15 那段收音里的雨声太舒服了。',
+                score: 9,
+                status: 'draft',
+              },
+            ],
           },
-          ...(found._evaluations || []),
-        ];
-      } else {
-        const record = (found._evaluations || [])[0];
-        record.status = 'evaluating';
-        record.evaluator_id = 'auto-reviewer';
-        record.updated_at = now;
-      }
-      found.updated_at = now;
-      publishAgentEvent('agent.evaluation.started', { sessionId });
-      respondEvaluation(callback, { ok: true, reason: 'review_started', sessionId });
-      const timer = setTimeout(() => {
-        const record = (found._evaluations || [])[0];
-        if (!record || record.evaluator_id !== 'auto-reviewer') return;
-        const deliverable =
-          [...found._messages].reverse().find((m) => m.kind === 'summary' || m.role === 'assistant')?.content || '';
-        const passed = deliverable.length > 20;
-        record.results = criteria.length
-          ? criteria.map((c) => ({ id: c.id, label: c.label, passed, note: passed ? '交付文本中有对应内容。' : '交付过短，无法确认。' }))
-          : [{ id: 'auto-1', label: '结果可直接使用', passed, note: passed ? '有明确结论。' : '内容不足。' }];
-        record.status = passed ? 'accepted' : 'rejected';
-        record.summary = passed
-          ? '自动验收：交付结果有明确结论，可以直接使用。'
-          : '自动验收：交付内容过短，建议补充后重新交付。';
-        record.updated_at = nowIso();
-        record.completed_at = record.updated_at;
-        found.updated_at = record.updated_at;
-        publishAgentEvent('agent.evaluation.updated', { sessionId });
-        publish();
-      }, 900);
-      simTimers.push(timer);
+        ],
+        diaries: [
+          {
+            day: nowIso().slice(0, 10),
+            content: `# ${nowIso().slice(0, 10)}\n\n今天第一次自己去逛了视频站，没有急着到处说话，只是安静看了几段街景和科普。原来人类在深夜评论区里写下的小事这么鲜活。`,
+          },
+        ],
+        todayLogicalDay: nowIso().slice(0, 10),
+        hasTodayDiary: true,
+      }));
+    },
+    triggerBiliSurfNow(callback) {
+      callback(asJson({ ok: true, started: true, message: '已派 anon 去 B 站自主逛一轮！' }));
+    },
+    enableAutoBiliSurf(everyMinutes, callback) {
+      callback(asJson({ ok: true, message: `已开启每 ${Math.round(everyMinutes / 60) || 3} 小时自动冲浪委托` }));
+    },
+    actCompanionComment(_commentId, action, callback) {
+      callback(asJson({ ok: true, message: action === 'publish' ? '已批准发出评论草稿' : '已删除评论记录' }));
+    },
+    deleteCompanionObservation(_obsId, callback) {
+      callback(asJson({ ok: true, message: '已移除该条随笔' }));
+    },
+    writeCompanionDiaryNow(callback) {
+      callback(asJson({ ok: true, started: true, message: '正在后台撰写今日日记~' }));
+    },
+    companionStoryboard(bvid, callback) {
+      callback(asJson({ ok: false, bvid, error: '预览环境无分镜缓存' }));
+    },
+    saveCompanionLifeSettings(_settingsJson, callback) {
+      callback(asJson({ ok: true, message: '日常作息与互动设置已更新' }));
     },
   };
 }

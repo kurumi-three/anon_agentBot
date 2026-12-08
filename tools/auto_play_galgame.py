@@ -7,7 +7,7 @@ detect_game_state / click_game_window。这里把 GalgamePlayer 直接接到终�
 安全说明：
 - 会**真的点击**目标窗口，除非加 --dry-run
 - 仍受 tools.uiAutomation 门控：没开启时循环会立刻停下并说明原因
-- 反作弊游戏一律拒绝
+- 「截图排除应用」（privacy.excludedProcesses）里的进程一律不截图、不操作
 
 用法：
     # 先列窗口，拿到标题
@@ -28,6 +28,11 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
+# The official plugins (Gal, QQ) live outside the personai package since
+# decision 0014; load them from the source tree under personai_official.
+from personai.plugins.official import load_sources_for_development  # noqa: E402
+
+load_sources_for_development()
 
 
 def _safe(text: str) -> str:
@@ -37,8 +42,8 @@ def _safe(text: str) -> str:
 
 
 def _list_windows() -> int:
-    from personai.perception.anti_cheat import detect_anti_cheat
-    from personai.automation import window_control
+    from personai.perception.desktop_privacy import load_privacy_rules, normalize_process
+    from personai_official.gal import window_control as window_control
 
     if not window_control.available():
         print("win32gui 不可用（仅 Windows 支持）")
@@ -49,9 +54,11 @@ def _list_windows() -> int:
         print("没有枚举到可见窗口")
         return 1
 
+    # 与截图工具同一条规则：用户在「截图排除应用」里填的进程不截、不操作。
+    excluded = load_privacy_rules().excluded_processes
     print(f"可见窗口 {len(windows)} 个（按面积降序）：")
     for i, w in enumerate(windows):
-        blocked = detect_anti_cheat(window=w.title, process=w.process)
+        blocked = normalize_process(w.process) in excluded
         flag = "BLOCK" if blocked else "ok   "
         print(
             _safe(
@@ -112,7 +119,7 @@ def main() -> int:
         print("必须指定 --title（先用 --list 查看窗口标题）")
         return 2
 
-    from personai.automation import window_control
+    from personai_official.gal import window_control as window_control
 
     if not window_control.available():
         print("win32gui 不可用（仅 Windows 支持）")
@@ -136,10 +143,10 @@ def _run_dry(window, args) -> int:
     """只观察：截图 → OCR → 判定 → 打印该做什么，但不动手。"""
     import time
 
-    from personai.automation.ocr_service import get_ocr_service
-    from personai.automation.player import decide_action
-    from personai.automation.screen_capture import capture_window
-    from personai.automation import galgame_detector, window_control
+    from personai.perception.ocr_service import get_ocr_service
+    from personai_official.gal.player import decide_action
+    from personai_official.gal.screen_capture import capture_window
+    from personai_official.gal import galgame_detector as galgame_detector, window_control
 
     print(f"\n[dry-run] 只观察 {args.rounds} 轮，不会点击任何东西\n")
     history: list[str] = []
@@ -191,7 +198,7 @@ def _run_dry(window, args) -> int:
 
 def _run_live(args) -> int:
     """真的自动玩。"""
-    from personai.automation.player import GalgamePlayer
+    from personai_official.gal.player import GalgamePlayer
     from personai.tools.policy import load_uiautomation_config
 
     cfg = load_uiautomation_config()
@@ -210,7 +217,7 @@ def _run_live(args) -> int:
     commentary = None
     on_comment = None
     if args.commentary:
-        from personai.automation.gal_commentary_agent import (
+        from personai_official.gal.gal_commentary_agent import (
             GalCommentaryAgent,
             GalCommentaryConfig,
         )

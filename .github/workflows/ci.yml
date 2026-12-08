@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python-tests:
+    name: Python CI tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.0"
+          enable-cache: true
+
+      - name: Install core dependencies
+        run: uv sync --locked
+
+      - name: Run public Python unit tests
+        env:
+          PYTHONUTF8: "1"
+          PERSONAI_DATA_DIR: ${{ runner.temp }}/personai-ci-data
+        run: uv run --locked python -m unittest discover -s tests/ci -v
+
+  frontend:
+    name: Frontend build & Vitest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm --prefix ui ci
+
+      - name: Typecheck & build frontend
+        run: npm --prefix ui run build
+
+      - name: Run Vitest unit tests
+        run: npm --prefix ui test
+
+  rust-harness:
+    name: Rust harness workspace
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run workspace unit tests
+        run: cargo test --manifest-path anon_harness/Cargo.toml --workspace --locked
+
+      - name: Run harness-api doctests
+        run: cargo test --manifest-path anon_harness/Cargo.toml -p harness-api --doc --locked
+
+  docs:
+    name: Docs build (VitePress)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: docs/package-lock.json
+
+      - name: Install docs dependencies
+        run: npm --prefix docs ci
+
+      - name: Build VitePress site
+        run: npm --prefix docs run build

@@ -1,5 +1,7 @@
 # 学习进度与错因记录
 
+> 历史文档。内置学习记录功能已移除。已有教材可通过 [后台的知识包入口](admin-web.md) 配合学习资料搜索使用。
+
 教学流程由项目内的 `personai/skills/learning-system/SKILL.md` 管理，
 建课、讲解、评估和复习说明按需加载。加载机制与修改方式见 [Skill 工作流](learning-skill-workflow.md)。
 

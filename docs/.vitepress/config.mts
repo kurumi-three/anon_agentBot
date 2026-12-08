@@ -6,7 +6,8 @@ export default defineConfig({
   lang: 'zh-CN',
   title: 'PersonAI',
   description: '本地优先的桌面 AI 助手 —— 开发文档',
-  srcExclude: ['node_modules/**'],
+  // 本地验证报告不入库；排除后本机与全新克隆构建出同一份站点。
+  srcExclude: ['node_modules/**', 'reviews/**', '*-report.md'],
   themeConfig: {
     nav: [
       { text: '总览', link: '/project-structure' },
@@ -42,16 +43,13 @@ export default defineConfig({
         items: [
           { text: 'Web 管理后台', link: '/admin-web' },
           { text: '本地插件', link: '/plugins' },
-          { text: 'QQ 私聊渠道', link: '/qq-channel' },
+          { text: '命令型 MCP 插件', link: '/command-plugins' },
+          { text: 'QQ 私聊与群聊', link: '/qq-channel' },
           { text: '模型协议', link: '/model-protocols' },
           { text: '语音、唤醒与朗读', link: '/speech-wake-optimization' },
           { text: '长期记忆', link: '/long-term-memory' },
-          { text: '对话习惯', link: '/conversation-habits' },
           { text: '任务执行', link: '/task-execution' },
           { text: '交付清单', link: '/delivery-manifests' },
-          { text: '学习进度', link: '/learning-progress' },
-          { text: '学习测评', link: '/learning-assessments' },
-          { text: '学习技能工作流', link: '/learning-skill-workflow' },
           { text: '桌宠空间布局', link: '/space-ui-layout' },
           { text: '用量统计', link: '/usage-stats' },
           { text: '用量与缓存', link: '/usage-and-cache' },
@@ -65,6 +63,11 @@ export default defineConfig({
         text: '架构',
         items: [
           { text: 'Agent 任务体系', link: '/agent-harness-architecture' },
+          { text: '架构对照与演进', link: '/architecture-reference' },
+          { text: '后续架构实施档案', link: '/architecture-next-steps' },
+          { text: '单轮控制器职责划分', link: '/turn-controller-responsibilities' },
+          { text: '架构决策记录', link: '/decisions/' },
+          { text: '内置服务插件', link: '/service-plugins' },
           { text: '会话路由', link: '/conversation-routing' }
         ]
       }

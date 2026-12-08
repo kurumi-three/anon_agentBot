@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 
 from personai.prompts.prompt_builder import build_system_prompt, channel_clause
-from personai.agent.conversation import build_conversation_prompt
+from personai.prompts.service import build_conversation_prompt
 
 
 class ChannelClauseTests(unittest.TestCase):

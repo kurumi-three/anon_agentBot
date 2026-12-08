@@ -2,8 +2,28 @@
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, Protocol, runtime_checkable
+from personai.agent.session_identity import SessionIdentity
+
+
+QUESTION_ANSWER_MAX_LENGTH = 2000
+SCOPED_APPROVAL_DECISIONS = frozenset({"approve_session", "approve_workspace"})
+INTERACTION_DECISIONS = frozenset({"approve", "reject", "revise", "answer"}) | SCOPED_APPROVAL_DECISIONS
+
+
+def interaction_reply_error(kind: str, decision: str, content: str, *, scoped_approval: bool = False) -> str:
+    if kind == "question":
+        if decision != "answer":
+            return "invalid_decision"
+        if not content or len(content) > QUESTION_ANSWER_MAX_LENGTH:
+            return "invalid_answer"
+        return ""
+    if kind == "confirmation" and (
+            decision in {"approve", "reject", "revise"}
+            or scoped_approval and decision in SCOPED_APPROVAL_DECISIONS):
+        return ""
+    return "invalid_decision"
 
 
 class AgentRuntimeError(RuntimeError):
@@ -49,6 +69,28 @@ class RuntimeRequest:
     approved_plan: Optional[dict[str, Any]] = None
     conversation: Optional[dict[str, Any]] = None
     pause_on_tool_budget: bool = False
+    approval_available: bool = True
+    question_available: bool = False
+    widget_available: bool = False
+    identity: Optional[SessionIdentity] = None
+    context_builder: Optional[Callable[..., Any]] = field(default=None, repr=False, compare=False)
+
+    context_compaction: bool = False
+    tool_output_budget: bool = False
+    preserve_history: bool = False
+    command_output_preview: bool = False
+    workbench: bool = False
+    subagents: Any = field(default=None, repr=False, compare=False)
+    delegation: Any = field(default=None, repr=False, compare=False)
+    command_jobs: Any = field(default=None, repr=False, compare=False)
+    reasoning_effort: str = "default"
+
+    def prepare_context(self, messages=None, *, config=None, should_stop=lambda: False):
+        builder = self.context_builder
+        if builder is None:
+            from personai.agent.context_service import ContextService
+            builder = ContextService().prepare
+        return builder(self, messages, config=config, should_stop=should_stop)
 
 
 @dataclass
@@ -61,15 +103,22 @@ class RuntimeEvents:
 
     on_started: Optional[Callable[[], None]] = None
     on_delta: Optional[Callable[[str], None]] = None
+    on_reasoning: Optional[Callable[[int, str, bool], None]] = None
     on_message: Optional[Callable[[str], None]] = None
     on_interaction: Optional[Callable[[dict[str, Any]], None]] = None
+    on_widget: Optional[Callable[[dict[str, Any]], Optional[dict[str, Any]]]] = None
     on_error: Optional[Callable[[str], None]] = None
     on_finished: Optional[Callable[[str], None]] = None
     # Runtime-owned provider/session identity, e.g. an external CLI thread id.
     # Host persists it so a later turn can use the runner's native resume path.
     on_provider_session_id: Optional[Callable[[str], None]] = None
     # Unlike UI observers, evidence failures must stop before tool side effects.
-    on_tool_evidence: Optional[Callable[[dict[str, Any]], None]] = None
+    on_tool_evidence: Optional[Callable[[dict[str, Any]], Optional[str]]] = None
+    # One logical model call (including any provider failover) in a host turn.
+    on_step_start: Optional[Callable[[], None]] = None
+    # Diagnostic phase timings, persisted by Host with the owning turn identity.
+    on_execution_event: Optional[Callable[[dict[str, Any]], None]] = None
+    on_tool_round_limit: Optional[Callable[[], None]] = None
 
 
 @runtime_checkable

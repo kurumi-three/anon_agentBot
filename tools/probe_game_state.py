@@ -16,6 +16,11 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
+# The official plugins (Gal, QQ) live outside the personai package since
+# decision 0014; load them from the source tree under personai_official.
+from personai.plugins.official import load_sources_for_development  # noqa: E402
+
+load_sources_for_development()
 
 # Windows 控制台默认 GBK，窗口标题里的 emoji/特殊字符会炸；统一成 utf-8 并 replace
 try:
@@ -26,7 +31,7 @@ except Exception:
 
 
 def _list_windows() -> None:
-    from personai.automation import window_control
+    from personai_official.gal import window_control as window_control
     import win32gui
 
     wins: list = []
@@ -65,9 +70,9 @@ def _list_windows() -> None:
 
 
 def _probe(title: str, save: str) -> int:
-    from personai.automation import window_control, galgame_detector
-    from personai.automation.ocr_service import get_ocr_service
-    from personai.automation.screen_capture import capture_window
+    from personai_official.gal import window_control as window_control, galgame_detector
+    from personai.perception.ocr_service import get_ocr_service
+    from personai_official.gal.screen_capture import capture_window
 
     if title:
         window = window_control.find_window_by_title(title)
@@ -103,7 +108,6 @@ def _probe(title: str, save: str) -> int:
 
     print("  OCR 中（首次加载模型可能要几秒）…")
     blocks = get_ocr_service().extract_text(image)
-    from personai.automation import galgame_detector
 
     print(f"  OCR 文本块：{len(blocks)}")
     for b in blocks[:30]:
@@ -154,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if not __import__(
-        "personai.automation.window_control", fromlist=["available"]
+        "personai_official.gal.window_control", fromlist=["available"]
     ).available():
         print("win32gui 不可用（仅 Windows）。")
         return 2
