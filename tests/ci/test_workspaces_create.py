@@ -68,7 +68,7 @@ class WorkspaceCreationTest(unittest.TestCase):
         self.assertFalse((Path(self._parent_dir.name) / '.ssh').exists())
 
     def test_workspace_info_payload_prefers_active_registered_workspace(self) -> None:
-        from personai.desktop.task_window import workspace_info_payload
+        from personai.admin.workbench import workspace_info_payload
         from personai.tools.policy import validate_workspace_root
         from personai.workspace import workspaces
 

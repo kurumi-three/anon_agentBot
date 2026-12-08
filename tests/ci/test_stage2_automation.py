@@ -33,8 +33,8 @@ class Stage2AutomationTest(unittest.TestCase):
 
     def test_default_permission_preset_persists_and_enforces_full_access_guard(self) -> None:
         from personai.admin import config as admin_config
+        from personai.admin.workbench import workspace_info_payload
         from personai.agent import file_permissions
-        from personai.desktop.task_window import workspace_info_payload
 
         self.assertEqual(file_permissions.default_ui_preset(), 'workspace-write')
         self.assertEqual(workspace_info_payload()['defaultPreset'], 'workspace-write')

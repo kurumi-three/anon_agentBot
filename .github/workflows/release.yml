@@ -76,22 +76,22 @@ jobs:
           INPUT_FEATURES: ${{ inputs.features }}
           INPUT_INCLUDE_PLUGINS: ${{ inputs.include_official_plugins }}
         run: |
-          $argsList = @("-SkipFrontend")
+          $buildParams = @{ SkipFrontend = $true }
           $rawFeatures = if ($env:EVENT_NAME -eq "workflow_dispatch") {
             $env:INPUT_FEATURES
           } else {
             "web,live2d,qq,vision,memory,study"
           }
           if ($rawFeatures) {
-            $featureList = $rawFeatures.Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+            $featureList = @($rawFeatures.Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
             if ($featureList.Count -gt 0) {
-              $argsList += @("-Features", $featureList)
+              $buildParams["Features"] = $featureList
             }
           }
           if ($env:INPUT_INCLUDE_PLUGINS -eq "false") {
-            $argsList += "-NoOfficialPlugins"
+            $buildParams["NoOfficialPlugins"] = $true
           }
-          & .\tools\build_portable.ps1 @argsList
+          & .\tools\build_portable.ps1 @buildParams
 
       - name: Build server deployment tarball
         shell: pwsh
