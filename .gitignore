@@ -63,9 +63,8 @@ release/
 # Local Docker Compose runtime volume (contains .personai secrets and SQLite DBs)
 /data/
 
-# 学习资料(个人内容,不进版本库;保留 README 说明)
-study/*
-!study/README.md
+# 学习资料(个人内容与可选 study 插件本地库,整目录不进版本库)
+/study/
 
 # Local environment credentials (keep example templates)
 .env
