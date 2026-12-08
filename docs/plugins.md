@@ -2,13 +2,13 @@
 
 插件给同一个桌宠增加工具，由现有 Harness 管理调用、确认和执行记录。插件不创建新角色，不修改桌宠人设。已有知识包继续提供知识和步骤，插件则提供可执行的工具。
 
-此外，主程序已用独立的 [服务插件宿主](service-plugins.md) 管理官方功能扩展与内置宿主服务生命周期。该入口暂不安装第三方服务插件；本页主要介绍 MCP 服务与本地工具插件。
+此外，主程序已用独立的 [服务插件宿主](service-plugins.md) 管理官方功能扩展与内置宿主服务生命周期。社区作者可通过 HTTP MCP 服务接收后台事件，并在现有插件卡片显示回执。
 
 ## 快速试用
 
 1. 重启 PersonAI，从托盘打开「Web 管理后台 → 插件 → 插件与 MCP」。
 2. 点击右上角「导入 MCP JSON」粘贴标准 `mcpServers` 配置，或点击「本地安装」选择 `examples/plugins/text-utils/` 示例目录。安装完成时默认停用。
-3. 在「MCP 服务与工具插件」卡片点击「启用」，核对权限说明和运行环境，点击「信任并启用」。
+3. 在「MCP 服务与社区插件」卡片点击「启用」，核对权限说明和运行环境，点击「信任并启用」。
 4. 首次启用会启动 MCP 检查，成功后显示已发现的工具；短会话检查完成即关闭子进程。
 5. 默认每次调用需要确认。插件卡片的“信任策略”可改为只读自动允许或全部自动允许，保存后持久生效。调用结果进入原工具循环，Harness 会话继续记录工具证据。
 6. 点「停用」可禁止新调用并停止在途进程；点「删除」会自动停用并立即移除插件包（保留插件数据）。安装、启用和删除会显示异步操作的实际结果；离开页面再回来可继续查看未结束操作。
@@ -18,6 +18,12 @@
 
 开发环境默认使用启动 PersonAI 的 Python。打包版必须选择一个单独安装的 Python 解释器，例如插件专用 venv 中的 Python；不能填写 `PersonAI.exe`。宿主不会运行安装脚本、自动安装 Python 或执行 pip/npm。缺少第三方依赖时，需要用户在所选解释器环境中自行配置；自带文本示例只用标准库。
 
+## 本地插件升级
+
+在已安装插件上选择“本地升级”，输入新版文件夹或 ZIP 路径。预览会读取两个版本的清单和 Skill 文件，列出权限、事件订阅、运行参数、配置字段与 Skill 的变化。预览期间动态工具显示为待核验。
+
+确认时宿主重新计算新包摘要并检查已安装插件的代次。任一变化都需要重新预览。提交成功后新版处于停用状态，点击“启用”核对权限并发现新版工具。开发链接继续使用“重载”。
+
 ## 兼容范围与 MCP 能力
 
 - **本地插件包**（文件夹或 ZIP，根目录含 `plugin.json`）：`schemaVersion=1`，支持 `python-stdio`、`command-stdio`（外部命令型，见 [docs/command-plugins.md](command-plugins.md)）和 `http`（远程 Streamable HTTP / SSE）。
@@ -26,6 +32,24 @@
 - **长连接复用（`keepAlive`）**：可信模式下的 `python-stdio` / `command-stdio` 插件可声明 `"keepAlive": true`（通过 `mcpServers` 导入的命令型服务默认开启），在同一世代内复用已握手的子进程以降低冷启延迟并支持有状态 MCP 服务；超时、取消、停用、卸载、退出或闲置超过 5 分钟时自动终止回收。受限沙箱模式（`sandboxed`）始终保持单次隔离短会话。
 - **远程 HTTP / SSE MCP**：`runtime.kind = "http"` 仅允许 `https://` 或显式本机开发地址（`http://127.0.0.1` / `localhost` / `[::1]`），禁止跨源重定向与 SSE 跨源 endpoint，请求头值在管理后台列表投影中自动脱敏。
 - 不支持服务端反向请求（sampling / roots）、自动更新或前端界面代码注入；每次工具调用仍需宿主显式授权。
+
+## 社区设置页
+
+在 `plugin.json` 添加 `"adminPage": {"label": "任务动态"}` 即可在「设置 → 扩展」看到页面。导航名称限 1 至 40 字。宿主按插件 ID 生成 `community-<id>` 路由，标题取自清单的 `name`。页面展示插件版本、启用状态、订阅和最近回执。声明了 `configSchema` 的插件可从此处编辑自身配置。
+
+安装后即可打开页面并填写启用前所需的配置。停用后可以继续查看或编辑配置，卸载会撤回页面。升级前已安装的示例需要更新插件包或重新安装，开发链接可点「重载」读取新清单。
+
+## 社区事件服务
+
+以任务状态插件为例，在项目根目录运行 `python examples/plugins/task-status/server.py`，然后在「设置 → 插件与 MCP → 本地安装」填入 `examples/plugins/task-status` 的绝对路径。在启用对话框核对服务地址和订阅范围，确认后完成一次工作台 Agent 任务。插件卡片会显示“最近任务已完成”。停用后停止投递。服务进程由插件作者或部署者运行，在 Docker 中，示例的回环地址指向 PersonAI 容器所在的网络命名空间。独立部署可填写服务的 HTTPS 地址。
+
+服务器更新包也附带该示例。在 Compose 部署目录用 `sudo docker compose exec --user personai personai python /app/examples/plugins/task-status/server.py` 前台试跑，然后在 Web 后台本地安装 `/app/examples/plugins/task-status`。按 Ctrl+C 结束示例服务。
+
+插件包根目录的 `plugin.json` 新增可选字段 `"eventSubscriptions": ["agent.runtime.finished"]`，可同时订阅 `agent.runtime.started`。这两个事件仅供已启用的 HTTP 插件订阅。可用现有配置表单注入请求头凭据。启用时服务需在 MCP 握手中声明 `capabilities.tools = {}` 及 `capabilities.experimental["org.personai/events-v1"] = {}`，纯事件服务可为 `tools/list` 返回 `{"tools":[]}`。
+
+每次投递使用 JSON-RPC 方法 `org.personai/events/handle`。参数为宿主生成的 `id`、`timestamp`、`type`，结束事件另带 `status`，其值为 `completed`、`failed`、`cancelled` 或 `interrupted`。服务返回 `{"statusText":"最近任务已完成"}` 作为 JSON-RPC result，文字上限 160 字，由宿主按纯文本渲染。事件授权独立于模型的逐次工具调用审批。
+
+投递在后台执行，等待队列最多 64 项。队列满时卡片记录跳过次数，服务忙或投递失败时显示失败状态。每次事件尝试一次，适合提示和状态展示。服务重启后恢复已启用的订阅，从新事件开始接收。最近回执与等待队列仅存于内存。更换订阅或服务地址的包升级需重新确认。停用会清空待投递事件并取消在途请求，已送达的事件由接收方处理。
 
 ## 插件管理与只读清单
 

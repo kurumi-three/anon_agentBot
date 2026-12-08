@@ -279,7 +279,10 @@ def register_workbench_routes(
     def pet_status(request: Request):
         from personai.services.companion_life import pet_status_snapshot
 
-        return _reply(request, pet_status_snapshot(service.host))
+        from personai.services.plugin_host_service import get_application_plugins
+
+        return _reply(request, {**pet_status_snapshot(service.host),
+                                "health": get_application_plugins().health.snapshot()})
 
     @router.post("/rpc")
     def workbench_rpc(body: WorkbenchRpcInput, request: Request):

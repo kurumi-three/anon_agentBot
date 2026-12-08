@@ -1,10 +1,14 @@
 export type NavPage = { id: string; label: string; parent?: string; keywords?: string };
 export type NavSection = { id: string; label: string; advanced?: boolean; pages: NavPage[] };
-/** A page an installed official plugin declares (decision 0017); drawn by the core. */
-export type PluginPage = {
+/** A declarative plugin page rendered by the admin host. */
+type PageInfo = {
   id: string; owner: string; group: string; label: string; title: string; description: string;
-  settings: string; panels: string[]; statusText: Record<string, string>;
 };
+export type OfficialPluginPage = PageInfo & {
+  kind?: 'official'; settings: string; panels: string[]; statusText: Record<string, string>;
+};
+export type CommunityPage = PageInfo & { kind: 'community' };
+export type PluginPage = OfficialPluginPage | CommunityPage;
 
 export const sections: NavSection[] = [
   { id: 'general', label: '通用设置', pages: [

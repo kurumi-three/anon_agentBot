@@ -483,11 +483,15 @@ def _probe_decision_model(body: DecisionModelProbe) -> dict:
     }
 
 
+class UpgradeSource(Input):
+    path: str = Field(min_length=1, max_length=4000)
+
+
 class Action(Input):
     action: Literal['pack.toggle',
         'skill.toggle', 'skill.save', 'skill.delete', 'skill.import_folder',
         'plugin.install', 'plugin.import_mcp', 'plugin.enable', 'plugin.disable', 'plugin.uninstall', 'plugin.trust',
-        'plugin.link_dev', 'plugin.reload',
+        'plugin.link_dev', 'plugin.reload', 'plugin.upgrade_local',
         'official.install', 'official.install_file', 'official.uninstall', 'official.delete_data',
         'recall.import', 'recall.index', 'recall.probe', 'recall.download_local', 'provider.probe', 'speech.probe',
         'speech.model_download', 'speech.preview', 'speech.cancel']
@@ -620,7 +624,8 @@ def resources(kind):
         from personai.services.plugin_host_service import get_application_plugins
         plugins = get_application_plugins()
         return {**load_runtime_diagnostics(), 'agentApi': get_agent_api_service().status(),
-                'pluginCards': plugins.plugin_cards(), 'memory': plugins.memory_status(),
+                'pluginCards': plugins.plugin_cards(), 'health': plugins.health.snapshot(),
+                'memory': plugins.memory_status(),
                 'optionalPlugins': plugins.plugins_status()}
     else:
         raise ValueError('未知管理页面')
@@ -652,7 +657,7 @@ def _official_action(action, body):
 
 def perform(body, should_stop=lambda: False):
     action = body.action
-    if action in {'plugin.enable', 'plugin.uninstall', 'plugin.trust', 'recall.import', 'recall.index',
+    if action in {'plugin.upgrade_local', 'plugin.enable', 'plugin.uninstall', 'plugin.trust', 'recall.import', 'recall.index',
                   'official.uninstall', 'official.delete_data'} and not body.confirmed:
         raise ValueError('请先确认该操作。')
     if action.startswith('official.'):
@@ -696,6 +701,12 @@ def perform(body, should_stop=lambda: False):
             except PluginError as exc:
                 raise ValueError(str(exc)) from None
             return {'message': '插件信任策略已保存'}
+        if action == 'plugin.upgrade_local':
+            if not body.digest or not body.generation or not body.path.strip():
+                raise ValueError('请重新预览插件升级。')
+            result = manager.upgrade(body.id, Path(body.path), expected_generation=body.generation,
+                                     expected_digest=body.digest, should_stop=should_stop)
+            return {**result, 'message': '已升级到 ' + result['version'] + '，请核对并启用新版。'}
         if action == 'plugin.install':
             return manager.install(Path(body.path))
         if action == 'plugin.link_dev':
@@ -881,6 +892,28 @@ def register(router, success, operation, sanitizer):
     def list_resources(kind: str, request: Request):
         return success(request, sanitizer(operation(resources, kind)))
 
+    @router.get('/plugins/{plugin_id}/page')
+    def plugin_page(plugin_id: str, request: Request):
+        from personai.agent.api import ApiProblem
+        from personai.plugins.manager import get_plugin_manager
+        from personai.plugins.package import PluginError
+        try:
+            result = get_plugin_manager().admin_page_status(plugin_id)
+        except PluginError as exc:
+            raise ApiProblem(422, 'invalid_request', str(exc)) from None
+        return success(request, result)
+
+    @router.post('/plugins/{plugin_id}/upgrade-preview')
+    def preview_upgrade(plugin_id: str, body: UpgradeSource, request: Request):
+        from personai.plugins.manager import get_plugin_manager
+        from personai.plugins.package import PluginError
+        try:
+            result = get_plugin_manager().preview_local_upgrade(plugin_id, Path(body.path))
+        except (PluginError, OSError) as exc:
+            from personai.agent.api import ApiProblem
+            raise ApiProblem(422, 'invalid_package', str(exc)) from None
+        return success(request, result)
+
     @router.get('/plugins/{plugin_id}/config')
     def plugin_config(plugin_id: str, request: Request):
         def _load():
@@ -946,7 +979,8 @@ def register(router, success, operation, sanitizer):
         # Cancellation and fast local skill edits complete immediately without job polling.
         if body.action in {'plugin.disable', 'plugin.trust', 'speech.cancel', 'skill.toggle', 'skill.save', 'skill.delete'}:
             return success(request, {'state': 'completed', 'result': sanitizer(operation(perform, body))})
-        return success(request, operation(jobs.start, lambda stop: perform(body, stop), sanitizer))
+        return success(request, operation(jobs.start, lambda stop: perform(body, stop), sanitizer,
+                                          cancel_on_return=body.action != 'plugin.upgrade_local'))
 
     @router.get('/jobs/{job_id}')
     def job(job_id: str, request: Request):

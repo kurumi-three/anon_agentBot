@@ -95,6 +95,8 @@ class _PendingToolAttempt:
 
 
 _FINAL_ANSWER_MARKER = "[PersonAI 本轮工具收尾]"
+_WEB_SEARCH_NUDGE_ROUNDS = 3
+_WEB_SEARCH_NUDGE_CALLS = 6
 _FINAL_ANSWER_RULES = (
     "本次请求不提供工具，只能根据已有对话和真实工具结果给出最终答复。"
     "第一段必须先用一两句话把已经查到的关键结论汇总给用户（读到了什么、"
@@ -246,13 +248,17 @@ def build_tools_hint(registry: ToolRegistry) -> str:
             "每轮最多一张；没有匹配素材或发送受限时直接用文字，不反复调用。工具成功只表示登记待发。"
         )
     if "web_search" in names:
-        web_capability = ("web_search 搜索、web_fetch 读网页正文。" if "web_fetch" in names else
+        has_fetch = "web_fetch" in names
+        web_capability = ("web_search 搜索、web_fetch 读网页正文。" if has_fetch else
                           "web_search 提供公开网页的标题、链接和摘要；本轮不能读取网页全文。")
+        fetch_discipline = "仅在摘要不足以核实关键细节时再用 web_fetch 读 1–2 个高相关链接。" if has_fetch else ""
         lines.append(
             "你能联网：" + web_capability + "当本轮用户提出时效性问题"
             "（新闻、价格、天气、版本号、赛程）、超出你知识范围的事、或需要"
             "核实的事实，直接主动去查——不要等用户说「联网查一下」，也绝不要"
             "无依据地声称自己无法上网；如果本轮权限快照禁止联网，必须遵守并说明限制。"
+            "对宽泛资讯、盘点或概览类问题，先在 1 轮内并行发起 2–4 个互补搜索，摘要足够回答时直接汇总并附来源链接，"
+            "不要顺着单条热点继续连环追搜，除非用户明确点名深挖。" + fetch_discipline +
             "若本轮对方只是闲聊、发表情、贴图或转移话题，且未要求复查，不要对前面已经查过的话题无故重新搜索或重发旧结果。"
             "引用查到的内容时给出来源链接；查不到就如实说。"
         )
@@ -458,6 +464,7 @@ def run_tool_loop_with_fallback(
     parallel_searches: bool = False,
     parallel_reads: bool = False,
     max_parallel_tool_calls: int = 2,
+    max_parallel_network_calls: Optional[int] = None,
     on_execution_event: Optional[OnToolEvent] = None,
     approval_available: Optional[bool] = None,
     tool_hooks: BeforeToolCallHooks | None = None,
@@ -495,6 +502,7 @@ def run_tool_loop_with_fallback(
             parallel_searches=parallel_searches,
             parallel_reads=parallel_reads,
             max_parallel_tool_calls=max_parallel_tool_calls,
+            max_parallel_network_calls=max_parallel_network_calls,
             on_execution_event=on_execution_event,
             approval_available=approval_available,
             tool_hooks=tool_hooks,
@@ -1002,6 +1010,7 @@ def run_tool_loop(
     parallel_searches: bool = False,
     parallel_reads: bool = False,
     max_parallel_tool_calls: int = 2,
+    max_parallel_network_calls: Optional[int] = None,
     on_execution_event: Optional[OnToolEvent] = None,
     approval_available: Optional[bool] = None,
     tool_hooks: BeforeToolCallHooks | None = None,
@@ -1068,6 +1077,8 @@ def run_tool_loop(
     syntax_reminded = False
     reason = "已达到本次工具请求轮数上限，但已经拿到的工具结果仍然有效。"
     failed_rounds = 0
+    web_search_rounds = 0
+    web_search_calls = 0
     round_indices = itertools.count() if max_rounds is None else range(max_rounds + int(can_ask))
     for round_idx in round_indices:
         _current_round.set(round_idx)
@@ -1078,6 +1089,8 @@ def run_tool_loop(
         incoming = checkpoint()
         if incoming:
             failed_rounds = 0
+            web_search_rounds = 0
+            web_search_calls = 0
             working = _without_legacy_advice(working)
             working.extend(incoming)
         if stopped():
@@ -1140,6 +1153,8 @@ def run_tool_loop(
             working = _without_legacy_advice(working)
             working.extend(incoming)
             failed_rounds = 0
+            web_search_rounds = 0
+            web_search_calls = 0
             # The plan was computed before the new requirement. Ask again
             # before executing any of its tool calls.
             continue
@@ -1156,6 +1171,8 @@ def run_tool_loop(
             question_index = next((index for index, call in enumerate(result.tool_calls)
                                    if call.name.strip() == ASK_USER_TOOL), None) if can_ask else None
             any_success = False
+            round_web_searches = 0
+            last_web_search_msg: Optional[dict[str, str]] = None
             call_index = 0
             while call_index < len(result.tool_calls):
                 deferred.extend(checkpoint())
@@ -1169,8 +1186,13 @@ def run_tool_loop(
                         and call_index + 1 < len(result.tool_calls)):
                     domain = _parallel_read_domain(call, round_registry, legacy_search=parallel_searches)
                     if domain:
-                        # Keep network pressure low and preserve the QQ search limit.
-                        limit = min(max_parallel_tool_calls, 2) if domain == 'network' else max_parallel_tool_calls
+                        # Respect per-channel network concurrency (workbench: 4, QQ/default: 2).
+                        network_limit = (
+                            min(max_parallel_tool_calls, 2)
+                            if max_parallel_network_calls is None
+                            else max(1, min(max_parallel_tool_calls, int(max_parallel_network_calls)))
+                        )
+                        limit = network_limit if domain == 'network' else max_parallel_tool_calls
                         for candidate in result.tool_calls[call_index + 1:call_index + limit]:
                             if not parallel_reads and candidate.name != 'web_search':
                                 break
@@ -1184,11 +1206,15 @@ def run_tool_loop(
                     with timed_phase(on_execution_event, 'tools', should_stop=stopped, count=size, parallel=True):
                         batch = _parallel_read_batch(calls, round_registry, round_idx, deferred, checkpoint,
                             stopped, emit_tool, request_approval, on_tool_evidence)
-                    for tool_result in batch:
+                    for call_item, tool_result in zip(calls, batch):
                         if tool_result is None:
                             return ""
                         any_success = any_success or tool_result.ok
-                        working.append(tool_result.as_tool_message())
+                        msg = tool_result.as_tool_message()
+                        working.append(msg)
+                        if call_item.name == "web_search" and tool_result.ok and tool_result.handler_executed:
+                            round_web_searches += 1
+                            last_web_search_msg = msg
                     if stopped():
                         return ""
                     call_index += size
@@ -1214,12 +1240,35 @@ def run_tool_loop(
                 if call.name == ACTIVATE_TOOL and tool_result.ok:
                     # Sent in full from the next request on, not this one.
                     requested = str((call.arguments or {}).get("name") or "").strip()
-                    if requested:
+                    requested_spec = registry.get(requested)
+                    if requested_spec is not None and requested_spec.deferred:
                         activated.add(requested)
                 any_success = any_success or tool_result.ok
-                working.append(tool_result.as_tool_message())
+                msg = tool_result.as_tool_message()
+                working.append(msg)
+                if call.name == "web_search" and tool_result.ok and tool_result.handler_executed:
+                    round_web_searches += 1
+                    last_web_search_msg = msg
                 call_index += 1
+            if round_web_searches:
+                web_search_rounds += 1
+                web_search_calls += round_web_searches
+                if (
+                    last_web_search_msg is not None
+                    and not deferred
+                    and (
+                        web_search_rounds >= _WEB_SEARCH_NUDGE_ROUNDS
+                        or (web_search_rounds >= 2 and web_search_calls >= _WEB_SEARCH_NUDGE_CALLS)
+                    )
+                ):
+                    last_web_search_msg["content"] = (
+                        f"{last_web_search_msg['content']}\n"
+                        f"[提示：本轮已联网搜索 {web_search_rounds} 轮（共 {web_search_calls} 次）。"
+                        "如现有资料已足以回答用户问题，请直接汇总并附来源链接，避免继续连环追搜。]"
+                    )
             if deferred:
+                web_search_rounds = 0
+                web_search_calls = 0
                 working = _without_legacy_advice(working)
                 working.extend(deferred)
             failed_rounds = 0 if any_success or deferred else failed_rounds + 1

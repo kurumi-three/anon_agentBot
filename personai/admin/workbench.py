@@ -84,7 +84,17 @@ def resolve_admin_page(page: str) -> Optional[str]:
     from personai.plugins import official, package_hooks
 
     declared = package_hooks.page(page)
-    return declared.id if declared is not None and official.is_available(declared.owner) else None
+    if declared is not None and official.is_available(declared.owner):
+        return declared.id
+    if page and page.startswith("community-"):
+        from personai.plugins.manager import get_plugin_manager
+        from personai.plugins.package import PluginError
+        try:
+            if any(item["id"] == page for item in get_plugin_manager().admin_pages()):
+                return page
+        except PluginError:
+            pass
+    return None
 
 
 def _member_ids(values: Optional[Iterable[object]]) -> list[str]:

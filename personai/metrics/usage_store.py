@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import sqlite3
 import threading
 import time
@@ -70,6 +71,7 @@ def append(usage: Usage, *, source: str, session_id: str = '',
         for name, ddl in _ADDED_COLUMNS.items():
             if name not in present:
                 conn.execute(f'ALTER TABLE {TABLE} ADD COLUMN {ddl}')
+        conn.execute(f'CREATE INDEX IF NOT EXISTS idx_llm_usage_session ON {TABLE}(session_id)')
         conn.execute(f'CREATE INDEX IF NOT EXISTS idx_llm_usage_created ON {TABLE}(created_at)')
         conn.execute(f"""INSERT INTO {TABLE}
             (created_at, source, session_id, provider_id, provider_name, model,
@@ -93,7 +95,7 @@ def append(usage: Usage, *, source: str, session_id: str = '',
 
 
 @contextlib.contextmanager
-def read_records(since_iso: str):
+def read_records(since_iso: str, *, session_ids: list[str] | None = None):
     """Yield (first record time, cursor) in one read snapshot, without buffering rows.
 
     mode=rw supports ordinary WAL reads but refuses to create a missing database;
@@ -112,14 +114,20 @@ def read_records(since_iso: str):
         if exists is None:
             yield None, iter(())
             return
-        first = conn.execute(f'SELECT MIN(created_at) FROM {TABLE}').fetchone()[0]
+        scope = ''
+        params = ()
+        if session_ids is not None:
+            scope = ' WHERE session_id IN (SELECT value FROM json_each(?))'
+            params = (json.dumps(session_ids),)
+        first = conn.execute(f'SELECT MIN(created_at) FROM {TABLE}{scope}', params).fetchone()[0]
+        date_filter = ' AND' if scope else ' WHERE'
         # The read path never alters the table: an older database without a
         # later column reads it as its default.
         present = {r[1] for r in conn.execute(f'PRAGMA table_info({TABLE})')}
         cache_column = 'cache_reported' if 'cache_reported' in present else '0'
         served_column = 'served_model' if 'served_model' in present else "''"
         rows = conn.execute(f"""SELECT {cache_column} AS cache_reported, {served_column} AS served_model,
-            created_at, source, provider_id, provider_name, model,
+            created_at, source, session_id, provider_id, provider_name, model,
             prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens, estimated
-            FROM {TABLE} WHERE created_at >= ? ORDER BY created_at, id""", (since_iso,))
+            FROM {TABLE}{scope}{date_filter} created_at >= ? ORDER BY created_at, id""", (*params, since_iso))
         yield first, rows

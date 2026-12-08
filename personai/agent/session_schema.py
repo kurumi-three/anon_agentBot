@@ -171,6 +171,11 @@ def initialize(conn):
         CREATE INDEX IF NOT EXISTS idx_agent_sessions_workspace_created
             ON agent_sessions(workspace_id, created_at);
 
+        CREATE TABLE IF NOT EXISTS agent_model_routes (
+            session_id TEXT PRIMARY KEY REFERENCES agent_sessions(id) ON DELETE CASCADE,
+            provider_id TEXT NOT NULL, signature TEXT NOT NULL, reason TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS agent_context_origins (
             session_id TEXT PRIMARY KEY REFERENCES agent_sessions(id) ON DELETE CASCADE,
             through_version INTEGER NOT NULL CHECK (through_version >= 0)

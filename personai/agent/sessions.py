@@ -188,6 +188,41 @@ def create_session(
     return session or {"id": session_id}
 
 
+def model_route(session_id: str) -> dict:
+    with _connect() as conn:
+        row = conn.execute('SELECT provider_id, signature, reason FROM agent_model_routes WHERE session_id = ?',
+                           (session_id,)).fetchone()
+        return dict(row) if row else {}
+
+
+def remember_model(session_id: str, turn_id: str, provider_id: str, signature: str, reason: str) -> None:
+    with _write_lock, _connect() as conn:
+        conn.execute("""INSERT INTO agent_model_routes(session_id, provider_id, signature, reason)
+            SELECT session_id, ?, ?, ? FROM agent_turns WHERE id = ? AND session_id = ?
+              AND status = 'running'
+            ON CONFLICT(session_id) DO UPDATE SET provider_id=excluded.provider_id,
+              signature=excluded.signature, reason=excluded.reason""", (provider_id, signature, reason, turn_id, session_id))
+
+
+def usage_roots(query: str, offset: int, limit: int) -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute("""SELECT id, title FROM agent_sessions
+            WHERE COALESCE(parent_session_id, '') = '' AND (instr(title, ?) > 0 OR instr(id, ?) > 0)
+            ORDER BY updated_at DESC, id LIMIT ? OFFSET ?""", (query, query, limit, offset))
+        return [dict(row) for row in rows]
+
+
+def usage_family(root_id: str) -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute("""WITH RECURSIVE family(id) AS (
+            SELECT id FROM agent_sessions WHERE id = ? AND COALESCE(parent_session_id, '') = ''
+            UNION SELECT s.id FROM agent_sessions s JOIN family f ON s.parent_session_id = f.id
+            UNION SELECT s.id FROM agent_sessions s JOIN family f ON s.root_session_id = f.id
+        ) SELECT s.id, s.title FROM agent_sessions s JOIN family f ON s.id = f.id
+          ORDER BY s.id != ?, s.created_at, s.id""", (root_id, root_id))
+        return [dict(row) for row in rows]
+
+
 def set_reasoning_effort(session_id: str, effort: str, revision: int) -> dict:
     from personai.providers.reasoning import validate_effort
     validate_effort(effort)

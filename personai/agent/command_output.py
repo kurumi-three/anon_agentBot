@@ -14,6 +14,7 @@ READ_TOOL = "read_command_output"
 REF_KEY = "_command_output_ref"
 _MIN_RECORD_CHARS = 1000
 _MAX_RECORD_CHARS = 48000  # Captures up to 48k chars of command/file/web/plugin output.
+WEB_FETCH_INLINE_CHARS = 10_000
 _PAGE_CHARS = 1200
 _NON_RETAINED_TOOLS = frozenset({READ_TOOL, "ask_user", "show_widget", "present", "activate_tool"})
 
@@ -52,6 +53,23 @@ def excerpt(output: str, ref: str, *, tool_name: str = COMMAND) -> str:
     label = "命令" if name == COMMAND else f"工具 {name} "
     return (wrap_tool_output(name, preview, untrusted=True)
             + f"\n[{label}已经执行；输出已缩短。用 {READ_TOOL}(execution_id={ref!r}, offset=0) 回读已保存的输出。]")
+
+
+def bounded_excerpt(output: str, ref: str, *, tool_name: str = "web_fetch", max_chars: int = WEB_FETCH_INLINE_CHARS) -> str:
+    """Head-preserving projection for oversized web pages before window pressure hits."""
+    name = str(tool_name or "web_fetch").strip() or "web_fetch"
+    if len(output) <= max_chars:
+        return wrap_tool_output(name, output, untrusted=True)
+    shown = output[:max_chars]
+    split = shown.rfind("\n", int(max_chars * 0.8))
+    if split > 0:
+        shown = shown[:split]
+    offset = len(shown)
+    return (
+        wrap_tool_output(name, shown, untrusted=True)
+        + f"\n[网页正文已保存 {len(output)} 字符，当前仅展示前 {offset} 字符以避免拉慢后续推理。"
+          f"如需继续阅读后续内容，调用 {READ_TOOL}(execution_id={ref!r}, offset={offset})。]"
+    )
 
 
 def spec(session_id: str) -> ToolSpec:

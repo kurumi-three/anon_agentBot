@@ -55,6 +55,7 @@ COPY pyproject.toml README.md main.py ./
 COPY personai ./personai
 COPY plugins ./plugins
 COPY roles ./roles
+COPY examples/plugins/task-status ./examples/plugins/task-status
 COPY tools/official_plugins.py ./tools/official_plugins.py
 COPY --from=ui-builder /ui/dist ./ui/dist
 

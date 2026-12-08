@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import ipaddress
 import json
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from PySide6.QtCore import QObject, QTimer, QUrl, QUrlQuery, Signal
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWebSockets import QWebSocket
 
 from personai.common.secret_store import ProviderSecretStore
+from personai.common.health import HealthReport, IncidentTracker, IncidentCursor, valid_health_snapshot
 from personai.config import get_personai_dir
 
 
@@ -67,6 +68,7 @@ def _valid_snapshot(data: dict) -> bool:
 class RemotePetConnection(QObject):
     changed = Signal()
     notice = Signal(str)
+    health_notice = Signal(dict)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -83,6 +85,9 @@ class RemotePetConnection(QObject):
         self._socket = None
         self._last_turn = None
         self._last_wait = ""
+        self._connection_health = IncidentTracker()
+        self._health_cursor = IncidentCursor()
+        self.server_health = {"checkedAt": "", "incidents": [], "recent": []}
         self.poll = QTimer(self)
         self.poll.setInterval(15000)
         self.poll.timeout.connect(self.refresh)
@@ -108,7 +113,11 @@ class RemotePetConnection(QObject):
             raise ValueError("请输入服务器的访问令牌")
         if remember:
             _profile(json.dumps({"url": base, "token": token}))
+        previous_connection = self._connection_health if self.base == base else None
         self.stop()
+        if previous_connection is not None:
+            previous_connection.mark_stale()
+            self._connection_health = previous_connection
         self.base, self._token = base, token
         self.status = "正在连接服务器"
         self.changed.emit()
@@ -127,6 +136,9 @@ class RemotePetConnection(QObject):
         self.online = False
         self.snapshot = {}
         self._last_turn, self._last_wait = None, ""
+        self._connection_health = IncidentTracker()
+        self._health_cursor = IncidentCursor()
+        self.server_health = {"checkedAt": "", "incidents": [], "recent": []}
         self.status = "使用本机状态"
         self.poll.stop()
         self.debounce.stop()
@@ -143,6 +155,27 @@ class RemotePetConnection(QObject):
         ticket, self._ticket_reply = self._ticket_reply, None
         if ticket is not None:
             ticket.abort()
+
+    @property
+    def health_issues(self):
+        return self._connection_health.snapshot()["incidents"] + self.server_health["incidents"]
+
+    def _observe_connection(self, state, message="", *, immediate=False):
+        report = HealthReport("remote.connection", state, "服务器连接", "server.connection",
+                              "error" if immediate else "warning", message,
+                              "server-connection", 0.0 if immediate else 30.0)
+        for incident in self._connection_health.update([report]):
+            self.health_notice.emit(incident)
+
+    def open_health_page(self, page):
+        from PySide6.QtGui import QDesktopServices
+
+        # Only a page from an authenticated health snapshot may open on this server.
+        if not self.online or page not in {item["actionPage"] for item in
+                                         self.server_health["incidents"] + self.server_health["recent"]}:
+            return False
+        url = self.base + "/admin/?page=" + quote(page, safe="") + "#token=" + quote(self._token, safe="")
+        return QDesktopServices.openUrl(QUrl(url))
 
     def _request(self, path: str):
         req = QNetworkRequest(QUrl(self.base + path))
@@ -186,17 +219,30 @@ class RemotePetConnection(QObject):
             self.debounce.start()
         if not _valid_snapshot(data):
             self.online = False
+            for incident in self.server_health['incidents']:
+                incident['fresh'] = False
             self.status = {401: "令牌失效，请重新连接", 403: "访问被拒绝", 404: "服务器需要更新"}.get(code, "服务器离线，正在重连")
+            self._observe_connection("failed", self.status, immediate=code in {401, 403, 404})
             if code in {401, 403}:
                 self.poll.stop()
                 self.debounce.stop()
                 self.snapshot = {}
+                self.server_health = {"checkedAt": "", "incidents": [], "recent": []}
             self._close_stream()
             self.changed.emit()
             return
         self.online = True
         self.snapshot = data
         self.status = "已连接服务器"
+        self._observe_connection("healthy")
+        health = data.get("health")
+        if valid_health_snapshot(health):
+            self.server_health = health
+            for incident in self._health_cursor.consume(health):
+                self.health_notice.emit(incident)
+        else:
+            for incident in self.server_health["incidents"]:
+                incident["fresh"] = False
         self.changed.emit()
         last = data.get("latest") or {}
         finished_id = last.get("id", "")
@@ -244,7 +290,7 @@ class RemotePetConnection(QObject):
             event = packet.get("data")
             name = event.get("type", "") if isinstance(event, dict) else ""
             if packet.get("type") in {"resync_required", "hello"} or str(name).startswith(
-                ("agent.turn.", "agent.session.", "agent.interaction.", "agent.runtime.interaction", "agent.tool.updated", "task.")
+                ("agent.turn.", "agent.session.", "agent.interaction.", "agent.runtime.interaction", "agent.tool.updated", "task.", "service.health.")
             ):
                 schedule()
 

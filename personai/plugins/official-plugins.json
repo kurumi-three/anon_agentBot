@@ -45,7 +45,7 @@
         "onebot_v11.py": "18f331ab59831f1f0c0d8ae3d5f2526cb7307feb13a5405c0598c869d4138e07",
         "owner_access.py": "b25549c068dd2892520ef820fc69f2dc20902378d270532e8b2bdd4a075e2ade",
         "pacing.py": "21ca4a5acd6d4351e5fdc55e9c48845568daada0d0f627aefea92a80cf81ed74",
-        "package.py": "f60bf7e70e90ee31b34bc3f86f4558133f03358a452e8b675302c3569f2f7384",
+        "package.py": "dc83b4652caa1c88e2875514f9b4fe67dcb14fe46f4ff206a3dd82fd18371b3d",
         "plugin.py": "fd3d922f419600b9b936316320cce11d73f9c8be1f6c87c099b0d2bb461b7d1a",
         "proactive.py": "a53a4549a56c1ebdf140a17e7297098fb6a80020c657c5b933f03a3c23ab8c92",
         "proactive_store.py": "da5f9ca08f3392ff241e1b86f9051e19d33754fbe559ddfc32b7478dd2dca4bd",
@@ -56,7 +56,7 @@
         "turns.py": "563b1057f97898ee8a4d4db59407019a3f077e8b9732d6e63293310470c30431"
       },
       "archive": "personai-plugin-qq-0.3.0.zip",
-      "sha256": "80f8f32934f5c36049d38dc66809d5c35d3a5e6d06c5d4ac1a2c00b770d9917e"
+      "sha256": "1402297856c56a9c54b94bc5c41ad6af02366629c3c7c1180fe0b86c4363c51a"
     },
     {
       "id": "builtin.gal",

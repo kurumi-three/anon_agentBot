@@ -90,6 +90,8 @@ class ModelConfig:
     max_tokens: Optional[int] = None
     reasoning_effort: str = 'default'
 
+    coding_model: bool = False
+
     def __post_init__(self):
         validate_protocol(self.protocol)
         from .reasoning import validate_effort
@@ -123,13 +125,15 @@ class Provider:
     max_tokens: Optional[int] = None
     reasoning_effort: str = 'default'
 
+    coding_model: bool = False
+
     def as_model_config(self) -> ModelConfig:
         return ModelConfig(
             self.base_url, self.api_key, self.model, self.temperature,
             provider_id=self.id, provider_name=self.name, protocol=self.protocol,
             thinking_mode=self.thinking_mode, reasoning_effort=self.reasoning_effort,
             supports_tools=self.supports_tools, supports_images=self.supports_images,
-            context_window=self.context_window, max_tokens=self.max_tokens,
+            context_window=self.context_window, max_tokens=self.max_tokens, coding_model=self.coding_model,
         )
 
     def __repr__(self) -> str:
@@ -175,6 +179,7 @@ def load_providers() -> list[Provider]:
                 supports_images=p.get("supportsImages") is True,
                 context_window=context_window_value(p.get("contextWindow")) or detected_context_window(p),
                 max_tokens=max_tokens_value(p.get("maxTokens")),
+                coding_model=p.get("codingModel") is True,
             )
         )
     return out
@@ -313,7 +318,7 @@ def resolve_model_config_by_id(provider_id: Optional[str]) -> Optional[ModelConf
         return None
     try:
         for p in load_providers():
-            if p.id == provider_id and p.base_url and p.model and not is_non_chat_model(p.model, p.name):
+            if p.id == provider_id and p.enabled and p.base_url and p.model and not is_non_chat_model(p.model, p.name):
                 return p.as_model_config()
     except Exception as e:  # noqa: BLE001
         _log.warning(f"按 id 解析配置失败: {e}")

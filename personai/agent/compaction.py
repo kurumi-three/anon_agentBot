@@ -82,7 +82,8 @@ def _compact(prepared, rows, previous, request, config, complete, stopped: Calla
     if not window or prepared.history_range is None:
         return prepared
     protocol = getattr(config, "protocol", "openai")
-    budget = measure(prepared.messages, None, context_window=window, max_tokens=request.max_tokens, protocol=protocol)
+    output_cap = request.max_tokens if request.max_tokens is not None else getattr(config, 'max_tokens', None)
+    budget = measure(prepared.messages, None, context_window=window, max_tokens=output_cap, protocol=protocol)
     trigger = budget.input_budget
     before = budget.total_tokens
     if trigger is None or trigger <= 0 or before < trigger:
@@ -160,7 +161,7 @@ def _compact(prepared, rows, previous, request, config, complete, stopped: Calla
     return replace(prepared, messages=compacted, history_range=(first, end - (split - first) + 1))
 
 
-def prepare_desktop_context(request, messages, *, config, complete, stopped):
+def prepare_desktop_context(request, messages, *, config, complete, stopped, select_model=None):
     if stopped():
         return request.prepare_context(messages, config=config, should_stop=stopped)
     try:
@@ -172,17 +173,20 @@ def prepare_desktop_context(request, messages, *, config, complete, stopped):
     except Exception as exc:
         _log.info("读写压缩起点失败 (%s)", type(exc).__name__)
         snapshot = None
-    if snapshot is None:
-        return request.prepare_context(messages, config=config, should_stop=stopped)
+    if not snapshot or not snapshot[1]:
+        prepared = request.prepare_context(messages, config=config, should_stop=stopped)
+        if select_model is not None:
+            select_model(prepared.messages)
+        return prepared
     checkpoint, rows = snapshot
-    if not rows:
-        return request.prepare_context(messages, config=config, should_stop=stopped)
     visible_rows = [row for row in rows if row["content"] or row.get("attachments")]
     if not checkpoint.summary:
         first_user = next((i for i, row in enumerate(visible_rows) if row["role"] == "user"), len(visible_rows))
         visible_rows = visible_rows[first_user:]
     history = ([_summary_message(checkpoint)] if checkpoint.summary else []) + [_entry(row) for row in visible_rows]
     prepared = replace(request, preserve_history=True).prepare_context(history, config=config, should_stop=stopped)
+    if select_model is not None:
+        config = select_model(prepared.messages)
     try:
         return _compact(prepared, visible_rows, checkpoint, request, config, complete, stopped)
     except Exception as exc:

@@ -90,6 +90,7 @@ class ProviderEdit(Revision):
     enabled: StrictBool = True
     supportsTools: StrictBool = True
     supportsImages: StrictBool = False
+    codingModel: StrictBool = False
     # Manual override. None means use a detected window if available.
     contextWindow: StrictInt | None = Field(default=None, ge=1_000, le=10_000_000)
     # Manual max output tokens cap. None means use provider default.
@@ -191,11 +192,38 @@ def register_admin_routes(
     def usage(request: Request, days: int = 30):
         return success(request, usage_stats.usage_overview(max(0, days)))
 
+    @router.get('/usage/sessions')
+    def usage_roots(request: Request, q: str = '', offset: int = 0):
+        from personai.agent import sessions
+        rows = sessions.usage_roots(q[:200], max(0, offset), 51)
+        return success(request, sanitizer({'items': rows[:50], 'hasMore': len(rows) > 50}))
+
+    @router.get('/usage/sessions/{root_id}')
+    def session_usage(root_id: str, request: Request):
+        from personai.agent import sessions
+        members = sessions.usage_family(root_id)
+        if not members:
+            raise ApiProblem(404, 'not_found', '未找到根会话。')
+        report = usage_stats.session_usage(members)
+        route = sessions.model_route(root_id)
+        if route:
+            report['modelRoute'] = {'providerId': route['provider_id'], 'reason': route['reason']}
+        return success(request, sanitizer(report))
+
     @router.get('/pages')
     def pages(request: Request):
-        """Admin pages declared by installed official plugins (decision 0017)."""
+        """Host-rendered pages contributed by installed plugins."""
         from personai.services.plugin_host_service import get_application_plugins
-        return success(request, {'items': get_application_plugins().admin_pages()})
+        from personai.plugins.manager import get_plugin_manager
+        official = get_application_plugins().admin_pages()
+        reserved = {page['id'] for page in official}
+        from personai.plugins.package import PluginError
+        try:
+            community = get_plugin_manager().admin_pages()
+        except PluginError:
+            # A damaged community registry is diagnosed on the plugins page.
+            community = []
+        return success(request, {'items': official + [page for page in community if page['id'] not in reserved]})
 
     @router.get('/balances')
     def balances(request: Request, refresh: bool = False):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import inspect
+import sqlite3
 import threading
 import time
 import uuid
@@ -103,6 +104,8 @@ class ChatApiRuntimeHandle:
         # has answered. Once one has, the rest of the turn stays with it.
         self._candidates: list[Any] = []
         self._turn_config: Any = None
+        self._route_signature = ''
+        self._route_reason = ''
         self._committed = False
         self._output_started = False
 
@@ -425,6 +428,30 @@ class ChatApiRuntimeHandle:
         self._turn_config = self._candidates[0]
         return self._turn_config
 
+    def _select_context_model(self, messages):
+        config = self._config()
+        if (not self.request.workbench or self.request.target.get("providerId") or self.request.delegation
+                or not all(getattr(c, 'provider_id', '') for c in self._candidates)):
+            return config
+        if self._turn_attachments(messages):
+            return config if getattr(config, 'supports_images', False) else self._vision_config_for_turn() or config
+        from personai.agent import sessions
+        from personai.providers import fallback, session_routing
+        signature = session_routing.configuration_signature(self._candidates)
+        try:
+            previous = sessions.model_route(self.request.session_id) if len(self._candidates) > 1 else {}
+        except sqlite3.Error as exc:
+            _log.warning('读取会话模型选择失败 (%s)', type(exc).__name__)
+            previous = {}
+        selected, reason = session_routing.choose(
+            self._candidates, previous, signature, messages,
+            coding=(self.request.conversation or {}).get('modelPurpose') == 'coding',
+            max_tokens=self.request.max_tokens, resting=fallback.rests().resting)
+        self._route_signature, self._route_reason = signature, reason
+        self._turn_config = selected
+        self._candidates = [selected, *(c for c in self._candidates if c is not selected)]
+        return selected
+
     def _routed(self, messages: list[dict[str, Any]],
                 request: Callable[[list[dict[str, Any]], Any], Any], *, tool_schemas=None) -> Any:
         """Shape the messages for this call and send them with request().
@@ -438,6 +465,15 @@ class ChatApiRuntimeHandle:
         from personai.providers import fallback
 
         self._config()
+        if tool_schemas and not self._committed and self._route_signature:
+            from personai.providers.session_routing import window_choice
+            eligible = [c for c in self._candidates if getattr(c, 'supports_tools', True)
+                        and not fallback.rests().resting(c.provider_id)]
+            selected = window_choice(self._turn_config, eligible, messages, tool_schemas, self.request.max_tokens)
+            if selected is not self._turn_config:
+                self._turn_config = selected
+                self._route_reason = '工具定义与当前输入需要更大窗口'
+                self._candidates = [selected, *(c for c in self._candidates if c is not selected)]
         earlier: list[str] = []
         while True:
             projected, call_config, base = self._project(messages)
@@ -475,6 +511,13 @@ class ChatApiRuntimeHandle:
                 continue
             # Any answer, the vision model's too, may lead to tool calls, so
             # nothing after it moves to another provider.
+            if not self._committed and on_turn_model and self._route_signature and not self._stop.is_set():
+                from personai.agent import sessions
+                try:
+                    sessions.remember_model(self.request.session_id, self.request.turn_id, base.provider_id,
+                                            self._route_signature, '模型故障回退' if index else self._route_reason)
+                except sqlite3.Error as exc:
+                    _log.warning('保存会话模型选择失败 (%s)', type(exc).__name__)
             self._committed = True
             if on_turn_model and index:
                 _safe_emit(self.events.on_interaction, {
@@ -507,13 +550,17 @@ class ChatApiRuntimeHandle:
 
         # 工作线程是新线程、contextvar 为空；整轮（含工具环里的每一跳）都记到这个来源
         with turn_runtime_context(self.request, should_stop=self._stop.is_set):
-            self._run_turn()
+            try:
+                status = self._run_turn()
+            finally:
+                if self.request.subagents is not None:
+                    self.request.subagents.close_batch(self.request.session_id, self.request.turn_id)
+            _safe_emit(self.events.on_finished, status)
 
-    def _run_turn(self) -> None:
+    def _run_turn(self) -> str:
         _safe_emit(self.events.on_started)
         if self._stop.is_set():
-            _safe_emit(self.events.on_finished, "cancelled")
-            return
+            return "cancelled"
 
         started = time.perf_counter()
         first_output = False
@@ -541,9 +588,12 @@ class ChatApiRuntimeHandle:
                 if self.request.context_compaction:
                     from personai.agent.compaction import prepare_desktop_context
                     prepared = prepare_desktop_context(self.request, self._messages, config=config,
-                                                       complete=self._complete_fn, stopped=self._stop.is_set)
+                                                       complete=self._complete_fn, stopped=self._stop.is_set,
+                                                       select_model=self._select_context_model)
                 else:
                     prepared = self.request.prepare_context(self._messages, config=config, should_stop=self._stop.is_set)
+                    self._select_context_model(prepared.messages)
+                config = self._config()
                 self._messages = prepared.messages
                 assembly = self._assemble()
                 use_tools = assembly.use_tools
@@ -575,8 +625,7 @@ class ChatApiRuntimeHandle:
                 self._messages.extend(incoming)
                 _safe_emit(self.events.on_interaction, {"type": "response_reset"})
             if self._stop.is_set():
-                _safe_emit(self.events.on_finished, "cancelled")
-                return
+                return "cancelled"
             if not isinstance(full, str) or not full:
                 raise RuntimeError("provider returned an empty assistant message")
             record_first_output(full)
@@ -595,17 +644,15 @@ class ChatApiRuntimeHandle:
                     interrupted = False
                     exc = RuntimeError(f"{exc}; control cleanup failed: {cleanup_error}")
             if self._stop.is_set():
-                _safe_emit(self.events.on_finished, "cancelled")
-                return
+                return "cancelled"
             # 异常消息为空时不能直通：下游 host.on_error 会兜底成 "runtime failed"，
             # UI 再翻译成「Agent 运行环境不可用」，把真实故障类型说错。
             message = str(exc).strip() or f"{type(exc).__name__}(无错误消息)"
             if isinstance(exc, ToolBudgetReached) and not exc.context_limit and not pending_controls:
                 _safe_emit(self.events.on_tool_round_limit)
             _safe_emit(self.events.on_error, message)
-            _safe_emit(self.events.on_finished, "interrupted" if interrupted else "failed")
-            return
-        _safe_emit(self.events.on_finished, "completed")
+            return "interrupted" if interrupted else "failed"
+        return "completed"
 
     def _run_without_tools(self, config: Any, on_delta: Callable[[str], None]) -> tuple[str, str]:
         plain_reasoning: list[str] = []
@@ -862,6 +909,7 @@ class ChatApiRuntimeHandle:
                 parallel_searches=plan.parallel_searches,
                 parallel_reads=plan.parallel_reads,
                 max_parallel_tool_calls=plan.max_parallel_tool_calls,
+                max_parallel_network_calls=plan.max_parallel_network_calls,
                 on_execution_event=self.events.on_execution_event,
                 tool_hooks=self._tool_hooks,
                 model_location=self._turn_model_location(config, model_location),

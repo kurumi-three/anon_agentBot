@@ -85,6 +85,7 @@ class ToolLoopPlan:
     approval_available: bool
     parallel_reads: bool = False
     max_parallel_tool_calls: int = 2
+    max_parallel_network_calls: int = 2
 
 
 def no_preflight(messages: list, should_stop: Callable[[], bool]) -> PreflightResult:
@@ -126,7 +127,8 @@ def default_assembler(inp: AssemblyInput) -> TurnAssembly:
     def tool_loop(tools_config: "ToolsConfig") -> ToolLoopPlan:
         return ToolLoopPlan(registry=inp.load_registry().copy(), max_rounds=tools_config.max_rounds,
                             parallel_searches=False, approval_available=inp.approval_available,
-                            parallel_reads=True, max_parallel_tool_calls=4)
+                            parallel_reads=True, max_parallel_tool_calls=4,
+                            max_parallel_network_calls=4)
     return TurnAssembly(use_tools=use, tool_loop=tool_loop, reasons=(why,))
 
 

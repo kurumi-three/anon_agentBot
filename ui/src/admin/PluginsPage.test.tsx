@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AdminClient } from './api';
-import { PluginConfigModal, PluginInventoryTab, PluginsPage } from './PluginsPage';
+import { CommunityPluginPage, PluginConfigModal, PluginInventoryTab, PluginsPage } from './PluginsPage';
 
 const fixture = vi.hoisted(() => ({ values: {} as Record<string, unknown> }));
 vi.mock('./common', async importOriginal => ({
@@ -64,6 +64,36 @@ describe('plugin config modal and schema UI', () => {
     expect(html).toContain('该插件未声明可配置项');
   });
 
+  it('renders the community page from its own status and configuration', () => {
+    fixture.values['/plugins/task-status/page'] = {
+      enabled: true, version: '1', hasConfigSchema: true,
+      eventSubscriptions: ['agent.runtime.finished'], eventStatus: { text: '<b>最新回执</b>' },
+    };
+    const html = renderToStaticMarkup(<CommunityPluginPage client={client} page={{
+      id: 'community-task-status', owner: 'task-status', group: 'plugins', kind: 'community',
+      label: '任务动态', title: '任务动态', description: '后台事件',
+    }} />);
+    expect(html).toContain('任务结束');
+    expect(html).toContain('&lt;b&gt;最新回执&lt;/b&gt;');
+    expect(html).toContain('配置</button>');
+  });
+
+  it('renders an event-only service receipt as text and shows discarded deliveries', () => {
+    fixture.values['/resources/plugins'] = {
+      items: [{
+        id: 'task-status', enabled: true, tools: [], manifest: {
+          id: 'task-status', name: '任务示例', version: '1', permissions: [],
+          runtime: { kind: 'http' }, eventSubscriptions: ['agent.runtime.finished'],
+        }, eventStatus: { text: '<b>收到任务结果</b>', ok: true, dropped: 2 },
+      }],
+    };
+    const html = renderToStaticMarkup(<PluginsPage client={client} />);
+    expect(html).toContain('任务结束');
+    expect(html).toContain('&lt;b&gt;收到任务结果&lt;/b&gt;');
+    expect(html).toContain('跳过 2 次');
+    expect(html).not.toContain('信任策略</button>');
+  });
+
   it('renders DSH-style MCP configuration view with one-click delete and no market shell', () => {
     fixture.values['/resources/plugins'] = {
       items: [{
@@ -80,7 +110,7 @@ describe('plugin config modal and schema UI', () => {
     };
     const html = renderToStaticMarkup(<PluginsPage client={client} />);
     expect(html).toContain('插件与 MCP');
-    expect(html).toContain('MCP 服务与工具插件');
+    expect(html).toContain('MCP 服务与社区插件');
     expect(html).toContain('插件配置');
     expect(html).toContain('插件列表');
     expect(html).not.toContain('aria-label="插件只读清单"');

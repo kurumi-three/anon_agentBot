@@ -467,6 +467,7 @@ function ProviderEditor({
   const temperature = initial?.temperature ?? 0.7;
   const [enabled, setEnabled] = useState(initial?.enabled ?? true);
   const [supportsTools, setSupportsTools] = useState(initial?.supportsTools ?? true);
+  const [codingModel, setCodingModel] = useState(initial?.codingModel ?? false);
   const [supportsImages, setSupportsImages] = useState(initial?.supportsImages ?? false);
 
   const scope = providerModelScope(baseUrl, protocol, model);
@@ -617,7 +618,7 @@ function ProviderEditor({
               temperature,
               enabled,
               supportsTools,
-              supportsImages,
+              supportsImages, codingModel,
               contextWindow: windowValue,
               maxTokens: maxOutValue,
               ...(catalogWindow === undefined ? {} : { detectedContextWindow: catalogWindow }),
@@ -829,6 +830,8 @@ function ProviderEditor({
             </label>
           )}
 
+          <label className="check"><input type="checkbox" checked={codingModel} disabled={!!busy} onChange={e => setCodingModel(e.target.checked)} />
+            编程用途（默认或备用模型，在工作台输入 [编程] 开头的请求时优先）</label>
           <div className="dsh-capacity-grid">
             <div className="dsh-capacity-col">
               <div className="dsh-capacity-head">

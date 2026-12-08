@@ -160,6 +160,25 @@ def _register_emoji_routes(router, success, operation):
     register(router, success, operation)
 
 
+def _health(status):
+    state, error = status.get('state'), status.get('error')
+    if state == 'disabled':
+        return {'state': 'inactive'}
+    if error == 'status_unavailable':
+        return {'state': 'unknown'}
+    if error:
+        immediate = error in {'qq_offline', 'authentication', 'bot_mismatch',
+                              'configuration_or_storage', 'missing_dependency', 'redirect_refused'}
+        message = STATUS_TEXT.get(error, 'QQ 连接异常，请检查连接设置和运行日志。')
+        if error == 'qq_offline':
+            message = 'QQ 账号已离线，请在接入端检查登录状态，登录恢复后会自动重连。'
+        return {'state': 'failed', 'incidentKey': 'qq.connection',
+                'severity': 'error' if immediate else 'warning', 'message': message, 'immediate': immediate}
+    if state == 'connected':
+        return {'state': 'healthy'}
+    return {'state': 'unknown'}
+
+
 def register_package(*, status, restart):
     """Register the installed QQ package's hooks. ``status()`` reports the QQ
     connection for the settings page; ``restart()`` re-reads the enabled
@@ -175,7 +194,7 @@ def register_package(*, status, restart):
                                upload_limits={'/api/v1/admin/qq/emojis/import': (MAX_IMPORT_BYTES, False)})
     page = hooks.AdminPage(id='qq', owner='builtin.qq', group='system', label='外部连接',
                            title='外部连接 · QQ', description='配置 QQ 私聊、群白名单和群内工具，连接同一个桌宠。',
-                           settings='qq', panels=('qq-emoji',), status_text=STATUS_TEXT, status=status)
+                           settings='qq', panels=('qq-emoji',), status_text=STATUS_TEXT, status=status, health=_health)
     return hooks.register_all(lambda: hooks.register_section(section),
                               lambda: hooks.register_routes(routes),
                               lambda: hooks.register_owner_namespace('qq', _owner_namespace),

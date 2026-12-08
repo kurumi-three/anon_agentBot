@@ -125,7 +125,7 @@ def settings_snapshot():
     cfg = settings.app_config
     providers = [{key: p.get(key, default) for key, default in
                   (('id', ''), ('name', ''), ('baseUrl', ''), ('model', ''),
-                   ('temperature', 0.7), ('enabled', True), ('protocol', 'openai'), ('thinkingMode', 'default'), ('reasoningEffort', 'default'), ('supportsTools', True), ('supportsImages', False))} |
+                   ('temperature', 0.7), ('enabled', True), ('protocol', 'openai'), ('thinkingMode', 'default'), ('reasoningEffort', 'default'), ('supportsTools', True), ('supportsImages', False), ('codingModel', False))} |
                  {'hasCredential': bool(p.get('apiKey') or p.get('apiKeyStored')),
                   'contextWindow': context_window_value(p.get('contextWindow')),
                   'maxTokens': max_tokens_value(p.get('maxTokens')),
@@ -270,6 +270,8 @@ def save_provider(body):
             from personai.providers.reasoning import supports
             if not supports(body.protocol, body.model, provider.get('reasoningEffort', 'default')):
                 provider['reasoningEffort'] = 'default'
+        if 'codingModel' in body.model_fields_set:
+            provider['codingModel'] = body.codingModel
         # Older clients omit capabilities; keep an existing declaration on edit.
         if 'supportsTools' in body.model_fields_set or 'supportsTools' not in provider:
             provider['supportsTools'] = body.supportsTools

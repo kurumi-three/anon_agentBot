@@ -6,7 +6,7 @@ import { ConversationsMemoryPanel, MarkdownMemoryPage, WorkspaceInstructionsPane
 import { SettingsPage } from './SettingsPage';
 import { VectorModelPage } from './VectorModelPage';
 import { DecisionModelPage } from './DecisionModelPage';
-import { PluginsPage } from './PluginsPage';
+import { CommunityPluginPage, PluginsPage } from './PluginsPage';
 import { ConfigPage } from './ManagementPages';
 import { GeneralSettingsPage } from './GeneralSettingsPage';
 import { ArchivedSessionsPage } from './ArchivedSessionsPage';
@@ -68,9 +68,11 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
   const [page, setPage] = useState(() => resolvePage(requestedPage.current));
   const [navOpen, setNavOpen] = useState(() => window.innerWidth > 760);
   const [narrow, setNarrow] = useState(() => window.innerWidth <= 760);
+  const pagesRequest = useRef(0);
   const reloadPluginPages = useCallback((initial = false, signal?: { active: boolean }) => {
+    const revision = ++pagesRequest.current;
     void client.request<{ items: PluginPage[] }>('/pages').then(data => {
-      if (signal && !signal.active) return;
+      if (revision !== pagesRequest.current || (signal && !signal.active)) return;
       const pages = data.items || [];
       setPluginPages(pages);
       if (initial) {
@@ -284,6 +286,7 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
     : page === 'logs' ? <LogsPage client={client} />
     : page === 'data' ? <BackupPage client={client} />
     : config ? <ConfigPage client={client} section={page} {...config} />
+    : pluginPage?.kind === 'community' ? <CommunityPluginPage key={pluginPage.owner} client={client} page={pluginPage} />
     : pluginPage ? <ConfigPage client={client} section={pluginPage.settings} title={pluginPage.title} description={pluginPage.description}
         panels={pluginPage.panels} statusText={pluginPage.statusText} /> : null;
 

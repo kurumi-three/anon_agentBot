@@ -106,6 +106,8 @@ export const SOURCE_LABELS: Record<string, string> = {
   memory: '记忆提炼',
   study: '项目精读',
   evaluation: '自动验收',
+  review: '子任务审查',
+  compaction: '上下文压缩',
   skill: '技能审查',
   automation: '游戏解说',
   vision: '屏幕感知',

@@ -16,7 +16,9 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from .package import PluginError, validate_http_url
+from personai.common.http_tls import verified_ssl_context
+
+from .package import EVENT_CAPABILITY, LOCAL_HTTP_HOSTS, PluginError, validate_http_url
 from .stdio import MAX_MESSAGE_BYTES, PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS
 
 
@@ -119,18 +121,18 @@ class _StreamableHttpRPC:
         if len(body) > MAX_MESSAGE_BYTES:
             raise PluginError("插件请求超过大小限制。")
         try:
-            response = self._client.post(
-                self._url,
+            with self._client.stream(
+                "POST", self._url,
                 content=body,
                 headers=self._headers(),
                 timeout=self._remaining(),
-            )
+            ) as response:
+                if response.status_code >= 400:
+                    raise PluginError(f"远程 MCP 拒绝通知（HTTP {response.status_code}）。")
         except httpx.TimeoutException as exc:
             raise PluginError("远程 MCP 响应超时，不会自动重试。") from exc
         except httpx.HTTPError as exc:
             raise PluginError(f"远程 MCP 通信失败（{type(exc).__name__}）。") from exc
-        if response.status_code >= 400:
-            raise PluginError(f"远程 MCP 拒绝通知（HTTP {response.status_code}）。")
 
     def request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         if self._cancelled():
@@ -170,6 +172,7 @@ class _StreamableHttpRPC:
                 for chunk in response.iter_bytes():
                     if self._cancelled():
                         raise PluginError("插件操作已取消。")
+                    self._remaining()
                     total += len(chunk)
                     if total > MAX_MESSAGE_BYTES:
                         raise PluginError("远程 MCP 响应超过大小限制。")
@@ -190,7 +193,8 @@ class _StreamableHttpRPC:
         if not self.session_id:
             return
         try:
-            self._client.delete(self._url, headers=self._headers(), timeout=2.0)
+            with self._client.stream("DELETE", self._url, headers=self._headers(), timeout=2.0):
+                pass
         except Exception:  # noqa: BLE001 — best-effort remote session cleanup
             pass
 
@@ -357,6 +361,7 @@ class MCPHttpClient:
         *,
         headers: dict[str, str] | None = None,
         transport: str = "streamable-http",
+        require_events: bool = False,
         timeout: float,
         should_stop: Callable[[], bool] = lambda: False,
     ) -> Any:
@@ -369,7 +374,8 @@ class MCPHttpClient:
         client = (
             self._factory()
             if self._factory is not None
-            else httpx.Client(follow_redirects=False, timeout=timeout)
+            else httpx.Client(follow_redirects=False, timeout=timeout, verify=verified_ssl_context(),
+                              trust_env=urlsplit(target_url).hostname not in LOCAL_HTTP_HOSTS)
         )
         with self._lock:
             if is_stopped():
@@ -392,6 +398,10 @@ class MCPHttpClient:
                 raise PluginError("远程插件不支持兼容的 MCP 工具协议版本。")
             if not isinstance(initialized.get("capabilities", {}).get("tools"), dict):
                 raise PluginError("远程插件没有声明 MCP tools 能力。")
+            if require_events:
+                experimental = initialized["capabilities"].get("experimental")
+                if not isinstance(experimental, dict) or not isinstance(experimental.get(EVENT_CAPABILITY), dict):
+                    raise PluginError("远程插件没有声明 PersonAI 事件接收能力。")
             rpc.notify("notifications/initialized")
             return action(rpc)
         finally:

@@ -22,6 +22,8 @@ class PreparedContext:
 
 
 def usage_source_for_request(request: RuntimeRequest) -> str:
+    if getattr(request.delegation, "review_config", None) is not None:
+        return "review"
     channel = str((request.conversation or {}).get("channel") or "")
     if channel == "pet":
         return "desktop"

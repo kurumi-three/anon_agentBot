@@ -82,6 +82,7 @@ class TrayController(QObject):
     # 通知回弹:show_message 可能被 scheduler 等后台线程调用,而
     # QSystemTrayIcon 只能在主线程碰 —— 统一经信号排队回主线程。
     _message_requested = Signal(str, str)
+    _action_message_requested = Signal(str, str, object)
 
     def __init__(
         self,
@@ -147,6 +148,7 @@ class TrayController(QObject):
         self._remote_dialog = None
         self._remote.changed.connect(self._update_server_pet)
         self._remote.notice.connect(self._server_notice)
+        self._remote.health_notice.connect(lambda incident: self._health_notice(incident, remote=True))
         if hasattr(pet_window, "server_status_requested"):
             pet_window.server_status_requested.connect(self._open_server_pet)
         server = menu.addAction("服务器桌宠…")
@@ -160,9 +162,58 @@ class TrayController(QObject):
         menu.aboutToShow.connect(self._refresh_menu_status)
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(self._on_activated)
+        self._message_action = None
         self._message_requested.connect(self._show_message_main)
+        self._action_message_requested.connect(self._show_action_message_main)
+        self.tray.messageClicked.connect(self._open_message_action)
+        self._health_timer = QTimer(self)
+        self._health_timer.setInterval(5000)
         self.tray.show()
         self._remote.restore()
+
+    def watch_health(self, monitor):
+        from personai.common.health import IncidentCursor
+
+        cursor = IncidentCursor()
+
+        def refresh():
+            for incident in cursor.consume(monitor.snapshot()):
+                self._health_notice(incident)
+
+        self._health_timer.timeout.connect(refresh)
+        self._health_timer.start()
+
+    def _health_notice(self, incident, *, remote=False):
+        from personai.services.notification_service import notify
+
+        title = ("服务器 · " if remote else "本机 · ") + incident["title"]
+        resolved = incident["state"] == "resolved"
+        body = "服务已恢复" if resolved else incident["message"]
+        page = incident["actionPage"]
+        epoch = self._remote._epoch
+
+        def action():
+            if remote:
+                if self._remote._epoch != epoch:
+                    return
+                if page == "server-connection" or not self._remote.open_health_page(page):
+                    self._open_server_pet()
+            else:
+                self._open_settings(page)
+
+        notify(title, body, action=action)
+
+    def show_action_message(self, title, body, action):
+        self._action_message_requested.emit(title, body, action)
+
+    def _show_action_message_main(self, title, body, action):
+        self._show_message_main(title, body)
+        self._message_action = action
+
+    def _open_message_action(self):
+        action, self._message_action = self._message_action, None
+        if callable(action) and not getattr(self, "_did_shutdown", False):
+            action()
 
     def _open_server_pet(self):
         from personai.desktop.remote_pet_dialog import RemotePetDialog
@@ -200,6 +251,7 @@ class TrayController(QObject):
         self._message_requested.emit(str(title or ""), str(body or ""))
 
     def _show_message_main(self, title: str, body: str) -> None:
+        self._message_action = None
         if not QSystemTrayIcon.supportsMessages():
             return
         self.tray.showMessage(
@@ -500,6 +552,8 @@ class TrayController(QObject):
         if getattr(self, "_did_shutdown", False):
             return
         self._did_shutdown = True
+        self._health_timer.stop()
+        self._message_action = None
         self._remote.stop()
         if self._remote_dialog is not None:
             self._remote_dialog.close()

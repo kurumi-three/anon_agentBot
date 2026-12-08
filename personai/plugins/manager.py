@@ -35,6 +35,7 @@ from ..common.storage import replace_file
 from ..config import atomic_write_json, get_personai_dir
 from . import bundled_runtime
 from .config_store import PluginConfigStore, schema_fields
+from .event_subscriptions import PluginEventSubscriptions
 from .http_client import MCPHttpClient
 from .mcp_import import parse_mcp_servers_json
 from .package import (
@@ -227,7 +228,7 @@ def _tool_name(plugin_id, tool):
     return f"plg_{plugin_id.replace('-', '_')}__{stem}_{digest}"
 
 
-def _discover(rpc, *, secrets: tuple[str, ...] = ()) -> list[dict]:
+def _discover(rpc, *, secrets: tuple[str, ...] = (), allow_empty: bool = False) -> list[dict]:
     tools, names, cursor = [], set(), None
     for _ in range(MAX_TOOLS + 1):
         reply = rpc.request("tools/list", {"cursor": cursor} if cursor else {})
@@ -257,7 +258,7 @@ def _discover(rpc, *, secrets: tuple[str, ...] = ()) -> list[dict]:
             names.add(name)
         next_cursor = reply.get("nextCursor")
         if not next_cursor:
-            if not tools:
+            if not tools and not allow_empty:
                 raise PluginError("插件没有提供可调用的工具。")
             return tools
         if not isinstance(next_cursor, str) or len(next_cursor) > 1000 or next_cursor == cursor:
@@ -307,6 +308,7 @@ class PluginManager:
         self._pool: dict[str, tuple[str, PersistentMCPSession]] = {}
         self._pool_idle_ttl = float(pool_idle_ttl)
         self._closed = False
+        self._events = PluginEventSubscriptions(self._deliver_event)
         self._config = PluginConfigStore(self.root, secret_store=secret_store)
 
     def _path(self, *parts: str) -> Path:
@@ -381,7 +383,8 @@ class PluginManager:
                         and re.fullmatch(r"[a-f0-9]{64}", isolation["fingerprint"])):
                     raise ValueError("invalid isolation")
                 tools = record.get("tools")
-                if not isinstance(tools, list) or len(tools) > MAX_TOOLS or (record["enabled"] and not tools):
+                if not isinstance(tools, list) or len(tools) > MAX_TOOLS or (
+                        record["enabled"] and not tools and not manifest.get("eventSubscriptions")):
                     raise ValueError("invalid tools")
                 names = set()
                 for tool in tools:
@@ -405,6 +408,35 @@ class PluginManager:
             raise PluginError("插件状态缓存过大，请先卸载不需要的插件。")
         self._path().mkdir(parents=True, exist_ok=True)
         atomic_write_json(self._path("state.json"), state)
+        self._events.configure(state["plugins"])
+
+    def start_events(self, bus) -> None:
+        with self._lock:
+            if not self._closed:
+                self._events.configure(self._read()["plugins"])
+                self._events.start(bus)
+
+    def admin_pages(self) -> list[dict]:
+        with self._lock:
+            pages = []
+            for key, row in sorted(self._read()["plugins"].items()):
+                manifest = row["manifest"]
+                if page := manifest.get("adminPage"):
+                    pages.append({"kind": "community", "id": f"community-{key}", "owner": key,
+                                  "group": "plugins", "label": page["label"], "title": manifest["name"],
+                                  "description": manifest["description"]})
+            return pages
+
+    def admin_page_status(self, plugin_id: str) -> dict:
+        with self._lock:
+            row = self._record(self._read(), plugin_id)
+            manifest = row["manifest"]
+            if "adminPage" not in manifest:
+                raise PluginError("插件未声明设置页。")
+            return {"enabled": row["enabled"], "version": manifest["version"],
+                    "hasConfigSchema": bool(schema_fields(manifest)), "error": row["error"],
+                    "eventSubscriptions": manifest.get("eventSubscriptions", []),
+                    "eventStatus": self._events.status(plugin_id)}
 
     def list_plugins(self) -> list[dict]:
         with self._lock:
@@ -415,6 +447,8 @@ class PluginManager:
                 for tool in row["tools"]:
                     tool["requiresConfirmation"] = _tool_policy(row["trustPolicy"], tool)[0]
                 row["upgrading"] = key in self._upgrading
+                if row["manifest"].get("eventSubscriptions"):
+                    row["eventStatus"] = self._events.status(key)
                 row["busy"] = key in self._active or row["upgrading"]
                 pooled = self._pool.get(key)
                 row["connected"] = bool(pooled and pooled[1].is_alive())
@@ -598,11 +632,48 @@ class PluginManager:
         _invalidate()
         return copy.deepcopy(record)
 
+    def preview_local_upgrade(self, plugin_id: str, new_source: Path) -> dict:
+        manifest, files, digest = inspect_package(new_source)
+        with self._lock:
+            self._require_available(plugin_id)
+            old = self._record(self._read(), plugin_id)
+            if old.get("devLink") or manifest["id"] != plugin_id:
+                raise PluginError("请选择同一已安装插件的替换包。")
+            if manifest["version"] == old["manifest"]["version"]:
+                raise PluginError("该版本已安装，请选择不同的版本。")
+            before, previous_files, previous_digest = inspect_package(self._path("packages", plugin_id))
+            if previous_digest != old["digest"]:
+                raise PluginRevisionConflict("已安装文件发生变化，请检查插件后再升级。")
+        def changed_keys(left, right):
+            return sorted(key for key in left.keys() | right.keys() if left.get(key) != right.get(key))
+
+        def fields(package):
+            return {field["key"]: field for field in package.get("configSchema", [])}
+
+        old_skills = discover_skill_files(before, previous_files)
+        new_skills = discover_skill_files(manifest, files)
+        return {
+            "id": plugin_id, "generation": old["generation"], "digest": digest,
+            "previousVersion": before["version"], "version": manifest["version"],
+            "permissionsBefore": before["permissions"], "permissionsAfter": manifest["permissions"],
+            "subscriptionsBefore": before.get("eventSubscriptions", []),
+            "subscriptionsAfter": manifest.get("eventSubscriptions", []),
+            "runtimeBefore": before["runtime"]["kind"], "runtimeAfter": manifest["runtime"]["kind"],
+            "runtimeFields": changed_keys(before["runtime"], manifest["runtime"]),
+            "configFields": changed_keys(fields(before), fields(manifest)),
+            "skillFiles": changed_keys({p: previous_files[p] for p in old_skills}, {p: files[p] for p in new_skills}),
+            "skillMetadataChanged": before.get("skills") != manifest.get("skills"),
+            "toolStatus": "pending_enable",
+        }
+
     def upgrade(self, plugin_id: str, new_source: Path, *, expected_generation: str,
+                expected_digest: str | None = None,
                 source_label: str | None = None, market_source: str | None = None,
                 should_stop=lambda: False) -> dict:
         """Commit an inspected replacement after draining this plugin's calls."""
         manifest, files, digest = inspect_package(new_source)
+        if expected_digest is not None and digest != expected_digest:
+            raise PluginRevisionConflict("新包内容已变化，请重新预览。")
         if manifest["id"] != plugin_id:
             raise PluginError("新包的插件 ID 与已安装插件不符。")
 
@@ -663,6 +734,9 @@ class PluginManager:
             changed_download = source_label is not None and not _same_package_source(old.get("source", ""), source_label)
             changes = {
                 "permissionsChanged": manifest["permissions"] != old["manifest"]["permissions"],
+                "subscriptionsChanged": (
+                    set(manifest.get("eventSubscriptions", ())) != set(old["manifest"].get("eventSubscriptions", ()))
+                ),
                 "runtimeChanged": manifest["runtime"] != old["manifest"]["runtime"],
                 "configSchemaChanged": manifest.get("configSchema", []) != old["manifest"].get("configSchema", []),
                 "skillsChanged": skills_digest(manifest, files) != old_skills_hash,
@@ -670,7 +744,7 @@ class PluginManager:
                 "isolationChanged": False,
                 "tools": None,
             }
-            review = any(changes.values())
+            review = expected_digest is not None or any(changes.values())
             if old["enabled"] and not review:
                 launch, _ = self._launch_settings(candidate, old["python"])
                 changes["isolationChanged"] = _isolation_record(launch) != (old.get("isolation") or {"mode": "trusted"})
@@ -913,13 +987,17 @@ class PluginManager:
             skill_files = discover_skill_files(manifest, files)
             generation = uuid.uuid4().hex
             self._stop_plugin_locked(plugin_id, cancel_active=True)
-            if not was_enabled:
+            # Reloading an event service must not transfer background consent to a new endpoint.
+            has_events = bool(manifest.get("eventSubscriptions") or record["manifest"].get("eventSubscriptions"))
+            review_events = has_events and manifest != record["manifest"]
+            if not was_enabled or review_events:
                 record.update(
                     manifest=manifest,
                     digest=digest,
                     skillFiles=skill_files,
                     tools=[],
-                    error="",
+                    enabled=False,
+                    error="事件服务声明已变化，请重新确认启用。" if review_events else "",
                     generation=generation,
                 )
                 self._write(state)
@@ -1026,12 +1104,15 @@ class PluginManager:
             plugin_id, record["manifest"], sandboxed=(sandboxed is not None)
         )
         merged_env = {**(fixed_env or {}), **env_overrides} or None
-        discover = partial(_discover, secrets=secrets)
+        event_service = bool(record["manifest"].get("eventSubscriptions"))
+        discover = partial(_discover, secrets=secrets, allow_empty=event_service)
         options = {"timeout": DISCOVERY_TIMEOUT, "should_stop": should_stop}
         from personai.security.execution import plugin_launch_scope
         try:
             with plugin_launch_scope():
                 if runtime["kind"] == "http":
+                    if event_service:
+                        options["require_events"] = True
                     return runner.run(runtime["url"], discover, headers=headers,
                                       transport=runtime.get("transport", "streamable-http"), **options)
                 if sandboxed is not None:
@@ -1309,6 +1390,35 @@ class PluginManager:
         finally:
             self._release(plugin_id, runner)
 
+    def _deliver_event(self, plugin_id: str, generation: str, event: dict) -> str:
+        with self._lock:
+            record = self._record(self._read(), plugin_id)
+            manifest = record["manifest"]
+            if (not record["enabled"] or record["generation"] != generation
+                    or event["type"] not in manifest.get("eventSubscriptions", ())):
+                raise PluginError("后台订阅授权已变化。")
+            runner = self._reserve(plugin_id, MCPHttpClient())
+        try:
+            self._verify_manifest_package(record, package=self._package_dir(record))
+            _, headers, secrets = self._config.resolve_runtime(plugin_id, manifest)
+
+            def deliver(rpc):
+                with self._lock:
+                    current = self._record(self._read(), plugin_id)
+                    if self._closed or not current["enabled"] or current["generation"] != generation:
+                        raise PluginError("事件投递已取消。")
+                result = rpc.request("org.personai/events/handle", event)
+                message = result.get("statusText")
+                if not isinstance(message, str) or not message.strip() or len(message) > 160:
+                    raise PluginError("事件回执需要 1 至 160 字的状态文本。")
+                return _scrub_secrets(message.strip(), (*secrets, *headers.values()))
+
+            runtime = manifest["runtime"]
+            return runner.run(runtime["url"], deliver, headers=headers, require_events=True,
+                              transport=runtime.get("transport", "streamable-http"), timeout=8.0)
+        finally:
+            self._release(plugin_id, runner)
+
     def register_tools(self, registry):
         from ..tools.policy_engine import register_managed_plugin_tool
         from ..tools.types import ToolSpec
@@ -1338,6 +1448,7 @@ class PluginManager:
     def shutdown(self):
         with self._operations:
             self._closed = True
+            event_worker = self._events.stop()
             self._operations.notify_all()
             runners = list(self._active.values())
             pooled = [session for _gen, session in self._pool.values()]
@@ -1346,6 +1457,8 @@ class PluginManager:
             runner.cancel()
         for session in pooled:
             session.close()
+        if event_worker is not None:
+            event_worker.join(timeout=9.0)
 
 
 _managers: dict[str, PluginManager] = {}

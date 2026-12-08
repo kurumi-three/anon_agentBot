@@ -14,6 +14,9 @@ class RemotePetDialog(QDialog):
         self.detail.setTextFormat(Qt.TextFormat.PlainText)
         self.detail.setWordWrap(True)
         layout.addWidget(self.detail)
+        self.health_action = QPushButton("处理异常")
+        self.health_action.clicked.connect(self._open_health)
+        layout.addWidget(self.health_action)
         form = QFormLayout()
         layout.addLayout(form)
         self.url = QLineEdit(connection.base)
@@ -57,6 +60,14 @@ class RemotePetDialog(QDialog):
         self.token.clear()
         self.error.clear()
 
+    def _open_health(self):
+        issues = self.connection.health_issues
+        if not issues:
+            return
+        page = issues[0]["actionPage"]
+        if page == "server-connection" or not self.connection.open_health_page(page):
+            self.token.setFocus()
+
     def refresh(self):
         c = self.connection
         lines = [c.status]
@@ -73,5 +84,11 @@ class RemotePetDialog(QDialog):
                 last = s["latest"]
                 lines.append(last["label"] + " · " + last["title"])
             lines.append("最后同步 · " + s["asOf"])
+        for issue in c.health_issues:
+            prefix = "待处理" if (c.online and issue.get("fresh")) or issue["source"] == "remote.connection" else "上次异常"
+            lines.append(prefix + " · " + issue["title"] + " · " + issue["message"])
+            if issue.get("lastObservedAt") and not issue.get("fresh"):
+                lines.append("最后确认 · " + issue["lastObservedAt"])
+        self.health_action.setVisible(bool(c.health_issues))
         self.detail.setText("\n".join(lines))
         self.disconnect.setEnabled(bool(c.base) or c.status == "无法读取已保存的服务器连接")

@@ -23,8 +23,23 @@ def fit(messages, tools, config, max_tokens, session_id, shortened):
             message = {k: v for k, v in message.items() if k not in (command_output.REF_KEY, _RECOVERY)}
         if ref in shortened:
             message["content"] = shortened[ref]
+            # A proactively capped web_fetch excerpt can still shrink further under real window pressure.
+            if len(str(message["content"] or "")) > 1500:
+                candidates.append((len(str(message["content"] or "")), len(projected), ref))
         elif ref:
-            candidates.append((len(str(message.get("content") or "")), len(projected), ref))
+            content = str(message.get("content") or "")
+            if (
+                message.get("name") == "web_fetch"
+                and len(content) > command_output.WEB_FETCH_INLINE_CHARS
+            ):
+                output = command_output.read(session_id, ref)
+                if output and len(output) > command_output.WEB_FETCH_INLINE_CHARS:
+                    preview = command_output.bounded_excerpt(output, ref, tool_name="web_fetch")
+                    if len(preview) < len(content):
+                        shortened[ref] = preview
+                        message["content"] = preview
+                        content = preview
+            candidates.append((len(content), len(projected), ref))
         projected.append(message)
     window = getattr(config, "context_window", None)
     if not window:

@@ -159,6 +159,7 @@ def run() -> int:
     from .services import notification_service
 
     notification_service.register_tray(tray)
+    tray.watch_health(application_plugins.health)
 
     from personai.perception.privacy_coordinator import PrivacyCoordinator
 
@@ -188,7 +189,8 @@ def run() -> int:
     lifecycle.add("任务运行时", workspace_manager.shutdown)
     lifecycle.add("内置服务插件", application_plugins.shutdown)
     lifecycle.add("本地向量服务", local_embeddings.stop)
-    from .plugins.manager import shutdown_plugins
+    from .common.event_bus import get_event_bus
+    from .plugins.manager import get_plugin_manager, shutdown_plugins
     lifecycle.add("插件进程", shutdown_plugins)
     lifecycle.add("Live2D", Live2DRenderer.instance().dispose)
     app.aboutToQuit.connect(lifecycle.shutdown)
@@ -232,6 +234,7 @@ def run() -> int:
         auto_bg = bool(cfg.get("desktopBackgroundAutomation", False))
         auto_resume = bool(cfg.get("desktopAutoResumeSessions", False))
         services: list[tuple[str, object]] = [
+            ("社区插件事件", lambda: get_plugin_manager().start_events(get_event_bus())),
             ("代码监听", code_watcher.start),
             # 网络服务永远是可选能力，异常不能阻止桌宠主进程启动。
             ("本地向量服务", local_embeddings.start_background),

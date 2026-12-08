@@ -42,9 +42,10 @@ class _Pricer:
     """一条记录的花费（元）。2026-11-16 起照 magpie：用户填了单价就用它，
     否则按 models.dev 上原厂的标价（美元）乘服务商的倍率，再按汇率换成元。"""
 
-    def __init__(self) -> None:
+    def __init__(self, *, refresh: bool = True) -> None:
         self.typed, self.rates = _provider_prices()
-        model_prices.refresh_in_background()
+        if refresh:
+            model_prices.refresh_in_background()
         self.index = model_prices.price_index()
         self.cny, self.fx_learnt = model_prices.cny_per_usd()
         self._list: dict[str, Optional[dict[str, Any]]] = {}
@@ -95,6 +96,31 @@ def _round_costs(bucket: dict[str, Any]) -> dict[str, Any]:
     if bucket.get("cost") is not None:
         bucket["cost"] = round(bucket["cost"], 6)
     return bucket
+
+
+def session_usage(members: list[dict]) -> dict:
+    """All retained calls belonging to the selected session tree."""
+    def bucket():
+        return {**_empty_bucket(), "unpricedCalls": 0, "unpricedTokens": 0}
+
+    totals = bucket()
+    by_member = {row["id"]: {**row, **bucket()} for row in members}
+    sources = {}
+    with usage_store.read_records("", session_ids=list(by_member)) as (first, rows):
+        if first is not None:
+            pricer = _Pricer(refresh=False)
+            for row in rows:
+                cost, _ = pricer(row)
+                source = row["source"]
+                if source not in sources:
+                    sources[source] = {"source": source, **bucket()}
+                for group in (totals, by_member[row["session_id"]], sources[source]):
+                    _add(group, row, cost)
+                    if cost is None:
+                        group["unpricedCalls"] += 1
+                        group["unpricedTokens"] += row["prompt_tokens"] + row["completion_tokens"]
+    return {"totals": _round_costs(totals), "members": [_round_costs(b) for b in by_member.values()],
+            "bySource": [_round_costs(b) for b in sources.values()], "retentionDays": usage_store.RETENTION_DAYS}
 
 
 # 「全部」超过这么多天就按周画柱，和 magpie 一样（internal/usage/ledger.go timeline）

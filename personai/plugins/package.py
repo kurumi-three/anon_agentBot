@@ -19,6 +19,8 @@ MAX_CONFIG_CHOICES = 20
 MAX_SKILL_FILES = 4
 MAX_SKILL_BYTES = 32_000
 MAX_SKILL_KEYWORDS = 24
+EVENT_TYPES = frozenset({"agent.runtime.started", "agent.runtime.finished"})
+EVENT_CAPABILITY = "org.personai/events-v1"
 ID_RE = re.compile(r"[a-z][a-z0-9-]{0,23}")
 CONFIG_KEY_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9_]{0,39}")
 ENV_NAME_RE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
@@ -69,7 +71,7 @@ def reject_link(path: Path) -> None:
         raise PluginError("插件目录不支持符号链接、联接或重解析点。")
 
 
-_LOCAL_HTTP_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+LOCAL_HTTP_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _HTTP_TRANSPORTS = frozenset({"streamable-http", "sse"})
 
 
@@ -86,7 +88,7 @@ def validate_http_url(url: str) -> str:
         raise PluginError("远程 MCP 地址无效或包含内嵌凭据。")
     if scheme == "https":
         return url.strip()
-    if scheme == "http" and host in _LOCAL_HTTP_HOSTS:
+    if scheme == "http" and host in LOCAL_HTTP_HOSTS:
         return url.strip()
     raise PluginError("远程 MCP 地址必须使用 HTTPS（仅本机开发地址允许 HTTP）。")
 
@@ -269,7 +271,7 @@ def manifest_from(files: dict[str, bytes]) -> dict:
     except (KeyError, ValueError, UnicodeError) as exc:
         raise PluginError("根目录需要有效的 plugin.json 清单。") from exc
     required = {"schemaVersion", "id", "name", "version", "description", "runtime", "permissions"}
-    optional = {"configSchema", "skills"}
+    optional = {"configSchema", "skills", "eventSubscriptions", "adminPage"}
     if not isinstance(manifest, dict) or not required.issubset(manifest) or not set(manifest).issubset(required | optional):
         raise PluginError("插件清单字段不符合版本 1 规范。")
     if type(manifest["schemaVersion"]) is not int or manifest["schemaVersion"] != 1:
@@ -332,6 +334,18 @@ def manifest_from(files: dict[str, bytes]) -> dict:
             raise PluginError("headers 应为至多 8 项有效 HTTP 请求头。")
     else:
         raise PluginError("仅支持 python-stdio、command-stdio 或 http MCP 插件。")
+    if "adminPage" in manifest:
+        page = manifest["adminPage"]
+        if (not isinstance(page, dict) or set(page) != {"label"} or not isinstance(page["label"], str)
+                or not 1 <= len(page["label"].strip()) <= 40 or page["label"] != page["label"].strip()
+                or not page["label"].isprintable()):
+            raise PluginError("adminPage 只接受一个 1 至 40 字的可见导航名称 label。")
+    if "eventSubscriptions" in manifest:
+        topics = manifest["eventSubscriptions"]
+        if (kind != "http" or not isinstance(topics, list) or not topics
+                or any(not isinstance(topic, str) or topic not in EVENT_TYPES for topic in topics)
+                or len(set(topics)) != len(topics)):
+            raise PluginError("事件订阅仅支持 HTTP 插件和不重复的任务开始、结束事件。")
     permissions = manifest["permissions"]
     if (not isinstance(permissions, list) or len(permissions) > 8
             or any(not isinstance(p, str) or not p.strip() or len(p) > 200 for p in permissions)):

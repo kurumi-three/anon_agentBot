@@ -183,6 +183,8 @@ class ApplicationPluginService:
         self._closed = False
         self._shutdown_requested = False
         self._thread = None
+        from personai.services.health_service import HealthMonitor
+        self.health = HealthMonitor(self.plugin_cards, events if events is not None else get_event_bus())
 
     def _loaded(self, plugin_id):
         result = self.official.get(plugin_id)
@@ -204,7 +206,9 @@ class ApplicationPluginService:
             return []
 
     def start_background(self) -> bool:
-        return self.restart(QQ_PLUGIN_ID, GAL_PLUGIN_ID, BILIBILI_PLUGIN_ID, STUDY_PLUGIN_ID)
+        if not self.restart(QQ_PLUGIN_ID, GAL_PLUGIN_ID, BILIBILI_PLUGIN_ID, STUDY_PLUGIN_ID):
+            return False
+        return self.health.start()
 
     def restart_qq(self) -> bool:
         return self.restart(QQ_PLUGIN_ID)
@@ -271,6 +275,7 @@ class ApplicationPluginService:
         with self._condition:
             self._closed = True
             self._pending.clear()
+        self.health.stop()
         return self.host.stop(QQ_PLUGIN_ID)
 
     def qq_status(self) -> dict:
@@ -307,8 +312,14 @@ class ApplicationPluginService:
             except Exception:  # noqa: BLE001
                 _log.warning('%s 状态读取失败', page.owner, exc_info=True)
                 status = {'state': 'failed', 'error': 'status_unavailable'}
-            cards.append({'owner': page.owner, 'title': page.title.split(' · ')[-1], 'page': page.id,
-                          'status': status, 'statusText': dict(page.status_text)})
+            card = {'owner': page.owner, 'title': page.title.split(' · ')[-1], 'page': page.id,
+                    'status': status, 'statusText': dict(page.status_text)}
+            if page.health is not None:
+                try:
+                    card['health'] = dict(page.health(status))
+                except Exception:  # noqa: BLE001 - an unreadable status never resolves a fault
+                    card['health'] = {'state': 'unknown'}
+            cards.append(card)
         return cards
 
     def uninstall_official(self, plugin_id: str) -> dict:
@@ -472,7 +483,8 @@ class ApplicationPluginService:
             self._shutdown_requested = True
             self._closed = True
             self._pending.clear()
-        success = self.host.shutdown()
+        health_stopped = self.health.stop()
+        success = self.host.shutdown() and health_stopped
         for remove in reversed(self._package_hooks):
             remove()
         self._package_hooks = []

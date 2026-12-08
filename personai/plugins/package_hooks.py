@@ -92,6 +92,8 @@ class AdminPage:
     status_text: dict[str, str] = field(default_factory=dict)
     # () -> {"state", "error", ...}: the diagnostics card. None: no card.
     status: Optional[Callable[[], dict]] = None
+    # (status) -> state, incidentKey, severity, message, immediate. No IO.
+    health: Optional[Callable[[dict], dict]] = None
 
 
 @dataclass(frozen=True)

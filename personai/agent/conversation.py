@@ -75,6 +75,8 @@ class ConversationService:
         route = self.routes.resolve(request, session=session, harness_spec=spec)
         submit_id = request.client_submit_id or route.key.channel + ':' + uuid.uuid4().hex
         profile = route.conversation_profile()
+        if route.key.channel == 'desktop' and request.content.lstrip().startswith('[编程]'):
+            profile['modelPurpose'] = 'coding'
         if request.via_voice and route.key.channel in {'desktop', 'pet'}:
             profile['viaVoice'] = True
         if request.session_id:

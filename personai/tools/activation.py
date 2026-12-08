@@ -8,6 +8,7 @@ capability (the tool still goes through policy and approval when called).
 """
 from __future__ import annotations
 
+from difflib import get_close_matches
 import json
 from typing import Any
 
@@ -25,8 +26,13 @@ def activate_tool_spec(registry_getter) -> ToolSpec:
         name = str(args.get("name") or "").strip()
         registry = registry_getter()
         spec = registry.get(name) if registry is not None else None
-        if spec is None or not spec.deferred:
-            return ToolResult(False, "", f"没有名为 {name!r} 的可激活工具。请从工具目录里选择。")
+        if spec is None:
+            names = [item.name for item in registry.list_specs()] if registry is not None else []
+            matches = get_close_matches(name, names, n=3, cutoff=0.65)
+            hint = "名称相近的工具有 " + "、".join(matches) + "。" if matches else "请从当前工具目录里选择。"
+            return ToolResult(False, "", f"当前没有名为 {name!r} 的工具。{hint}")
+        if not spec.deferred:
+            return ToolResult(True, f"{name} 已可直接调用。")
         definition = spec.openai_tool()["function"]
         body = json.dumps(definition, ensure_ascii=False)
         return ToolResult(True, f"已激活 {name}，下一轮起可直接调用。定义：{body}")

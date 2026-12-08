@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import type { AdminClient } from './api';
 import { Empty, Modal, Notice, ResourceStatus, useResource } from './common';
 import { Icon } from './icons';
-import type { PluginPage } from './navigation';
+import type { CommunityPage, PluginPage } from './navigation';
 import './plugins.css';
 import { OfficialPlugins, officialState, type OfficialPlugin } from './OfficialPlugins';
+import { LocalUpgrade } from './LocalUpgrade';
 import { confirmAction } from '../components/ConfirmDialog';
 
-type Manifest = { id: string; name: string; version: string; description: string; permissions: string[]; runtime: { kind: string; command?: string; args?: string[]; env?: Record<string, string>; entry?: string; keepAlive?: boolean; url?: string; transport?: string; headers?: Record<string, string> } };
+type Manifest = { id: string; name: string; version: string; description: string; permissions: string[]; eventSubscriptions?: string[]; runtime: { kind: string; command?: string; args?: string[]; env?: Record<string, string>; entry?: string; keepAlive?: boolean; url?: string; transport?: string; headers?: Record<string, string> } };
 type TrustPolicy = 'ask' | 'auto-read' | 'auto-all';
 const trustLabels: Record<TrustPolicy, string> = { ask: '每次确认', 'auto-read': '只读自动允许', 'auto-all': '全部自动允许' };
 type ConfigFieldType = 'string' | 'secret' | 'boolean' | 'number' | 'select';
@@ -20,8 +21,10 @@ export type PluginConfigSnapshot = {
   storedSecrets: string[]; missingRequired: string[]; trustPolicy: TrustPolicy; generation: string; revision: string;
 };
 type PluginTool = { name: string; description: string; annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean }; requiresConfirmation?: boolean };
+type EventStatus = { text?: string; ok?: boolean; dropped?: number; timestamp?: string };
 type Installed = {
   id: string; manifest: Manifest; enabled: boolean; digest: string; error: string; busy: boolean;
+  eventStatus?: EventStatus;
   connected?: boolean; devLink?: boolean; devPath?: string;
   skillFiles?: string[]; skillCount?: number;
   python: string; generation: string; trustPolicy?: TrustPolicy;
@@ -38,7 +41,55 @@ type McpInventoryItem = {
 };
 type PluginInventoryData = { core: CoreInventoryItem[]; official: OfficialPlugin[]; mcp: McpInventoryItem[] };
 
+const eventLabels: Record<string, string> = { 'agent.runtime.started': '任务开始', 'agent.runtime.finished': '任务结束' };
+
+function eventNames(manifest: Manifest): string {
+  return (manifest.eventSubscriptions || []).map(topic => eventLabels[topic] || topic).join('、');
+}
+
 const JOB_KEY = 'personai-plugin-job';
+
+function EventReceipt({ status }: { status?: EventStatus }) {
+  return <p role="status">{status?.text || '等待首个事件'}
+    {!!status?.timestamp && <> · {new Date(status.timestamp).toLocaleTimeString()}</>}
+    {!!status?.dropped && <> · 队列已满，跳过 {status.dropped} 次</>}
+  </p>;
+}
+
+function usePollEvents(watchEvents: boolean, refreshPlugins: () => void) {
+  useEffect(() => {
+    if (!watchEvents) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden && document.documentElement.dataset.settingsVisible !== 'false') refreshPlugins();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [watchEvents, refreshPlugins]);
+}
+
+export function CommunityPluginPage({ client, page }: { client: AdminClient; page: CommunityPage }) {
+  type Status = Pick<Installed, 'enabled' | 'hasConfigSchema' | 'error' | 'eventStatus'> & {
+    version: string; eventSubscriptions: string[];
+  };
+  const resource = useResource<Status>(client, '/plugins/' + encodeURIComponent(page.owner) + '/page');
+  const state = resource.data;
+  const [editing, setEditing] = useState(false);
+  usePollEvents(Boolean(state?.enabled && state.eventSubscriptions.length), resource.reload);
+  return <section className="panel">
+    <div className="panel-heading"><div><h1>{page.title}</h1><p className="muted">{page.description}</p></div>
+      {state?.hasConfigSchema && <button onClick={() => setEditing(true)}>配置</button>}
+    </div>
+    <ResourceStatus {...resource} />
+    {state && <><p>{page.owner} · v{state.version} · {state.enabled ? '已启用' : '已停用'}</p>
+      {!!state.error && <Notice error>{state.error}</Notice>}
+      {!!state.eventSubscriptions.length && <>
+        <h2>后台订阅</h2><p>{state.eventSubscriptions.map(topic => eventLabels[topic] || topic).join('、')}</p>
+        {state.enabled && <EventReceipt status={state.eventStatus} />}
+      </>}
+    </>}
+    {editing && <PluginConfigModal client={client} pluginId={page.owner} pluginName={page.title}
+      onClose={() => setEditing(false)} onSaved={() => { setEditing(false); resource.reload(); }} />}
+  </section>;
+}
 
 function runtimeLabel(kind?: string, transport?: string): string {
   if (kind === 'http') return transport === 'sse' ? '远程 SSE' : '远程 HTTP';
@@ -63,6 +114,7 @@ export function PluginsPage({ client, pluginPages = [], onNavigate, onPagesChang
   const [trust, setTrust] = useState<Installed | null>(null);
   const [trustPolicy, setTrustPolicy] = useState<TrustPolicy>('ask');
   const [configTarget, setConfigTarget] = useState<Installed | null>(null);
+  const [upgrade, setUpgrade] = useState<Installed | null>(null);
   const [localOpen, setLocalOpen] = useState(false);
   const [localPath, setLocalPath] = useState('');
   const [localDevLink, setLocalDevLink] = useState(false);
@@ -72,7 +124,7 @@ export function PluginsPage({ client, pluginPages = [], onNavigate, onPagesChang
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState('');
   const [failed, setFailed] = useState(false);
-  const reload = () => { installed.reload(); setInventoryRevision(v => v + 1); };
+  const reload = () => { installed.reload(); setInventoryRevision(v => v + 1); onPagesChanged?.(); };
   const reloadRef = useRef(reload);
   reloadRef.current = reload;
   const busy = submitting || !!jobId;
@@ -115,6 +167,10 @@ export function PluginsPage({ client, pluginPages = [], onNavigate, onPagesChang
   };
 
   const rows = installed.data?.items || [];
+  const watchEvents = activeTab === 'config' && rows.some(row => row.enabled && row.manifest.eventSubscriptions?.length);
+  const refreshPlugins = installed.reload;
+  usePollEvents(watchEvents, refreshPlugins);
+
   const needle = query.trim().toLocaleLowerCase();
   const matchText = (...parts: Array<string | undefined>) => !needle || parts.filter(Boolean).join(' ').toLocaleLowerCase().includes(needle);
   const installedItems = rows.filter(row => matchText(row.manifest.id, row.manifest.name, row.manifest.description));
@@ -166,7 +222,7 @@ export function PluginsPage({ client, pluginPages = [], onNavigate, onPagesChang
         <div className="dsh-plugin-tabpanel">
           <OfficialPlugins
             client={client}
-            pluginPages={pluginPages}
+            pluginPages={pluginPages.filter(page => page.kind !== 'community')}
             onNavigate={onNavigate}
             onChanged={() => { setInventoryRevision(v => v + 1); onPagesChanged?.(); }}
           />
@@ -174,7 +230,7 @@ export function PluginsPage({ client, pluginPages = [], onNavigate, onPagesChang
           <section className="dsh-plugin-group dsh-mcp-group" aria-label="MCP 服务与工具插件">
             <div className="dsh-group-bar">
               <div className="dsh-group-bar-title">
-                <h3>MCP 服务与工具插件</h3>
+                <h3>MCP 服务与社区插件</h3>
                 <span>已配置 {rows.length} · 启用 {rows.filter(row => row.enabled).length}</span>
               </div>
               <div className="dsh-group-bar-actions">
@@ -194,6 +250,7 @@ export function PluginsPage({ client, pluginPages = [], onNavigate, onPagesChang
               <div className="dsh-pcard-list">
                 {installedItems.map(row => {
                   const rtTag = runtimeLabel(row.manifest.runtime?.kind, row.manifest.runtime?.transport);
+                  const communityPage = pluginPages.find(page => page.kind === 'community' && page.owner === row.id);
                   const missingCount = row.missingRequiredConfig?.length || 0;
                   return (
                     <article className="dsh-pcard" key={row.id}>
@@ -211,13 +268,16 @@ export function PluginsPage({ client, pluginPages = [], onNavigate, onPagesChang
                           </div>
                           <span className="dsh-pcard-desc">
                             {row.manifest.description ? `${row.manifest.description} · ` : ''}
-                            v{row.manifest.version} · {row.tools.length} 个工具{(row.skillCount || 0) > 0 ? ` · ${row.skillCount} 份 Skill` : ''} · {trustLabels[row.trustPolicy || 'ask']}
+                            v{row.manifest.version} · {row.tools.length} 个工具{(row.skillCount || 0) > 0 ? ` · ${row.skillCount} 份 Skill` : ''}{(row.tools.length > 0 || !row.manifest.eventSubscriptions?.length) && ` · ${trustLabels[row.trustPolicy || 'ask']}`}
                           </span>
                         </div>
                         <div className="dsh-pcard-trailing">
                           <button type="button" className="dsh-ghost-btn" onClick={() => setDetail(row)}>详情</button>
+                          {communityPage && onNavigate && <button type="button" className="dsh-ghost-btn" onClick={() => onNavigate(communityPage.id)}>打开页面</button>}
                           {row.hasConfigSchema && <button type="button" className="dsh-ghost-btn" disabled={busy} onClick={() => setConfigTarget(row)}>配置</button>}
-                          <button type="button" className="dsh-ghost-btn" disabled={busy} onClick={() => { setTrust(row); setTrustPolicy(row.trustPolicy || 'ask'); }}>信任策略</button>
+                          {(row.tools.length > 0 || !row.manifest.eventSubscriptions?.length) &&
+                            <button type="button" className="dsh-ghost-btn" disabled={busy} onClick={() => { setTrust(row); setTrustPolicy(row.trustPolicy || 'ask'); }}>信任策略</button>}
+                          {!row.devLink && <button type="button" className="dsh-ghost-btn" disabled={busy || row.busy} onClick={() => setUpgrade(row)}>本地升级</button>}
                           {row.devLink && <button type="button" className="dsh-ghost-btn" disabled={busy || row.busy} onClick={() => void run({ action: 'plugin.reload', id: row.id })}>重载</button>}
                           {row.enabled
                             ? <button type="button" className="dsh-ghost-btn" disabled={busy} onClick={() => void run({ action: 'plugin.disable', id: row.id })}>停用</button>
@@ -244,6 +304,10 @@ export function PluginsPage({ client, pluginPages = [], onNavigate, onPagesChang
                           </button>
                         </div>
                       </div>
+                      {!!row.manifest.eventSubscriptions?.length && <div className="dsh-pcard-notes">
+                        <span>后台订阅 · {eventNames(row.manifest)}</span>
+                        {row.enabled && <EventReceipt status={row.eventStatus} />}
+                      </div>}
                       {row.error && <div className="dsh-pcard-notes"><Notice error>{row.error}</Notice></div>}
                     </article>
                   );
@@ -291,7 +355,7 @@ export function PluginsPage({ client, pluginPages = [], onNavigate, onPagesChang
             {tool.annotations?.openWorldHint === true && <span>插件声明访问外部资源</span>}
             <span>{tool.requiresConfirmation === false ? '按插件策略自动允许' : '需要确认'}</span>
           </div>
-        </div>) : <p className="muted">启用时读取工具列表</p>}
+        </div>) : <p className="muted">{detail.enabled ? '没有工具' : '启用时读取工具列表'}</p>}
         <label>安装内容校验值<input readOnly value={detail.digest} /></label>
       </div></Modal>}
 
@@ -336,15 +400,20 @@ export function PluginsPage({ client, pluginPages = [], onNavigate, onPagesChang
           </>}
         <p>当前信任策略为{trustLabels[enable.trustPolicy || 'ask']}，可在卡片的“信任策略”中修改。</p>
         {(enable.missingRequiredConfig?.length || 0) > 0 && <Notice error>该插件还有 {enable.missingRequiredConfig!.length} 项必填配置尚未填写，请先完成配置再启用。<button type="button" onClick={() => { const target = enable; setEnable(null); setConfigTarget(target); }}>去配置</button></Notice>}
+        {!!enable.manifest.eventSubscriptions?.length && <Notice>
+          启用后会自动向上述服务发送{eventNames(enable.manifest)}通知。内容仅含事件编号、类型、时间和结束状态。插件可返回一行状态文字。
+        </Notice>}
         <ul>{enable.manifest.permissions.map(p => <li key={p}>{p}</li>)}</ul>
         <div className="form-actions"><button type="button" onClick={() => setEnable(null)}>取消</button><button className="primary" disabled={busy || (enable.missingRequiredConfig?.length || 0) > 0}>信任并启用</button></div>
       </form></Modal>}
+
+      {upgrade && <LocalUpgrade client={client} id={upgrade.id} name={upgrade.manifest.name} onClose={() => setUpgrade(null)} onCommit={run} />}
 
       {configTarget && <PluginConfigModal client={client} pluginId={configTarget.id} pluginName={configTarget.manifest.name}
         onClose={() => setConfigTarget(null)}
         onSaved={() => { setConfigTarget(null); setFailed(false); setMessage('插件配置已保存。'); reload(); }} />}
 
-      {localOpen && <Modal title={localDevLink ? '开发模式链接本地插件' : '安装本地工具插件'} onClose={() => setLocalOpen(false)}><form className="form-stack" onSubmit={e => { e.preventDefault(); void run({ action: localDevLink ? 'plugin.link_dev' : 'plugin.install', path: localPath }); setLocalOpen(false); }}>
+      {localOpen && <Modal title={localDevLink ? '开发模式链接本地插件' : '安装本地插件包'} onClose={() => setLocalOpen(false)}><form className="form-stack" onSubmit={e => { e.preventDefault(); void run({ action: localDevLink ? 'plugin.link_dev' : 'plugin.install', path: localPath }); setLocalOpen(false); }}>
         <label>{localDevLink ? '插件源码文件夹绝对路径' : '插件文件夹或 ZIP 绝对路径'}<input required value={localPath} onChange={e => setLocalPath(e.target.value)} placeholder="E:\workspace\my-plugin" /></label>
         <label className="check"><input type="checkbox" checked={localDevLink} onChange={e => setLocalDevLink(e.target.checked)} /><span>开发模式链接（直接指向本地源码目录，修改后可一键重载；移除链接不会删除源文件夹）</span></label>
         <p className="muted">包根目录需包含 plugin.json（可附带 SKILL.md）。登记完成后默认停用，核对后启用。</p>

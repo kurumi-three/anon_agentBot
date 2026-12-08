@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import threading
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from ..config import load_app_config
 from personai.common.log import get_logger
@@ -42,7 +42,8 @@ def _clip(text: str, limit: int) -> str:
     return value if len(value) <= limit else value[: limit - 1] + "…"
 
 
-def notify(title: str, body: str = "", *, force: bool = False) -> bool:
+def notify(title: str, body: str = "", *, force: bool = False,
+           action: Optional[Callable[[], None]] = None) -> bool:
     """发一条系统通知。返回是否真的发出去了。
 
     force=True 用于用户显式要求的提醒（绕过 notifications.enabled）。
@@ -56,12 +57,15 @@ def notify(title: str, body: str = "", *, force: bool = False) -> bool:
     if tray is None:
         _log.info("通知（托盘未就绪，仅记录）：%s %s", clean_title, clean_body)
         return False
-    show = getattr(tray, "show_message", None)
+    show = getattr(tray, "show_action_message" if action is not None else "show_message", None)
     if not callable(show):
         _log.warning("托盘不支持通知")
         return False
     try:
-        show(clean_title, clean_body)
+        if action is None:
+            show(clean_title, clean_body)
+        else:
+            show(clean_title, clean_body, action)
     except Exception as exc:  # noqa: BLE001 — 通知失败绝不影响调用方
         _log.warning("发送通知失败: %s", exc)
         return False

@@ -3,7 +3,7 @@ import type { AdminClient } from './api';
 import { Empty, Modal, Notice, ResourceStatus, useResource } from './common';
 import { Icon } from './icons';
 import { ConfigPage } from './ManagementPages';
-import type { PluginPage } from './navigation';
+import type { OfficialPluginPage } from './navigation';
 import { confirmAction } from '../components/ConfirmDialog';
 
 type Warning = { code: string; message: string };
@@ -31,7 +31,7 @@ export function officialState(row: OfficialPlugin): { label: string; tone: strin
 
 export function OfficialPlugins({ client, pluginPages = [], query = '', onNavigate, onChanged }: {
   client: AdminClient;
-  pluginPages?: PluginPage[];
+  pluginPages?: OfficialPluginPage[];
   query?: string;
   onNavigate?: (page: string) => void;
   onChanged?: () => void;

@@ -1,9 +1,11 @@
-"""Synchronous single-level work delegated by a desktop Agent turn."""
+"""Single-level child sessions scoped to the lifetime and budget of one parent turn."""
 from __future__ import annotations
 
 import json
 import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
@@ -87,11 +89,19 @@ class Delegation:
         return ""
 
 
+@dataclass
+class _ReadBatch:
+    executor: ThreadPoolExecutor
+    cancel: threading.Event = field(default_factory=threading.Event)
+    futures: list[Future] = field(default_factory=list)
+
+
 class Subagents:
     def __init__(self, host):
         self._host = host
         self._lock = threading.Lock()
         self._active: set[str] = set()
+        self._batches: dict[tuple[str, str], _ReadBatch] = {}
 
     def spec(self, request, plan, *, remaining_rounds: Callable[[], Optional[int]] | None = None,
              budget: DelegationBudget | None = None) -> ToolSpec:
@@ -103,6 +113,17 @@ class Subagents:
             usage.used_rounds += 1
 
         def run(args, stopped):
+            if "tasks" in args or "collect" in args:
+                key = (request.session_id, request.turn_id)
+                if tool_context.current() != key:
+                    return ToolResult(False, "", "委派工具所属轮次已改变。")
+                if set(args) == {"collect"} and args["collect"] is True:
+                    return self._collect(key, stopped)
+                tasks = args.get("tasks")
+                if (set(args) != {"tasks"} or not isinstance(tasks, list) or not 1 <= len(tasks) <= 3
+                        or any(not isinstance(t, str) or not t.strip() or len(t) > 6000 for t in tasks)):
+                    return ToolResult(False, "", "请传入 1 至 3 个只读 tasks，或单独传 collect=true 收取本轮结果。")
+                return self._start_batch(request, plan, tasks, stopped, usage, remaining_rounds)
             task = args.get("task")
             if not isinstance(task, str) or not task.strip() or len(task) > 6000 or set(args) - {"task", "review_model"}:
                 return ToolResult(False, "", "请提供 1 至 6000 字符的子任务说明。")
@@ -140,18 +161,105 @@ class Subagents:
             name="spawn_subagent", display_name="委派子任务",
             description="把独立调研或批处理交给一个有独立上下文的子任务，同步等待并取得摘要及产物引用。"
                         "继承父任务剩余轮次，同轮委派累计最多运行 10 分钟。预算耗尽时返回已有进度和停止原因。"
-                        "在 task 中给出所需路径、目标和验收标准。简单查询直接使用对应工具。"
+                        "task 同步执行。用 tasks 数组在后台并行启动 1 至 3 个只读子任务，主任务可继续工作。"
+                        "完成答复前，用 collect=true 等待并收取这批回执。三个参数 task、tasks、collect 只选其一。"
                         "用户点名审查模型时用 review_model 指定，向它提供待审文件或改动及原始要求。",
             parameters={"type": "object", "properties": {
                             "task": {"type": "string", "maxLength": 6000},
+                            "tasks": {"type": "array", "items": {"type": "string", "maxLength": 6000},
+                                      "minItems": 1, "maxItems": 3, "description": "需要并行执行的独立只读任务。"},
+                            "collect": {"type": "boolean", "description": "传 true 等待并收取后台批次结果。"},
                             "review_model": {"type": "string", "description": "只读审查用的已启用语言模型配置 ID、配置名称或模型名。省略时按普通子任务委派。"},
                         },
-                        "required": ["task"], "additionalProperties": False},
+                        "additionalProperties": False},
             capabilities=ToolCapabilities(), untrusted_output=True, remote_guest_allowed=False,
             handler=lambda args: run(args, lambda: False), cancellable_handler=run,
         )
 
-    def _run(self, request, plan, task, stopped, *, max_rounds, seconds, record_step, review: ModelConfig | None = None):
+    def _start_batch(self, request, plan, tasks, stopped, usage, remaining_rounds):
+        key = (request.session_id, request.turn_id)
+        count = len(tasks)
+        with self._lock:
+            if request.session_id in self._active:
+                return ToolResult(False, "", "已有子任务在运行，请先收取上一批回执。")
+            cap = plan.max_rounds if plan.max_rounds is not None else DEFAULT_SUBAGENT_ROUNDS
+            rounds = cap - usage.used_rounds
+            remaining = remaining_rounds() if remaining_rounds else None
+            if remaining is not None:
+                rounds = min(rounds, remaining)
+            seconds = (DELEGATION_SECONDS - usage.used_seconds) / count
+            if rounds < count or seconds <= 0 or stopped():
+                return ToolResult(False, "", "subagent_budget_exhausted: 当前额度不足以启动这批任务。")
+            batch = _ReadBatch(ThreadPoolExecutor(max_workers=count, thread_name_prefix="subagent-read"))
+            self._active.add(key[0])
+            self._batches[key] = batch
+
+            def step():
+                with self._lock:
+                    usage.used_rounds += 1
+
+            def work(task, allowance):
+                started = time.monotonic()
+                try:
+                    result = self._run(request, plan, task.strip(), lambda: batch.cancel.is_set() or stopped(),
+                                       max_rounds=allowance, seconds=seconds, record_step=step, read_only=True)
+                    return result, turn_tainted()
+                except Exception as exc:
+                    return ToolResult(False, "", f"子任务执行失败（{type(exc).__name__}）。"), turn_tainted()
+                finally:
+                    with self._lock:
+                        usage.used_seconds += time.monotonic() - started
+
+            try:
+                for index, task in enumerate(tasks):
+                    allowance = rounds // count + int(index < rounds % count)
+                    batch.futures.append(batch.executor.submit(copy_context().run, work, task, allowance))
+            except Exception:
+                batch.cancel.set()
+                # Started workers acquire this lock while recording their final usage.
+                # Leave the batch owned by this turn until collect or settlement.
+                raise
+        return ToolResult(True, f"已启动 {count} 个后台只读子任务。本轮结束前调用 collect=true 收取回执。")
+
+    def _collect(self, key, stopped):
+        with self._lock:
+            batch = self._batches.get(key)
+        if batch is None:
+            return ToolResult(False, "", "本轮没有待收取的后台子任务。")
+        while wait(batch.futures, timeout=0.1).not_done:
+            if stopped():
+                batch.cancel.set()
+        try:
+            receipts = []
+            for index, future in enumerate(batch.futures):
+                result, tainted = future.result()
+                if tainted:
+                    mark_tainted()
+                try:
+                    receipt = json.loads(result.content)
+                except ValueError:
+                    receipt = {"summary": result.error or result.content}
+                receipts.append({"index": index + 1, "ok": result.ok, "receipt": receipt})
+            # Partial results remain available when a sibling failed.
+            return ToolResult(True, json.dumps(receipts, ensure_ascii=False))
+        finally:
+            self.close_batch(*key)
+
+    def close_batch(self, session_id, turn_id):
+        key = (session_id, turn_id)
+        with self._lock:
+            batch = self._batches.get(key)
+            if batch is None:
+                return
+            batch.cancel.set()
+        batch.executor.shutdown(wait=True)
+        with self._lock:
+            if self._batches.get(key) is batch:
+                del self._batches[key]
+                self._active.discard(session_id)
+
+    def _run(self, request, plan, task, stopped, *, max_rounds, seconds, record_step,
+             review: ModelConfig | None = None, read_only: bool = False):
         parent = self._host.get_session(request.session_id)
         if not parent or parent.get("parent_session_id") or stopped():
             return ToolResult(False, "", "父任务已停止或不能继续委派。")
@@ -159,7 +267,7 @@ class Subagents:
         def expired():
             return stopped() or time.monotonic() >= deadline
 
-        allowed_tools = REVIEW_TOOLS if review else TOOLS
+        allowed_tools = REVIEW_TOOLS if review or read_only else TOOLS
         grant = Delegation(request.session_id, request.turn_id, request.workspace_root,
                            {s.name: s for s in plan.registry.list_specs() if s.name in allowed_tools},
                            expired, max_rounds, turn_tainted(), deadline, review)
@@ -184,6 +292,8 @@ class Subagents:
 
         prompt = "完成交给你的子任务，用简短摘要说明结果、证据和未完成事项。"
         spec = {"runtimeKind": "chat_api", "approvalAvailable": False, "pauseOnToolBudget": True}
+        if read_only:
+            prompt = "只读调查交给你的子任务，简要报告结论、证据以及未核实的部分。"
         if review:
             prompt = "独立审查交付内容，对照原始要求核对证据，报告具体问题、文件位置和未验证项。"
             spec["reviewModel"] = {"providerId": review.provider_id, "model": review.model}

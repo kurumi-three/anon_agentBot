@@ -233,7 +233,8 @@ def run_headless(argv: list[str] | None = None) -> int:
     lifecycle.add("任务运行时", coordinator.shutdown)
     lifecycle.add("内置服务插件", application_plugins.shutdown)
     lifecycle.add("本地向量服务", local_embeddings.stop)
-    from personai.plugins.manager import shutdown_plugins
+    from personai.common.event_bus import get_event_bus
+    from personai.plugins.manager import get_plugin_manager, shutdown_plugins
 
     lifecycle.add("插件进程", shutdown_plugins)
     lifecycle.add("实例锁", lock.release)
@@ -248,6 +249,7 @@ def run_headless(argv: list[str] | None = None) -> int:
         return 1
 
     for name, start in (
+        ("社区插件事件", lambda: get_plugin_manager().start_events(get_event_bus())),
         ("本地向量服务", local_embeddings.start_background),
         ("内置服务插件", application_plugins.start_background),
         ("定时委托心跳", headless_scheduler.start),
