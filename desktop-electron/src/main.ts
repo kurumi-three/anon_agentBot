@@ -843,6 +843,14 @@ function registerIpcHandlers(): void {
     applyPetPassthrough(enabled);
   });
 
+  ipcMain.on('personai:pet-set-fullscreen-hide', (_event, enabled: boolean) => {
+    applyPetFullscreenHide(enabled);
+  });
+
+  ipcMain.on('personai:quit-app', () => {
+    void quitCleanly(0);
+  });
+
   ipcMain.on('personai:pet-drag-start', () => {
     if (!petWindow || petWindow.isDestroyed()) return;
     dragOriginCursor = screen.getCursorScreenPoint();

@@ -8,9 +8,24 @@ import {
   type ActiveLive2DModel,
   type CompanionCommand,
   type PetBubble,
+  type PetChatModelsSelection,
   type PetThemeSnapshot,
   type PetUploadedAttachment,
 } from './types';
+
+type ActivePopover = 'none' | 'model' | 'more' | 'context';
+
+const PET_ACTION_CHIPS: Array<{ label: string; cmd: CompanionCommand }> = [
+  { label: '挥手', cmd: { action: 'waving' } },
+  { label: '雀跃', cmd: { action: 'cheerful', emotion: 'happy' } },
+  { label: '认真', cmd: { emotion: 'serious' } },
+  { label: '害羞', cmd: { emotion: 'shy' } },
+  { label: '点头', cmd: { action: 'nod' } },
+  { label: '摇头', cmd: { action: 'shake' } },
+  { label: '歪头', cmd: { action: 'tilt' } },
+];
+
+const PET_SCALE_PRESETS = [0.75, 1.0, 1.25, 1.5] as const;
 
 const DRAG_THRESHOLD_PX = 6;
 const HALF_BODY_DOCK_CROP = 0.42;
@@ -203,6 +218,8 @@ export function PetApp() {
 
   const [model, setModel] = useState<ActiveLive2DModel | null>(null);
   const [modelLabel, setModelLabel] = useState('');
+  const [chatModels, setChatModels] = useState<PetChatModelsSelection | null>(null);
+  const [activeToggles, setActiveToggles] = useState<string[]>([]);
   const [live2dReady, setLive2dReady] = useState(false);
   const [halfBodyDock, setHalfBodyDock] = useState(false);
   const [scale, setScale] = useState(1.0);
@@ -210,13 +227,16 @@ export function PetApp() {
   const [lastFailedText, setLastFailedText] = useState<string | null>(null);
   const [hoverSprite, setHoverSprite] = useState(false);
   const [passthroughMode, setPassthroughMode] = useState(false);
+  const [fullscreenHide, setFullscreenHide] = useState(true);
   const [ghosted, setGhosted] = useState(false);
   const [dropActive, setDropActive] = useState(false);
   const [badgeToast, setBadgeToast] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [chatHeight, setChatHeight] = useState(CHAT_DEFAULT_H);
   const [showAllHistory, setShowAllHistory] = useState(false);
-  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [activePopover, setActivePopover] = useState<ActivePopover>('none');
+  const activePopoverRef = useRef<ActivePopover>('none');
+  activePopoverRef.current = activePopover;
   const [draft, setDraft] = useState('');
   const [pendingAttachments, setPendingAttachments] = useState<PetUploadedAttachment[]>([]);
   const [sending, setSending] = useState(false);
@@ -319,16 +339,41 @@ export function PetApp() {
     host?.setIgnoreMouse?.(effective);
   }, [host]);
 
+  const refreshChatModels = useCallback(async () => {
+    const client = clientRef.current;
+    if (!client) return;
+    const sel = await client.fetchChatModels();
+    if (!sel) return;
+    setChatModels(sel);
+    const cur = sel.current;
+    if (cur) {
+      setModelLabel([cur.name, cur.model].map(s => s.trim()).filter(Boolean).join(' / '));
+    }
+  }, []);
+
+  const handleSelectModel = useCallback(async (providerId: string) => {
+    const client = clientRef.current;
+    const rev = chatModels?.revision || '';
+    if (!client || !providerId) return;
+    setActivePopover('none');
+    const res = await client.selectChatModel(providerId, rev);
+    if (!res.ok) {
+      pushNotice({ text: res.error || '切换模型失败', tone: 'error' }, 4500);
+      return;
+    }
+    await refreshChatModels();
+    showBadgeToast(workingRef.current ? '模型已切换，下轮生效' : '模型已切换', 1800);
+  }, [chatModels?.revision, pushNotice, refreshChatModels, showBadgeToast]);
+
   const reloadActiveModel = useCallback(async (force = false) => {
     const client = clientRef.current;
     const stage = stageRef.current;
     if (!client || !stage) return;
 
-    const [desc, chatModel] = await Promise.all([
+    const [desc] = await Promise.all([
       client.fetchActiveModel(),
-      client.fetchCurrentChatModelLabel(),
+      refreshChatModels(),
     ]);
-    if (chatModel) setModelLabel(chatModel);
     if (!desc) return;
     setModel(desc);
     applyThemeVars(desc.theme);
@@ -427,7 +472,7 @@ export function PetApp() {
         msgEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
       });
     } else {
-      setMoreMenuOpen(false);
+      setActivePopover('none');
       setShowAllHistory(false);
     }
   }, [chatOpen, visibleMessages.length, streamingReply]);
@@ -452,8 +497,9 @@ export function PetApp() {
     hitMaskRef.current = hitMask;
 
     const stage = new Live2DStageController(canvas, {
-      onLoaded: (desc, activeToggles) => {
+      onLoaded: (desc, loadedToggles) => {
         setLive2dReady(true);
+        setActiveToggles(loadedToggles);
         void client.reportCapabilities({
           available: true,
           live2d: true,
@@ -461,7 +507,7 @@ export function PetApp() {
           emotions: desc.profile?.emotions || [],
           expressions: desc.profile?.expressions || [],
           toggles: desc.profile?.toggles || [],
-          active_toggles: activeToggles,
+          active_toggles: loadedToggles,
           scale: desc.scale,
           half_body_dock: desc.halfBodyDock,
         });
@@ -508,6 +554,7 @@ export function PetApp() {
       if (evt.type === 'companion.command') {
         const cmd = payload as CompanionCommand & { audio_url?: string };
         const result = stage.applyCommand(cmd);
+        setActiveToggles(result.activeToggles);
         if (typeof result.scaleChanged === 'number') {
           setScale(result.scaleChanged);
           host?.setScale?.(result.scaleChanged);
@@ -680,6 +727,9 @@ export function PetApp() {
       if (typeof info?.passthrough === 'boolean') {
         setPassthroughMode(info.passthrough);
       }
+      if (typeof info?.fullscreenHide === 'boolean') {
+        setFullscreenHide(info.fullscreenHide);
+      }
     }).catch(() => undefined);
 
     client.startEvents();
@@ -838,16 +888,31 @@ export function PetApp() {
 
     const onContextMenu = (event: MouseEvent) => {
       event.preventDefault();
-      host?.showContextMenu?.();
+      setActivePopover(cur => (cur === 'context' ? 'none' : 'context'));
+      setIgnoreMouse(false);
+    };
+
+    const onWindowMouseDown = (event: MouseEvent) => {
+      if (activePopoverRef.current === 'none') return;
+      const target = event.target as HTMLElement | null;
+      if (target && target.closest('[data-pet-popover="1"]')) return;
+      setActivePopover('none');
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && chatOpenRef.current) {
-        setChatOpen(false);
+      if (event.key === 'Escape') {
+        if (activePopoverRef.current !== 'none') {
+          setActivePopover('none');
+          return;
+        }
+        if (chatOpenRef.current) {
+          setChatOpen(false);
+        }
       }
     };
 
     window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mousedown', onWindowMouseDown);
     window.addEventListener('mouseup', onMouseUp);
     window.addEventListener('mouseleave', onMouseLeave);
     window.addEventListener('wheel', onWheel, { passive: false });
@@ -855,6 +920,7 @@ export function PetApp() {
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mousedown', onWindowMouseDown);
       window.removeEventListener('mouseup', onMouseUp);
       window.removeEventListener('mouseleave', onMouseLeave);
       window.removeEventListener('wheel', onWheel);
@@ -1010,8 +1076,59 @@ export function PetApp() {
 
   const shortStatus = working ? '思考中…' : '就绪';
   const statusTooltip = modelLabel
-    ? `${assistantName} · ${shortStatus}（当前模型：${modelLabel}）`
-    : `${assistantName} · ${shortStatus}`;
+    ? `${assistantName} · ${shortStatus}（当前模型：${modelLabel}，点击铭牌可快速切换）`
+    : `${assistantName} · ${shortStatus}（点击铭牌切换模型）`;
+
+  const availableToggles = model?.profile?.toggles || [];
+
+  const triggerOutfitToggle = (exprName: string) => {
+    const isOn = activeToggles.includes(exprName);
+    const cmd: CompanionCommand = isOn ? { disable_toggles: [exprName] } : { enable_toggles: [exprName] };
+    const result = stageRef.current?.applyCommand(cmd);
+    if (result) setActiveToggles(result.activeToggles);
+    void clientRef.current?.dispatchControl(cmd);
+  };
+
+  const resetOutfits = () => {
+    const cmd: CompanionCommand = { reset_toggles: true };
+    const result = stageRef.current?.applyCommand(cmd);
+    if (result) setActiveToggles(result.activeToggles);
+    void clientRef.current?.dispatchControl(cmd);
+  };
+
+  const applyScalePreset = (nextScale: number) => {
+    setScale(nextScale);
+    host?.setScale?.(nextScale);
+    void clientRef.current?.dispatchControl({ scale: nextScale });
+  };
+
+  const renderInlineModels = () => {
+    const choices = chatModels?.choices || [];
+    const selectedId = chatModels?.selectedProviderId || '';
+    if (choices.length === 0) {
+      return <div className="pet-popover-empty">暂无可用聊天模型</div>;
+    }
+    return (
+      <div className="pet-model-list">
+        {choices.map((item) => {
+          const selected = item.id === selectedId;
+          const showProvider = Boolean(item.name && item.name !== item.model);
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className={'pet-model-row' + (selected ? ' is-selected' : '')}
+              onClick={() => void handleSelectModel(item.id)}
+            >
+              <span className="pet-model-check" aria-hidden="true">{selected ? '✓' : ''}</span>
+              <span className="pet-model-name" title={item.model}>{item.model}</span>
+              {showProvider && <span className="pet-model-badge">{item.name}</span>}
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
 
   const showTopBadge = !chatOpen && (Boolean(badgeToast) || hoverSprite);
 
@@ -1151,15 +1268,203 @@ export function PetApp() {
         </div>
       </div>
 
-      {/* 3. 页脚：二次元对话框 / Galgame 铭牌风（骑边铭牌 + 圆形微钮 + 一体化对话底板） */}
+      {/* 右键立绘轻卡片弹层（方案 1：快捷格 + 动作/装扮不关闭 Chips + 偏好缩放） */}
+      {activePopover === 'context' && (
+        <div className="pet-context-card" data-pet-ui="1" data-pet-popover="1" role="dialog" aria-label="桌宠快捷面板">
+          <div className="pet-quick-tiles">
+            <button
+              type="button"
+              className={'pet-quick-tile' + (chatOpen ? ' is-active' : '')}
+              onClick={() => {
+                setActivePopover('none');
+                setChatOpen(v => !v);
+              }}
+            >
+              💬 {chatOpen ? '收起对话' : '展开对话'}
+            </button>
+            <button
+              type="button"
+              className="pet-quick-tile"
+              onClick={() => {
+                setActivePopover('none');
+                host?.openWorkbench?.(activeSessionRef.current || undefined);
+              }}
+            >
+              🧭 工作台
+            </button>
+            <button
+              type="button"
+              className={'pet-quick-tile' + (passthroughMode ? ' is-active' : '')}
+              onClick={() => {
+                setActivePopover('none');
+                host?.setPassthrough?.(!passthroughMode);
+              }}
+            >
+              👻 {passthroughMode ? '穿透中' : '穿透'}
+            </button>
+          </div>
+
+          <div className="pet-popover-sep" />
+          <div className="pet-popover-section">✨ 互动动作 · {assistantName}</div>
+          <div className="pet-chip-grid">
+            {PET_ACTION_CHIPS.map(item => (
+              <button
+                key={item.label}
+                type="button"
+                className="pet-chip"
+                onClick={() => {
+                  stageRef.current?.applyCommand(item.cmd);
+                }}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          {availableToggles.length > 0 && (
+            <>
+              <div className="pet-popover-sep" />
+              <div className="pet-popover-head-row">
+                <span className="pet-popover-section">🎀 装扮配件</span>
+                <button type="button" className="pet-popover-link" onClick={resetOutfits}>
+                  恢复默认
+                </button>
+              </div>
+              <div className="pet-chip-grid">
+                {availableToggles.slice(0, 12).map((expr) => {
+                  const active = activeToggles.includes(expr);
+                  return (
+                    <button
+                      key={expr}
+                      type="button"
+                      className={'pet-chip' + (active ? ' is-active' : '')}
+                      onClick={() => triggerOutfitToggle(expr)}
+                    >
+                      {active ? `${expr} ✓` : expr}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+
+          <div className="pet-popover-sep" />
+          <div className="pet-popover-section">显示与偏好</div>
+          <div className="pet-chip-grid is-two-col">
+            <button
+              type="button"
+              className={'pet-chip' + (halfBodyDock ? ' is-active' : '')}
+              onClick={() => {
+                const next = !halfBodyDock;
+                setHalfBodyDock(next);
+                void clientRef.current?.dispatchControl({ half_body_dock: next });
+              }}
+            >
+              📐 半身贴底
+            </button>
+            <button
+              type="button"
+              className={'pet-chip' + (fullscreenHide ? ' is-active' : '')}
+              onClick={() => {
+                const next = !fullscreenHide;
+                setFullscreenHide(next);
+                host?.setFullscreenHide?.(next);
+              }}
+            >
+              🛡 全屏隐藏
+            </button>
+          </div>
+          <div className="pet-scale-row">
+            {PET_SCALE_PRESETS.map((preset) => {
+              const active = Math.abs(scale - preset) < 0.04;
+              return (
+                <button
+                  key={preset}
+                  type="button"
+                  className={'pet-scale-chip' + (active ? ' is-active' : '')}
+                  onClick={() => applyScalePreset(preset)}
+                >
+                  {Math.round(preset * 100)}%
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="pet-popover-sep" />
+          <button
+            type="button"
+            className="pet-card-row"
+            onClick={() => {
+              setActivePopover('none');
+              host?.openSettings?.('appearance');
+            }}
+          >
+            <span>🎨</span><span>桌宠形象与设置…</span>
+          </button>
+          <div className="pet-card-foot-row">
+            <button
+              type="button"
+              className="pet-card-row"
+              onClick={() => {
+                setActivePopover('none');
+                host?.hidePet?.();
+              }}
+            >
+              <span>👁</span><span>隐藏桌宠</span>
+            </button>
+            <button
+              type="button"
+              className="pet-card-row is-danger"
+              onClick={() => {
+                setActivePopover('none');
+                host?.quitApp?.();
+              }}
+            >
+              <span>⏻</span><span>退出</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 3. 页脚：二次元对话框 / Galgame 铭牌风（点铭牌直接切模型 + 圆形微钮 + 一体化对话底板） */}
       {chatOpen && (
         <div className="pet-footer" data-pet-ui="1">
           <div className="pet-vn-header">
-            <div className={'pet-nameplate' + (working ? ' is-working' : '')} title={statusTooltip}>
-              <span className="pet-nameplate-dot" aria-hidden="true" />
-              <span className="pet-nameplate-name">{assistantName}</span>
-              <span className="pet-nameplate-sep" aria-hidden="true">·</span>
-              <span className="pet-nameplate-state">{shortStatus}</span>
+            <div className="pet-nameplate-wrap" data-pet-popover="1">
+              <button
+                type="button"
+                className={'pet-nameplate' + (working ? ' is-working' : '') + (activePopover === 'model' ? ' is-open' : '')}
+                title={statusTooltip}
+                onClick={() => {
+                  const next: ActivePopover = activePopover === 'model' ? 'none' : 'model';
+                  setActivePopover(next);
+                  if (next === 'model') void refreshChatModels();
+                }}
+              >
+                <span className="pet-nameplate-dot" aria-hidden="true" />
+                <span className="pet-nameplate-name">{assistantName}</span>
+                <span className="pet-nameplate-sep" aria-hidden="true">·</span>
+                <span className="pet-nameplate-state">{shortStatus}</span>
+                <span className="pet-nameplate-caret" aria-hidden="true">▾</span>
+              </button>
+
+              {activePopover === 'model' && (
+                <div className="pet-popover-card is-left" role="menu" aria-label="切换默认模型">
+                  <div className="pet-popover-section">切换默认模型</div>
+                  {renderInlineModels()}
+                  <div className="pet-popover-sep" />
+                  <button
+                    type="button"
+                    className="pet-card-row"
+                    onClick={() => {
+                      setActivePopover('none');
+                      host?.openSettings?.('models');
+                    }}
+                  >
+                    <span>⚙</span><span>模型设置…</span>
+                  </button>
+                </div>
+              )}
             </div>
             <span className="pet-status-spacer" />
             <div className="pet-vn-actions">
@@ -1181,78 +1486,57 @@ export function PetApp() {
               >
                 {showAllHistory ? '↓' : '↑'}
               </button>
-              <div className="pet-more-wrap">
+              <div className="pet-more-wrap" data-pet-popover="1">
                 <button
                   type="button"
-                  className="pet-icon-btn"
-                  title="工作台续聊、模型、穿透与设置"
+                  className={'pet-icon-btn' + (activePopover === 'more' ? ' is-active' : '')}
+                  title="切换模型、工作台续聊与设置"
                   aria-label="更多操作"
-                  onClick={() => setMoreMenuOpen(v => !v)}
+                  onClick={() => {
+                    const next: ActivePopover = activePopover === 'more' ? 'none' : 'more';
+                    setActivePopover(next);
+                    if (next === 'more') void refreshChatModels();
+                  }}
                 >
                   •••
                 </button>
-                {moreMenuOpen && (
-                  <div className="pet-more-menu" role="menu">
-                    {modelLabel && (
-                      <>
-                        <div className="pet-more-model" title={modelLabel}>当前模型：{modelLabel}</div>
-                        <div className="pet-more-sep" />
-                      </>
-                    )}
+                {activePopover === 'more' && (
+                  <div className="pet-popover-card is-right" role="menu" aria-label="对话更多操作">
+                    <div className="pet-popover-section">当前模型</div>
+                    {renderInlineModels()}
+                    <div className="pet-popover-sep" />
                     <button
                       type="button"
-                      role="menuitem"
+                      className="pet-card-row"
                       onClick={() => {
-                        setMoreMenuOpen(false);
+                        setActivePopover('none');
                         host?.openWorkbench?.(activeSessionRef.current || undefined);
                       }}
                     >
-                      在工作台继续对话
+                      <span>🧭</span><span>在工作台继续对话</span>
                     </button>
                     <button
                       type="button"
-                      role="menuitem"
+                      className="pet-card-row is-danger"
                       disabled={messages.length === 0 || working}
                       onClick={() => {
-                        setMoreMenuOpen(false);
+                        setActivePopover('none');
                         setMessages([]);
                         setActiveSessionId(null);
                       }}
                     >
-                      清空当前对话
+                      <span>🗑</span><span>清空当前对话</span>
                     </button>
+                    <div className="pet-popover-sep" />
                     <button
                       type="button"
-                      role="menuitem"
+                      className="pet-card-row"
                       onClick={() => {
-                        setMoreMenuOpen(false);
-                        const next = !halfBodyDock;
-                        setHalfBodyDock(next);
-                        void clientRef.current?.dispatchControl({ half_body_dock: next });
-                      }}
-                    >
-                      {halfBodyDock ? '✓ 半身贴底' : '半身贴底'}
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        host?.setPassthrough?.(!passthroughMode);
-                      }}
-                    >
-                      {passthroughMode ? '✓ 鼠标穿透（靠近半透明）' : '鼠标穿透（靠近半透明）'}
-                    </button>
-                    <div className="pet-more-sep" />
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMoreMenuOpen(false);
+                        setActivePopover('none');
                         host?.openSettings?.('general');
                       }}
                     >
-                      设置…
+                      <span>⚙</span><span>模型与系统设置…</span>
                     </button>
                   </div>
                 )}

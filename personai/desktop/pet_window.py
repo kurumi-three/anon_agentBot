@@ -36,7 +36,6 @@ from personai.desktop.chat_panel import ChatPanel
 from personai.config import get_companion_live2d_path, is_companion_live2d_enabled, load_app_config
 from personai.desktop.menu_style import (
     assistant_display_name,
-    create_styled_menu,
     current_palette,
 )
 from personai.desktop.pet_placeholder import PetPlaceholder
@@ -1324,112 +1323,68 @@ class PetWindow(QWidget):
             app.quit()
 
     def _show_pet_menu(self, global_pos) -> None:
-        menu = create_styled_menu(self, compact=True)
+        from personai.desktop.pet_popovers import PetContextPopover
 
-        server = menu.addAction("服务器桌宠…")
-        server.triggered.connect(lambda _checked=False: self.server_status_requested.emit())
-        act_chat = menu.addAction("收起对话" if self._chat_visible else "展开对话")
-        act_chat.triggered.connect(self.toggle_chat)
-        act_meeting = menu.addAction("打开工作台")
-        act_meeting.triggered.connect(self.meeting_requested.emit)
-        menu.addSeparator()
+        name = assistant_display_name()
 
-        anim_menu = create_styled_menu(menu, compact=True)
-        anim_menu.setTitle("互动动作")
         play_gesture = getattr(self.sprite, "play_gesture", None)
-        for label, anim_key in (
-            ("挥手", "waving"),
-            ("雀跃", "cheerful"),
-            ("认真", "serious"),
-            ("害羞", "shy"),
-        ):
-            item = anim_menu.addAction(label)
-            item.triggered.connect(lambda _checked=False, k=anim_key: self._play_temporary_animation(k, 1600))
+        actions = [
+            ("挥手", lambda: self._play_temporary_animation("waving", 1600)),
+            ("雀跃", lambda: self._play_temporary_animation("cheerful", 1600)),
+            ("认真", lambda: self._play_temporary_animation("serious", 1600)),
+            ("害羞", lambda: self._play_temporary_animation("shy", 1600)),
+        ]
         if callable(play_gesture):
-            anim_menu.addSeparator()
-            for label, g_key in (("点头", "nod"), ("摇头", "shake"), ("歪头", "tilt")):
-                item = anim_menu.addAction(label)
-                item.triggered.connect(lambda _checked=False, k=g_key: play_gesture(k))
-        menu.addMenu(anim_menu)
+            actions.extend([
+                ("点头", lambda: play_gesture("nod")),
+                ("摇头", lambda: play_gesture("shake")),
+                ("歪头", lambda: play_gesture("tilt")),
+            ])
 
         get_toggles = getattr(self.sprite, "available_toggles", None)
-        toggles = get_toggles() if callable(get_toggles) else []
-        if toggles:
-            outfit_menu = create_styled_menu(menu, compact=True)
-            outfit_menu.setTitle("装扮配件")
-            get_active = getattr(self.sprite, "active_toggles", None)
-            active_set = get_active() if callable(get_active) else set()
-            set_toggle = getattr(self.sprite, "set_toggle_expression", None)
+        toggles = list(get_toggles()) if callable(get_toggles) else []
+        get_active = getattr(self.sprite, "active_toggles", None)
+        active_set = set(get_active()) if callable(get_active) else set()
+        set_toggle = getattr(self.sprite, "set_toggle_expression", None)
+        reset_fn = getattr(self.sprite, "reset_toggles", None)
 
-            def _on_toggle(expr: str, checked: bool) -> None:
-                if callable(set_toggle):
-                    set_toggle(expr, checked)
-                    self._publish_companion_state()
+        def _on_toggle_outfit(expr: str, checked: bool) -> None:
+            if callable(set_toggle):
+                set_toggle(expr, checked)
+                self._publish_companion_state()
 
-            for expr_name in toggles:
-                act_expr = outfit_menu.addAction(expr_name)
-                act_expr.setCheckable(True)
-                act_expr.setChecked(expr_name in active_set)
-                act_expr.toggled.connect(
-                    lambda checked, n=expr_name: _on_toggle(n, checked)
-                )
-            reset_fn = getattr(self.sprite, "reset_toggles", None)
-            if callable(reset_fn):
-                outfit_menu.addSeparator()
-                act_reset_outfit = outfit_menu.addAction("恢复默认")
-                act_reset_outfit.setEnabled(bool(active_set))
-                act_reset_outfit.triggered.connect(
-                    lambda: (reset_fn(), self._publish_companion_state())
-                )
-            menu.addMenu(outfit_menu)
-
-        prefs_menu = create_styled_menu(menu, compact=True)
-        prefs_menu.setTitle("显示与偏好")
-        act_voice = prefs_menu.addAction("语音朗读")
-        act_voice.setCheckable(True)
         try:
-            act_voice.setChecked(bool(load_app_config().get("voiceEnabled", True)))
+            voice_on = bool(load_app_config().get("voiceEnabled", True))
         except Exception:  # noqa: BLE001
-            act_voice.setChecked(True)
-        act_voice.toggled.connect(self._toggle_pet_voice)
+            voice_on = True
 
-        act_dock = prefs_menu.addAction("半身贴底")
-        act_dock.setCheckable(True)
-        act_dock.setChecked(self.half_body_dock())
-        act_dock.toggled.connect(self.set_half_body_dock)
-
-        act_passthrough = prefs_menu.addAction("鼠标穿透")
-        act_passthrough.setCheckable(True)
-        act_passthrough.setChecked(self.click_passthrough)
-        act_passthrough.toggled.connect(self.set_click_passthrough)
-
-        prefs_menu.addSeparator()
-        cur_scale = self.companion_scale()
-        for label, preset_scale in (
-            ("缩放 75%", 0.75),
-            ("缩放 100%", 1.00),
-            ("缩放 125%", 1.25),
-            ("缩放 150%", 1.50),
-        ):
-            act_scale = prefs_menu.addAction(label)
-            act_scale.setCheckable(True)
-            act_scale.setChecked(abs(cur_scale - preset_scale) < 0.04)
-            act_scale.triggered.connect(
-                lambda _checked=False, s=preset_scale: self.set_companion_scale(s)
-            )
-        prefs_menu.addSeparator()
-        act_reset = prefs_menu.addAction("回到右下角")
-        act_reset.triggered.connect(self._place_bottom_right)
-        menu.addMenu(prefs_menu)
-
-        menu.addSeparator()
-        act_hide = menu.addAction("关闭桌宠")
-        act_hide.triggered.connect(self.request_hide)
-        act_settings = menu.addAction("设置…")
-        act_settings.triggered.connect(self.settings_requested.emit)
-        act_quit = menu.addAction("退出")
-        act_quit.triggered.connect(self._request_pet_quit)
-        menu.exec(global_pos)
+        popover = PetContextPopover(
+            self,
+            assistant_name=name,
+            chat_visible=self._chat_visible,
+            passthrough=self.click_passthrough,
+            voice_enabled=voice_on,
+            half_body_dock=self.half_body_dock(),
+            current_scale=self.companion_scale(),
+            actions=actions,
+            toggles=toggles,
+            active_toggles=active_set,
+            on_toggle_outfit=_on_toggle_outfit,
+            on_reset_outfits=(lambda: (reset_fn(), self._publish_companion_state())) if callable(reset_fn) else None,
+            on_toggle_chat=self.toggle_chat,
+            on_open_workbench=lambda: self.meeting_requested.emit(),
+            on_toggle_passthrough=self.set_click_passthrough,
+            on_toggle_voice=self._toggle_pet_voice,
+            on_toggle_half_body=self.set_half_body_dock,
+            on_select_scale=self.set_companion_scale,
+            on_reset_position=self._place_bottom_right,
+            on_open_server_pet=lambda: self.server_status_requested.emit(),
+            on_open_settings=lambda: self.settings_requested.emit(),
+            on_hide_pet=self.request_hide,
+            on_quit=self._request_pet_quit,
+        )
+        self._active_pet_popover = popover
+        popover.popup_at(global_pos, anchor_above=False)
 
     def focus_chat(self) -> None:
         self.set_chat_visible(True)

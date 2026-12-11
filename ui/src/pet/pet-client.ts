@@ -1,5 +1,5 @@
 import { consumeInitialWebToken } from '../bridge/http';
-import type { ActiveLive2DModel, PetUploadedAttachment } from './types';
+import type { ActiveLive2DModel, PetChatModelsSelection, PetUploadedAttachment } from './types';
 
 export type PetWsEvent = {
   type: string;
@@ -50,7 +50,7 @@ export class PetApiClient {
     }
   }
 
-  async fetchCurrentChatModelLabel(): Promise<string> {
+  async fetchChatModels(): Promise<PetChatModelsSelection | null> {
     try {
       const res = await fetch('/api/v1/workbench/rpc', {
         method: 'POST',
@@ -59,18 +59,74 @@ export class PetApiClient {
         headers: this.headers(true),
         body: JSON.stringify({ method: 'chatModels', params: {} }),
       });
-      if (!res.ok) return '';
+      if (!res.ok) return null;
       const body = (await res.json().catch(() => null)) as {
         ok?: boolean;
-        data?: { current?: { name?: string; model?: string } | null };
+        data?: {
+          revision?: string;
+          selectedProviderId?: string;
+          current?: { id?: string; name?: string; model?: string } | null;
+          choices?: Array<{ id?: string; name?: string; model?: string }>;
+        };
       } | null;
-      const cur = body?.data?.current;
-      if (!cur) return '';
-      const parts = [cur.name, cur.model].map(s => String(s || '').trim()).filter(Boolean);
-      return parts.join(' / ');
+      if (!body?.ok || !body.data) return null;
+      const rawChoices = Array.isArray(body.data.choices) ? body.data.choices : [];
+      const choices = rawChoices
+        .map(item => ({
+          id: String(item.id || '').trim(),
+          name: String(item.name || item.id || '').trim(),
+          model: String(item.model || item.id || '').trim(),
+        }))
+        .filter(item => item.id);
+      const cur = body.data.current
+        ? {
+            id: String(body.data.current.id || '').trim(),
+            name: String(body.data.current.name || '').trim(),
+            model: String(body.data.current.model || '').trim(),
+          }
+        : null;
+      return {
+        revision: String(body.data.revision || ''),
+        selectedProviderId: String(body.data.selectedProviderId || cur?.id || ''),
+        current: cur,
+        choices,
+      };
     } catch {
-      return '';
+      return null;
     }
+  }
+
+  async selectChatModel(providerId: string, revision: string): Promise<{ ok: boolean; error?: string }> {
+    try {
+      const res = await fetch('/api/v1/workbench/rpc', {
+        method: 'POST',
+        cache: 'no-store',
+        credentials: 'omit',
+        headers: this.headers(true),
+        body: JSON.stringify({ method: 'selectChatModel', params: { providerId, revision } }),
+      });
+      const body = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        data?: { ok?: boolean; error?: string };
+        error?: { message?: string };
+      } | null;
+      if (!res.ok || !body?.ok) {
+        return { ok: false, error: body?.error?.message || `切换失败 (${res.status})` };
+      }
+      if (body.data && body.data.ok === false) {
+        return { ok: false, error: body.data.error || '配置已变化，请重新选择' };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: '无法连接本地后端服务' };
+    }
+  }
+
+  async fetchCurrentChatModelLabel(): Promise<string> {
+    const sel = await this.fetchChatModels();
+    const cur = sel?.current;
+    if (!cur) return '';
+    return [cur.name, cur.model].map(s => s.trim()).filter(Boolean).join(' / ');
   }
 
   async dispatchControl(payload: Record<string, unknown>): Promise<void> {

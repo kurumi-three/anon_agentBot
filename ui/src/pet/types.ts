@@ -88,9 +88,24 @@ export type PetUploadedAttachment = {
   previewUrl?: string;
 };
 
+export type PetChatModelChoice = {
+  id: string;
+  name: string;
+  model: string;
+};
+
+export type PetChatModelsSelection = {
+  revision: string;
+  selectedProviderId: string;
+  current: PetChatModelChoice | null;
+  choices: PetChatModelChoice[];
+};
+
 export type PetHostBridge = {
   setIgnoreMouse?: (ignore: boolean) => void;
   setPassthrough?: (enabled: boolean) => void;
+  setFullscreenHide?: (enabled: boolean) => void;
+  quitApp?: () => void;
   dragStart?: () => void;
   dragMove?: () => void;
   dragEnd?: () => void;

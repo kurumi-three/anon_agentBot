@@ -12,7 +12,7 @@ import re
 import threading
 from datetime import datetime
 
-from PySide6.QtCore import QBuffer, QEasingCurve, QEvent, QIODevice, QPropertyAnimation, Qt, Signal, QObject, QTimer
+from PySide6.QtCore import QBuffer, QEasingCurve, QEvent, QIODevice, QPoint, QPropertyAnimation, Qt, Signal, QObject, QTimer
 from PySide6.QtGui import QImage, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -502,6 +502,7 @@ class ChatPanel(QWidget):
 
         self.nameplate = QWidget()
         self.nameplate.setObjectName("vnNameplate")
+        self.nameplate.setCursor(Qt.CursorShape.PointingHandCursor)
         self.nameplate.setStyleSheet(
             f"QWidget#vnNameplate{{background:{pal['brand_fill']};"
             f"border-top:1.5px solid {pal['brand_line']};"
@@ -510,8 +511,14 @@ class ChatPanel(QWidget):
             "border-bottom:none;"
             "border-top-left-radius:11px; border-top-right-radius:11px;"
             "border-bottom-left-radius:0px; border-bottom-right-radius:0px;}}"
+            f"QWidget#vnNameplate:hover{{border-color:{pal['brand']};}}"
         )
         self.nameplate.setMaximumWidth(246)
+        self.nameplate.mouseReleaseEvent = (
+            lambda ev: self._open_model_popover()
+            if ev.button() == Qt.MouseButton.LeftButton
+            else None
+        )
         plate_row = QHBoxLayout(self.nameplate)
         plate_row.setContentsMargins(9, 4, 10, 3)
         plate_row.setSpacing(5)
@@ -521,6 +528,7 @@ class ChatPanel(QWidget):
             f"QLabel{{color:{pal['brand_ink']}; font-size:11px; font-weight:700; background:transparent; border:none;}}"
         )
         self.name_tag.setWordWrap(False)
+        self.name_tag.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         plate_row.addWidget(self.name_tag, 0)
 
         self.status_label = QLabel("")
@@ -529,6 +537,7 @@ class ChatPanel(QWidget):
         )
         self.status_label.setWordWrap(False)
         self.status_label.setMaximumWidth(175)
+        self.status_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         plate_row.addWidget(self.status_label, 1)
         status_row.addWidget(self.nameplate, 0, Qt.AlignmentFlag.AlignBottom)
         status_row.addStretch(1)
@@ -593,7 +602,8 @@ class ChatPanel(QWidget):
         self.more_menu.aboutToShow.connect(
             lambda: self._more_clear_action.setEnabled(bool(self._messages) and not self._busy)
         )
-        self.more_btn.setMenu(self.more_menu)
+        self._active_popover = None
+        self.more_btn.clicked.connect(self._open_more_popover)
         action_row.addWidget(self.more_btn)
 
         self.collapse_btn = QPushButton("×")
@@ -1556,6 +1566,55 @@ class ChatPanel(QWidget):
         if not self._busy:
             self._set_status("就绪")
 
+    def _load_model_choices(self) -> tuple[list[dict], str, str, str]:
+        from personai.admin.store import chat_models_snapshot
+
+        try:
+            selection = chat_models_snapshot()
+            return (
+                list(selection.get("choices") or []),
+                str(selection.get("selectedProviderId") or ""),
+                str(selection.get("revision") or ""),
+                "",
+            )
+        except Exception:  # noqa: BLE001
+            return [], "", "", "读取模型失败，请重新打开"
+
+    def _open_model_popover(self) -> None:
+        from personai.desktop.pet_popovers import ModelPickerPopover
+
+        choices, selected_id, revision, err = self._load_model_choices()
+        popover = ModelPickerPopover(
+            self,
+            choices=choices,
+            selected_id=selected_id,
+            on_select=lambda pid, rev=revision: self._select_chat_model(pid, rev),
+            on_open_settings=lambda: self.settings_requested.emit(),
+            error_text=err,
+        )
+        self._active_popover = popover
+        anchor = self.nameplate.mapToGlobal(QPoint(0, -6))
+        popover.popup_at(anchor, anchor_above=True)
+
+    def _open_more_popover(self) -> None:
+        from personai.desktop.pet_popovers import ChatMorePopover
+
+        choices, selected_id, revision, err = self._load_model_choices()
+        popover = ChatMorePopover(
+            self,
+            choices=choices,
+            selected_id=selected_id,
+            on_select_model=lambda pid, rev=revision: self._select_chat_model(pid, rev),
+            on_open_history=self._open_chat_history,
+            on_clear_chat=self._clear_messages,
+            can_clear=bool(self._messages) and not self._busy,
+            on_open_settings=lambda: self.settings_requested.emit(),
+            error_text=err,
+        )
+        self._active_popover = popover
+        anchor = self.more_btn.mapToGlobal(QPoint(self.more_btn.width() - 278, -6))
+        popover.popup_at(anchor, anchor_above=True)
+
     def _populate_model_menu(self) -> None:
         from personai.admin.store import chat_models_snapshot
         self.model_menu.clear()
@@ -1615,7 +1674,7 @@ class ChatPanel(QWidget):
             self.name_tag.setText(f"● {name}")
         body = f"· {text} · {model_label}" if text else ""
         self.status_label.setText(body)
-        tooltip = f"{name} · {text or '就绪'}\n当前模型：{model_label}"
+        tooltip = f"{name} · {text or '就绪'}\n当前模型：{model_label}\n点击铭牌可快速切换模型"
         self.status_label.setToolTip(tooltip)
         if hasattr(self, "nameplate"):
             self.nameplate.setToolTip(tooltip)

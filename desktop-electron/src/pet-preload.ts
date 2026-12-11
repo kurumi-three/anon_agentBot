@@ -15,6 +15,12 @@ contextBridge.exposeInMainWorld('personaiPet', {
   setPassthrough: (enabled: boolean): void => {
     ipcRenderer.send('personai:pet-set-passthrough', Boolean(enabled));
   },
+  setFullscreenHide: (enabled: boolean): void => {
+    ipcRenderer.send('personai:pet-set-fullscreen-hide', Boolean(enabled));
+  },
+  quitApp: (): void => {
+    ipcRenderer.send('personai:quit-app');
+  },
   dragStart: (): void => {
     ipcRenderer.send('personai:pet-drag-start');
   },
