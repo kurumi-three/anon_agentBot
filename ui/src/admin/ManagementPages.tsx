@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactElement } from 'react';
+import { useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { PopoverSelect } from '../components/PopoverSelect';
 import { ApiError, type AdminClient } from './api';
 import { updateConfig } from './resources';
@@ -19,6 +19,27 @@ function lineError(field: Field, lines: string[]) {
   const pattern = new RegExp('^(?:' + field.linePattern + ')$');
   const index = lines.findIndex(line => line.trim() && !pattern.test(line.trim()));
   return index < 0 ? '' : '第 ' + (index + 1) + ' 行：' + field.lineHint;
+}
+
+function splitFieldHint(rawHint: string): { leadHint: string; extraHint: string } {
+  if (rawHint.length <= 52) return { leadHint: rawHint, extraHint: '' };
+  const periodIdx = rawHint.indexOf('。');
+  if (periodIdx >= 6 && periodIdx < rawHint.length - 1) {
+    return {
+      leadHint: rawHint.slice(0, periodIdx + 1),
+      extraHint: rawHint.slice(periodIdx + 1).trim(),
+    };
+  }
+  if (rawHint.length > 72) {
+    const semiIdx = rawHint.indexOf('；');
+    if (semiIdx >= 10 && semiIdx < rawHint.length - 1) {
+      return {
+        leadHint: rawHint.slice(0, semiIdx + 1),
+        extraHint: rawHint.slice(semiIdx + 1).trim(),
+      };
+    }
+  }
+  return { leadHint: rawHint, extraHint: '' };
 }
 
 
@@ -211,6 +232,7 @@ export function ConfigPage({
   onChanged,
   hideFields = [],
   hideLive2D = false,
+  afterPanels,
 }: {
   client: AdminClient; section: string; title: string; description?: string;
   /** A plugin page's core panels, by name (decision 0017). */
@@ -231,6 +253,8 @@ export function ConfigPage({
   hideFields?: string[];
   /** Omit the Live2D library panel when rendered above this form. */
   hideLive2D?: boolean;
+  /** Optional trailing card content (e.g. plugin uninstall strip) rendered above the bottom Save footer. */
+  afterPanels?: ReactNode;
 }) {
   const resource = useResource<Config>(client, '/config/' + section);
   const [draft, setDraft] = useState<Record<string, any>>({});
@@ -295,11 +319,22 @@ export function ConfigPage({
       setDraft(previous => ({ ...previous, [field.key]: value }));
     };
     const wide = multiline || field.kind === 'tool-choices';
-    const rawHint = field.hint || '';
-    const splitIdx = rawHint.length > 95 ? rawHint.indexOf('。') : -1;
-    const leadHint = splitIdx > 0 && splitIdx < rawHint.length - 1 ? rawHint.slice(0, splitIdx + 1) : rawHint;
-    const extraHint = splitIdx > 0 && splitIdx < rawHint.length - 1 ? rawHint.slice(splitIdx + 1).trim() : '';
+    const { leadHint, extraHint } = splitFieldHint(field.hint || '');
     if (compactHeader) {
+      const compactHint = leadHint && (
+        <div id={id + '-hint'} className="dsh-field-hint-block">
+          <p className="dsh-field-hint">{leadHint}</p>
+          {extraHint && (
+            <details className="dsh-hint-more">
+              <summary>
+                <span>详细说明</span>
+                <Icon name="chevron" size={11} />
+              </summary>
+              <div className="dsh-hint-more-body">{extraHint}</div>
+            </details>
+          )}
+        </div>
+      );
       if (field.kind === 'boolean') {
         return <div key={field.key} className="dsh-field dsh-field-switch">
           <div className="dsh-field-switch-row">
@@ -307,7 +342,7 @@ export function ConfigPage({
             <input {...controlProps} className="toggle" type="checkbox" role="switch" checked={!!draft[field.key]} onChange={event => update(event.target.checked)} />
           </div>
           {feedback}
-          {leadHint && <p id={id + '-hint'} className="dsh-field-hint">{leadHint}{extraHint ? ' ' + extraHint : ''}</p>}
+          {compactHint}
         </div>;
       }
       return <div key={field.key} className="dsh-field">
@@ -339,7 +374,7 @@ export function ConfigPage({
           }
         </div>
         {feedback}
-        {leadHint && <p id={id + '-hint'} className="dsh-field-hint">{leadHint}{extraHint ? ' ' + extraHint : ''}</p>}
+        {compactHint}
       </div>;
     }
     return <div key={field.key} className={'config-row' + (field.kind === 'boolean' ? ' boolean' : wide ? ' multiline' : '')}>
@@ -409,7 +444,7 @@ export function ConfigPage({
       lastServerJsonRef.current = JSON.stringify(saved.values);
       draftRef.current = nextDraft;
       setDraft(nextDraft);
-      show('已保存。' + (saved.applyHint || '')); onChanged?.();
+      show('已保存' + (saved.applyHint ? ' · ' + saved.applyHint : '')); onChanged?.();
     } catch (error) {
       if (saveScopeRef.current === scope) {
         setSaveError({ field: error instanceof ApiError ? error.field : undefined,
@@ -506,7 +541,15 @@ export function ConfigPage({
         ? <div className="notice neutral" role="status">{statusLabel}</div>
         : <Notice error={statusIsError}>{statusLabel}</Notice>
     )}
-    <ActionStatus action={operation} />{toast && !compactHeader && <Notice>{toast}</Notice>}
+    <ActionStatus action={operation} />
+    {toast && (
+      <div className="admin-floating-toast" role="status" aria-live="polite">
+        <span className="admin-floating-toast-icon" aria-hidden="true">
+          <Icon name="check" size={13} />
+        </span>
+        <span>{toast}</span>
+      </div>
+    )}
     {resource.data && <form id={formId} className={compactHeader ? 'dsh-card-form' : 'panel config-fields'} onSubmit={event => { event.preventDefault(); void save(); }}>
       {primaryFields.map(renderField)}
       {qqRosterFields.length > 0 && <details className={compactHeader ? 'dsh-card-fold' : 'memory-advanced dsh-config-fold'}>
@@ -538,22 +581,34 @@ export function ConfigPage({
         })}
       </section>}
       {section === 'speech' && <div className="form-actions"><button type="button" disabled={busy || dirty} onClick={() => run('speech.probe', '检查语音服务')}>检查语音服务</button></div>}
-      {saveError && <Notice error>保存失败。{saveError.message}</Notice>}
-      {compactHeader && toast && <Notice>{toast}</Notice>}
-      {(compactHeader || dirty) && <div className="dsh-pcard-footer">
-        <div className="dsh-pcard-footer-meta">
-          <span>{dirty ? '未保存的修改' : (resource.data?.applyHint || '')}</span>
-          {compactHeader && onOpenStandalone && <button type="button" className="dsh-link-btn" onClick={onOpenStandalone}>独立页面打开</button>}
-        </div>
-        <div className="dsh-pcard-footer-btns">
-          <button type="button" className="dsh-discard-btn" disabled={!dirty || busy} onClick={discard}>放弃修改</button>
-          <button type="submit" className="dsh-save-btn" disabled={!resource.data || busy || !dirty}>{saving ? '保存中…' : '保存'}</button>
-        </div>
-      </div>}
     </form>}
     {renderedPanels.length > 0 && (useQqGroups
       ? <details className={compactHeader ? 'dsh-card-fold' : 'memory-advanced dsh-config-fold'}><summary>QQ 表情包库管理</summary><div className="dsh-card-fold-body">{renderedPanels}</div></details>
       : renderedPanels)}
+    {afterPanels}
+    {resource.data && saveError && <Notice error>保存失败。{saveError.message}</Notice>}
+    {resource.data && (compactHeader || dirty) && <div
+      className="dsh-pcard-footer"
+      data-dirty={dirty ? 'true' : undefined}
+      data-saved={!dirty && !!toast ? 'true' : undefined}
+    >
+      <div className="dsh-pcard-footer-meta">
+        {dirty ? (
+          <span className="dsh-dirty-indicator"><i aria-hidden="true" />有未保存的修改</span>
+        ) : toast ? (
+          <span className="dsh-saved-inline"><Icon name="check" size={13} />{toast}</span>
+        ) : (
+          <span>{resource.data.applyHint || ''}</span>
+        )}
+        {compactHeader && onOpenStandalone && <button type="button" className="dsh-link-btn" onClick={onOpenStandalone}>独立页面打开</button>}
+      </div>
+      <div className="dsh-pcard-footer-btns">
+        <button type="button" className="dsh-discard-btn" disabled={!dirty || busy} onClick={discard}>放弃修改</button>
+        <button type="submit" form={formId} className="dsh-save-btn" disabled={!resource.data || busy || !dirty}>
+          {saving ? '保存中…' : !dirty && toast ? <><Icon name="check" size={13} />已保存</> : '保存'}
+        </button>
+      </div>
+    </div>}
     {section === 'appearance' && !hideLive2D && <Live2DLibrary client={client} settingsDirty={!!resource.data && dirty} onChanged={resource.reload} />}
     {section === 'speech' && <VoicePreview client={client} disabled={dirty || busy} />}
     {section === 'execution' && <ApprovalRulesSection client={client} onChanged={onChanged} />}

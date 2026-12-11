@@ -184,7 +184,7 @@
   border: 1px solid var(--border);
   border-radius: 14px;
   background: var(--surface);
-  overflow: hidden;
+  overflow: clip;
   transition: border-color .15s ease, background-color .15s ease;
 }
 
@@ -442,11 +442,72 @@
   outline: none;
 }
 
+.dsh-field-hint-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .dsh-field-hint {
   margin: 0;
   font-size: 12px;
   line-height: 1.5;
   color: var(--muted);
+}
+
+.dsh-hint-more {
+  margin: 0;
+}
+
+.dsh-hint-more > summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  width: fit-content;
+  padding: 1px 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent);
+  cursor: pointer;
+  user-select: none;
+}
+
+.dsh-hint-more > summary::-webkit-details-marker {
+  display: none;
+}
+
+.dsh-hint-more > summary:hover {
+  text-decoration: underline;
+}
+
+.dsh-hint-more > summary svg {
+  transition: transform .15s ease;
+}
+
+.dsh-hint-more[open] > summary svg {
+  transform: rotate(90deg);
+}
+
+.dsh-hint-more-body {
+  margin-top: 5px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--input-border);
+  background: var(--subtle);
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--secondary);
+}
+
+.dsh-pcard-after {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  margin-top: 2px;
+  border-top: 1px solid var(--border);
 }
 
 /* Borderless clean disclosure folds inside DSH Card */
@@ -473,24 +534,64 @@
   padding-top: 4px;
 }
 
-/* Single bottom footer inside DSH Card (`PluginCard.module.css` .footer) */
+/* Single bottom footer anchored to the bottom of the card/form */
 .dsh-pcard-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 12px 0 2px;
-  margin-top: 4px;
+  padding: 11px 4px;
+  margin-top: 8px;
+  background: var(--surface);
   border-top: 1px solid var(--border);
+}
+
+.dsh-pcard-body .dsh-pcard-footer {
+  margin: 6px -16px -14px;
+  padding: 11px 16px;
+  border-radius: 0 0 12px 12px;
+}
+
+.dsh-pcard-footer[data-dirty="true"] {
+  border-top-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+  box-shadow: 0 -4px 12px rgba(15, 23, 42, 0.04);
 }
 
 .dsh-pcard-footer-meta {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   font-size: 12px;
   color: var(--muted);
+}
+
+.dsh-dirty-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--warning);
+  font-weight: 500;
+}
+
+.dsh-dirty-indicator > i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warning);
+  flex-shrink: 0;
+}
+
+.dsh-saved-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--success);
+  font-weight: 600;
 }
 
 .dsh-link-btn {
@@ -517,6 +618,10 @@
 
 .dsh-discard-btn,
 .dsh-save-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   min-height: 30px;
   padding: 5px 14px;
   border-radius: 8px;
@@ -537,16 +642,27 @@
 }
 
 .dsh-save-btn {
-  border: 1px solid var(--ink);
-  background: var(--ink);
-  color: var(--surface);
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #ffffff;
   font-weight: 500;
+}
+
+.dsh-save-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
 }
 
 .dsh-discard-btn:disabled,
 .dsh-save-btn:disabled {
   opacity: 0.38;
   cursor: default;
+}
+
+.dsh-pcard-footer[data-saved="true"] .dsh-save-btn:disabled {
+  opacity: 1;
+  border-color: color-mix(in srgb, var(--success) 32%, transparent);
+  background: var(--success-bg);
+  color: var(--success);
 }
 
 .dsh-empty-line {

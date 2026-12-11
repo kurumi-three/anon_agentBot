@@ -139,3 +139,60 @@ it('preserves edits made during a save and submits them with the new revision', 
     expect(view.host.textContent).toContain('已同步');
   } finally { await view.dispose(); }
 });
+
+it('folds long hints in compact cards, anchors Save at the bottom below panels, and shows a floating Saved toast', async () => {
+  const longHint = '只作用于你的 QQ 私聊，好友和群不变。完整档下：拿到你 QQ 号的人就能操作这台电脑；批准的命令无法撤销，请确认后再开启。';
+  const qqConfig = {
+    section: 'qq',
+    revision: 'r1',
+    applyHint: '保存后重新建立 QQ 连接。',
+    fields: [
+      { key: 'enabled', label: '启用 QQ 接入', kind: 'boolean', default: false },
+      { key: 'owner_mode', label: 'QQ 主人权限', kind: 'text', default: 'limited', hint: longHint },
+    ],
+    values: { enabled: false, owner_mode: 'limited' },
+  };
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(response(qqConfig))
+    .mockResolvedValueOnce(response({ ...qqConfig, revision: 'r2', values: { enabled: true, owner_mode: 'limited' } }));
+  vi.stubGlobal('fetch', fetchMock);
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  try {
+    await act(async () => {
+      root.render(
+        <ConfigPage
+          client={new AdminClient('test-only')}
+          section="qq"
+          title="QQ 连接"
+          compactHeader
+          afterPanels={<div data-testid="after-panel">卸载扩展</div>}
+        />,
+      );
+    });
+    const lead = host.querySelector('.dsh-field-hint');
+    const details = host.querySelector<HTMLDetailsElement>('.dsh-hint-more');
+    expect(lead?.textContent).toBe('只作用于你的 QQ 私聊，好友和群不变。');
+    expect(details?.open).toBe(false);
+    expect(details?.querySelector('.dsh-hint-more-body')?.textContent).toContain('拿到你 QQ 号的人');
+
+    const afterPanel = host.querySelector('[data-testid="after-panel"]')!;
+    const footer = host.querySelector('.dsh-pcard-footer')!;
+    expect(afterPanel.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    await act(async () => host.querySelector<HTMLInputElement>('[role="switch"]')!.click());
+    expect(footer.getAttribute('data-dirty')).toBe('true');
+    await act(async () => {
+      host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+
+    const floatingToast = host.querySelector('.admin-floating-toast');
+    expect(floatingToast?.textContent).toContain('已保存');
+    expect(floatingToast?.textContent).toContain('保存后重新建立 QQ 连接');
+    expect(footer.getAttribute('data-saved')).toBe('true');
+    expect(host.querySelector('.dsh-saved-inline')?.textContent).toContain('已保存');
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

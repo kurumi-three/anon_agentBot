@@ -247,38 +247,45 @@ export function OfficialPlugins({ client, pluginPages = [], query = '', onNaviga
                     resource.reload();
                     onChanged?.();
                   }}
+                  afterPanels={(row.warnings.length > 0 || row.onDisk || row.data.length > 0) ? (
+                    <div className="dsh-pcard-after">
+                      {row.warnings.map(warning => <p key={warning.code} className="official-warning">{warning.message}</p>)}
+                      {renderDangerRow(row)}
+                    </div>
+                  ) : undefined}
                 />
               </div>
             ) : (
-              <div className="dsh-mod-empty">
-                {row.restartPending ? (
-                  <Notice>扩展刚完成安装，重启桌宠后即可展开配置。</Notice>
-                ) : row.load === 'loaded' ? (
-                  <p className="muted">这个扩展没有可配置的选项。</p>
-                ) : (
-                  <>
-                    {row.load === 'rejected' ? (
-                      <Notice error>
-                        {row.reason || '插件未加载，配置已停用。修复后重启即可恢复。'}
-                      </Notice>
-                    ) : (
-                      <div className="notice neutral" role="status">
-                        {row.reason || (row.onDisk ? '插件未加载，配置已停用。修复后重启即可恢复。' : '扩展尚未安装，点击右上角按钮安装后即可配置。')}
-                      </div>
-                    )}
-                    {!row.onDisk && !row.bundled && row.installable && (
-                      <p className="dsh-field-hint">安装时自动下载与当前版本匹配的官方扩展包，完成后重启 PersonAI 生效。</p>
-                    )}
-                    {!row.installable && !row.reason && (
-                      <p className="dsh-field-hint">当前程序构建不包含此扩展，请使用包含该功能的程序包。</p>
-                    )}
-                  </>
-                )}
-              </div>
+              <>
+                <div className="dsh-mod-empty">
+                  {row.restartPending ? (
+                    <Notice>扩展刚完成安装，重启桌宠后即可展开配置。</Notice>
+                  ) : row.load === 'loaded' ? (
+                    <p className="muted">这个扩展没有可配置的选项。</p>
+                  ) : (
+                    <>
+                      {row.load === 'rejected' ? (
+                        <Notice error>
+                          {row.reason || '插件未加载，配置已停用。修复后重启即可恢复。'}
+                        </Notice>
+                      ) : (
+                        <div className="notice neutral" role="status">
+                          {row.reason || (row.onDisk ? '插件未加载，配置已停用。修复后重启即可恢复。' : '扩展尚未安装，点击右上角按钮安装后即可配置。')}
+                        </div>
+                      )}
+                      {!row.onDisk && !row.bundled && row.installable && (
+                        <p className="dsh-field-hint">安装时自动下载与当前版本匹配的官方扩展包，完成后重启 PersonAI 生效。</p>
+                      )}
+                      {!row.installable && !row.reason && (
+                        <p className="dsh-field-hint">当前程序构建不包含此扩展，请使用包含该功能的程序包。</p>
+                      )}
+                    </>
+                  )}
+                </div>
+                {row.warnings.map(warning => <p key={warning.code} className="official-warning">{warning.message}</p>)}
+                {renderDangerRow(row)}
+              </>
             )}
-
-            {row.warnings.map(warning => <p key={warning.code} className="official-warning">{warning.message}</p>)}
-            {renderDangerRow(row)}
           </div>
         )}
       </article>
