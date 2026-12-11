@@ -193,7 +193,7 @@
 
 .dsh-pcard.is-open {
   border-color: var(--input-border);
-  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.05);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
 }
 
 .dsh-pcard-header-row {
@@ -559,11 +559,16 @@
   border: 1px solid var(--border);
   border-radius: 14px;
   background: var(--surface);
+  transition: border-color .15s ease;
+}
+
+.dsh-inv-card:hover {
+  border-color: var(--input-border);
 }
 
 .dsh-inv-card[data-open="true"] {
   border-color: var(--input-border);
-  box-shadow: 0 3px 12px rgba(15, 23, 42, 0.05);
+  box-shadow: none;
 }
 
 .dsh-inv-card-btn,
@@ -576,6 +581,9 @@
   width: 100%;
   min-height: 54px;
   border: 0;
+  /* 必须显式归零：admin.css 全局 button 带 --radius-pill (999px)，
+     不覆盖的话展开/悬停底色会变成一颗大药丸弧形贴在 14px 卡片顶部。 */
+  border-radius: 0;
   padding: 12px 14px;
   background: transparent;
   color: inherit;
@@ -586,9 +594,21 @@
   cursor: pointer;
 }
 
-.dsh-inv-card-btn:hover,
+.dsh-inv-card-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--subtle) 70%, transparent);
+  border-color: transparent;
+}
+
+.dsh-inv-card-btn:active:not(:disabled) {
+  transform: none;
+}
+
 .dsh-inv-card[data-open="true"] > .dsh-inv-card-btn {
-  background: var(--subtle);
+  background: var(--surface);
+}
+
+.dsh-inv-card[data-open="true"] > .dsh-inv-card-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--subtle) 55%, transparent);
 }
 
 .dsh-inv-main-row {
@@ -612,9 +632,12 @@
 
 .dsh-inv-id {
   display: block;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
   color: var(--muted);
   font-family: ui-monospace, Consolas, monospace;
-  font-size: 11px;
+  font-size: 11.5px;
   line-height: 16px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -634,6 +657,10 @@
   gap: 7px;
   flex-shrink: 0;
   color: var(--muted);
+}
+
+.dsh-inv-trailing svg {
+  transition: transform .15s ease;
 }
 
 .dsh-inv-card[data-open="true"] .dsh-inv-trailing svg {
@@ -670,6 +697,14 @@
   color: var(--secondary);
   font-size: 12px;
   line-height: 18px;
+}
+
+.dsh-inv-facts dd code {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
 }
 
 /* Status capsules & helper tags */
@@ -784,6 +819,10 @@
 .dsh-mod-main:hover:not(:disabled) {
   background: color-mix(in srgb, var(--accent) 5%, transparent);
   border-color: transparent;
+}
+
+.dsh-mod-main:active:not(:disabled) {
+  transform: none;
 }
 
 .dsh-mod-copy {
@@ -901,11 +940,21 @@
   width: 100%;
   padding: 12px 14px;
   border: 0;
+  border-radius: 0;
   background: transparent;
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.dsh-attention-summary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--hover) 60%, transparent);
+  border-color: transparent;
+}
+
+.dsh-attention-summary:active:not(:disabled) {
+  transform: none;
 }
 
 .dsh-attention-faces {
@@ -989,11 +1038,22 @@
 .dsh-mod-tabs button {
   padding: 8px 0;
   border: 0;
+  border-radius: 0;
   border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--muted);
   font-size: 13px;
   cursor: pointer;
+}
+
+.dsh-mod-tabs button:hover:not(:disabled) {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink);
+}
+
+.dsh-mod-tabs button:active:not(:disabled) {
+  transform: none;
 }
 
 .dsh-mod-tabs button.active {
