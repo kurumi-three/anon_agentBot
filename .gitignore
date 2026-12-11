@@ -50,6 +50,10 @@ docs/node_modules/
 docs/.vitepress/dist/
 docs/.vitepress/cache/
 
+# Electron 桌面外壳试验目录
+desktop-electron/node_modules/
+desktop-electron/dist/
+
 # 本地设计与代理工作状态
 .superpowers/
 .workbuddy/
@@ -96,6 +100,7 @@ tests/ci/**/__pycache__/
 tests/ci/**/*.py[cod]
 !ui/src/**/*.test.ts
 !ui/src/**/*.test.tsx
+!desktop-electron/src/**/*.test.ts
 __tests__/
 /tools/run_tests.py
 /tools/smoke_*.py

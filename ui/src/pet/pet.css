@@ -1,0 +1,447 @@
+:root {
+  --pet-bg: #ffffff;
+  --pet-bg-soft: #f4f6fa;
+  --pet-hover: #f1f4f9;
+  --pet-border: #d8dee8;
+  --pet-ink: #181b22;
+  --pet-muted: #727a8a;
+  --pet-brand: #3b82f6;
+  --pet-brand-line: #bfd6fb;
+  --pet-badge-bg: rgba(255, 255, 255, 0.93);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#pet-root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  font-family: "Segoe UI Variable Text", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 单栏竖排：消息在上 → 立绘右对齐在中 → 页脚（状态胶囊 + 圆润输入条 + 拖拽手柄）在底 */
+.pet-shell {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 0 4px 0 4px;
+  gap: 0;
+  pointer-events: none;
+}
+
+.pet-top-area {
+  width: 100%;
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 6px;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.pet-msg-stream {
+  pointer-events: auto;
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+}
+
+.pet-msg-spacer {
+  flex: 1 0 auto;
+}
+
+.pet-msg-row {
+  display: flex;
+  width: 100%;
+}
+
+.pet-msg-row.role-user {
+  justify-content: flex-end;
+}
+
+.pet-msg-row.role-assistant {
+  justify-content: flex-start;
+}
+
+.pet-msg-bubble {
+  max-width: 300px;
+  padding: 8px 14px;
+  border-radius: 15px;
+  font-size: 13px;
+  line-height: 1.5;
+  word-break: break-word;
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.pet-msg-row.role-user .pet-msg-bubble {
+  background: var(--pet-brand);
+  color: #ffffff;
+  border: 1px solid var(--pet-brand);
+}
+
+.pet-msg-row.role-assistant .pet-msg-bubble {
+  background: var(--pet-bg);
+  color: var(--pet-ink);
+  border: 1px solid var(--pet-border);
+}
+
+.pet-notice {
+  pointer-events: auto;
+  position: relative;
+  width: min(320px, calc(100% - 4px));
+  padding: 8px 24px 8px 12px;
+  border-radius: 12px;
+  background: var(--pet-bg);
+  color: var(--pet-ink);
+  font-size: 12px;
+  line-height: 1.48;
+  border: 1px solid var(--pet-border);
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.12);
+}
+
+.pet-notice.tone-attention {
+  border-color: rgba(217, 119, 6, 0.45);
+}
+
+.pet-notice.tone-error {
+  border-color: rgba(220, 38, 38, 0.45);
+}
+
+.pet-notice-close {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  border: none;
+  background: transparent;
+  color: var(--pet-muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.pet-notice-text {
+  word-break: break-word;
+}
+
+.pet-notice-action {
+  margin-top: 6px;
+  border: 1px solid var(--pet-brand-line);
+  border-radius: 10px;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--pet-brand);
+  background: var(--pet-bg-soft);
+  cursor: pointer;
+}
+
+/* 立绘右对齐：锚在右下角，开合聊天时不左右跳动 */
+.pet-sprite-row {
+  width: 100%;
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 8px;
+  pointer-events: none;
+}
+
+.pet-stage-wrap {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  pointer-events: auto;
+  cursor: grab;
+  transition: height 0.16s ease;
+}
+
+.pet-stage-wrap:active {
+  cursor: grabbing;
+}
+
+/* 头顶轻名牌：叠在立绘顶部透明留白内（对齐 pet_window.py:1264） */
+.pet-hover-badge {
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  pointer-events: none;
+  white-space: nowrap;
+  max-width: calc(100% - 8px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: var(--pet-badge-bg);
+  color: var(--pet-ink);
+  border: 1px solid var(--pet-border);
+  border-radius: 10px;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.pet-live2d-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.pet-live2d-canvas.active {
+  opacity: 1;
+}
+
+.pet-placeholder {
+  position: relative;
+  width: 136px;
+  height: 136px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 4px;
+}
+
+.pet-placeholder img {
+  width: 118px;
+  height: 118px;
+  object-fit: contain;
+  filter: drop-shadow(0 8px 18px rgba(37, 99, 235, 0.2));
+  animation: pet-breathe 3.4s ease-in-out infinite;
+}
+
+.pet-placeholder.is-working img {
+  animation: pet-work-bob 1.2s ease-in-out infinite;
+}
+
+@keyframes pet-breathe {
+  0%, 100% { transform: translateY(0px) scale(1); }
+  50% { transform: translateY(-4px) scale(1.02, 0.985); }
+}
+
+@keyframes pet-work-bob {
+  0%, 100% { transform: translateY(0px) rotate(-1.5deg); }
+  50% { transform: translateY(-6px) rotate(1.5deg); }
+}
+
+/* 页脚：宽 360px，与立绘间距 6px，两行原版样式（chat_panel.py:484-618） */
+.pet-footer {
+  pointer-events: auto;
+  width: 360px;
+  max-width: 100%;
+  padding: 6px 2px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  z-index: 5;
+}
+
+.pet-status-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 2px;
+}
+
+.pet-status-pill {
+  max-width: 182px;
+  color: var(--pet-muted);
+  font-size: 10.5px;
+  line-height: 1.35;
+  background: var(--pet-bg);
+  border: 1px solid var(--pet-border);
+  border-radius: 10px;
+  padding: 2px 9px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pet-status-spacer {
+  flex: 1;
+}
+
+.pet-pill-btn {
+  background: var(--pet-bg);
+  color: var(--pet-muted);
+  border: 1px solid var(--pet-border);
+  border-radius: 11px;
+  padding: 2px 9px;
+  font-size: 11px;
+  line-height: 1.45;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pet-pill-btn:hover {
+  background: var(--pet-hover);
+  color: var(--pet-ink);
+  border-color: var(--pet-brand-line);
+}
+
+.pet-pill-btn.is-retry {
+  color: #d99b26;
+  font-weight: 600;
+}
+
+.pet-more-wrap {
+  position: relative;
+}
+
+.pet-more-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  min-width: 152px;
+  background: var(--pet-bg);
+  border: 1px solid var(--pet-border);
+  border-radius: 10px;
+  padding: 4px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  z-index: 20;
+}
+
+.pet-more-menu button {
+  border: none;
+  background: transparent;
+  color: var(--pet-ink);
+  font-size: 12px;
+  text-align: left;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pet-more-menu button:hover:not(:disabled) {
+  background: var(--pet-hover);
+}
+
+.pet-more-menu button:disabled {
+  color: var(--pet-muted);
+  opacity: 0.55;
+  cursor: default;
+}
+
+.pet-more-sep {
+  height: 1px;
+  background: var(--pet-border);
+  margin: 3px 6px;
+}
+
+/* 圆润胶囊输入条（chat_panel.py:574-616） */
+.pet-input-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--pet-bg);
+  border: 1px solid var(--pet-border);
+  border-radius: 19px;
+  padding: 4px 6px 4px 14px;
+}
+
+.pet-input-bar textarea {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  max-height: 80px;
+  resize: none;
+  border: none;
+  background: transparent;
+  color: var(--pet-ink);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  padding: 3px 0;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.pet-input-bar textarea::placeholder {
+  color: var(--pet-muted);
+}
+
+.pet-mic-btn {
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 15px;
+  background: transparent;
+  color: var(--pet-brand);
+  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.pet-mic-btn:hover {
+  background: var(--pet-hover);
+}
+
+.pet-arrow-send {
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 15px;
+  background: var(--pet-brand);
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.pet-arrow-send:disabled {
+  background: var(--pet-bg-soft);
+  color: var(--pet-muted);
+  cursor: default;
+}
+
+/* 底部拖拽手柄（pet_window.py:92-111） */
+.pet-resize-handle {
+  height: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: ns-resize;
+}
+
+.pet-resize-handle span {
+  width: 28px;
+  height: 2px;
+  border-radius: 2px;
+  background: rgba(148, 163, 184, 0.45);
+}

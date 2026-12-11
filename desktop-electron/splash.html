@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>正在启动 PersonAI…</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #f7f8fa;
+      color: #111827;
+      font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+      -webkit-app-region: drag;
+    }
+    .card {
+      width: 420px;
+      padding: 24px 26px;
+      border-radius: 16px;
+      background: #ffffff;
+      border: 1px solid #e5e7eb;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+    }
+    .head {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 10px;
+    }
+    .spinner {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      border: 2.5px solid #dbeafe;
+      border-top-color: #2563eb;
+      animation: spin 0.8s linear infinite;
+      flex-shrink: 0;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    h1 { margin: 0; font-size: 16px; font-weight: 600; }
+    p { margin: 6px 0 0; font-size: 13px; color: #4b5563; line-height: 1.5; }
+    .badge {
+      display: inline-block;
+      margin-top: 12px;
+      font-size: 11px;
+      color: #2563eb;
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      border-radius: 999px;
+      padding: 2px 9px;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="head">
+      <div class="spinner" aria-hidden="true"></div>
+      <h1>PersonAI Assistant</h1>
+    </div>
+    <p id="status">正在拉起本地无头 Python 后端，马上打开桌宠空间…</p>
+    <span class="badge">Electron 薄壳 + Vite/React + Python FastAPI</span>
+  </div>
+</body>
+</html>

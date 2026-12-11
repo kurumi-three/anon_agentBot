@@ -130,6 +130,7 @@ _EVENT_TYPES = {
     "task.removed",
     "knowledge.updated",
     "admin.settings_changed",
+    "companion.command",
     "service.health.changed",
 }
 _SENSITIVE_KEYS = {

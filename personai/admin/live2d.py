@@ -6,9 +6,14 @@ import tempfile
 from typing import Optional
 
 from fastapi import Request
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from personai.common.companion_control import dispatch_companion_command
+from personai.common.companion_control import (
+    clear_companion_capabilities,
+    dispatch_companion_command,
+    publish_companion_capabilities,
+)
 from personai.desktop import live2d_library
 
 
@@ -30,6 +35,19 @@ class StageControlBody(BaseModel):
     enable_toggles: Optional[list[str]] = None
     disable_toggles: Optional[list[str]] = None
     reset_toggles: Optional[bool] = None
+    scale: Optional[float] = Field(default=None, ge=0.65, le=1.60)
+    half_body_dock: Optional[bool] = None
+
+
+class CompanionCapabilitiesBody(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    available: bool = True
+    live2d: bool = False
+    model_name: str = Field(default='', max_length=200)
+    emotions: list[str] = Field(default_factory=list, max_length=64)
+    expressions: list[str] = Field(default_factory=list, max_length=128)
+    toggles: list[str] = Field(default_factory=list, max_length=128)
+    active_toggles: list[str] = Field(default_factory=list, max_length=128)
     scale: Optional[float] = Field(default=None, ge=0.65, le=1.60)
     half_body_dock: Optional[bool] = None
 
@@ -79,3 +97,28 @@ def register(router, success, operation):
         if payload:
             dispatch_companion_command(payload)
         return success(request, operation(live2d_library.snapshot))
+
+    @router.get('/appearance/live2d/active')
+    def active_model(request: Request):
+        return success(request, operation(live2d_library.active_model_descriptor))
+
+    @router.post('/appearance/live2d/capabilities')
+    def report_capabilities(body: CompanionCapabilitiesBody, request: Request):
+        if not body.available:
+            clear_companion_capabilities()
+        else:
+            payload = {k: v for k, v in body.model_dump().items() if v is not None}
+            publish_companion_capabilities(payload)
+        return success(request, operation(live2d_library.active_model_descriptor))
+
+    @router.get('/appearance/live2d/assets/{asset_key}/{file_path:path}')
+    def model_asset(asset_key: str, file_path: str):
+        from personai.agent.api import ApiProblem
+
+        try:
+            target = live2d_library.resolve_selected_model_file(asset_key, file_path)
+        except PermissionError as exc:
+            raise ApiProblem(403, 'forbidden', str(exc)) from None
+        except FileNotFoundError as exc:
+            raise ApiProblem(404, 'not_found', str(exc)) from None
+        return FileResponse(target, headers={'Cache-Control': 'no-cache'})

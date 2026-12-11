@@ -26,7 +26,7 @@ def runtime_files():
         "Dockerfile", ".dockerignore", "pyproject.toml", "README.md", "main.py",
         "tools/official_plugins.py", "tools/update_server.sh",
         "examples/plugins/task-status/plugin.json", "examples/plugins/task-status/server.py",
-        "ui/admin.html", "ui/index.html", "ui/package.json", "ui/package-lock.json",
+        "ui/admin.html", "ui/index.html", "ui/pet.html", "ui/package.json", "ui/package-lock.json",
         "ui/tsconfig.json", "ui/tsconfig.node.json", "ui/vite.config.ts",
     ))
     for directory in ("personai", "roles", "ui/src", "ui/public"):

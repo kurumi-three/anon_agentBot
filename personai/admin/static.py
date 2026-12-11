@@ -4,7 +4,7 @@ from pathlib import Path
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from personai.config import get_app_root
+from personai.config import get_app_root, get_personai_dir
 
 _HEADERS = {
     'Referrer-Policy': 'no-referrer',
@@ -38,6 +38,24 @@ _APP_HEADERS = {
 }
 
 
+# Transparent desktop companion surface (`/pet/`): permits WebGL/WASM Live2D Cubism Core,
+# WebSocket event stream, local audio playback for lip-sync, and same-origin model assets.
+_PET_HEADERS = {
+    'Referrer-Policy': 'no-referrer',
+    'Content-Security-Policy': (
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; "
+        "media-src 'self' data: blob:; "
+        "connect-src 'self' ws: wss: blob: data:; "
+        "frame-ancestors 'none'; "
+        "base-uri 'none'; "
+        "form-action 'self'"
+    ),
+}
+
+
 def register_admin_static(app, *, ui_dir=None):
     root = Path(ui_dir) if ui_dir is not None else get_app_root() / 'ui' / 'dist'
 
@@ -53,6 +71,10 @@ def register_admin_static(app, *, ui_dir=None):
     @app.get('/admin', include_in_schema=False)
     def redirect_admin():
         return RedirectResponse('/admin/')
+
+    @app.get('/pet', include_in_schema=False)
+    def redirect_pet():
+        return RedirectResponse('/pet/')
 
     def serve_entry(filename: str, title: str, headers: dict[str, str]):
         no_cache_headers = {**headers, 'Cache-Control': 'no-cache'}
@@ -79,5 +101,38 @@ def register_admin_static(app, *, ui_dir=None):
     def web_embedded_admin_page():
         return serve_entry('admin.html', '管理后台', _WEB_EMBED_HEADERS)
 
+    @app.get('/pet/', include_in_schema=False)
+    def pet_page():
+        return serve_entry('pet.html', '悬浮桌宠前端', _PET_HEADERS)
+
+    @app.get('/pet/vendor/live2dcubismcore.min.js', include_in_schema=False)
+    def pet_cubism_core():
+        app_root = get_app_root()
+        candidates = (
+            root / 'vendor' / 'live2dcubismcore.min.js',
+            app_root / 'build' / 'vendor' / 'live2dcubismcore.min.js',
+            get_personai_dir() / 'vendor' / 'live2dcubismcore.min.js',
+        )
+        for path in candidates:
+            if path.is_file():
+                return FileResponse(
+                    path,
+                    media_type='application/javascript; charset=utf-8',
+                    headers={'Cache-Control': 'public, max-age=86400'},
+                )
+        return HTMLResponse(
+            '/* live2dcubismcore.min.js not installed; run tools/fetch_live2d_cubism_core.py */\n',
+            status_code=404,
+            media_type='application/javascript; charset=utf-8',
+        )
+
+    @app.get('/pet/placeholder.png', include_in_schema=False)
+    def pet_placeholder():
+        placeholder = get_app_root() / 'personai' / 'assets' / 'companions' / 'kenney_shape_blue.png'
+        if placeholder.is_file():
+            return FileResponse(placeholder, media_type='image/png', headers={'Cache-Control': 'public, max-age=86400'})
+        return HTMLResponse('', status_code=404)
+
     app.mount('/app/assets', StaticFiles(directory=root / 'assets', check_dir=False), name='app-assets')
     app.mount('/admin/assets', StaticFiles(directory=root / 'assets', check_dir=False), name='admin-assets')
+    app.mount('/pet/assets', StaticFiles(directory=root / 'assets', check_dir=False), name='pet-assets')

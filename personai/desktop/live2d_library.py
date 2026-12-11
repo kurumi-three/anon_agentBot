@@ -7,12 +7,14 @@ checked against the model's own FileReferences, then renamed into place.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 import shutil
 import uuid
 import zipfile
 from pathlib import Path, PurePosixPath
+from urllib.parse import quote
 
 from personai.common.companion_control import get_companion_capabilities
 from personai.common.log import get_logger
@@ -34,6 +36,207 @@ _RESERVED = re.compile(r"(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\.|$)", re.I)
 _IGNORED = ("__MACOSX/",)
 _IGNORED_NAMES = {".ds_store", "thumbs.db", "desktop.ini"}
 _REQUIRED = ("Moc", "Textures")
+_ALLOWED_ASSET_SUFFIXES = {
+    ".json",
+    ".moc3",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".wav",
+    ".mp3",
+    ".ogg",
+}
+
+
+def _model_asset_key(model_id: str) -> str:
+    """Stable ASCII segment for `/assets/{key}/{rel_path}` (safe with spaces/CJK folder names)."""
+    return hashlib.sha256(str(model_id).encode("utf-8")).hexdigest()[:20]
+
+
+def _normalize_rel_posix(raw: str) -> str:
+    text = str(raw or "").strip().replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    return _safe_relative(text)
+
+
+def _active_model_entry(root: Path | None = None) -> tuple[str, str, Path, dict] | None:
+    """Return ``(model_id, display_name, model_path, model_json)`` for the selected model, or None."""
+    raw = load_app_config().get("companionLive2D")
+    current = raw.strip() if isinstance(raw, str) else ""
+    if not current:
+        return None
+    model_path = Path(current)
+    if not model_path.is_file() or not model_path.name.lower().endswith(MODEL_SUFFIX):
+        return None
+    model_json = _read_model(model_path)
+    if model_json is None:
+        return None
+    library = models_root(root)
+    try:
+        rel = model_path.resolve().relative_to(library.resolve())
+        model_id = rel.as_posix()
+        name = rel.parts[0] if len(rel.parts) == 2 else f"{rel.parts[0]} / {model_path.parent.name}"
+    except (OSError, ValueError):
+        model_id = "external:" + hashlib.sha256(str(model_path.resolve()).encode("utf-8")).hexdigest()[:16]
+        name = model_path.parent.name or _model_stem(model_path.name)
+    return model_id, name, model_path, model_json
+
+
+def _allowed_relative_files(model_path: Path, model_json: dict) -> set[str]:
+    """Only the `.model3.json` entry file and files explicitly listed in its `FileReferences`."""
+    allowed = {model_path.name}
+    for _kind, ref in _references(model_json):
+        try:
+            allowed.add(_normalize_rel_posix(ref))
+        except Live2DImportError:
+            continue
+    return allowed
+
+
+def resolve_selected_model_file(
+    asset_key_or_id: str,
+    rel_path: str,
+    *,
+    root: Path | None = None,
+) -> Path:
+    """Resolve one whitelisted file belonging strictly to the currently selected Live2D model."""
+    if not is_companion_live2d_enabled():
+        raise PermissionError("Live2D 渲染已关闭。")
+    entry = _active_model_entry(root)
+    if entry is None:
+        raise FileNotFoundError("当前未选中可用的 Live2D 模型。")
+    model_id, _name, model_path, model_json = entry
+    expected_key = _model_asset_key(model_id)
+    token = str(asset_key_or_id or "").strip()
+    if token not in {expected_key, model_id}:
+        raise PermissionError("仅允许访问当前选中模型的资源文件。")
+
+    try:
+        clean_rel = _normalize_rel_posix(rel_path)
+    except Live2DImportError as exc:
+        raise PermissionError(str(exc)) from None
+
+    allowed = _allowed_relative_files(model_path, model_json)
+    if clean_rel not in allowed and clean_rel.casefold() not in {p.casefold() for p in allowed}:
+        raise PermissionError("请求的文件不在当前模型的 FileReferences 声明范围内。")
+
+    model_dir = model_path.parent.resolve()
+    parts = clean_rel.split("/")
+    cursor = model_dir
+    for part in parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise PermissionError("拒绝访问符号链接文件。")
+
+    resolved = cursor.resolve()
+    if not resolved.is_relative_to(model_dir):
+        raise PermissionError("拒绝越界路径访问。")
+    if resolved.suffix.lower() not in _ALLOWED_ASSET_SUFFIXES:
+        raise PermissionError("不支持的模型资源文件类型。")
+    if not resolved.is_file():
+        raise FileNotFoundError("模型资源文件不存在。")
+    return resolved
+
+
+def active_model_descriptor(root: Path | None = None) -> dict:
+    """Same-origin descriptor consumed by `/pet/` to load or clear the active WebGL Live2D model."""
+    cfg = load_app_config()
+    enabled = is_companion_live2d_enabled()
+    try:
+        scale = float(cfg.get("companionScale", 1.0) or 1.0)
+    except (TypeError, ValueError):
+        scale = 1.0
+    scale = max(0.65, min(1.60, scale))
+    half_body = bool(cfg.get("companionHalfBodyDock", False))
+
+    def _crop_val(raw_val, fallback: float | None) -> float | None:
+        if raw_val is None:
+            return fallback
+        try:
+            return max(0.0, min(0.82, float(raw_val)))
+        except (TypeError, ValueError):
+            return fallback
+
+    from personai.desktop import theme_presets
+    from personai.prompts.assistant_identity import assistant_identity
+
+    theme_snap = theme_presets.snapshot_theme()
+    assistant_name = str(assistant_identity().get("name") or "桌宠")
+
+    bottom_crop = _crop_val(cfg.get("companionBottomCrop"), 0.0) or 0.0
+    chat_bottom_crop = _crop_val(cfg.get("companionChatBottomCrop"), None)
+
+    raw = cfg.get("companionLive2D")
+    current_raw = raw.strip() if isinstance(raw, str) else ""
+    check = inspect_model(current_raw)
+    entry = _active_model_entry(root) if enabled else None
+
+    if not enabled or entry is None or check.get("status") == "error":
+        return {
+            "enabled": enabled,
+            "selected": bool(current_raw),
+            "renderable": False,
+            "modelId": None,
+            "assetKey": None,
+            "name": "",
+            "assistantName": assistant_name,
+            "theme": theme_snap,
+            "modelFile": None,
+            "entryUrl": None,
+            "status": "disabled" if current_raw and not enabled else check.get("status", "default"),
+            "message": "已暂停 Live2D 渲染，显示占位外观。" if current_raw and not enabled else check.get("message", ""),
+            "scale": scale,
+            "halfBodyDock": half_body,
+            "bottomCrop": bottom_crop,
+            "chatBottomCrop": chat_bottom_crop,
+            "profile": None,
+            "companion": get_companion_capabilities(),
+        }
+
+    model_id, name, model_path, model_json = entry
+    asset_key = _model_asset_key(model_id)
+    encoded_file = quote(model_path.name, safe="")
+    entry_url = f"/api/v1/admin/appearance/live2d/assets/{asset_key}/{encoded_file}"
+    profile = build_profile(model_path, model=model_json)
+    summary = profile.summary()
+    profile_caps = profile.capabilities()
+    caps = get_companion_capabilities()
+    return {
+        "enabled": True,
+        "selected": True,
+        "renderable": True,
+        "modelId": model_id,
+        "assetKey": asset_key,
+        "name": name,
+        "assistantName": assistant_name,
+        "theme": theme_snap,
+        "modelFile": model_path.name,
+        "entryUrl": entry_url,
+        "status": check.get("status", "ok"),
+        "message": check.get("message", ""),
+        "scale": scale,
+        "halfBodyDock": half_body,
+        "bottomCrop": bottom_crop,
+        "chatBottomCrop": chat_bottom_crop,
+        "profile": {
+            "expressions": summary["expressions"],
+            "toggles": summary["toggles"],
+            "persistentExpressions": list(profile.persistent_expressions),
+            "workingExpression": profile.working_expression,
+            "idlePropExpression": profile.idle_prop_expression,
+            "activeToggles": list(caps.get("active_toggles") or []),
+            "emotions": sorted(summary["emotions"].keys()),
+            "emotionMap": summary["emotions"],
+            "motionGroups": summary["motionGroups"],
+            "motionMap": summary["motionMap"],
+            "channels": summary["channels"],
+            "mouth": bool(profile_caps.get("mouth", False)),
+            "gaze": bool(profile_caps.get("gaze", False)),
+        },
+        "companion": caps,
+    }
 
 
 class Live2DImportError(ValueError):
