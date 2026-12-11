@@ -31,7 +31,10 @@ SURF_TASK_DESC = (
     "1）第 1 步直接调 bili_discover（或 bili_feed_dynamics 刷关注列表新动态）拉一批候选；\n"
     "2）从候选里挑 2～3 个真感兴趣的视频，直接用 bili_watch_video(urls=[...]) 一次性并发看完（默认字幕秒读；仅当某部纯画面视频确实需要细看画面时才传 inspect_visual=true 或 focus_second；未实际读到画面分析时严禁编造或描述画面细节）；\n"
     "3）平淡视频直接划走，允许无产出结束；点赞、投币、收藏、关注互不从属，真喜欢才点，工具报错如实说明且超时不换措辞重发；\n"
-    "4）整轮逛完后：只有遇到真正触动你（touch_score >= 7）的内容才合并调用最多 1 次 record_observation 记随笔；整轮最多挑 0～1 个 >=8 分视频调 bili_post_comment（像真人顺手回一句 10～40 字，直给反应不复述不总结，禁用「」『』与末尾“这波我笑出声了/不得不说”类情绪汇报，禁涉政），最后给出简短总结。"
+    "4）整轮逛完后：只挑真正触动你（touch_score >= 7）的 1～2 支视频，逐支单独调用 record_observation 记随笔"
+    "（每条 source 只写该单支视频的标题与单个 BV 号，不要把多支视频合并写进同一条随笔）；平淡视频不记随笔；"
+    "整轮最多挑 0～1 个 >=8 分视频调 bili_post_comment（像真人顺手回一句 10～40 字，直给反应不复述不总结，"
+    "禁用「」『』与末尾“这波我笑出声了/不得不说”类情绪汇报，禁涉政），最后给出简短总结。"
 )
 
 
@@ -268,14 +271,17 @@ def companion_life_snapshot() -> dict[str, Any]:
             comments_by_bv.setdefault(bv, []).append(c)
 
     obs_by_bv: dict[str, list[dict[str, Any]]] = {}
-    standalone_obs: list[dict[str, Any]] = []
+    fallback_obs_by_bv: dict[str, list[dict[str, Any]]] = {}
     for obs in observations:
         bvs = list(dict.fromkeys(_BVID_ALL_RE.findall(f"{obs.get('source', '')} {obs.get('summary', '')}")))
-        if bvs:
+        if len(bvs) == 1:
+            obs_by_bv.setdefault(bvs[0], []).append(obs)
+            fallback_obs_by_bv.setdefault(bvs[0], []).append(obs)
+        elif len(bvs) > 1:
+            # Multi-BV omnibus observations belong once as a standalone timeline entry rather
+            # than being duplicated identically under every video card they mention.
             for bv in bvs:
-                obs_by_bv.setdefault(bv, []).append(obs)
-        else:
-            standalone_obs.append(obs)
+                fallback_obs_by_bv.setdefault(bv, []).append(obs)
 
     # Backfill legacy watched BVs (watched before rich footprints existed) so history is never blank.
     footprint_bvs = {str(fp.get("bvid") or "") for fp in footprints}
@@ -283,7 +289,7 @@ def companion_life_snapshot() -> dict[str, Any]:
     for bv in reversed(seen_bvids[-20:]):
         if not bv or bv in footprint_bvs:
             continue
-        matched_obs = (obs_by_bv.get(bv) or [None])[0]
+        matched_obs = (obs_by_bv.get(bv) or fallback_obs_by_bv.get(bv) or [None])[0]
         matched_comment = (comments_by_bv.get(bv) or [None])[0]
         fallback_ts = (
             str((matched_obs or {}).get("createdAt") or "")

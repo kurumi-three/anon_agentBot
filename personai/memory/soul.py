@@ -449,6 +449,43 @@ def rollback_soul(snapshot_id: str) -> dict[str, Any]:
     )
 
 
+_LEAKED_EXPR_PARAM_RE = re.compile(
+    r"""(?:</(?:reaction|summary|source|parameter)>\s*)*"""
+    r"""<(?:antml:)?parameter\s+name=["'](?:expression_note|expressionNote)["'][^>]*>(.*?)(?:</(?:antml:)?parameter>|$)""",
+    re.IGNORECASE | re.DOTALL,
+)
+_LEAKED_TOOL_MARKUP_RE = re.compile(
+    r"""</?(?:antml:)?(?:parameter|invoke|function_calls|reaction|summary|source|expression_note|expressionNote)\b[^>]*>""",
+    re.IGNORECASE,
+)
+
+
+def _clean_observation_fields(
+    source: str,
+    summary: str,
+    reaction: str,
+    expression_note: str,
+) -> tuple[str, str, str, str]:
+    """Strip leaked XML tool-call markup from observation text and rescue spilled expression notes."""
+    src = str(source or "")
+    summ = str(summary or "")
+    react = str(reaction or "")
+    expr = str(expression_note or "")
+
+    m = _LEAKED_EXPR_PARAM_RE.search(react)
+    if m:
+        rescued = _LEAKED_TOOL_MARKUP_RE.sub("", m.group(1)).strip()
+        if rescued and not expr.strip():
+            expr = rescued
+        react = (react[: m.start()] + react[m.end() :]).strip()
+
+    src = _LEAKED_TOOL_MARKUP_RE.sub("", src).strip()
+    summ = _LEAKED_TOOL_MARKUP_RE.sub("", summ).strip()
+    react = _LEAKED_TOOL_MARKUP_RE.sub("", react).strip()
+    expr = _LEAKED_TOOL_MARKUP_RE.sub("", expr).strip()
+    return src, summ, react, expr
+
+
 def record_observation(
     *,
     source: str,
@@ -464,10 +501,11 @@ def record_observation(
             "score": score,
             "reason": f"触动分 {score}/10 低于 7 分门槛，平淡内容无需写入手记，划走即可。",
         }
-    src = scrub_pii(_validate_safe_persona_text(source, label="观察来源"))[:160]
-    summ = scrub_pii(_validate_safe_persona_text(summary, label="内容观察"))[:600]
-    react = scrub_pii(_validate_safe_persona_text(reaction, label="个人感受与好恶"))[:600]
-    expr = scrub_pii(_validate_safe_persona_text(expression_note, label="表达采风"))[:300]
+    raw_src, raw_summ, raw_react, raw_expr = _clean_observation_fields(source, summary, reaction, expression_note)
+    src = scrub_pii(_validate_safe_persona_text(raw_src, label="观察来源"))[:160]
+    summ = scrub_pii(_validate_safe_persona_text(raw_summ, label="内容观察"))[:600]
+    react = scrub_pii(_validate_safe_persona_text(raw_react, label="个人感受与好恶"))[:600]
+    expr = scrub_pii(_validate_safe_persona_text(raw_expr, label="表达采风"))[:300]
     if not src:
         raise ValueError("source（观察对象/视频来源）不能为空。")
     if not summ:
@@ -517,13 +555,19 @@ def list_observations(*, limit: int = 25, strict: bool = False) -> list[dict[str
                 continue
             parsed = json.loads(line)
             if isinstance(parsed, dict) and parsed.get("id"):
+                src, summ, react, expr = _clean_observation_fields(
+                    str(parsed.get("source") or ""),
+                    str(parsed.get("summary") or ""),
+                    str(parsed.get("reaction") or ""),
+                    str(parsed.get("expressionNote") or ""),
+                )
                 items.append({
                     "id": str(parsed.get("id") or ""),
                     "createdAt": str(parsed.get("createdAt") or ""),
-                    "source": str(parsed.get("source") or ""),
-                    "summary": str(parsed.get("summary") or ""),
-                    "reaction": str(parsed.get("reaction") or ""),
-                    "expressionNote": str(parsed.get("expressionNote") or ""),
+                    "source": src,
+                    "summary": summ,
+                    "reaction": react,
+                    "expressionNote": expr,
                     "score": int(parsed.get("score") or 0),
                 })
     except (OSError, ValueError):
