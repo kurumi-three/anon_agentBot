@@ -15,6 +15,7 @@ import {
 } from '../lib/workspace';
 import {
   compact,
+  relativeShortTime,
   sessionIsActive,
   sessionStatusLabel,
   taskIsRunning,
@@ -603,6 +604,7 @@ export const SessionList = memo(function SessionList(props: {
     const rawTitle = s.title || s.topic || '未命名对话';
     const displayTitle = stripDesktopPrefix ? stripLegacyDesktopChatPrefix(rawTitle) : rawTitle;
     const unread = unreadBySession[s.id] || 0;
+    const relTime = !isLive && !isRenaming && !archiveBulkMode ? relativeShortTime(s.updated_at) : '';
 
     return (
       <div
@@ -683,6 +685,9 @@ export const SessionList = memo(function SessionList(props: {
               />
             )}
             <span className="convo-title">{compact(displayTitle, 38)}</span>
+            {relTime && unread === 0 && (
+              <span className="ws-row-time" aria-hidden="true">{relTime}</span>
+            )}
             {unread > 0 && (
               <span className="unread-badge">{unread > 99 ? '99+' : unread}</span>
             )}

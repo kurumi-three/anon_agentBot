@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { AgentPendingInteraction, AgentSessionCard, AgentSessionCommand, BusySendMode, FilePolicy, QueueAction, WorkspaceItem } from '../types';
 import { sessionStatusLabel } from '../lib/derive';
 import { ComposerForm, type CompactAction, type PlanAction, type SlashCommandLookup, type WorkspaceFileLookup } from './ComposerForm';
@@ -8,6 +9,69 @@ import type { PendingImage } from '../lib/image-paste';
 import { ImageChips } from './ImageChips';
 
 export type ComposerMode = 'discussion' | 'agent-live' | 'continue' | 'archived' | 'blocked' | 'none';
+
+const RING_RADIUS = 6.8;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+function ContextRingMeter({
+  meter,
+  canCompact,
+  disabled,
+  onCompact,
+}: {
+  meter: ContextMeterState;
+  canCompact: boolean;
+  disabled: boolean;
+  onCompact?: () => void;
+}) {
+  const pct = meter.percent !== undefined ? Math.min(100, Math.max(4, meter.percent)) : 14;
+  const dashOffset = RING_CIRCUMFERENCE * (1 - pct / 100);
+  const title = canCompact
+    ? `${meter.label} · 点击执行 /compact 压缩较早对话`
+    : meter.label;
+  const ring = (
+    <>
+      <svg className="context-ring-svg" viewBox="0 0 18 18" width="18" height="18" aria-hidden="true">
+        <circle className="context-ring-track" cx="9" cy="9" r={RING_RADIUS} fill="none" strokeWidth="2.1" />
+        <circle
+          className="context-ring-fill"
+          cx="9"
+          cy="9"
+          r={RING_RADIUS}
+          fill="none"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeDasharray={RING_CIRCUMFERENCE}
+          strokeDashoffset={dashOffset}
+          transform="rotate(-90 9 9)"
+        />
+      </svg>
+      {meter.tone !== 'ok' && meter.percent !== undefined && (
+        <span className="context-ring-pct">{meter.percent}%</span>
+      )}
+      <span className="context-ring-sr">{meter.label}</span>
+    </>
+  );
+  if (canCompact && onCompact) {
+    return (
+      <button
+        type="button"
+        className={`context-ring-btn tone-${meter.tone}`}
+        disabled={disabled}
+        title={title}
+        aria-label={title}
+        onClick={onCompact}
+      >
+        {ring}
+      </button>
+    );
+  }
+  return (
+    <span className={`context-ring-btn tone-${meter.tone}`} title={title} aria-label={title}>
+      {ring}
+    </span>
+  );
+}
 
 export function Composer(props: {
   mode: ComposerMode;
@@ -55,6 +119,7 @@ export function Composer(props: {
   onRemoveImage?: (attachmentId: string) => void;
   workspaceFiles?: WorkspaceFileLookup;
   contextMeter?: ContextMeterState | null;
+  modelSwitcher?: ReactNode;
 }) {
   const { mode, card, discussionDraft, onDiscussionDraft, onSendInstruction, onTogglePause,
     controlBusy, pendingControlCount, continueDraft, onContinueDraft, onContinue, continueBusy } = props;
@@ -138,6 +203,49 @@ export function Composer(props: {
         : 'Enter 排队发送 · Ctrl + Enter 立即补充 · Shift + Enter 换行 · 输入 / 调用命令')
       : 'Enter 发送 · Shift + Enter 换行 · 输入 / 调用命令 · 可直接粘贴图片';
   const showPendingFallback = pendingControlCount > 0 && queuedCommands.length === 0;
+  const leadingTools = props.filePolicy ? (
+    <>
+      {canSwitchWorkspace ? <WorkspacePopover
+        workspace={{ name: workspaceName, root: props.filePolicy.root, readScope: props.filePolicy.readScope }}
+        workspaces={props.workspaces}
+        defaultParent={props.defaultWorkspaceParent}
+        readOnlyMode={props.filePolicy.mode === 'read-only'}
+        disabled={props.bridgeReady === false || Boolean(props.policyBusy) || live}
+        onSelectWorkspace={props.onSelectWorkspace}
+        onChooseWorkspace={() => props.onChooseWorkspace?.()}
+        onWorkspaceInstructions={props.onWorkspaceInstructions}
+        onCreateWorkspace={props.onCreateWorkspace}
+        onPickParent={props.onPickWorkspaceParent}
+        onUseReadOnlyChat={props.onFilePreset ? () => props.onFilePreset?.('read-only') : undefined}
+      /> : <span className="session-workspace-chip" title={`当前会话工作区：${props.filePolicy.root}`}>
+        <svg className="pill-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.5h4.8A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z" />
+        </svg>
+        <span className="session-workspace-root">{workspaceName}</span>
+      </span>}
+      {props.onFilePreset && <PermissionPopover
+        policy={props.filePolicy}
+        disabled={props.bridgeReady === false || props.policyBusy}
+        onChangePreset={preset => props.onFilePreset?.(preset)}
+      />}
+      {props.filePolicy.networkTools === 'blocked' && <span className="session-policy-badge" title="本会话联网工具已关闭">联网已关</span>}
+    </>
+  ) : undefined;
+
+  const trailingTools = (props.contextMeter || props.modelSwitcher) ? (
+    <>
+      {props.contextMeter && (
+        <ContextRingMeter
+          meter={props.contextMeter}
+          canCompact={Boolean(props.onCompact && !live && card.kind === 'chat')}
+          disabled={busy}
+          onCompact={props.onCompact ? () => void props.onCompact?.('') : undefined}
+        />
+      )}
+      {props.modelSwitcher}
+    </>
+  ) : undefined;
+
   return <footer className="composer">
     {props.policyError && <p className="composer-error" role="alert">{props.policyError}</p>}
     {props.policyLoading && <div className="composer-hint" role="status">正在读取会话文件权限…</div>}
@@ -166,7 +274,6 @@ export function Composer(props: {
     </div>}
     {props.error && <p className="composer-error" role="alert">{props.error}</p>}
     {props.imageError && <p className="composer-error" role="alert">{props.imageError}</p>}
-    <ImageChips images={images} onRemove={id => props.onRemoveImage?.(id)} disabled={busy} />
     {live && queuedCommands.length > 0 && props.onUpdateQueue && (
       <QueueDock
         commands={queuedCommands}
@@ -180,6 +287,9 @@ export function Composer(props: {
       inputLabel={card.kind === 'chat' ? '消息' : live ? '补充任务要求' : '继续补充要求'}
       placeholder={placeholder}
       sendLabel={sendLabel} sendTitle={sendTitle} hasImages={images.length > 0}
+      headerSlot={<ImageChips images={images} onRemove={id => props.onRemoveImage?.(id)} disabled={busy} />}
+      leadingTools={leadingTools}
+      trailingTools={trailingTools}
       onPasteImage={props.onPasteImage} onDropFiles={props.onDropFiles}
       slashCommands={props.slashCommands} workspaceFiles={props.workspaceFiles} status={status}
       onPlan={card.kind === 'chat' && !live ? props.onPlan : undefined}
@@ -187,55 +297,8 @@ export function Composer(props: {
       stopButton={stopMode && <button className="toolbar-btn danger send-btn stop-btn" type="button" aria-label="停止本次回复" title="停止本次回复"
         onClick={() => props.onStop?.()} disabled={props.bridgeReady === false || Boolean(props.stopBusy)}>
         {props.stopBusy ? '停止中…' : '■ 停止'}</button>} />
-    <div className="composer-meta-row">
-      {props.filePolicy && <div className="composer-meta-controls session-file-policy">
-        {canSwitchWorkspace ? <WorkspacePopover
-          workspace={{ name: workspaceName, root: props.filePolicy.root, readScope: props.filePolicy.readScope }}
-          workspaces={props.workspaces}
-          defaultParent={props.defaultWorkspaceParent}
-          readOnlyMode={props.filePolicy.mode === 'read-only'}
-          disabled={props.bridgeReady === false || Boolean(props.policyBusy) || live}
-          onSelectWorkspace={props.onSelectWorkspace}
-          onChooseWorkspace={() => props.onChooseWorkspace?.()}
-          onWorkspaceInstructions={props.onWorkspaceInstructions}
-          onCreateWorkspace={props.onCreateWorkspace}
-          onPickParent={props.onPickWorkspaceParent}
-          onUseReadOnlyChat={props.onFilePreset ? () => props.onFilePreset?.('read-only') : undefined}
-        /> : <span className="session-workspace-chip" title={`当前会话工作区：${props.filePolicy.root}`}>
-          <svg className="pill-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.5h4.8A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z" />
-          </svg>
-          <span className="session-workspace-root">{workspaceName}</span>
-        </span>}
-        {props.onFilePreset && <PermissionPopover
-          policy={props.filePolicy}
-          disabled={props.bridgeReady === false || props.policyBusy}
-          onChangePreset={preset => props.onFilePreset?.(preset)}
-        />}
-        {props.filePolicy.networkTools === 'blocked' && <span className="session-policy-badge" title="本会话联网工具已关闭">联网已关</span>}
-      </div>}
-      <div className="composer-meta-right">
-        {props.contextMeter && (
-          props.onCompact && !live && card.kind === 'chat' ? (
-            <button
-              type="button"
-              className={`context-meter-pill tone-${props.contextMeter.tone}`}
-              disabled={busy}
-              title="估算当前对话上下文占用；点击可手动执行 /compact 压缩较早对话"
-              onClick={() => void props.onCompact?.('')}
-            >
-              <span className="context-meter-dot" aria-hidden="true" />
-              <span>{props.contextMeter.label}</span>
-            </button>
-          ) : (
-            <span className={`context-meter-pill tone-${props.contextMeter.tone}`} title="估算当前对话上下文占用">
-              <span className="context-meter-dot" aria-hidden="true" />
-              <span>{props.contextMeter.label}</span>
-            </span>
-          )
-        )}
-        <span className="composer-shortcut">{shortcutText}</span>
-      </div>
+    <div className="composer-caption-bar">
+      <span className="composer-shortcut">{shortcutText}</span>
     </div>
   </footer>;
 }

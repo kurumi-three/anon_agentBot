@@ -1188,6 +1188,31 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
   const tasksNeedingAttention = snapshot.tasks.filter(task => task.status === 'error' ||
     ['review', 'interrupted', 'stale', 'error'].includes(task.planReview?.status || ''));
 
+  const composerModelSwitcher = (
+    <ModelSwitcher
+      variant="composer"
+      bridge={bridge}
+      onMessage={setMessage}
+      onSettings={() => void openSettings('models')}
+      sessionId={focusedCard?.id || ''}
+      reasoningDraft={reasoningDraft}
+      onReasoningDraft={setReasoningDraft}
+      reasoningDisabled={chatBusy}
+    />
+  );
+
+  const focusedWorkspaceName = (() => {
+    if (!focusedCard) return undefined;
+    const policyRoot = focusedDetail?.filePolicy?.root?.trim();
+    if (policyRoot) return policyRoot.split(/[\\/]/).filter(Boolean).pop() || policyRoot;
+    const rawWs = String(focusedCard.workspace_id || '').trim();
+    if (!rawWs) return undefined;
+    const matched = workspaces.find(w => w.id === rawWs);
+    if (matched?.name) return matched.name;
+    if (rawWs.includes('/') || rawWs.includes('\\')) return rawWs.split(/[\\/]/).filter(Boolean).pop() || rawWs;
+    return undefined;
+  })();
+
   const conversationBody = <ConversationLayout
     empty={!focusedCard} detailsOpen={detailsOpen} onCloseDetails={() => setDetailsOpen(false)}
     chat={<WithTurnRecords key={focusedCard?.id || 'none'} sessionId={focusedCard?.id || ''} bridge={focusedCard ? bridge : null}
@@ -1267,6 +1292,7 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
               runtimeKind || 'chat_api', newFilePolicy?.root || toolWorkspace?.root || '', newFilePreset)}
             images={imagePaste.images} imageError={imagePaste.error}
             onPasteImage={imagePaste.paste} onDropFiles={imagePaste.dropFiles} onRemoveImage={imagePaste.remove}
+            modelSwitcher={composerModelSwitcher}
           /> : <Composer
             mode={composerMode}
             card={focusedCard} slashCommands={bridge?.slashCommands} workspaceFiles={sessionWorkspaceFiles}
@@ -1315,6 +1341,7 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
             bridgeReady={Boolean(bridge)}
             images={imagePaste.images} imageError={imagePaste.error}
             onPasteImage={imagePaste.paste} onDropFiles={imagePaste.dropFiles} onRemoveImage={imagePaste.remove}
+            modelSwitcher={composerModelSwitcher}
           />}
     inspector={<MemberRail key={focusedCard?.id || 'empty'}
           context={<>
@@ -1490,6 +1517,7 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
             ? (focusedCard.title || focusedCard.topic || '未命名任务')
             : (currentPage?.title ?? '桌宠空间')
         }
+        workspaceName={conversationVisible && focusedCard ? focusedWorkspaceName : undefined}
         description={conversationVisible ? '' : (currentPage?.description ?? '')}
         subtitle={
           conversationVisible && focusedCard
@@ -1497,7 +1525,7 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
             : undefined
         }
         statusBadge={
-          conversationVisible && focusedCard ? (
+          conversationVisible && focusedCard && (focusedCard.status !== 'completed' || focusedCard.errorReason === 'tool_budget') ? (
             <span className={`state-pill ${focusedCard.errorReason === 'tool_budget' ? 'pending' : sessionTone(focusedCard.status)}`}>
               {focusedCard.errorReason === 'tool_budget' ? '等待继续' : sessionStatusLabel(focusedCard.status, focusedCard.kind)}
             </span>
@@ -1511,8 +1539,6 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
         onThemeChange={onThemeChange}
         message={message}
       >
-        <ModelSwitcher bridge={bridge} onMessage={setMessage} onSettings={() => void openSettings('models')}
-          sessionId={focusedCard?.id || ''} reasoningDraft={reasoningDraft} onReasoningDraft={setReasoningDraft} reasoningDisabled={chatBusy} />
         {conversationVisible && focusedCard && !followLatest && Boolean(pinnedSessionId) && runningSessions.some(s => s.id !== focusedSessionId) && (
           <button className="toolbar-btn tiny" onClick={() => {
             setNewConversation(false); setFollowLatest(true); setPinnedSessionId(null);
@@ -1544,8 +1570,8 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
           </button>
         )}
         {conversationVisible && focusedCard && <button className={`toolbar-btn details-toggle${detailsOpen ? ' active' : ''}`}
-          aria-expanded={detailsOpen} aria-controls="session-inspector" onClick={() => setDetailsOpen(open => !open)}>
-          <SpaceIcon name="panel" size={16} />执行详情{waitingInteraction ? (waitingInteraction.type === 'question' ? ' · 待回答' : ' · 待确认') : ''}
+          aria-expanded={detailsOpen} aria-controls="session-inspector" title="切换右侧执行详情栏" onClick={() => setDetailsOpen(open => !open)}>
+          <SpaceIcon name="panel" size={16} /><span className="details-toggle-label">详情</span>{waitingInteraction ? (waitingInteraction.type === 'question' ? ' · 待回答' : ' · 待确认') : ''}
         </button>}
       </WorkspaceHeader>
       {currentPageBody}

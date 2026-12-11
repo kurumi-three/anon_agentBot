@@ -206,4 +206,28 @@ describe('legacy task input', () => {
     }));
     expect(completedHtml).not.toContain('composer-budget-bar');
   });
+
+  it('renders circular context ring and inline model slot inside the unified composer form', () => {
+    const noop = () => {};
+    const html = renderToStaticMarkup(createElement(Composer, {
+      mode: 'continue',
+      card: { id: 's-ring', kind: 'chat', status: 'completed', participants: [] } as unknown as AgentSessionCard,
+      discussionDraft: '', onDiscussionDraft: noop, onSendInstruction: noop, onTogglePause: noop,
+      controlBusy: null, pendingControlCount: 0,
+      continueDraft: '', onContinueDraft: noop, onContinue: noop, continueBusy: false,
+      contextMeter: {
+        estimatedTokens: 96000,
+        contextWindow: 128000,
+        percent: 75,
+        tone: 'warn',
+        label: '上下文 ~96.0K / 128K (75%)',
+      },
+      onCompact: async () => ({ ok: true }),
+      modelSwitcher: createElement('span', { className: 'mock-model' }, 'DeepSeek'),
+    }));
+    expect(html).toContain('context-ring-btn tone-warn');
+    expect(html).toContain('75%');
+    expect(html).toContain('mock-model');
+    expect(html).toContain('is-icon-only');
+  });
 });

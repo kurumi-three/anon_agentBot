@@ -1,0 +1,1006 @@
+/* ══ Modern Agent Workbench Layout (Antigravity + WorkBuddy + DSH) ══
+   - Flat, solid two-tone surfaces (quiet --bg sidebar & inspector vs crisp --panel chat stage)
+   - ZERO backdrop-filter on shell/sidebar/topbar/chat layers (prevents Qt WebEngine iframe overlap)
+   - Minimal 48px single-line breadcrumb topbar
+   - Unified single-card bottom composer dock with integrated workspace, permission, model & circular context ring
+   - Works natively in both light and dark modes with all 6 brand presets. */
+
+/* ── 1. Flat Solid Shell & Quiet Left Sidebar ── */
+.app-shell.space-shell {
+  background: var(--bg);
+  --space-sidebar: 248px;
+}
+
+.space-shell.nav-collapsed {
+  --space-sidebar: 64px;
+}
+
+.space-nav {
+  background: var(--bg);
+  border-right: 1px solid var(--line);
+}
+
+.space-nav-head {
+  height: 48px;
+  padding: 0 10px;
+  gap: 4px;
+  display: flex;
+  align-items: center;
+}
+
+.space-nav .space-brand {
+  height: 40px;
+  padding: 0 6px;
+  gap: 9px;
+  border-radius: 9px;
+}
+
+.space-nav .space-brand:hover {
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+
+.space-brand-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--brand-fill);
+  color: var(--brand-ink);
+  border: 1px solid var(--brand-line);
+}
+
+.space-brand-text strong {
+  font-size: 14.5px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.space-nav.collapsed .space-nav-head {
+  justify-content: center;
+  padding: 0 8px;
+}
+
+.space-nav.collapsed .space-brand {
+  justify-content: center;
+  padding: 0;
+  width: 40px;
+}
+
+.space-nav-top {
+  padding: 2px 10px 8px;
+  gap: 6px;
+}
+
+.space-nav.collapsed .space-nav-top {
+  padding: 2px 10px 6px;
+  align-items: center;
+}
+
+/* Flat WorkBuddy / Antigravity "+ 新对话" action row */
+.space-nav-create {
+  justify-content: flex-start;
+  min-height: 34px;
+  padding: 0 10px;
+  gap: 9px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: var(--font-sm);
+  font-weight: 550;
+  box-shadow: none;
+}
+
+[data-theme='dark'] .space-nav-create {
+  background: color-mix(in srgb, #ffffff 5%, var(--bg));
+  border-color: var(--line);
+}
+
+.space-nav-create:hover:not(:disabled) {
+  background: var(--panel);
+  border-color: var(--line-strong);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+}
+
+[data-theme='dark'] .space-nav-create:hover:not(:disabled) {
+  background: color-mix(in srgb, #ffffff 8.5%, var(--bg));
+  border-color: var(--line-strong);
+  color: var(--ink);
+  box-shadow: none;
+}
+
+.space-nav.collapsed .space-nav-create {
+  justify-content: center;
+  width: 38px;
+  padding: 0;
+}
+
+/* Recessed quiet search input */
+.space-nav-search {
+  min-height: 31px;
+  padding: 0 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ink) 4.2%, transparent);
+  border: 1px solid transparent;
+}
+
+[data-theme='dark'] .space-nav-search {
+  background: color-mix(in srgb, #ffffff 5%, transparent);
+}
+
+.space-nav-search:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  border-color: transparent;
+}
+
+[data-theme='dark'] .space-nav-search:hover {
+  background: color-mix(in srgb, #ffffff 7.5%, transparent);
+}
+
+.space-nav-search:focus-within {
+  background: var(--panel);
+  border-color: var(--brand-line);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 14%, transparent);
+}
+
+.space-nav-search-kbd {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  font-size: 10px;
+}
+
+/* Flat quiet navigation items */
+.space-nav nav {
+  padding: 2px 10px 6px;
+}
+
+.space-nav-item {
+  min-height: 33px;
+  padding: 5px 10px;
+  margin: 1px 0;
+  gap: 9px;
+  border-radius: 8px;
+  border: 0;
+  font-size: var(--font-sm);
+  font-weight: 450;
+  color: color-mix(in srgb, var(--ink) 84%, var(--muted));
+}
+
+.space-nav-item svg {
+  width: 16px;
+  height: 16px;
+  opacity: 0.72;
+}
+
+.space-nav-item:hover {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  color: var(--ink);
+}
+
+[data-theme='dark'] .space-nav-item:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.space-nav-item.active {
+  background: color-mix(in srgb, var(--ink) 7.5%, transparent);
+  color: var(--ink);
+  font-weight: 550;
+  border: 0;
+  box-shadow: none;
+}
+
+[data-theme='dark'] .space-nav-item.active {
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--ink);
+}
+
+.space-nav-item.active svg {
+  color: var(--ink);
+  opacity: 0.95;
+}
+
+.space-nav-count {
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--muted);
+  border-radius: var(--radius-pill);
+  padding: 1px 6px;
+  font-size: 10.5px;
+}
+
+.space-nav-history {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.space-nav-secondary {
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+/* Workspace tree & relative time polish (WorkBuddy style) */
+.ws-space-head {
+  padding: 0 2px 4px;
+}
+
+.ws-space-toggle {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.ws-folder-row {
+  min-height: 30px;
+  padding: 3px 8px;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: color-mix(in srgb, var(--ink) 88%, var(--muted));
+}
+
+.convo-row.ws-session-row,
+.embedded .convo-row.ws-session-row {
+  min-height: 31px;
+  padding: 1px 6px 1px 22px;
+  border-radius: 8px;
+  border: 0;
+}
+
+.embedded .convo-row.ws-session-row.active,
+.convo-row.ws-session-row.active {
+  background: color-mix(in srgb, var(--ink) 7.5%, transparent);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+[data-theme='dark'] .embedded .convo-row.ws-session-row.active,
+[data-theme='dark'] .convo-row.ws-session-row.active {
+  background: rgba(255, 255, 255, 0.095);
+  border-color: transparent;
+}
+
+.ws-row-pick {
+  padding: 4px 2px;
+  gap: 6px;
+}
+
+.ws-session-row .convo-title,
+.embedded .ws-session-row .convo-title {
+  font-size: 12.5px;
+  font-weight: 450;
+}
+
+.ws-session-row.active .convo-title,
+.embedded .ws-session-row.active .convo-title {
+  font-weight: 550;
+}
+
+.ws-row-time {
+  flex: none;
+  margin-left: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  opacity: 0.72;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.ws-session-row:hover .ws-row-time,
+.ws-session-row:focus-within .ws-row-time,
+.ws-session-row.menu-open .ws-row-time,
+.ws-session-row.is-pinned .ws-row-time {
+  display: none;
+}
+
+/* Pinned clean bottom sidebar footer (Antigravity + WorkBuddy style) */
+.space-nav-footer {
+  margin: 0;
+  padding: 8px 10px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
+}
+
+.space-footer-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  padding-left: 4px;
+}
+
+.space-assistant-info {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.space-assistant-info strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.space-assistant-info span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.space-nav-footer-settings {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.space-nav-footer-settings:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink);
+}
+
+[data-theme='dark'] .space-nav-footer-settings:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.space-nav.collapsed .space-nav-footer {
+  flex-direction: column;
+  padding: 8px 6px;
+  gap: 6px;
+}
+
+.space-nav.collapsed .space-footer-identity {
+  flex: none;
+  padding-left: 0;
+  justify-content: center;
+}
+
+.space-nav.collapsed .space-nav-footer-settings {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+}
+
+/* ── 2. Minimal 48px Single-Line Breadcrumb Topbar ── */
+.space-main {
+  background: var(--panel);
+}
+
+.space-main .topbar.space-topbar {
+  min-height: 48px;
+  height: 48px;
+  padding: 0 16px;
+  gap: 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.space-main .topbar.space-topbar.is-minimal {
+  background: var(--panel);
+  border-bottom-color: transparent;
+}
+
+.space-main .topbar .space-icon-button {
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.space-main .topbar .space-icon-button:hover {
+  background: color-mix(in srgb, var(--ink) 5.5%, transparent);
+  color: var(--ink);
+}
+
+[data-theme='dark'] .space-main .topbar .space-icon-button:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.space-main .brand-line {
+  gap: 7px;
+}
+
+.topbar-crumb {
+  font-size: 13px;
+  font-weight: 450;
+  color: var(--muted);
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topbar-crumb-sep {
+  font-size: 13px;
+  color: var(--line-strong);
+  user-select: none;
+  flex: none;
+}
+
+.space-main .brand {
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.space-main .topbar-actions {
+  gap: 4px;
+}
+
+.space-main .topbar .toolbar-btn {
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.space-main .topbar .toolbar-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 5.5%, transparent);
+  border-color: transparent;
+  color: var(--ink);
+}
+
+[data-theme='dark'] .space-main .topbar .toolbar-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.space-main .topbar .toolbar-btn.active {
+  background: var(--brand-fill);
+  border-color: var(--brand-line);
+  color: var(--brand-ink);
+}
+
+.space-main .topbar .toolbar-btn.danger {
+  color: var(--red-ink);
+  background: var(--red-fill);
+  border-color: var(--red-line);
+}
+
+.space-main .topbar .theme-trigger {
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.space-main .topbar .theme-trigger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 5.5%, transparent);
+  border-color: transparent;
+  color: var(--ink);
+}
+
+[data-theme='dark'] .space-main .topbar .theme-trigger:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* ── 3. Pure Centered Chat Stage, Floating ↓ Button & Flat Right Inspector ── */
+.space-conversation .chat-column,
+.space-conversation .chat-pane,
+.space-conversation .chat-scroll {
+  background: var(--panel);
+}
+
+.space-conversation .chat-pane {
+  position: relative;
+}
+
+.space-conversation .chat-stream {
+  width: min(100% - 48px, 780px);
+  padding: 24px 0 36px;
+  gap: 22px;
+}
+
+.space-conversation .bubble.mine {
+  background: var(--panel-soft);
+  border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  border-radius: 14px;
+  padding: 10px 15px;
+  color: var(--ink);
+  font-size: var(--font-md);
+  line-height: 1.68;
+}
+
+[data-theme='dark'] .space-conversation .bubble.mine {
+  background: color-mix(in srgb, #ffffff 6.5%, var(--panel));
+  border-color: var(--line);
+}
+
+.space-conversation .assistant-message .bubble {
+  font-size: 14px;
+  line-height: 1.78;
+}
+
+/* WorkBuddy-style floating scroll-to-bottom button centered above composer */
+.scroll-bottom-fab {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  margin: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.09);
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+[data-theme='dark'] .scroll-bottom-fab {
+  background: var(--panel-soft);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+}
+
+.scroll-bottom-fab:hover {
+  background: var(--panel-soft);
+  border-color: var(--brand-line);
+  color: var(--brand-ink);
+  transform: translateX(-50%) translateY(-1px);
+}
+
+.scroll-bottom-fab.has-unread {
+  position: absolute;
+  top: auto;
+  bottom: 14px;
+  width: auto;
+  height: 32px;
+  padding: 0 13px;
+  gap: 6px;
+  font-size: var(--font-xs);
+  font-weight: 550;
+  border-color: var(--brand-line);
+  color: var(--brand-ink);
+  background: var(--panel);
+}
+
+/* Flat edge-to-edge Antigravity / DSH right inspector rail */
+.space-conversation.inspector-open {
+  grid-template-columns: minmax(0, 1fr) 324px;
+}
+
+.space-conversation .session-inspector {
+  border: 0;
+  border-left: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--bg);
+}
+
+.session-inspector .inspector-heading {
+  height: 48px;
+  padding: 0 16px;
+  background: var(--bg);
+}
+
+.session-inspector .inspector-heading strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* ── 4. Unified Single-Card Bottom Composer Dock (WorkBuddy + Antigravity + DSH) ── */
+.space-conversation .composer {
+  width: min(100%, 804px);
+  margin: 0 auto;
+  padding: 6px 20px 12px;
+  background: var(--panel);
+  gap: 6px;
+}
+
+.space-conversation .composer-form {
+  border-radius: 18px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  padding: 12px 12px 8px 14px;
+  gap: 6px;
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.045);
+}
+
+[data-theme='dark'] .space-conversation .composer-form {
+  background: var(--fill-soft);
+  border-color: var(--line-strong);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.28);
+}
+
+.space-conversation .composer-form:hover {
+  border-color: color-mix(in srgb, var(--ink) 20%, var(--line-strong));
+}
+
+.space-conversation .composer-form:focus-within {
+  border-color: color-mix(in srgb, var(--brand) 68%, var(--line-strong));
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.06), 0 0 0 2px color-mix(in srgb, var(--brand) 14%, transparent);
+}
+
+[data-theme='dark'] .space-conversation .composer-form:focus-within {
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.36), 0 0 0 2px color-mix(in srgb, var(--brand) 20%, transparent);
+}
+
+.space-conversation .composer-form .composer-images {
+  margin: 0 0 4px;
+}
+
+.space-conversation .composer-form textarea {
+  padding: 2px 4px 2px 2px;
+  font-size: var(--font-md);
+  line-height: 1.62;
+  height: 46px;
+  min-height: 44px;
+  max-height: 200px;
+}
+
+.space-conversation .new-chat-composer textarea {
+  height: 62px;
+  min-height: 54px;
+}
+
+.composer-form-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-height: 32px;
+  padding-top: 2px;
+}
+
+.composer-form-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.composer-form-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  margin-left: auto;
+}
+
+/* Quiet ghost toolbar triggers inside the composer card */
+.composer-icon-btn.slash-help {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+}
+
+.composer-icon-btn.slash-help:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 5.5%, transparent);
+  border-color: transparent;
+  color: var(--ink);
+}
+
+[data-theme='dark'] .composer-icon-btn.slash-help:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.composer-form .composer-pill,
+.composer-form .composer-pill.composer-workspace {
+  min-height: 28px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 450;
+  gap: 5px;
+}
+
+.composer-form .composer-pill:hover:not(:disabled),
+.composer-form .composer-pill.open,
+.composer-form .composer-pill.composer-workspace:hover:not(:disabled),
+.composer-form .composer-pill.composer-workspace.open {
+  background: color-mix(in srgb, var(--ink) 5.5%, transparent);
+  border-color: transparent;
+  color: var(--ink);
+}
+
+[data-theme='dark'] .composer-form .composer-pill:hover:not(:disabled),
+[data-theme='dark'] .composer-form .composer-pill.open,
+[data-theme='dark'] .composer-form .composer-pill.composer-workspace:hover:not(:disabled),
+[data-theme='dark'] .composer-form .composer-pill.composer-workspace.open {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--ink);
+}
+
+.composer-form .composer-permission-pill.danger {
+  border-color: var(--warn-line, #e4b66a);
+  background: var(--warn-fill, rgba(217, 148, 43, 0.12));
+  color: var(--warn-ink, #9a6012);
+}
+
+[data-theme='dark'] .composer-form .composer-permission-pill.danger {
+  color: #f3c677;
+}
+
+.composer-form .session-workspace-chip {
+  min-height: 26px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  border-color: transparent;
+  background: transparent;
+}
+
+.composer-form .composer-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 450;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.composer-form .composer-mode-pill:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 5.5%, transparent);
+  color: var(--ink);
+}
+
+[data-theme='dark'] .composer-form .composer-mode-pill:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.composer-form .composer-mode-pill.active {
+  background: var(--brand-fill);
+  border-color: var(--brand-line);
+  color: var(--brand-ink);
+  font-weight: 550;
+}
+
+/* Compact inline Model & Reasoning switcher inside the composer toolbar */
+.model-switcher.is-composer {
+  gap: 4px;
+}
+
+.model-switcher.is-composer .p-select.compact .p-select-trigger {
+  min-height: 28px !important;
+  height: 28px;
+  padding: 2px 8px !important;
+  border-radius: 8px !important;
+  border-color: transparent !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  font-size: 12.5px !important;
+  font-weight: 500 !important;
+  max-width: 210px;
+}
+
+.model-switcher.is-composer .p-select-trigger:not(.is-disabled):hover,
+.model-switcher.is-composer .p-select-trigger.is-open {
+  background: color-mix(in srgb, var(--ink) 5.5%, transparent) !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+[data-theme='dark'] .model-switcher.is-composer .p-select-trigger:not(.is-disabled):hover,
+[data-theme='dark'] .model-switcher.is-composer .p-select-trigger.is-open {
+  background: rgba(255, 255, 255, 0.08) !important;
+}
+
+.model-switcher.is-composer .p-select-trigger-sub {
+  display: none;
+}
+
+.model-switcher.is-composer .reasoning-selector {
+  gap: 4px;
+}
+
+.model-switcher.is-composer .reasoning-selector > span {
+  display: none;
+}
+
+.model-switcher.is-composer .reasoning-selector select {
+  min-width: 0;
+  max-width: 112px;
+  height: 28px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  box-shadow: none;
+}
+
+.model-switcher.is-composer .reasoning-selector select:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 5.5%, transparent);
+  color: var(--ink);
+  border-color: transparent;
+}
+
+[data-theme='dark'] .model-switcher.is-composer .reasoning-selector select:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.model-switcher.is-composer .model-switcher-error {
+  top: auto;
+  bottom: calc(100% + 8px);
+}
+
+/* Circular SVG Context-Window Ring Gauge (Antigravity + WorkBuddy style) */
+.context-ring-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+button.context-ring-btn {
+  cursor: pointer;
+}
+
+button.context-ring-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 5.5%, transparent);
+  color: var(--ink);
+}
+
+[data-theme='dark'] button.context-ring-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.context-ring-svg {
+  display: block;
+  flex: none;
+}
+
+.context-ring-track {
+  stroke: var(--line-strong);
+  opacity: 0.7;
+}
+
+.context-ring-fill {
+  stroke: var(--brand);
+  transition: stroke-dashoffset 0.24s ease, stroke 0.2s ease;
+}
+
+.context-ring-btn.tone-warn {
+  color: var(--gold-ink);
+}
+
+.context-ring-btn.tone-warn .context-ring-fill {
+  stroke: var(--gold);
+}
+
+.context-ring-btn.tone-high {
+  color: var(--red-ink);
+}
+
+.context-ring-btn.tone-high .context-ring-fill {
+  stroke: var(--red);
+}
+
+.context-ring-pct {
+  font-weight: 550;
+}
+
+.context-ring-sr,
+.send-btn.is-icon-only .send-btn-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Crisp circular Send button (32×32) for standard send; pill for busy/special labels */
+.space-main .space-conversation .send-btn.is-icon-only,
+.space-conversation .send-btn.is-icon-only {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  gap: 0;
+  border-radius: 999px;
+}
+
+.space-main .space-conversation .send-btn:disabled:not(.stop-btn),
+.space-conversation .send-btn:disabled:not(.stop-btn) {
+  background: var(--fill-strong);
+  border-color: transparent;
+  color: var(--muted);
+}
+
+/* Quiet centered caption below the composer card */
+.composer-caption-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 4px 0;
+}
+
+.composer-caption-bar .composer-shortcut {
+  font-size: 11px;
+  color: var(--muted);
+  opacity: 0.76;
+  text-align: center;
+}
+
+/* New-conversation welcome stage: clean, airy, centered */
+.space-conversation .new-conversation {
+  background: var(--panel);
+}
+
+.space-conversation .new-conversation .welcome {
+  padding: 10px 24px 16px;
+}
+
+.space-conversation .welcome-title {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+@media (max-width: 1099px) {
+  .topbar-crumb,
+  .topbar-crumb-sep {
+    display: none;
+  }
+  .space-conversation .composer {
+    padding: 6px 14px 10px;
+  }
+}
+
+@media (max-width: 680px) {
+  .details-toggle-label {
+    display: none;
+  }
+  .model-switcher.is-composer .p-select.compact .p-select-trigger {
+    max-width: 148px;
+  }
+}

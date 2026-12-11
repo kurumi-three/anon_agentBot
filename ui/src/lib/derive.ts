@@ -89,6 +89,24 @@ export function clockTime(value?: string | null): string {
   return clockTimeFormatter.format(date);
 }
 
+/** Quiet relative timestamp for sidebar session rows (WorkBuddy / DSH style). */
+export function relativeShortTime(value?: string | null, nowMs = Date.now()): string {
+  if (!value) return '';
+  const ts = Date.parse(value);
+  if (!Number.isFinite(ts)) return '';
+  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  if (diffSec < 60) return '刚刚';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}分钟前`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour}小时前`;
+  const diffDay = Math.floor(diffHour / 24);
+  if (diffDay === 1) return '昨天';
+  if (diffDay < 30) return `${diffDay}天前`;
+  const d = new Date(ts);
+  return `${d.getMonth() + 1}月${d.getDate()}日`;
+}
+
 export function friendlySessionError(text?: string | null): string {
   const value = (text || '').trim().toLowerCase();
   if (!value) return '本轮没有正常完成，执行记录已保留，可以在此会话重试。';

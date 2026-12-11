@@ -5,6 +5,7 @@ import {
   sessionStatusLabel,
   runtimeEventReducer,
   emptyLiveRuns,
+  relativeShortTime,
 } from './derive';
 
 describe('session labels', () => {
@@ -50,5 +51,15 @@ describe('session labels', () => {
     expect(sessionKindLabel('discussion')).toBe('协作记录');
     expect(sessionKindLabel('delegation')).toBe('协作记录');
     expect(sessionStatusLabel('completed', 'discussion')).toBe('已完成');
+  });
+
+  it('formats short relative timestamps for sidebar rows', () => {
+    const now = Date.parse('2026-12-11T16:00:00Z');
+    expect(relativeShortTime('2026-12-11T15:59:30Z', now)).toBe('刚刚');
+    expect(relativeShortTime('2026-12-11T15:45:00Z', now)).toBe('15分钟前');
+    expect(relativeShortTime('2026-12-11T09:00:00Z', now)).toBe('7小时前');
+    expect(relativeShortTime('2026-12-10T10:00:00Z', now)).toBe('昨天');
+    expect(relativeShortTime('2026-12-02T10:00:00Z', now)).toBe('9天前');
+    expect(relativeShortTime('', now)).toBe('');
   });
 });

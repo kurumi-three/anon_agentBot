@@ -50,4 +50,27 @@ describe('WorkspaceHeader', () => {
     expect(html).toContain('space-toast');
     expect(html).toContain('已将当前会话工作空间切换为「demo」');
   });
+
+  it('renders single-line workspace breadcrumb before session title', () => {
+    const html = renderToStaticMarkup(
+      <WorkspaceHeader
+        title="排查启动问题"
+        workspaceName="personAi_Assistant_py"
+        description=""
+        subtitle="已完成"
+        navCollapsed={false}
+        onToggleNav={noop}
+        theme={undefined}
+        ready={true}
+        onThemeChange={noop}
+        message="已连接"
+      >
+        <span />
+      </WorkspaceHeader>,
+    );
+    expect(html).toContain('topbar-crumb');
+    expect(html).toContain('personAi_Assistant_py');
+    expect(html).toContain('排查启动问题');
+    expect(html).not.toContain('brand-sub');
+  });
 });

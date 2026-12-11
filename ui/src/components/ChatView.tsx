@@ -353,7 +353,6 @@ export const ChatView = memo(function ChatView(props: {
       {cancellable && <button className="toolbar-btn tiny danger" onClick={onStop} disabled={stopBusy}>{stopBusy ? '停止中…' : '停止执行'}</button>}
     </header>}
     <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
-      {!atBottom && unreadCount > 0 && <button className="new-message-jump" onClick={scrollToLatest}>{unreadCount > 99 ? '99+' : unreadCount} 条新消息</button>}
       <div className="chat-stream">{props.turnRecords?.header}{conversation.map((item, index) => {
         const node = renderItem(item, index);
         const id = 'turnId' in item ? item.turnId : undefined;
@@ -375,5 +374,19 @@ export const ChatView = memo(function ChatView(props: {
         {typeof props.deliveryPanel === 'function' ? props.deliveryPanel(anchoredTurnIds) : props.deliveryPanel}
       </div>
     </div>
+    {!atBottom && (
+      <button
+        type="button"
+        className={`scroll-bottom-fab${unreadCount > 0 ? ' has-unread new-message-jump' : ''}`}
+        aria-label={unreadCount > 0 ? `查看 ${unreadCount} 条新消息` : '回到底部'}
+        title={unreadCount > 0 ? `${unreadCount} 条新消息` : '回到底部'}
+        onClick={scrollToLatest}
+      >
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 3.2v9.3M4.4 9 8 12.6 11.6 9" />
+        </svg>
+        {unreadCount > 0 && <span>{unreadCount > 99 ? '99+' : unreadCount} 条新消息</span>}
+      </button>
+    )}
   </main>;
 });

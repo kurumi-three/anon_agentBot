@@ -155,12 +155,8 @@ export function SpaceNav({
   return <aside className={`space-nav${collapsed ? ' collapsed' : ''}`} aria-label="任务侧栏">
     <div className="space-nav-head">
       <button className="space-brand" onClick={() => onNavigate('workspace')} aria-label="PersonAI 工作台">
-        <span className="space-brand-mark"><SpaceIcon name="workspace" size={20} /></span>
+        <span className="space-brand-mark"><SpaceIcon name="workspace" size={18} /></span>
         <span className="space-brand-text"><strong>PersonAI</strong></span>
-      </button>
-      <button type="button" className="space-icon-button space-nav-settings-top" title="设置" aria-label="设置"
-        onClick={() => onSettings(settingsPage || 'general')}>
-        <SpaceIcon name="settings" size={18} />
       </button>
     </div>
     <div className="space-nav-top">
@@ -248,8 +244,24 @@ export function SpaceNav({
         </div>}
       </div>
     </nav>
-    <div className="space-nav-footer"><span className={`connection-dot${connected ? ' connected' : ''}`} aria-hidden="true" />
-      <div className="space-assistant-info"><strong>{assistantName}</strong><span>{preview ? '浏览器预览' : connected ? '已连接' : '正在连接'}</span></div>
+    <div className="space-nav-footer">
+      <div className="space-footer-identity">
+        <span className={`connection-dot${connected ? ' connected' : ''}`} aria-hidden="true" />
+        <div className="space-assistant-info">
+          <strong>{assistantName}</strong>
+          <span>{preview ? '预览' : connected ? '在线' : '连接中'}</span>
+        </div>
+      </div>
+      <button
+        type="button"
+        className="space-nav-footer-settings"
+        title="设置"
+        aria-label="设置"
+        onClick={() => onSettings(settingsPage || 'general')}
+      >
+        <SpaceIcon name="settings" size={16} />
+        <span className="space-nav-label">设置</span>
+      </button>
     </div>
   </aside>;
 }

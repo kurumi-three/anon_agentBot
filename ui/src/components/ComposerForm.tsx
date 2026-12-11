@@ -87,6 +87,7 @@ export type CompactAction = (focus: string) => Promise<{ ok: boolean; message?: 
 export function ComposerForm({
   value, onChange, onSend, onAlternateSend, alternateSendOption, disabled, hasImages, sendLabel, sendTitle, inputLabel, placeholder,
   focusKey = 0, onPasteImage, onDropFiles, stopButton, slashCommands, workspaceFiles, status, onCompact, onPlan, canStartGoal = false,
+  headerSlot, leadingTools, trailingTools,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -110,6 +111,12 @@ export function ComposerForm({
   onCompact?: CompactAction;
   onPlan?: PlanAction;
   canStartGoal?: boolean;
+  /** 紧贴输入框上方的附属区（例如待发送图片缩略卡）。 */
+  headerSlot?: ReactNode;
+  /** 输入卡底栏左侧的紧凑控件（工作区、权限等）。 */
+  leadingTools?: ReactNode;
+  /** 输入卡底栏右侧发送键之前的紧凑控件（模型切换、上下文环形指示器等）。 */
+  trailingTools?: ReactNode;
 }) {
   const anchor = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -633,6 +640,7 @@ export function ComposerForm({
       }}
     >
       {dragging && <div className="composer-drop-banner" aria-hidden="true">松开以添加图片或引用文件</div>}
+      {headerSlot}
       <textarea ref={input} value={planning ? planDraft : value} aria-label={inputLabel}
         placeholder={planning ? '描述任务目标，先生成方案供你审阅…' : placeholder} disabled={disabled || (planning && reading)}
         onChange={event => handleInputChange(planning ? '/plan ' + event.target.value : event.target.value, event.target.selectionStart ?? undefined)}
@@ -713,6 +721,7 @@ export function ComposerForm({
               <path d="M8 3.2v9.6M3.2 8h9.6" />
             </svg>
           </button>}
+          {leadingTools}
           {!planning && onPlan && <button type="button" className="composer-mode-pill plan-toggle" aria-label="开启计划模式"
             title="先生成方案，你批准后再执行 (/plan)"
             disabled={disabled || reading} onClick={() => { onChange(value ? `/plan ${value}` : '/plan '); setFeedback(null); input.current?.focus(); }}>
@@ -754,33 +763,44 @@ export function ComposerForm({
           </>}
         </div>
         <div className="composer-form-actions">
-          {stopButton || <div className={'send-split' + (hasSplit ? ' has-split' : '')} ref={splitRef}>
-            <button className="toolbar-btn primary send-btn" type="submit" title={sendTitle} disabled={disabled || reading || !canSend}>
-              <svg className="send-btn-icon" viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M8 12.8V3.5M4.2 7.2 8 3.4l3.8 3.8" />
-              </svg>
-              <span className="send-btn-label">{reading ? (planning ? '提交中…' : '读取中…') : planning ? '生成方案' : sendLabel}</span>
-            </button>
-            {hasSplit && alternateSendOption && onAlternateSend && <button
-              ref={caretRef}
-              type="button" className="toolbar-btn primary send-btn-caret"
-              aria-label={`改用${alternateSendOption.label}`}
-              aria-haspopup="menu" aria-expanded={splitOpen}
-              title={`改用${alternateSendOption.label}`}
-              disabled={disabled || reading || !canSend}
-              onClick={() => setSplitOpen(open => !open)}>
-              <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="m4 6 4 4 4-4" />
-              </svg>
-            </button>}
-            {splitOpen && hasSplit && alternateSendOption && onAlternateSend && <div className="send-split-menu" role="menu">
-              <button ref={splitMenuItemRef} type="button" role="menuitem" className="send-split-item"
-                onClick={() => { setSplitOpen(false); onAlternateSend(); }}>
-                <strong>{alternateSendOption.label}</strong>
-                <small>{alternateSendOption.hint}</small>
+          {trailingTools}
+          {stopButton || (() => {
+            const labelText = reading ? (planning ? '提交中…' : '读取中…') : planning ? '生成方案' : sendLabel;
+            const iconOnly = !reading && !planning && !hasSplit && labelText === '发送';
+            return <div className={'send-split' + (hasSplit ? ' has-split' : '')} ref={splitRef}>
+              <button
+                className={'toolbar-btn primary send-btn' + (iconOnly ? ' is-icon-only' : '')}
+                title={sendTitle || labelText}
+                aria-label={labelText}
+                type="submit"
+                disabled={disabled || reading || !canSend}
+              >
+                <svg className="send-btn-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M8 12.6V3.6M4.3 7.3 8 3.5l3.7 3.8" />
+                </svg>
+                <span className="send-btn-label">{labelText}</span>
               </button>
-            </div>}
-          </div>}
+              {hasSplit && alternateSendOption && onAlternateSend && <button
+                ref={caretRef}
+                type="button" className="toolbar-btn primary send-btn-caret"
+                aria-label={`改用${alternateSendOption.label}`}
+                aria-haspopup="menu" aria-expanded={splitOpen}
+                title={`改用${alternateSendOption.label}`}
+                disabled={disabled || reading || !canSend}
+                onClick={() => setSplitOpen(open => !open)}>
+                <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="m4 6 4 4 4-4" />
+                </svg>
+              </button>}
+              {splitOpen && hasSplit && alternateSendOption && onAlternateSend && <div className="send-split-menu" role="menu">
+                <button ref={splitMenuItemRef} type="button" role="menuitem" className="send-split-item"
+                  onClick={() => { setSplitOpen(false); onAlternateSend(); }}>
+                  <strong>{alternateSendOption.label}</strong>
+                  <small>{alternateSendOption.hint}</small>
+                </button>
+              </div>}
+            </div>;
+          })()}
         </div>
       </div>
     </form>

@@ -6,10 +6,28 @@ import './model-switcher.css';
 import { ReasoningSelector } from './ReasoningSelector';
 import type { ReasoningEffort } from '../lib/reasoning';
 
-type Props = { bridge: TaskBridgeClient | null; onMessage: (message: string) => void; onSettings: () => void; sessionId?: string; reasoningDraft?: ReasoningEffort; onReasoningDraft?: (value: ReasoningEffort) => void; reasoningDisabled?: boolean };
+type Props = {
+  bridge: TaskBridgeClient | null;
+  onMessage: (message: string) => void;
+  onSettings: () => void;
+  sessionId?: string;
+  reasoningDraft?: ReasoningEffort;
+  onReasoningDraft?: (value: ReasoningEffort) => void;
+  reasoningDisabled?: boolean;
+  variant?: 'topbar' | 'composer';
+};
 
 /** One default selection shared by the workbench, pet and QQ. */
-export function ModelSwitcher({ bridge, onMessage, onSettings, sessionId, reasoningDraft, onReasoningDraft, reasoningDisabled }: Props) {
+export function ModelSwitcher({
+  bridge,
+  onMessage,
+  onSettings,
+  sessionId,
+  reasoningDraft,
+  onReasoningDraft,
+  reasoningDisabled,
+  variant = 'topbar',
+}: Props) {
   const [selection, setSelection] = useState<ChatModelSelection | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -65,9 +83,10 @@ export function ModelSwitcher({ bridge, onMessage, onSettings, sessionId, reason
       : error
         ? '模型读取失败'
         : '读取模型…';
-  return <div className="model-switcher">
+  const isComposer = variant === 'composer';
+  return <div className={`model-switcher${isComposer ? ' is-composer' : ''}`}>
     <div className="model-switcher-field" title="切换默认聊天模型，桌宠与 QQ 同步生效；正在生成的回复和单独指定模型的帮手继续使用原模型。">
-      <span className="model-switcher-caption">{busy ? '切换中…' : '默认模型'}</span>
+      {!isComposer && <span className="model-switcher-caption">{busy ? '切换中…' : '默认模型'}</span>}
       <PopoverSelect
         compact
         ariaLabel="快捷切换默认聊天模型"

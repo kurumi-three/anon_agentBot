@@ -11,6 +11,7 @@ const QUIET_STATUS_MESSAGES = new Set([
 
 interface Props {
   title: string;
+  workspaceName?: string;
   description: string;
   subtitle?: string;
   statusBadge?: ReactNode;
@@ -26,6 +27,7 @@ interface Props {
 
 export function WorkspaceHeader({
   title,
+  workspaceName,
   description,
   subtitle,
   statusBadge,
@@ -67,10 +69,16 @@ export function WorkspaceHeader({
       {!minimalTitle && (
         <div className="brand-block">
           <div className="brand-line">
-            <h1 className="brand" title={title}>{title}</h1>
+            {workspaceName && (
+              <>
+                <span className="topbar-crumb" title={workspaceName}>{workspaceName}</span>
+                <span className="topbar-crumb-sep" aria-hidden="true">/</span>
+              </>
+            )}
+            <h1 className="brand" title={subtitle ? `${title} · ${subtitle}` : title}>{title}</h1>
             {statusBadge}
           </div>
-          {(subtitle || description) && (
+          {!workspaceName && (subtitle || description) && (
             <div className="brand-sub" title={subtitle || description}>
               {subtitle || description}
             </div>
