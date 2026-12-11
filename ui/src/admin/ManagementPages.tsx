@@ -471,11 +471,15 @@ export function ConfigPage({
     : directFields;
   const qqRosterFields = useQqGroups ? directFields.filter(f => qqRosterKeys.has(f.key)) : [];
   const qqToolFields = useQqGroups ? directFields.filter(f => qqToolKeys.has(f.key)) : [];
-  const statusIsError = Boolean(
-    resource.data?.status &&
-    typeof resource.data.status === 'object' &&
-    (resource.data.status as { state?: string }).state === 'failed',
-  );
+  const statusObj = resource.data?.status && typeof resource.data.status === 'object'
+    ? (resource.data.status as { state?: string; error?: string })
+    : null;
+  const statusIsError = statusObj?.state === 'failed';
+  const statusIsNeutral = Boolean(statusObj && statusObj.state !== 'running' && statusObj.state !== 'failed');
+  const statusLabel = resource.data?.status
+    ? (typeof resource.data.status === 'string' ? resource.data.status : serviceStatusText(resource.data.status, statusText))
+    : '';
+  const showStatusBanner = Boolean(statusLabel) && (!compactHeader || statusIsError);
   const renderedPanels = resource.data
     ? panels.map(name => {
         const Panel = Object.prototype.hasOwnProperty.call(PLUGIN_PANELS, name) ? PLUGIN_PANELS[name] : null;
@@ -497,7 +501,11 @@ export function ConfigPage({
     )}
     <div className="config-feedback-slot"><ResourceStatus {...resource} /></div>
     {!compactHeader && resource.data?.applyHint && <p className="settings-note">{resource.data.applyHint}</p>}
-    {resource.data?.status && <Notice error={statusIsError}>{typeof resource.data.status === 'string' ? resource.data.status : serviceStatusText(resource.data.status, statusText)}</Notice>}
+    {showStatusBanner && (
+      statusIsNeutral
+        ? <div className="notice neutral" role="status">{statusLabel}</div>
+        : <Notice error={statusIsError}>{statusLabel}</Notice>
+    )}
     <ActionStatus action={operation} />{toast && !compactHeader && <Notice>{toast}</Notice>}
     {resource.data && <form id={formId} className={compactHeader ? 'dsh-card-form' : 'panel config-fields'} onSubmit={event => { event.preventDefault(); void save(); }}>
       {primaryFields.map(renderField)}

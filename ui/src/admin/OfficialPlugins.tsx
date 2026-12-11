@@ -46,7 +46,6 @@ export function OfficialPlugins({ client, pluginPages = [], query = '', onNaviga
   const [fileOpen, setFileOpen] = useState(false);
   const [path, setPath] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
-  const [diagOpenId, setDiagOpenId] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<string[]>([]);
   const [attentionOpen, setAttentionOpen] = useState(false);
 
@@ -86,16 +85,7 @@ export function OfficialPlugins({ client, pluginPages = [], query = '', onNaviga
   const detailOf = (row: OfficialPlugin) => (!row.restartPending && row.reason ? row.reason : officialState(row).label);
 
   const toggleCard = (id: string) => {
-    setOpenId(prev => {
-      const next = prev === id ? null : id;
-      if (next !== diagOpenId) setDiagOpenId(null);
-      return next;
-    });
-  };
-
-  const openDiagnostics = (id: string) => {
-    setOpenId(id);
-    setDiagOpenId(id);
+    setOpenId(prev => (prev === id ? null : id));
   };
 
   const uninstall = async (row: OfficialPlugin) => {
@@ -131,7 +121,7 @@ export function OfficialPlugins({ client, pluginPages = [], query = '', onNaviga
             onClick={() => void run({ action: 'official.install', id: row.id })}>{repairLabel(row)}</button>
         ) : (
           <button type="button" className="dsh-ghost-btn"
-            onClick={() => openDiagnostics(row.id)}>查看</button>
+            onClick={() => setOpenId(row.id)}>查看</button>
         )}
         <button type="button" className="dsh-ghost-btn subtle-danger"
           onClick={() => setDismissed(prev => (prev.includes(row.id) ? prev : [...prev, row.id]))}>忽略</button>
@@ -161,20 +151,6 @@ export function OfficialPlugins({ client, pluginPages = [], query = '', onNaviga
     </section>;
   };
 
-  const renderDiagnostics = (row: OfficialPlugin) => <div className="dsh-mod-diag">
-    <dl className="dsh-mod-facts">
-      <div><dt>模块标识</dt><dd><code>{row.id}</code></dd></div>
-      <div><dt>版本</dt><dd>v{row.version}</dd></div>
-      <div><dt>加载状态</dt><dd>{row.load}</dd></div>
-      <div><dt>运行状态</dt><dd>{row.lifecycle.state}{row.lifecycle.error ? ` · ${row.lifecycle.error}` : ''}</dd></div>
-      {row.reason && <div><dt>说明</dt><dd>{row.reason}</dd></div>}
-      {row.data.length > 0 && <div><dt>保留的扩展数据</dt><dd>{row.data.join('、')}</dd></div>}
-    </dl>
-    {row.warnings.map(warning => <p key={warning.code} className="official-warning">{warning.message}</p>)}
-    {!row.onDisk && !row.bundled && row.installable && <p className="muted">安装时自动下载与当前版本匹配的官方扩展包，完成后重启 PersonAI 生效。</p>}
-    {!row.installable && !row.reason && <p className="muted">当前程序构建不包含此扩展，请使用包含该功能的程序包。</p>}
-  </div>;
-
   const renderDangerRow = (row: OfficialPlugin) => {
     if (!row.onDisk && !row.data.length) return null;
     return <div className="dsh-pcard-manage-row">
@@ -183,7 +159,7 @@ export function OfficialPlugins({ client, pluginPages = [], query = '', onNaviga
         <span className="muted">
           {row.onDisk
             ? '会立即停止并收起配置面板，文件将移除，重启后彻底退出进程。聊天记录与记忆不受影响。'
-            : `将删除：${row.data.join('、')}。聊天记录与记忆不会删除，此操作不能撤销。`}
+            : `保留的扩展数据：${row.data.join('、')}。聊天记录与记忆不会删除，此操作不能撤销。`}
         </span>
       </div>
       {row.onDisk ? (
@@ -204,7 +180,6 @@ export function OfficialPlugins({ client, pluginPages = [], query = '', onNaviga
       ? pluginPages.find(page => page.owner === row.id)
       : undefined;
     const hasInlineConfig = Boolean(configPage);
-    const diagExpanded = diagOpenId === row.id || !hasInlineConfig || row.warnings.length > 0;
     const toggleLabel = isOpen ? '收起' : hasInlineConfig ? '配置' : '详情';
 
     return (
@@ -281,20 +256,29 @@ export function OfficialPlugins({ client, pluginPages = [], query = '', onNaviga
                 ) : row.load === 'loaded' ? (
                   <p className="muted">这个扩展没有可配置的选项。</p>
                 ) : (
-                  <Notice error={row.load === 'rejected'}>
-                    {row.onDisk ? '插件未加载，配置已停用。修复后重启即可恢复。' : '扩展尚未安装，点击右上角按钮安装后即可配置。'}
-                  </Notice>
+                  <>
+                    {row.load === 'rejected' ? (
+                      <Notice error>
+                        {row.reason || '插件未加载，配置已停用。修复后重启即可恢复。'}
+                      </Notice>
+                    ) : (
+                      <div className="notice neutral" role="status">
+                        {row.reason || (row.onDisk ? '插件未加载，配置已停用。修复后重启即可恢复。' : '扩展尚未安装，点击右上角按钮安装后即可配置。')}
+                      </div>
+                    )}
+                    {!row.onDisk && !row.bundled && row.installable && (
+                      <p className="dsh-field-hint">安装时自动下载与当前版本匹配的官方扩展包，完成后重启 PersonAI 生效。</p>
+                    )}
+                    {!row.installable && !row.reason && (
+                      <p className="dsh-field-hint">当前程序构建不包含此扩展，请使用包含该功能的程序包。</p>
+                    )}
+                  </>
                 )}
               </div>
             )}
 
-            <details className="dsh-card-fold dsh-pcard-diag-fold" open={diagExpanded}>
-              <summary>运行信息与管理 · {row.id} · v{row.version}</summary>
-              <div className="dsh-card-fold-body dsh-pcard-diag-body">
-                {renderDiagnostics(row)}
-                {renderDangerRow(row)}
-              </div>
-            </details>
+            {row.warnings.map(warning => <p key={warning.code} className="official-warning">{warning.message}</p>)}
+            {renderDangerRow(row)}
           </div>
         )}
       </article>

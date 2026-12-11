@@ -209,6 +209,7 @@ describe('official plugin cards', () => {
     try {
       await openDetail(host, '游戏陪玩');
       expect(host.querySelector('[data-plugin-config="gal"]')).not.toBeNull();
+      expect(host.textContent).not.toContain('运行信息与管理');
       // Sibling cards remain visible right below in the same accordion list (no back button needed).
       expect(host.querySelector('[data-plugin="builtin.qq"]')).not.toBeNull();
       await openDetail(host, 'QQ 连接');
