@@ -381,16 +381,14 @@ export function Live2DLibrary({
 
   const toggleLive2DRender = async (enabled: boolean) => {
     if (locked || settingsDirty) return;
-    setBusy(enabled ? '正在开启 Live2D 渲染…' : '正在关闭 Live2D 渲染…');
+    setBusy(enabled ? '正在开启桌面桌宠…' : '正在隐藏桌面桌宠…');
     report('');
     try {
       const value = await client.request<Library>(path + '/render', 'POST', { enabled });
       if (mounted.current) {
         apply(
           value,
-          enabled
-            ? '已开启 Live2D 渲染，桌面会在皮套加载成功后显示桌宠。'
-            : '已关闭 Live2D 渲染并隐藏桌面桌宠（工作台与托盘照常运行，已选模型已保留，随时可重新开启）。',
+          enabled ? '已开启桌面悬浮桌宠。' : '已隐藏桌面悬浮桌宠，已选形象仍保留。',
         );
       }
     } catch (error) {
@@ -450,33 +448,42 @@ export function Live2DLibrary({
         if (file) void upload(file, '压缩包');
       }}
     >
-      <div className="live2d-render-bar">
+      <div className="live2d-render-row">
         <div className="live2d-render-info">
           <div className="live2d-render-title">
-            <strong>Live2D 动态立绘渲染</strong>
+            <label htmlFor="live2d-render-switch">桌面悬浮桌宠</label>
             <span className={'live2d-render-pill' + (live2dEnabled ? ' on' : ' off')}>
-              {live2dEnabled ? '已开启' : '已关闭（桌面隐藏）'}
+              {live2dEnabled ? '已开启' : '已隐藏'}
             </span>
           </div>
           <small className="muted">
-            关闭后立即停用 Live2D 离屏渲染并隐藏桌面悬浮桌宠（不再显示占位框，大幅降低 CPU/内存占用）；工作台、托盘与 QQ 渠道照常运行，已选模型完整保留。
+            {live2dEnabled
+              ? '在桌面显示 Live2D 悬浮角色；关闭后可降低内存占用，工作台与渠道照常运行。'
+              : '桌面悬浮角色已隐藏，已选形象仍保留；随时打开右侧开关即可恢复。'}
           </small>
         </div>
-        <button
-          type="button"
-          className={live2dEnabled ? '' : 'primary'}
-          disabled={locked || settingsDirty}
-          onClick={() => void toggleLive2DRender(!live2dEnabled)}
-        >
-          {live2dEnabled ? '关闭 Live2D 渲染' : '重新开启 Live2D'}
-        </button>
+        <div className="dsh-setting-control">
+          <input
+            id="live2d-render-switch"
+            type="checkbox"
+            role="switch"
+            className="toggle"
+            aria-label="开启桌面悬浮桌宠"
+            checked={live2dEnabled}
+            disabled={locked || settingsDirty}
+            onChange={event => void toggleLive2DRender(event.target.checked)}
+          />
+        </div>
       </div>
 
-      <div className="live2d-import-bar">
+      <div className="live2d-library-head">
         <div className="live2d-import-info">
           <div className="live2d-import-title">
             <strong>角色形象库</strong>
             {data && <span className="count-badge">{items.length}</span>}
+          </div>
+          <div className="live2d-import-subrow">
+            <small className="muted">支持拖入 .zip 压缩包或选择模型文件夹（Cubism 3 / 4 / 5）</small>
             <label className="live2d-auto-use">
               <input
                 type="checkbox"
@@ -487,9 +494,6 @@ export function Live2DLibrary({
               导入后立即启用
             </label>
           </div>
-          <small className="muted">
-            支持拖入 Live2D <code>.zip</code> 压缩包或选择模型文件夹（Cubism 3 / 4 / 5，自动识别 <code>.vtube.json</code> 与表情配件）
-          </small>
         </div>
 
         <div className="live2d-import-actions">
