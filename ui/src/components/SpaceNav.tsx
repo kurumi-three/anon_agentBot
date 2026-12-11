@@ -19,10 +19,7 @@ export type SpaceIconName =
   | 'search'
   | 'close'
   | 'filter'
-  | 'refresh'
-  | 'plugins'
-  | 'book'
-  | 'pet';
+  | 'refresh';
 
 /** 未显式传 pages 时的内置导航；与 `space/builtin.tsx` 的注册保持一致的精简形态。 */
 const fallbackEntries: SpaceNavEntry[] = [
@@ -54,9 +51,6 @@ export function SpaceIcon({ name, size = 20 }: { name: string; size?: number }) 
     close: <path d="M17 7 7 17M7 7l10 10" />,
     filter: <path d="M4 7h16M7 12h10M10 17h4" />,
     refresh: <><path d="M20 12a8 8 0 1 1-2.34-5.66" /><path d="M20 4v5h-5" /></>,
-    plugins: <path d="M4 4h5V3a3 3 0 0 1 6 0v1h5v5h-1a3 3 0 0 0 0 6h1v5h-5v-1a3 3 0 0 0-6 0v1H4v-5h1a3 3 0 0 0 0-6H4Z" />,
-    book: <><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v16H6.5A2.5 2.5 0 0 0 4 21V5.5Z" /><path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v16h5.5a2.5 2.5 0 0 1 2.5 2V5.5Z" /></>,
-    pet: <path d="M5 10 3 4l6 3m6 0 6-3-2 6M5 10c-2 7 1 10 7 10s9-3 7-10c-3-5-11-5-14 0Zm4 3v1m6-1v1m-5 3 2 1 2-1" />,
   };
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name] ?? paths.resources}</svg>;
 }
@@ -260,16 +254,6 @@ export function SpaceNav({
         {primary.map(entry)}
         {featuredLife.map(entry)}
         {secondary.map(entry)}
-        <button
-          type="button"
-          className="space-nav-item"
-          aria-label="插件与 MCP"
-          title="插件与 MCP、Skills 技能包"
-          onClick={() => onSettings('plugins')}
-        >
-          <SpaceIcon name="plugins" size={17} />
-          <span className="space-nav-label">插件与 MCP</span>
-        </button>
         {remainingPages.map(entry)}
       </div>
       <div className="space-nav-history">{children}</div>

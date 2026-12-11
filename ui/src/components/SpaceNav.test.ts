@@ -41,7 +41,7 @@ describe('workspace navigation hierarchy', () => {
     expect(html).toContain('去记忆库全文检索「B站观察」');
   });
 
-  it('stacks core workbench pages and plugins cleanly above session history without duplicating settings', () => {
+  it('stacks only true workbench pages above session history without settings jumps', () => {
     const html = renderToStaticMarkup(React.createElement(SpaceNav, {
       page: 'workspace',
       collapsed: false,
@@ -55,12 +55,12 @@ describe('workspace navigation hierarchy', () => {
     }, React.createElement('div', { 'data-testid': 'history-slot' }, '历史会话')));
     const historyIdx = html.indexOf('data-testid="history-slot"');
     expect(historyIdx).toBeGreaterThan(0);
-    for (const label of ['工作台', '观察日常', '定时委托', '插件与 MCP', '全部记录']) {
+    for (const label of ['工作台', '观察日常', '定时委托', '全部记录']) {
       const idx = html.indexOf(`aria-label="${label}"`);
       expect(idx).toBeGreaterThan(0);
       expect(idx).toBeLessThan(historyIdx);
     }
-    for (const duplicate of ['记忆与资料', '桌宠形象', '用量与费用', 'aria-label="更多"']) {
+    for (const duplicate of ['插件与 MCP', '记忆与资料', '桌宠形象', '用量与费用', 'aria-label="更多"']) {
       expect(html).not.toContain(duplicate);
     }
   });
