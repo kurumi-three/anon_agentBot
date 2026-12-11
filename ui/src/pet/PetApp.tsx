@@ -14,6 +14,7 @@ import {
 } from './types';
 
 type ActivePopover = 'none' | 'model' | 'more' | 'context';
+type ContextDrawer = 'none' | 'actions' | 'outfits' | 'prefs';
 
 const PET_ACTION_CHIPS: Array<{ label: string; cmd: CompanionCommand }> = [
   { label: '挥手', cmd: { action: 'waving' } },
@@ -235,6 +236,7 @@ export function PetApp() {
   const [chatHeight, setChatHeight] = useState(CHAT_DEFAULT_H);
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [activePopover, setActivePopover] = useState<ActivePopover>('none');
+  const [contextDrawer, setContextDrawer] = useState<ContextDrawer>('none');
   const activePopoverRef = useRef<ActivePopover>('none');
   activePopoverRef.current = activePopover;
   const [draft, setDraft] = useState('');
@@ -888,6 +890,7 @@ export function PetApp() {
 
     const onContextMenu = (event: MouseEvent) => {
       event.preventDefault();
+      setContextDrawer('none');
       setActivePopover(cur => (cur === 'context' ? 'none' : 'context'));
       setIgnoreMouse(false);
     };
@@ -1268,7 +1271,7 @@ export function PetApp() {
         </div>
       </div>
 
-      {/* 右键立绘轻卡片弹层（方案 1：快捷格 + 动作/装扮不关闭 Chips + 偏好缩放） */}
+      {/* 右键立绘轻卡片弹层（小巧手风琴风：默认收起不遮脸，点开原地试动作/换装扮） */}
       {activePopover === 'context' && (
         <div className="pet-context-card" data-pet-ui="1" data-pet-popover="1" role="dialog" aria-label="桌宠快捷面板">
           <div className="pet-quick-tiles">
@@ -1280,7 +1283,7 @@ export function PetApp() {
                 setChatOpen(v => !v);
               }}
             >
-              💬 {chatOpen ? '收起对话' : '展开对话'}
+              {chatOpen ? '收起对话' : '展开对话'}
             </button>
             <button
               type="button"
@@ -1290,7 +1293,7 @@ export function PetApp() {
                 host?.openWorkbench?.(activeSessionRef.current || undefined);
               }}
             >
-              🧭 工作台
+              工作台
             </button>
             <button
               type="button"
@@ -1300,127 +1303,169 @@ export function PetApp() {
                 host?.setPassthrough?.(!passthroughMode);
               }}
             >
-              👻 {passthroughMode ? '穿透中' : '穿透'}
+              {passthroughMode ? '穿透中' : '穿透'}
             </button>
           </div>
 
           <div className="pet-popover-sep" />
-          <div className="pet-popover-section">✨ 互动动作 · {assistantName}</div>
-          <div className="pet-chip-grid">
-            {PET_ACTION_CHIPS.map(item => (
-              <button
-                key={item.label}
-                type="button"
-                className="pet-chip"
-                onClick={() => {
-                  stageRef.current?.applyCommand(item.cmd);
-                }}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
+
+          <button
+            type="button"
+            className="pet-drawer-trigger"
+            onClick={() => setContextDrawer(cur => (cur === 'actions' ? 'none' : 'actions'))}
+          >
+            <span>互动动作</span>
+            <span className="pet-drawer-caret">{contextDrawer === 'actions' ? '▾' : '▸'}</span>
+          </button>
+          {contextDrawer === 'actions' && (
+            <div className="pet-chip-grid is-drawer-body">
+              {PET_ACTION_CHIPS.map(item => (
+                <button
+                  key={item.label}
+                  type="button"
+                  className="pet-chip"
+                  onClick={() => {
+                    stageRef.current?.applyCommand(item.cmd);
+                  }}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          )}
 
           {availableToggles.length > 0 && (
             <>
-              <div className="pet-popover-sep" />
-              <div className="pet-popover-head-row">
-                <span className="pet-popover-section">🎀 装扮配件</span>
-                <button type="button" className="pet-popover-link" onClick={resetOutfits}>
-                  恢复默认
+              <button
+                type="button"
+                className="pet-drawer-trigger"
+                onClick={() => setContextDrawer(cur => (cur === 'outfits' ? 'none' : 'outfits'))}
+              >
+                <span>装扮配件</span>
+                <span className="pet-drawer-meta">{availableToggles.length}</span>
+                <span className="pet-drawer-caret">{contextDrawer === 'outfits' ? '▾' : '▸'}</span>
+              </button>
+              {contextDrawer === 'outfits' && (
+                <div className="pet-drawer-stack">
+                  <div className="pet-chip-grid">
+                    {availableToggles.slice(0, 12).map((expr) => {
+                      const active = activeToggles.includes(expr);
+                      return (
+                        <button
+                          key={expr}
+                          type="button"
+                          className={'pet-chip' + (active ? ' is-active' : '')}
+                          onClick={() => triggerOutfitToggle(expr)}
+                        >
+                          {active ? `${expr} ✓` : expr}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button type="button" className="pet-popover-link" onClick={resetOutfits}>
+                    恢复默认装扮
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+
+          <button
+            type="button"
+            className="pet-drawer-trigger"
+            onClick={() => setContextDrawer(cur => (cur === 'prefs' ? 'none' : 'prefs'))}
+          >
+            <span>显示与偏好</span>
+            <span className="pet-drawer-meta">{Math.round(scale * 100)}%</span>
+            <span className="pet-drawer-caret">{contextDrawer === 'prefs' ? '▾' : '▸'}</span>
+          </button>
+          {contextDrawer === 'prefs' && (
+            <div className="pet-drawer-stack">
+              <div className="pet-chip-grid is-two-col">
+                <button
+                  type="button"
+                  className={'pet-chip' + (halfBodyDock ? ' is-active' : '')}
+                  onClick={() => {
+                    const next = !halfBodyDock;
+                    setHalfBodyDock(next);
+                    void clientRef.current?.dispatchControl({ half_body_dock: next });
+                  }}
+                >
+                  半身贴底
+                </button>
+                <button
+                  type="button"
+                  className={'pet-chip' + (fullscreenHide ? ' is-active' : '')}
+                  onClick={() => {
+                    const next = !fullscreenHide;
+                    setFullscreenHide(next);
+                    host?.setFullscreenHide?.(next);
+                  }}
+                >
+                  全屏隐藏
                 </button>
               </div>
-              <div className="pet-chip-grid">
-                {availableToggles.slice(0, 12).map((expr) => {
-                  const active = activeToggles.includes(expr);
+              <div className="pet-scale-row">
+                {PET_SCALE_PRESETS.map((preset) => {
+                  const active = Math.abs(scale - preset) < 0.04;
                   return (
                     <button
-                      key={expr}
+                      key={preset}
                       type="button"
-                      className={'pet-chip' + (active ? ' is-active' : '')}
-                      onClick={() => triggerOutfitToggle(expr)}
+                      className={'pet-scale-chip' + (active ? ' is-active' : '')}
+                      onClick={() => applyScalePreset(preset)}
                     >
-                      {active ? `${expr} ✓` : expr}
+                      {Math.round(preset * 100)}%
                     </button>
                   );
                 })}
               </div>
-            </>
+            </div>
           )}
 
           <div className="pet-popover-sep" />
-          <div className="pet-popover-section">显示与偏好</div>
-          <div className="pet-chip-grid is-two-col">
-            <button
-              type="button"
-              className={'pet-chip' + (halfBodyDock ? ' is-active' : '')}
-              onClick={() => {
-                const next = !halfBodyDock;
-                setHalfBodyDock(next);
-                void clientRef.current?.dispatchControl({ half_body_dock: next });
-              }}
-            >
-              📐 半身贴底
-            </button>
-            <button
-              type="button"
-              className={'pet-chip' + (fullscreenHide ? ' is-active' : '')}
-              onClick={() => {
-                const next = !fullscreenHide;
-                setFullscreenHide(next);
-                host?.setFullscreenHide?.(next);
-              }}
-            >
-              🛡 全屏隐藏
-            </button>
-          </div>
-          <div className="pet-scale-row">
-            {PET_SCALE_PRESETS.map((preset) => {
-              const active = Math.abs(scale - preset) < 0.04;
-              return (
-                <button
-                  key={preset}
-                  type="button"
-                  className={'pet-scale-chip' + (active ? ' is-active' : '')}
-                  onClick={() => applyScalePreset(preset)}
-                >
-                  {Math.round(preset * 100)}%
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="pet-popover-sep" />
-          <button
-            type="button"
-            className="pet-card-row"
-            onClick={() => {
-              setActivePopover('none');
-              host?.openSettings?.('appearance');
-            }}
-          >
-            <span>🎨</span><span>桌宠形象与设置…</span>
-          </button>
           <div className="pet-card-foot-row">
             <button
               type="button"
-              className="pet-card-row"
+              className="pet-card-row is-centered"
+              onClick={() => {
+                setActivePopover('none');
+                host?.openSettings?.('appearance');
+              }}
+            >
+              桌宠形象
+            </button>
+            <button
+              type="button"
+              className="pet-card-row is-centered"
+              onClick={() => {
+                setActivePopover('none');
+                host?.openSettings?.('general');
+              }}
+            >
+              设置…
+            </button>
+          </div>
+          <div className="pet-card-foot-row">
+            <button
+              type="button"
+              className="pet-card-row is-centered"
               onClick={() => {
                 setActivePopover('none');
                 host?.hidePet?.();
               }}
             >
-              <span>👁</span><span>隐藏桌宠</span>
+              隐藏桌宠
             </button>
             <button
               type="button"
-              className="pet-card-row is-danger"
+              className="pet-card-row is-centered is-danger"
               onClick={() => {
                 setActivePopover('none');
                 host?.quitApp?.();
               }}
             >
-              <span>⏻</span><span>退出</span>
+              退出
             </button>
           </div>
         </div>
@@ -1450,7 +1495,7 @@ export function PetApp() {
 
               {activePopover === 'model' && (
                 <div className="pet-popover-card is-left" role="menu" aria-label="切换默认模型">
-                  <div className="pet-popover-section">切换默认模型</div>
+                  <div className="pet-popover-section">切换模型</div>
                   {renderInlineModels()}
                   <div className="pet-popover-sep" />
                   <button
@@ -1461,7 +1506,7 @@ export function PetApp() {
                       host?.openSettings?.('models');
                     }}
                   >
-                    <span>⚙</span><span>模型设置…</span>
+                    模型设置…
                   </button>
                 </div>
               )}
@@ -1502,7 +1547,7 @@ export function PetApp() {
                 </button>
                 {activePopover === 'more' && (
                   <div className="pet-popover-card is-right" role="menu" aria-label="对话更多操作">
-                    <div className="pet-popover-section">当前模型</div>
+                    <div className="pet-popover-section">切换模型</div>
                     {renderInlineModels()}
                     <div className="pet-popover-sep" />
                     <button
@@ -1513,7 +1558,7 @@ export function PetApp() {
                         host?.openWorkbench?.(activeSessionRef.current || undefined);
                       }}
                     >
-                      <span>🧭</span><span>在工作台继续对话</span>
+                      在工作台继续对话
                     </button>
                     <button
                       type="button"
@@ -1525,7 +1570,7 @@ export function PetApp() {
                         setActiveSessionId(null);
                       }}
                     >
-                      <span>🗑</span><span>清空当前对话</span>
+                      清空当前对话
                     </button>
                     <div className="pet-popover-sep" />
                     <button
@@ -1536,7 +1581,7 @@ export function PetApp() {
                         host?.openSettings?.('general');
                       }}
                     >
-                      <span>⚙</span><span>模型与系统设置…</span>
+                      设置…
                     </button>
                   </div>
                 )}
