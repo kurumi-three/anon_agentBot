@@ -151,23 +151,17 @@ export function OfficialPlugins({ client, pluginPages = [], query = '', onNaviga
     </section>;
   };
 
-  const renderDangerRow = (row: OfficialPlugin) => {
-    if (!row.onDisk && !row.data.length) return null;
+  const renderKeptDataRow = (row: OfficialPlugin) => {
+    if (row.onDisk || !row.data.length) return null;
     return <div className="dsh-pcard-manage-row">
       <div className="dsh-pcard-manage-copy">
-        <strong>{row.onDisk ? '卸载这个扩展' : '删除扩展数据'}</strong>
+        <strong>删除扩展数据</strong>
         <span className="muted">
-          {row.onDisk
-            ? '会立即停止并收起配置面板，文件将移除，重启后彻底退出进程。聊天记录与记忆不受影响。'
-            : `保留的扩展数据：${row.data.join('、')}。聊天记录与记忆不会删除，此操作不能撤销。`}
+          {`保留的扩展数据：${row.data.join('、')}。聊天记录与记忆不会删除，此操作不能撤销。`}
         </span>
       </div>
-      {row.onDisk ? (
-        <button type="button" className="dsh-ghost-btn subtle-danger" disabled={busy} onClick={() => void uninstall(row)}>卸载</button>
-      ) : (
-        <button type="button" className="dsh-ghost-btn subtle-danger" disabled={busy || row.installed || !row.data.length}
-          onClick={() => void deleteData(row)}>删除插件数据</button>
-      )}
+      <button type="button" className="dsh-ghost-btn subtle-danger" disabled={busy || row.installed || !row.data.length}
+        onClick={() => void deleteData(row)}>删除插件数据</button>
     </div>;
   };
 
@@ -215,6 +209,14 @@ export function OfficialPlugins({ client, pluginPages = [], query = '', onNaviga
               <button type="button" className="dsh-ghost-btn primary" disabled={busy}
                 onClick={() => void run({ action: 'official.install', id: row.id })}>{repairLabel(row)}</button>
             )}
+            {row.onDisk && !row.restartPending && (
+              <button
+                type="button"
+                className="dsh-ghost-btn subtle-danger"
+                disabled={busy}
+                onClick={() => void uninstall(row)}
+              >卸载</button>
+            )}
             <button
               type="button"
               className={'dsh-pcard-disclosure' + (isOpen ? ' is-open' : '')}
@@ -247,10 +249,9 @@ export function OfficialPlugins({ client, pluginPages = [], query = '', onNaviga
                     resource.reload();
                     onChanged?.();
                   }}
-                  afterPanels={(row.warnings.length > 0 || row.onDisk || row.data.length > 0) ? (
+                  afterPanels={row.warnings.length > 0 ? (
                     <div className="dsh-pcard-after">
                       {row.warnings.map(warning => <p key={warning.code} className="official-warning">{warning.message}</p>)}
-                      {renderDangerRow(row)}
                     </div>
                   ) : undefined}
                 />
@@ -283,7 +284,7 @@ export function OfficialPlugins({ client, pluginPages = [], query = '', onNaviga
                   )}
                 </div>
                 {row.warnings.map(warning => <p key={warning.code} className="official-warning">{warning.message}</p>)}
-                {renderDangerRow(row)}
+                {renderKeptDataRow(row)}
               </>
             )}
           </div>

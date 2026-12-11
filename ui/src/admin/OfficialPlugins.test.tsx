@@ -46,16 +46,18 @@ describe('official plugin cards', () => {
     expect(html).toContain('运行中');
   });
 
-  it('keeps uninstall out of the card and puts it on the detail page', async () => {
+  it('places uninstall beside the config toggle on installed cards instead of inside the form', async () => {
     fixture.values['/resources/official-plugins'] = { items: [base] };
     const html = renderToStaticMarkup(<OfficialPlugins client={client} />);
     expect(html).not.toContain('环境提示');
-    expect(html).not.toContain('>卸载</button>');
+    expect(html).toContain('>卸载</button>');
+    expect(html).not.toContain('卸载这个扩展');
     const { host, root } = await mount(<OfficialPlugins client={client} />);
     try {
+      const trailingButtons = Array.from(host.querySelectorAll('.dsh-pcard-trailing button')).map(b => b.textContent);
+      expect(trailingButtons).toEqual(['卸载', '详情']);
       await openDetail(host, '游戏陪玩');
-      expect(host.textContent).toContain('卸载这个扩展');
-      expect(Array.from(host.querySelectorAll('button')).some(b => b.textContent === '卸载')).toBe(true);
+      expect(host.textContent).not.toContain('卸载这个扩展');
     } finally {
       await act(async () => root.unmount());
     }
@@ -147,9 +149,9 @@ describe('official plugin cards', () => {
     expect(html).toContain('dsh-attention');
     expect(html).toContain('安装内容无效'); expect(html).toContain('文件与官方目录不符');
     expect(html).not.toContain('重启后生效');
-    // Repair in place from the shipped package (same version, files replaced).
+    // Repair in place from the shipped package (same version, files replaced), with uninstall next to it.
     expect(html).toContain('>重新安装</button>');
-    expect(html).not.toContain('>卸载</button>');
+    expect(html).toContain('>卸载</button>');
   });
 
   it('collapses several broken extensions into one summary that opens the list', async () => {
