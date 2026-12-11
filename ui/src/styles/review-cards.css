@@ -1,0 +1,1207 @@
+/* ══ Unified Agent Review, Approval, Question & Attempt Cards ══
+   Inspired by Claude Code, Cursor Agent, Codex App & Linear:
+   crisp hairline borders, restrained elevation (no fuzzy colored halos),
+   clear header → structured body → action footer hierarchy, light & dark native. */
+
+/* ── Shared Card Shell ── */
+.chat-stream > .interaction-card.rc-card,
+.task-error .error-msg.rc-card,
+.task-error.budget-boundary .error-msg.rc-card {
+  width: 100%;
+  padding: 0;
+  gap: 0;
+  border: 1px solid var(--line-strong);
+  border-left-width: 1px;
+  border-radius: 13px;
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+  overflow: hidden;
+}
+
+[data-theme='dark'] .chat-stream > .interaction-card.rc-card,
+[data-theme='dark'] .task-error .error-msg.rc-card,
+[data-theme='dark'] .task-error.budget-boundary .error-msg.rc-card {
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+}
+
+/* Subtle semantic border accents without muddy full-card tinting */
+.chat-stream > .interaction-card.rc-approval.rc-risk-high {
+  border-color: color-mix(in srgb, var(--red) 38%, var(--line-strong));
+}
+.chat-stream > .interaction-card.rc-approval.rc-risk-medium {
+  border-color: color-mix(in srgb, var(--gold) 40%, var(--line-strong));
+}
+.chat-stream > .interaction-card.rc-approval.rc-risk-low {
+  border-color: color-mix(in srgb, var(--green) 34%, var(--line-strong));
+}
+.chat-stream > .interaction-card.rc-question {
+  border-color: color-mix(in srgb, var(--brand) 38%, var(--line-strong));
+}
+.task-error .error-msg.rc-attempt-error {
+  border-color: color-mix(in srgb, var(--red) 34%, var(--line-strong));
+}
+.task-error.budget-boundary .error-msg.rc-attempt-budget {
+  border-color: color-mix(in srgb, var(--gold) 36%, var(--line-strong));
+}
+
+/* ── Card Header ── */
+.rc-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel-soft) 68%, var(--panel));
+}
+
+.rc-approval.rc-risk-high > .rc-card-head,
+.rc-attempt-error > .rc-card-head {
+  background: color-mix(in srgb, var(--red) 5.5%, var(--panel));
+}
+.rc-approval.rc-risk-medium > .rc-card-head,
+.rc-attempt-budget > .rc-card-head {
+  background: color-mix(in srgb, var(--gold) 6%, var(--panel));
+}
+.rc-approval.rc-risk-low > .rc-card-head {
+  background: color-mix(in srgb, var(--green) 5%, var(--panel));
+}
+.rc-question > .rc-card-head {
+  background: color-mix(in srgb, var(--brand) 5.5%, var(--panel));
+}
+
+[data-theme='dark'] .rc-approval.rc-risk-high > .rc-card-head,
+[data-theme='dark'] .rc-attempt-error > .rc-card-head {
+  background: color-mix(in srgb, var(--red) 9%, var(--panel));
+}
+[data-theme='dark'] .rc-approval.rc-risk-medium > .rc-card-head,
+[data-theme='dark'] .rc-attempt-budget > .rc-card-head {
+  background: color-mix(in srgb, var(--gold) 9%, var(--panel));
+}
+[data-theme='dark'] .rc-approval.rc-risk-low > .rc-card-head {
+  background: color-mix(in srgb, var(--green) 8%, var(--panel));
+}
+[data-theme='dark'] .rc-question > .rc-card-head {
+  background: color-mix(in srgb, var(--brand) 10%, var(--panel));
+}
+
+.rc-card-title-group {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+
+.rc-card .rc-card-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.35;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.rc-head-meta {
+  margin: 0;
+  flex: none;
+}
+
+/* ── Icon Badges & Status Pills ── */
+.rc-icon-badge {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.rc-icon-badge.tone-rose {
+  background: var(--red-fill);
+  color: var(--red-ink);
+  border: 1px solid var(--red-line);
+}
+.rc-icon-badge.tone-amber {
+  background: var(--gold-fill);
+  color: var(--gold-ink);
+  border: 1px solid var(--gold-line);
+}
+.rc-icon-badge.tone-green {
+  background: var(--green-fill);
+  color: var(--green-ink);
+  border: 1px solid var(--green-line);
+}
+.rc-icon-badge.tone-brand {
+  background: var(--brand-fill);
+  color: var(--brand-ink);
+  border: 1px solid var(--brand-line);
+}
+.rc-icon-badge.tone-muted {
+  background: var(--panel);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+
+.rc-status-pill,
+.rc-card .risk-chip.rc-risk-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0.01em;
+}
+
+.rc-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
+.rc-status-pill.tone-rose,
+.rc-card .risk-chip.rc-risk-pill.high {
+  color: var(--red-ink);
+  background: var(--red-fill);
+  border: 1px solid var(--red-line);
+}
+.rc-status-pill.tone-amber,
+.rc-card .risk-chip.rc-risk-pill.medium {
+  color: var(--gold-ink);
+  background: var(--gold-fill);
+  border: 1px solid var(--gold-line);
+}
+.rc-status-pill.tone-green,
+.rc-card .risk-chip.rc-risk-pill.low {
+  color: var(--green-ink);
+  background: var(--green-fill);
+  border: 1px solid var(--green-line);
+}
+.rc-status-pill.tone-brand {
+  color: var(--brand-ink);
+  background: var(--brand-fill);
+  border: 1px solid var(--brand-line);
+}
+.rc-status-pill.tone-muted {
+  color: var(--muted);
+  background: var(--fill-strong);
+  border: 1px solid var(--line);
+}
+
+/* ── Card Body ── */
+.rc-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 16px 14px;
+}
+
+.rc-tool-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.rc-tool-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--fill-soft);
+  color: var(--muted);
+}
+
+.rc-tool-tag > svg {
+  flex: none;
+  opacity: 0.85;
+}
+
+.rc-tool-tag .interaction-action {
+  color: var(--ink);
+  font-family: 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+/* Structured confirmation message blocks */
+.rc-card .warn-copy.rc-structured-message {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  color: var(--ink);
+  font-size: var(--font-sm);
+  line-height: 1.6;
+  white-space: normal;
+}
+
+.rc-prose {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--font-sm);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Terminal-style command block inside approval card */
+.rc-code-box {
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--fill-soft);
+  overflow: hidden;
+}
+
+[data-theme='dark'] .rc-code-box {
+  background: #12141a;
+  border-color: var(--line);
+}
+
+.rc-code-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel-soft) 72%, var(--panel));
+}
+
+.rc-code-label {
+  font-size: var(--font-2xs);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.rc-code-pre {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 220px;
+  overflow: auto;
+  font-family: 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Key-value metadata block (工作目录 / Shell / 路径) */
+.rc-meta-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--fill-soft);
+}
+
+.rc-meta-row {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.rc-meta-line {
+  font-family: 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* Soft contextual note (去向 / 说明) */
+.rc-note-strip {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--panel-soft) 80%, transparent);
+  color: var(--muted);
+  font-size: var(--font-xs);
+  line-height: 1.55;
+}
+
+.rc-note-strip > svg {
+  flex: none;
+  margin-top: 2px;
+  opacity: 0.8;
+}
+
+.rc-note-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Inline disclosure (查看具体原因 / 查看待保存文档 / 历史计划) */
+.rc-inline-disclosure {
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--fill-soft);
+  overflow: hidden;
+}
+
+.rc-disclosure-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  cursor: pointer;
+  list-style: none;
+  font-size: var(--font-xs);
+  font-weight: 500;
+  color: var(--muted);
+  user-select: none;
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+
+.rc-disclosure-trigger::-webkit-details-marker {
+  display: none;
+}
+
+.rc-disclosure-trigger:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 3%, transparent);
+}
+
+.rc-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  transition: transform 0.15s ease;
+  flex: none;
+}
+
+details[open] > summary .rc-chevron {
+  transform: rotate(90deg);
+}
+
+.rc-doc-preview {
+  margin: 0;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+  max-height: 240px;
+  overflow: auto;
+  background: var(--panel);
+  font-family: 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.rc-preview-footnote {
+  display: block;
+  padding: 6px 12px;
+  border-top: 1px solid var(--line);
+  font-size: var(--font-2xs);
+  color: var(--muted);
+}
+
+/* ── Copy Button ── */
+.rc-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.rc-copy-btn:hover {
+  color: var(--ink);
+  border-color: var(--brand-line);
+  background: var(--brand-fill);
+}
+
+.rc-copy-btn.copied {
+  color: var(--green-ink);
+  border-color: var(--green-line);
+  background: var(--green-fill);
+}
+
+/* ── Action Footer & Refined Buttons ── */
+.rc-card-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--fill-soft);
+}
+
+.rc-approval-accept-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
+  margin-left: auto;
+}
+
+.rc-attempt-footer {
+  justify-content: flex-end;
+}
+
+.rc-card .toolbar-btn.rc-btn,
+.rc-plan-drawer .toolbar-btn.rc-btn {
+  margin: 0;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: var(--font-xs);
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.rc-card .toolbar-btn.rc-btn-primary,
+.rc-plan-drawer .toolbar-btn.rc-btn-primary {
+  background: var(--brand);
+  border: 1px solid var(--brand);
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.rc-card .toolbar-btn.rc-btn-primary:hover:not(:disabled),
+.rc-plan-drawer .toolbar-btn.rc-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.rc-card .toolbar-btn.rc-btn-secondary,
+.rc-plan-drawer .toolbar-btn.rc-btn-secondary {
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  color: var(--ink);
+}
+
+.rc-card .toolbar-btn.rc-btn-secondary:hover:not(:disabled),
+.rc-plan-drawer .toolbar-btn.rc-btn-secondary:hover:not(:disabled) {
+  border-color: var(--brand-line);
+  background: var(--brand-fill);
+  color: var(--brand-ink);
+}
+
+.rc-card .toolbar-btn.rc-btn-reject,
+.rc-plan-drawer .toolbar-btn.rc-btn-reject {
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  color: var(--muted);
+}
+
+.rc-card .toolbar-btn.rc-btn-reject:hover:not(:disabled),
+.rc-plan-drawer .toolbar-btn.rc-btn-reject:hover:not(:disabled) {
+  background: var(--red-fill);
+  border-color: var(--red-line);
+  color: var(--red-ink);
+}
+
+.rc-card .toolbar-btn.rc-btn:disabled,
+.rc-plan-drawer .toolbar-btn.rc-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  filter: none;
+}
+
+/* ── Historical Failed / Paused Attempt Banner (Compact, Zero Red Halo) ── */
+.task-error.historical-error .error-msg.rc-attempt-archived {
+  width: 100%;
+  padding: 0;
+  gap: 0;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--fill-soft);
+  box-shadow: none;
+  overflow: hidden;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.task-error.historical-error .error-msg.rc-attempt-archived:hover {
+  border-color: var(--line-strong);
+}
+
+.rc-archived-details {
+  width: 100%;
+}
+
+.rc-archived-summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 13px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.rc-archived-summary::-webkit-details-marker {
+  display: none;
+}
+
+.rc-archived-title {
+  flex: none;
+  font-size: var(--font-xs);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.rc-archived-preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-xs);
+  color: var(--muted);
+}
+
+.rc-archived-details[open] .rc-archived-preview {
+  display: none;
+}
+
+.rc-archived-details[open] > .rc-archived-summary {
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel-soft) 72%, var(--panel));
+}
+
+.rc-archived-summary .rc-chevron {
+  margin-left: auto;
+}
+
+.rc-archived-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px 13px;
+  background: var(--panel);
+}
+
+.rc-attempt-text {
+  font-size: var(--font-sm);
+  line-height: 1.65;
+  color: var(--ink);
+}
+
+/* ── Structured Diagnostic Block (Provider Fallback Breakdown & Raw Errors) ── */
+.rc-diagnostic-box {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--fill-soft);
+  overflow: hidden;
+}
+
+.rc-diagnostic-box.rc-diagnostic-nested {
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+
+.rc-diagnostic-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel-soft) 78%, var(--panel));
+}
+
+.rc-diagnostic-title {
+  font-size: var(--font-2xs);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.rc-diagnostic-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rc-diagnostic-item {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 6px 10px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  font-size: var(--font-xs);
+  line-height: 1.55;
+}
+
+.rc-diagnostic-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: var(--red-fill);
+  color: var(--red-ink);
+  font-family: 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.rc-diagnostic-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
+.rc-diagnostic-reason {
+  color: var(--ink);
+  font-size: var(--font-xs);
+  overflow-wrap: anywhere;
+}
+
+.rc-diagnostic-pre {
+  margin: 0;
+  padding: 9px 11px;
+  max-height: 200px;
+  overflow: auto;
+  font-family: 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ── Question Card ── */
+.rc-question-form {
+  display: flex;
+  flex-direction: column;
+}
+
+.rc-card .warn-copy.rc-question-prompt {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--font-sm);
+  line-height: 1.65;
+}
+
+.rc-question-field {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rc-question-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--font-xs);
+  font-weight: 550;
+  color: var(--muted);
+}
+
+.rc-char-count {
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-2xs);
+  font-weight: 400;
+}
+
+.rc-question-field textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--font-sm);
+  line-height: 1.6;
+  resize: vertical;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.rc-question-field textarea:focus {
+  outline: none;
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px var(--brand-fill);
+}
+
+.rc-shortcut-hint {
+  font-size: var(--font-2xs);
+  color: var(--muted);
+}
+
+/* ── Plan Review Drawer & Approved Plan Panel ── */
+.rc-approved-plan {
+  margin: 4px 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--fill-soft);
+  overflow: hidden;
+}
+
+.rc-approved-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 13px;
+  cursor: pointer;
+  list-style: none;
+  font-size: var(--font-xs);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.rc-approved-summary::-webkit-details-marker {
+  display: none;
+}
+
+.rc-approved-summary .rc-chevron {
+  margin-left: auto;
+}
+
+.rc-approved-body {
+  padding: 10px 13px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.dialog.plan-dialog.rc-plan-drawer {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  gap: 0;
+  background: var(--panel);
+  border-left: 1px solid var(--line-strong);
+  overflow: hidden;
+}
+
+.rc-plan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.rc-plan-head-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.rc-plan-eyebrow {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+
+.rc-plan-task-name {
+  font-size: var(--font-md);
+  font-weight: 650;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rc-close-btn {
+  flex: none;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--fill-soft);
+  color: var(--muted);
+  font-size: var(--font-xs);
+  cursor: pointer;
+}
+
+.rc-close-btn:hover {
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+.rc-plan-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 18px 18px;
+}
+
+.rc-plan-status-bar {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.rc-plan-rev {
+  font-size: var(--font-xs);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.rc-plan-scope-note small {
+  color: var(--muted);
+  font-size: var(--font-xs);
+  line-height: 1.55;
+}
+
+.rc-plan-banner {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 9px;
+  font-size: var(--font-xs);
+  line-height: 1.55;
+}
+.rc-plan-banner.tone-amber {
+  background: var(--gold-fill);
+  border: 1px solid var(--gold-line);
+  color: var(--gold-ink);
+}
+.rc-plan-banner.tone-rose {
+  background: var(--red-fill);
+  border: 1px solid var(--red-line);
+  color: var(--red-ink);
+}
+.rc-plan-banner.tone-green {
+  background: var(--green-fill);
+  border: 1px solid var(--green-line);
+  color: var(--green-ink);
+}
+
+.rc-plan-surface {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--fill-soft);
+  padding: 12px 14px;
+  font-size: var(--font-sm);
+  line-height: 1.65;
+  max-height: 44vh;
+  overflow-y: auto;
+}
+
+.rc-plan-feedback-quote {
+  margin: 0;
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+  font-size: var(--font-xs);
+  color: var(--ink);
+  line-height: 1.6;
+  background: var(--panel);
+}
+
+.rc-plan-history {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.rc-plan-history-item {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 10px;
+  background: var(--fill-soft);
+}
+
+.rc-plan-history-item > summary {
+  cursor: pointer;
+  font-size: var(--font-xs);
+  font-weight: 550;
+  color: var(--ink);
+}
+
+.rc-plan-feedback-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--font-xs);
+  font-weight: 550;
+  color: var(--muted);
+}
+
+.rc-plan-feedback-field textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 76px;
+  padding: 9px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--font-sm);
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.rc-plan-feedback-field textarea:focus {
+  outline: none;
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px var(--brand-fill);
+}
+
+.rc-plan-footnote {
+  display: block;
+  margin-top: 6px;
+  font-size: var(--font-2xs);
+  color: var(--muted);
+}
+
+.rc-plan-footer {
+  flex: none;
+  padding: 12px 18px;
+}
+
+@media (max-width: 600px) {
+  .rc-diagnostic-item {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .rc-card-footer {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+  .rc-approval-accept-group {
+    margin-left: 0;
+    justify-content: flex-end;
+  }
+}
+
+/* ── Welcome Starter Cards, Message Hover Actions, Composer Drop Zone & Context Meter ── */
+.rc-archived-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.welcome-starter-grid {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  width: min(100%, 720px);
+  margin-top: 12px;
+}
+
+.welcome-starter-card {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--panel);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.16s ease;
+}
+
+.welcome-starter-card:hover {
+  border-color: var(--brand-line);
+  background: color-mix(in srgb, var(--brand) 4%, var(--panel));
+  box-shadow: none;
+}
+
+.welcome-starter-badge {
+  display: inline-block;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--brand-ink);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.welcome-starter-card strong {
+  font-size: var(--font-xs);
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.welcome-starter-hint {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.msg-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+}
+
+.msg-foot.right {
+  justify-content: flex-end;
+}
+
+.msg-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.msg-row:hover .msg-actions,
+.msg-row:focus-within .msg-actions {
+  opacity: 1;
+}
+
+.msg-action-btn {
+  padding: 1px 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: color 0.12s ease, background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.msg-action-btn:hover {
+  color: var(--ink);
+  background: var(--panel-soft);
+  border-color: var(--line);
+}
+
+.msg-action-btn.copied {
+  color: var(--green-ink);
+  background: var(--green-fill);
+  border-color: var(--green-line);
+}
+
+.composer-form.is-dragging {
+  position: relative;
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px var(--brand-fill);
+}
+
+.composer-drop-banner {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--brand-fill) 92%, var(--panel));
+  color: var(--brand-ink);
+  font-size: var(--font-sm);
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.composer-meta-right {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.context-meter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--fill-soft);
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+
+button.context-meter-pill {
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+button.context-meter-pill:hover:not(:disabled) {
+  border-color: var(--brand-line);
+  background: var(--brand-fill);
+  color: var(--brand-ink);
+}
+
+.context-meter-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--green);
+  flex: none;
+}
+
+.context-meter-pill.tone-warn {
+  border-color: var(--gold-line);
+  background: var(--gold-fill);
+  color: var(--gold-ink);
+}
+.context-meter-pill.tone-warn .context-meter-dot { background: var(--gold); }
+
+.context-meter-pill.tone-high {
+  border-color: var(--red-line);
+  background: var(--red-fill);
+  color: var(--red-ink);
+}
+.context-meter-pill.tone-high .context-meter-dot { background: var(--red); }
+
+@media (max-width: 600px) {
+  .welcome-starter-grid { justify-content: flex-start; }
+  .msg-actions { opacity: 1; }
+}

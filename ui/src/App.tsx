@@ -40,6 +40,7 @@ import {
   saveSessionReadState,
   sessionUnreadCount,
 } from './lib/session-read-state';
+import { computeContextMeter } from './lib/context-meter';
 import { SessionList } from './components/SessionList';
 import { ChatView } from './components/ChatView';
 import { WithTurnRecords } from './components/ToolExecutionPanel';
@@ -83,9 +84,35 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
     return () => document.removeEventListener('keydown', close);
   }, [detailsOpen, setDetailsOpen]);
   const [selection, setSelection] = useState<Selection>(null);
-  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
-  const [pinnedSessionId, setPinnedSessionId] = useState<string | null>(null);
-  const [followLatest, setFollowLatest] = useState(true);
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const fromQuery = new URLSearchParams(window.location.search).get('session');
+    return fromQuery && fromQuery.trim() ? fromQuery.trim() : null;
+  });
+  const [pinnedSessionId, setPinnedSessionId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const fromQuery = new URLSearchParams(window.location.search).get('session');
+    return fromQuery && fromQuery.trim() ? fromQuery.trim() : null;
+  });
+  const [followLatest, setFollowLatest] = useState(() => {
+    if (typeof window === 'undefined') return true;
+    return !new URLSearchParams(window.location.search).get('session');
+  });
+  useEffect(() => {
+    const desktop = (window as Window & {
+      personaiDesktop?: { onOpenSession?: (cb: (sessionId: string) => void) => () => void };
+    }).personaiDesktop;
+    if (!desktop?.onOpenSession) return;
+    return desktop.onOpenSession((sessionId: string) => {
+      const cleaned = String(sessionId || '').trim();
+      if (!cleaned) return;
+      setView('conversation');
+      setNewConversation(false);
+      setFollowLatest(false);
+      setPinnedSessionId(cleaned);
+      setSelectedSessionId(cleaned);
+    });
+  }, [setView]);
   const [newConversation, setNewConversation] = useState(false);
   const chatSendLock = useRef(false);
   const chatNavigationRevision = useRef(0);
@@ -240,6 +267,40 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
   const { stageState, chatItems, members, selectedHelper, selectedHelperSessions, latestErrorMessage, waitingInteraction, pendingInteractionKey, canContinueFocusedSession, focusedMultiAgentActive, focusedDetail, focusedControllerAvailable, pendingControlCount, queuedCommands, composerMode } = useSessionView({
     detail, focusedCard, agentTargets, liveRuns, snapshot, selection, sessions,
   });
+  const [activeContextWindow, setActiveContextWindow] = useState<number | undefined>(undefined);
+  useEffect(() => {
+    if (!bridge) { setActiveContextWindow(undefined); return; }
+    let mounted = true;
+    const applyWin = (reply: { selection?: { current?: { contextWindow?: number } | null } }) => {
+      if (!mounted) return;
+      const win = reply.selection?.current?.contextWindow;
+      setActiveContextWindow(typeof win === 'number' && win > 0 ? win : undefined);
+    };
+    const unsubscribe = bridge.subscribeChatModels(applyWin);
+    void bridge.chatModels().then(applyWin).catch(() => {});
+    return () => { mounted = false; unsubscribe?.(); };
+  }, [bridge]);
+  const contextMeter = useMemo(() => {
+    if (!focusedCard) return null;
+    const texts = chatItems.map(item =>
+      item.type === 'mine' || item.type === 'member' || item.type === 'error'
+        ? item.text
+        : item.type === 'summary'
+          ? item.raw
+          : undefined,
+    );
+    return computeContextMeter(texts, activeContextWindow);
+  }, [focusedCard, chatItems, activeContextWindow]);
+  const newChatWorkspaceRoot = newFilePolicy?.root || toolWorkspace?.root || '';
+  const sessionWorkspaceRoot = focusedDetail?.filePolicy?.root || toolWorkspace?.root || '';
+  const newChatWorkspaceFiles = useMemo(
+    () => bridge?.workspaceFiles ? (query: string) => bridge.workspaceFiles!(newChatWorkspaceRoot, query) : undefined,
+    [bridge, newChatWorkspaceRoot],
+  );
+  const sessionWorkspaceFiles = useMemo(
+    () => bridge?.workspaceFiles ? (query: string) => bridge.workspaceFiles!(sessionWorkspaceRoot, query) : undefined,
+    [bridge, sessionWorkspaceRoot],
+  );
   // The confirmation card is in the chat itself (InteractionCard), so the
   // details panel no longer opens for it. A panel opened for one by an older
   // build state still closes once nothing is waiting.
@@ -1166,6 +1227,18 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
                 setChatDraft(prompt);
                 setComposerFocusKey(key => key + 1);
               }}
+              onEditPrompt={prompt => {
+                if (composerMode === 'discussion' || composerMode === 'agent-live') {
+                  setDiscussionDraft(prompt);
+                } else {
+                  setContinueDraft(prompt);
+                }
+                focusComposer();
+              }}
+              onQuickFix={kind => {
+                const page = kind === 'models' ? 'models' : kind === 'plugins' ? 'plugins' : 'execution';
+                void openSettings(page);
+              }}
               hideHeader
               bridgeReady={Boolean(bridge)}
               unreadCount={
@@ -1181,6 +1254,7 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
             focusKey={composerFocusKey} workspace={toolWorkspace}
             workspaces={workspaces} defaultWorkspaceParent={defaultWorkspaceParent}
             slashCommands={bridge?.slashCommands}
+            workspaceFiles={newChatWorkspaceFiles}
             permission={newFilePolicy} defaultPreset={defaultFilePreset}
             onPreset={changeNewFilePreset}
             onSaveDefaultPreset={saveDefaultFilePreset}
@@ -1192,10 +1266,11 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
             onPlan={(instruction, runtimeKind) => submitTaskDialog(instruction.split('\n')[0].slice(0, 60), instruction, {}, true,
               runtimeKind || 'chat_api', newFilePolicy?.root || toolWorkspace?.root || '', newFilePreset)}
             images={imagePaste.images} imageError={imagePaste.error}
-            onPasteImage={imagePaste.paste} onRemoveImage={imagePaste.remove}
+            onPasteImage={imagePaste.paste} onDropFiles={imagePaste.dropFiles} onRemoveImage={imagePaste.remove}
           /> : <Composer
             mode={composerMode}
-            card={focusedCard} slashCommands={bridge?.slashCommands} waitingFor={waitingInteraction?.type}
+            card={focusedCard} slashCommands={bridge?.slashCommands} workspaceFiles={sessionWorkspaceFiles}
+            contextMeter={contextMeter} waitingFor={waitingInteraction?.type}
             discussionDraft={discussionDraft}
             onDiscussionDraft={setDiscussionDraft}
             onSendInstruction={delivery => void appendDiscussionInstruction(delivery)}
@@ -1239,7 +1314,7 @@ export function App({ registry }: { registry?: SpaceRegistry<SpacePagesContext> 
             onCompact={compactFocusedSession}
             bridgeReady={Boolean(bridge)}
             images={imagePaste.images} imageError={imagePaste.error}
-            onPasteImage={imagePaste.paste} onRemoveImage={imagePaste.remove}
+            onPasteImage={imagePaste.paste} onDropFiles={imagePaste.dropFiles} onRemoveImage={imagePaste.remove}
           />}
     inspector={<MemberRail key={focusedCard?.id || 'empty'}
           context={<>

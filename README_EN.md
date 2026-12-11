@@ -12,11 +12,21 @@ Modular Monolith Core · Live2D Desktop Pet & Local Voice · Verifiable Tool App
 [![Python](https://img.shields.io/badge/python-3.10--3.14-3776ab.svg)](pyproject.toml)
 [![Frontend](https://img.shields.io/badge/UI-PySide6%20%2B%20React%2018-0ea5e9.svg)](ui/package.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%20First-0078d4.svg)](#windows-portable-build)
+[![Platform](https://img.shields.io/badge/platform-Windows%20First-0078d4.svg)](#option-1-windows-portable-build-recommended)
 
-[Quick Start](#quick-start) · [Key Features](#key-features) · [Architecture](#architecture-overview) · [Documentation](docs/index.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
+[**⬇️ Download Windows Portable**](../../releases/latest) · [Quick Start](#quick-start) · [Key Features](#key-features) · [Architecture](#architecture-overview) · [Documentation](docs/index.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 </div>
+
+<!-- Preview Showcase: drop real screenshots/GIFs into docs/public/ and uncomment below
+<p align="center">
+  <img src="docs/public/preview-workbench.png" alt="Pet Workspace and Tool Approval Cards" width="88%" />
+</p>
+<p align="center">
+  <img src="docs/public/preview-pet.gif" alt="Live2D Desktop Companion" width="43%" />
+  <img src="docs/public/preview-admin.png" alt="Web Admin Console and Provider Presets" width="43%" />
+</p>
+-->
 
 ---
 
@@ -36,7 +46,7 @@ Its guiding philosophy is **"General Core + Controlled Extensions"**: the core f
 
 - **Unified Pet Identity & Voice Interaction**
   - One persistent primary companion defined by layered Markdown persona files (`roles/`: `system / identity / soul / style`). Thinking, executing, awaiting approval, and delivering are task states rather than separate personas.
-  - Optional GPU Live2D rendering (adaptive 30/60 FPS, zero-copy FBO readback, lip-sync), gracefully falling back to an image-free placeholder when unconfigured or without GPU support.
+  - Optional GPU Live2D rendering (adaptive 30/60 FPS, zero-copy FBO readback, lip-sync). The floating pet opens at startup once its model loads. Without a model, you can use the workbench or choose “Open pet” from the tray to show the geometric placeholder.
   - Local voice input via `sherpa-onnx` (optional wake-word listening and auto-send on pause, plus OpenAI-compatible transcription fallback) and voice output via zero-config **Edge TTS** or local **GPT-SoVITS**.
 - **Production-Oriented Agent Runtime**
   - **Provider-Agnostic with Ordered Fallback**: Connect any OpenAI-compatible `/v1` endpoint and configure an ordered fallback list for provider outages ([ADR 0018](docs/decisions/0018-model-fallback.md)).
@@ -68,12 +78,29 @@ Its guiding philosophy is **"General Core + Controlled Extensions"**: the core f
 
 ### Option 1: Windows Portable Build (Recommended)
 
-Download the latest `PersonAI-*-windows-portable.zip` from [GitHub Releases](../../releases) (or build it locally via [Windows Portable Build](#windows-portable-build)):
+Download the latest `PersonAI-*-windows-portable.zip` from [GitHub Releases](../../releases/latest) (or build it locally via [Windows Portable Build](#windows-portable-build)):
 
-1. Extract to any writable folder (the bundled `portable.flag` keeps all runtime data in a sibling `.personai/` folder).
-2. Run `PersonAI.exe`. On first launch, the local Web admin console opens so you can connect an OpenAI-compatible provider and configure optional voice/vision features.
+1. Extract to any writable folder (the bundled `portable.flag` keeps all runtime data in a sibling `.personai/` folder—uninstalling is as simple as deleting the folder).
+2. Run `PersonAI.exe`. On first launch, the local Web admin console opens with **1-click presets for DeepSeek, SiliconFlow, Kimi, Qwen (DashScope), Zhipu GLM, OpenRouter, OpenAI, Anthropic, and local Ollama**—paste your API key (or pick Ollama), test connectivity, and start chatting.
+3. In the Pet Workspace, drag & drop images/files directly into the composer, type `@` to reference workspace files, and monitor live context window usage with 1-click `/compact`.
 
-### Option 2: Run from Source (Developers)
+> **Windows SmartScreen & Checksum Verification**:
+> - Releases are currently unsigned open-source builds. Before bypassing Windows SmartScreen (**More info → Run anyway**), verify the ZIP against the release's `SHA256SUMS.txt` (`Get-FileHash PersonAI-*-windows-portable.zip -Algorithm SHA256`).
+
+### Option 2: Headless Server Deployment (Docker Compose)
+
+Run the Web workbench, admin console, and QQ plugin 24/7 on a 2 vCPU / 2 GB Linux VPS (~100–160 MB typical idle RAM):
+
+```bash
+git clone https://github.com/kurumi-three/anon_agentBot.git && cd anon_agentBot
+docker compose up -d --build
+# Binds to 127.0.0.1:8765 by default; access safely via SSH tunnel:
+# ssh -L 8765:127.0.0.1:8765 <user>@<server-ip>
+```
+
+The access token is auto-generated at `./data/.personai/agent-api-token`. See [`docker-compose.yml`](docker-compose.yml) for mirror build args and optional env vars.
+
+### Option 3: Run from Source (Developers)
 
 Python dependencies are managed with [uv](https://docs.astral.sh/uv/getting-started/installation/) (`.python-version` pins Python 3.13; `uv.lock` locks all packages), and the frontend uses Node.js 22+:
 
@@ -200,7 +227,7 @@ anon_harness/            [Standalone Experiment] Rust native C ABI dynamic plugi
 - **Documentation Site (VitePress)**: `npm --prefix docs ci && npm --prefix docs run dev`
 - **Rust Experiment Tests**: `cargo test --manifest-path anon_harness/Cargo.toml --workspace --locked`
 
-> Note: Extended local Python regression suites (`tests/test_*.py`, `tools/run_tests.py`) remain local via `.gitignore`, while sanitized core tests under `tests/ci/` and all `ui/src/**/*.test.ts(x)` Vitest suites are tracked in Git and executed in CI. See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for details.
+> Note: Extended local Python regression suites (`tests/test_*.py`, `tools/run_tests.py`) remain local via `.gitignore`, while sanitized core tests under `tests/ci/` and all `ui/src/**/*.test.ts(x)` Vitest suites are tracked in Git and executed in CI. When reporting bugs, use **Admin → Advanced & System → Service Status → Export Redacted Diagnostics Bundle** to generate a secret-free ZIP (API keys, tokens, chat history, and memory DBs are automatically excluded/redacted). See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for details.
 
 ---
 

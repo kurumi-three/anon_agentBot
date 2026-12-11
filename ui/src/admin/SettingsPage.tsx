@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { PopoverSelect, type PopoverSelectOption } from '../components/PopoverSelect';
 import type { ReasoningEffort, ReasoningOption } from '../lib/reasoning';
 import type { AdminClient, ModelProtocol, Provider, ProviderPricing, Settings, ThinkingMode } from './api';
 import { Modal, Notice, ResourceStatus, useResource, useToast } from './common';
 import { Icon } from './icons';
 import { ModelFallbackSection } from './ModelFallback';
+import { PROVIDER_PRESETS, type ProviderPreset } from './provider-presets';
 import { confirmAction } from '../components/ConfirmDialog';
 import './ProviderPricing.css';
 
@@ -153,13 +154,16 @@ export function SettingsPage({
   const resource = useResource<Settings>(client, '/settings');
   const settings = resource.data;
   const { toast, show } = useToast();
-  const [editing, setEditing] = useState<Provider | 'new' | null>(null);
+  const [editing, setEditing] = useState<Provider | 'new' | { preset: ProviderPreset } | null>(null);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const selected = settings?.providers.find(provider => provider.id === settings.selectedProviderId);
   const visibleProviders = settings?.providers.filter(
     provider => !isManagedLocalEmbeddingProvider(provider) || provider.id === settings.selectedProviderId,
   ) ?? [];
+  const hasUsableChatProvider = visibleProviders.some(
+    provider => provider.enabled && !isEmbeddingOnlyProvider(provider),
+  );
 
   const selectProvider = async (id: string) => {
     if (!settings || saving || resource.loading || id === settings.selectedProviderId) return;
@@ -206,6 +210,43 @@ export function SettingsPage({
 
       {settings && (
         <>
+          {!hasUsableChatProvider && (
+            <section className="onboarding-card" aria-label="首次配置快速开始">
+              <div className="onboarding-head">
+                <div>
+                  <span className="onboarding-eyebrow">快速开始 · 3 步可用</span>
+                  <h2>先接入一个聊天模型，即可开始对话</h2>
+                  <p className="muted">点击下方任意常用服务商自动填入接口地址与默认模型，粘贴 API Key 并测试通过即可（本地 Ollama 免密钥）。</p>
+                </div>
+              </div>
+              <ol className="onboarding-steps">
+                <li><strong>1. 选择服务商</strong><span>点下方预设自动填表</span></li>
+                <li><strong>2. 填入密钥并测试</strong><span>验证连通后保存</span></li>
+                <li><strong>3. 回到工作台</strong><span>直接发消息或选项目目录</span></li>
+              </ol>
+              <div className="provider-preset-grid" role="group" aria-label="常用模型服务商快捷入口">
+                {PROVIDER_PRESETS.slice(0, 6).map(preset => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className="provider-preset-chip"
+                    onClick={() => setEditing({ preset })}
+                  >
+                    <strong>{preset.label}</strong>
+                    <span>{preset.keyOptional ? '本地免 Key' : preset.model}</span>
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="provider-preset-chip custom"
+                  onClick={() => setEditing('new')}
+                >
+                  <strong>其他兼容接口</strong>
+                  <span>手动填写 Base URL</span>
+                </button>
+              </div>
+            </section>
+          )}
           <section className="default-model" aria-label="默认聊天模型">
             <div className="default-model-copy">
               <h2>默认聊天模型</h2>
@@ -401,7 +442,8 @@ export function SettingsPage({
         <ProviderEditor
           client={client}
           settings={settings}
-          initial={editing === 'new' ? null : editing}
+          initial={editing === 'new' || 'preset' in editing ? null : editing}
+          initialPreset={editing !== 'new' && 'preset' in editing ? editing.preset : null}
           onClose={() => setEditing(null)}
           onSaved={() => {
             setFailed(false);
@@ -431,20 +473,24 @@ function ProviderEditor({
   client,
   settings,
   initial,
+  initialPreset = null,
   onClose,
   onSaved,
 }: {
   client: AdminClient;
   settings: Settings;
   initial: Provider | null;
+  initialPreset?: ProviderPreset | null;
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [name, setName] = useState(initial?.name || '');
-  const [baseUrl, setBaseUrl] = useState(initial?.baseUrl || '');
-  const [model, setModel] = useState(initial?.model || '');
-  const [protocol, setProtocol] = useState<ModelProtocol>(initial?.protocol ?? 'openai');
-  const [customProtocol, setCustomProtocol] = useState(() => (initial?.protocol ?? 'openai') !== 'openai');
+  const credentialRef = useRef<HTMLInputElement>(null);
+  const [activePreset, setActivePreset] = useState<ProviderPreset | null>(initial ? null : initialPreset);
+  const [name, setName] = useState(initial?.name || initialPreset?.name || '');
+  const [baseUrl, setBaseUrl] = useState(initial?.baseUrl || initialPreset?.baseUrl || '');
+  const [model, setModel] = useState(initial?.model || initialPreset?.model || '');
+  const [protocol, setProtocol] = useState<ModelProtocol>(initial?.protocol ?? initialPreset?.protocol ?? 'openai');
+  const [customProtocol, setCustomProtocol] = useState(() => (initial?.protocol ?? initialPreset?.protocol ?? 'openai') !== 'openai');
   const [thinkingMode, setThinkingMode] = useState<ThinkingMode>(initial?.thinkingMode ?? 'default');
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(() => {
     if (initial?.reasoningEffort && initial.reasoningEffort !== 'default') return initial.reasoningEffort;
@@ -466,15 +512,21 @@ function ProviderEditor({
   }, [client, model, protocol]);
   const temperature = initial?.temperature ?? 0.7;
   const [enabled, setEnabled] = useState(initial?.enabled ?? true);
-  const [supportsTools, setSupportsTools] = useState(initial?.supportsTools ?? true);
-  const [codingModel, setCodingModel] = useState(initial?.codingModel ?? false);
-  const [supportsImages, setSupportsImages] = useState(initial?.supportsImages ?? false);
+  const [supportsTools, setSupportsTools] = useState(initial?.supportsTools ?? initialPreset?.supportsTools ?? true);
+  const [supportsImages, setSupportsImages] = useState(initial?.supportsImages ?? initialPreset?.supportsImages ?? false);
 
   const scope = providerModelScope(baseUrl, protocol, model);
   const sameModel =
     initial && scope === providerModelScope(initial.baseUrl, initial.protocol ?? 'openai', initial.model);
 
-  const [windowDraft, setWindowDraft] = useState<{ scope: string; value: string } | null>(null);
+  const [windowDraft, setWindowDraft] = useState<{ scope: string; value: string } | null>(() =>
+    !initial && initialPreset
+      ? {
+          scope: providerModelScope(initialPreset.baseUrl, initialPreset.protocol, initialPreset.model),
+          value: formatTokenCapacity(initialPreset.contextWindow),
+        }
+      : null,
+  );
   const contextWindow =
     windowDraft?.scope === scope
       ? windowDraft.value
@@ -577,6 +629,24 @@ function ProviderEditor({
     }
   };
 
+  const applyPreset = (preset: ProviderPreset) => {
+    setActivePreset(preset);
+    setName(preset.name);
+    setBaseUrl(preset.baseUrl);
+    setModel(preset.model);
+    setProtocol(preset.protocol);
+    setCustomProtocol(preset.protocol !== 'openai');
+    setSupportsTools(preset.supportsTools);
+    setSupportsImages(preset.supportsImages);
+    setWindowDraft({
+      scope: providerModelScope(preset.baseUrl, preset.protocol, preset.model),
+      value: formatTokenCapacity(preset.contextWindow),
+    });
+    setCatalog(null);
+    setResult(null);
+    window.setTimeout(() => credentialRef.current?.focus(), 0);
+  };
+
   return (
     <Modal title={initial ? '编辑模型服务' : '添加模型服务'} onClose={onClose}>
       <form
@@ -618,7 +688,7 @@ function ProviderEditor({
               temperature,
               enabled,
               supportsTools,
-              supportsImages, codingModel,
+              supportsImages,
               contextWindow: windowValue,
               maxTokens: maxOutValue,
               ...(catalogWindow === undefined ? {} : { detectedContextWindow: catalogWindow }),
@@ -636,6 +706,32 @@ function ProviderEditor({
           }
         }}
       >
+        {!initial && (
+          <div className="provider-preset-picker">
+            <div className="provider-preset-bar-head">
+              <span>常用服务商一键填充</span>
+              {activePreset?.keyUrl && (
+                <a href={activePreset.keyUrl} target="_blank" rel="noreferrer">
+                  获取 {activePreset.label} API Key ↗
+                </a>
+              )}
+            </div>
+            <div className="provider-preset-pills" role="group" aria-label="模型服务商预设">
+              {PROVIDER_PRESETS.map(preset => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className={`provider-preset-pill${activePreset?.id === preset.id ? ' active' : ''}`}
+                  disabled={!!busy}
+                  onClick={() => applyPreset(preset)}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+            {activePreset && <p className="provider-preset-hint">{activePreset.hint}</p>}
+          </div>
+        )}
         <div className="dsh-form-grid-2">
           <label>
             显示名称
@@ -670,11 +766,12 @@ function ProviderEditor({
         </div>
 
         <label>
-          API 密钥{initial?.hasCredential ? '（已配置，留空保持不变）' : ''}
+          API 密钥{initial?.hasCredential ? '（已配置，留空保持不变）' : activePreset?.keyOptional ? '（本地服务可留空）' : ''}
           <input
+            ref={credentialRef}
             type="password"
             value={credential}
-            placeholder={initial?.hasCredential ? '已保存密钥 — 输入新值可替换' : 'sk-...'}
+            placeholder={initial?.hasCredential ? '已保存密钥 — 输入新值可替换' : activePreset?.keyOptional ? '本地 Ollama 可不填' : 'sk-...'}
             onChange={e => {
               setCredential(e.target.value);
               setCatalog(null);
@@ -830,8 +927,6 @@ function ProviderEditor({
             </label>
           )}
 
-          <label className="check"><input type="checkbox" checked={codingModel} disabled={!!busy} onChange={e => setCodingModel(e.target.checked)} />
-            编程用途（默认或备用模型，在工作台输入 [编程] 开头的请求时优先）</label>
           <div className="dsh-capacity-grid">
             <div className="dsh-capacity-col">
               <div className="dsh-capacity-head">

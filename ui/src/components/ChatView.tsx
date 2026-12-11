@@ -2,6 +2,8 @@ import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } 
 import type { AgentPendingInteraction, AgentSessionCard, InteractionDecision } from '../types';
 import { InteractionCard } from './InteractionCard';
 import { QuestionCard } from './QuestionCard';
+import { TurnAttemptCard } from './TurnAttemptCard';
+import type { RecoveryActionKind } from '../lib/review-cards';
 import { groupConversationItems, turnSlots, type ChatItem, type ChatMemberItem, type ProcessRecord } from '../lib/chat';
 import type { TurnRecords } from './ToolExecutionPanel';
 import { clockTime, sessionStatusLabel, sessionTone } from '../lib/derive';
@@ -58,10 +60,49 @@ export function LiveProgress({ startedAt, activity, durationEstimate, now }: {
 }
 
 const WELCOME_PROMPTS = [
-  { label: '梳理当前项目结构', prompt: '帮我快速梳理当前工作区的目录结构与核心模块职责。' },
-  { label: '排查一个报错', prompt: '帮我分析并定位这个报错的原因，并给出最小修复方案：\n' },
-  { label: '写一份简明总结', prompt: '帮我整理今天完成的改动要点与下一步待办。' },
+  {
+    badge: '交互卡片',
+    label: '生成可视化状态简报',
+    hint: '直接用内联交互卡片展示图表、清单或对比表',
+    prompt: '请帮我用交互式 HTML 卡片（show_widget）做一个今日工作看板示例，包含待办进度、耗时分布和可勾选清单。',
+  },
+  {
+    badge: '项目代码',
+    label: '梳理当前工作区结构',
+    hint: '扫描目录并给出核心模块职责与入口说明',
+    prompt: '帮我快速梳理当前工作区的目录结构与核心模块职责。',
+  },
+  {
+    badge: '文件交付',
+    label: '整理资料并生成文档',
+    hint: '支持写入审批、交付物核验与一键撤销改动',
+    prompt: '请先列出当前工作区的文件，帮我整理一份简明项目说明并保存为 deliverables/overview.md。',
+  },
+  {
+    badge: '问题排查',
+    label: '粘贴报错定位根因',
+    hint: '分析堆栈原因，给出最小可验证修复方案',
+    prompt: '帮我分析并定位这个报错的原因，并给出最小修复方案：\n',
+  },
 ];
+
+function MessageCopyBtn({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    if (!text) return;
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).then(() => {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1500);
+      }).catch(() => {});
+    }
+  };
+  return (
+    <button type="button" className={`msg-action-btn${copied ? ' copied' : ''}`} onClick={copy} title="复制全文">
+      {copied ? '已复制' : '复制'}
+    </button>
+  );
+}
 
 const AssistantMessage = memo(function AssistantMessage(item: ChatMemberItem & { assistantName: string; showProgress: boolean }) {
   // 当 TurnProcess 已接管本轮实时进度且正文尚未出字时，不渲染悬空的空名字头。
@@ -76,7 +117,12 @@ const AssistantMessage = memo(function AssistantMessage(item: ChatMemberItem & {
           : item.thinking && !item.text ? <span className="typing-dots" aria-label="正在处理"><i /><i /><i /></span>
           : <><MessageContent text={item.text} />{item.streaming && <span className="caret">▌</span>}</>}
       </div>
-      {!item.streaming && item.time && <div className="msg-time">{clockTime(item.time)}</div>}
+      {!item.streaming && (item.time || item.text) && (
+        <div className="msg-foot">
+          {item.time && <div className="msg-time">{clockTime(item.time)}</div>}
+          {item.text && <div className="msg-actions"><MessageCopyBtn text={item.text} /></div>}
+        </div>
+      )}
     </div>
   </div>;
 });
@@ -131,6 +177,8 @@ export const ChatView = memo(function ChatView(props: {
   retryBusy: boolean;
   onOpenComposer: () => void;
   onPickPrompt?: (prompt: string) => void;
+  onEditPrompt?: (prompt: string) => void;
+  onQuickFix?: (kind: RecoveryActionKind) => void;
   hideHeader?: boolean;
   bridgeReady: boolean;
   unreadCount: number;
@@ -217,24 +265,26 @@ export const ChatView = memo(function ChatView(props: {
   };
 
   if (!card) return <main className="chat-pane"><div className="welcome">
-    <div className="welcome-badge" aria-hidden="true">
-      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l-1 1v-9a9 9 0 0 1 18 0Z" />
-        <path d="M8 10h8M8 14h5" />
-      </svg>
+    <div className="welcome-head">
+      <span className="welcome-badge" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l-1 1v-9a9 9 0 0 1 18 0Z" />
+          <path d="M8 10h8M8 14h5" />
+        </svg>
+      </span>
+      <div className="welcome-title">与 {assistantName} 开始新对话</div>
     </div>
-    <div className="welcome-title">与 {assistantName} 开始新对话</div>
-    <div className="welcome-copy">直接提问、粘贴截图，或交代工作区里的具体任务。</div>
     {props.onPickPrompt && (
-      <div className="welcome-starters" role="group" aria-label="快速开始示例">
+      <div className="welcome-starters welcome-starter-grid" role="group" aria-label="快速开始示例">
         {WELCOME_PROMPTS.map(item => (
           <button
             key={item.label}
             type="button"
-            className="welcome-starter"
+            className="welcome-starter welcome-starter-card"
+            title={`${item.badge}：${item.hint}`}
             onClick={() => props.onPickPrompt?.(item.prompt)}
           >
-            {item.label}
+            <strong>{item.label}</strong>
           </button>
         ))}
       </div>
@@ -250,7 +300,7 @@ export const ChatView = memo(function ChatView(props: {
     if (item.type === 'process') return <Fragment key={item.id}><ExecutionTrace records={item.records} /></Fragment>;
     if (item.type === 'mine') {
       const turnId = slots.get(index);
-      return <Fragment key={item.id}><div className="msg-row mine"><div className="msg-col">{Boolean(item.attachments?.length) && <MessageImages sessionId={item.sessionId || card.id} messageId={item.id} attachments={item.attachments || []} loadImage={props.loadImage} />}{item.text && <div className="bubble mine">{item.text}</div>}<div className="msg-time right">{clockTime(item.time)}</div></div></div>
+      return <Fragment key={item.id}><div className="msg-row mine"><div className="msg-col">{Boolean(item.attachments?.length) && <MessageImages sessionId={item.sessionId || card.id} messageId={item.id} attachments={item.attachments || []} loadImage={props.loadImage} />}{item.text && <div className="bubble mine">{item.text}</div>}<div className="msg-foot right">{item.text && <div className="msg-actions"><MessageCopyBtn text={item.text} />{props.onEditPrompt && <button type="button" className="msg-action-btn" onClick={() => props.onEditPrompt?.(item.text)} title="放回输入框编辑重发">编辑重发</button>}</div>}<div className="msg-time right">{clockTime(item.time)}</div></div></div></div>
         {turnId && props.turnRecords?.render(turnId)}
         {turnId && !widgetAnchorByTurn.has(turnId) && props.turnRecords?.renderWidgets?.(turnId)}
         {turnId && !widgetAnchorByTurn.has(turnId) && artifactsByTurn.has(turnId) && <TurnDeliverables items={artifactsByTurn.get(turnId)!} bridge={props.bridge || null} />}</Fragment>;
@@ -260,20 +310,21 @@ export const ChatView = memo(function ChatView(props: {
       const current = item.turnId && card.latestTurnId ? item.turnId === card.latestTurnId : item.id === latestErrorId;
       const terminal = ['failed', 'interrupted', 'cancelled'].includes(card.status);
       const retryHere = Boolean(card.agent_target_id) && ['agent', 'task', 'chat'].includes(card.kind);
-      return <Fragment key={item.id}><div className={'msg-row task-error' + (item.budget ? ' budget-boundary' : '') + (!current || !terminal ? ' historical-error' : '')}>
-        <div className="error-msg" role={current && terminal && !item.budget ? 'alert' : 'status'}>
-          {!current || !terminal ? <details className="attempt-history"><summary>{item.budget ? '上次读取暂停 · 记录已保留' : '上次尝试未完成 · 记录已保留'}</summary>
-            <div className="error-msg-body">{item.text}</div>
-            {!item.budget && item.raw && <pre className="attempt-raw-error">{item.raw}</pre>}
-          </details> : <>
-            <div className="error-msg-head">{item.budget ? '已保存当前进度' : '本轮未完成'}</div>
-            <div className="error-msg-body">{item.text}</div>
-            {!item.budget && item.raw && <details className="attempt-error-details"><summary>查看具体原因</summary><pre>{item.raw}</pre></details>}
-            <button className="toolbar-btn tiny" onClick={() => retryHere ? onRetryTurn(item.turnId || '') : onRetryAsTask()}
-              disabled={retryBusy || !bridgeReady}>{retryBusy ? '正在继续…' : retryHere ? item.budget ? '继续执行' : '在此会话重试' : '创建后续任务'}</button>
-          </>}
-        </div>
-      </div></Fragment>;
+      return (
+        <Fragment key={item.id}>
+          <TurnAttemptCard
+            text={item.text}
+            raw={item.raw}
+            budget={item.budget}
+            archived={!current || !terminal}
+            retryHere={retryHere}
+            retryBusy={retryBusy}
+            bridgeReady={bridgeReady}
+            onRetry={() => retryHere ? onRetryTurn(item.turnId || '') : onRetryAsTask()}
+            onQuickFix={props.onQuickFix}
+          />
+        </Fragment>
+      );
     }
     if (item.type === 'member') {
       const showWidgets = Boolean(item.turnId && widgetAnchorByTurn.get(item.turnId) === index);

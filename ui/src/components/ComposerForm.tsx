@@ -1,7 +1,19 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { SlashCommandsReply, TaskBridgeClient } from '../bridge/types';
+import type { SlashCommandsReply, TaskBridgeClient, WorkspaceFileItem, WorkspaceFilesReply } from '../bridge/types';
 
 export type SlashCommandLookup = TaskBridgeClient['slashCommands'];
+export type WorkspaceFileLookup = (query: string) => Promise<WorkspaceFilesReply>;
+type MentionMatch = { start: number; end: number; query: string };
+
+export function detectAtMention(value: string, caret: number): MentionMatch | null {
+  const safeCaret = Math.max(0, Math.min(caret, value.length));
+  const before = value.slice(0, safeCaret);
+  const match = /(?:^|[\s\n])@([^\s@]{0,80})$/.exec(before);
+  if (!match) return null;
+  const query = match[1] || '';
+  const atPos = safeCaret - query.length - 1;
+  return { start: atPos, end: safeCaret, query };
+}
 type Catalog = Extract<SlashCommandsReply, { kind: 'catalog' }>;
 type Feedback = { kind: 'status' } | { kind: 'note' | 'error'; text: string };
 type Invocation = { name: string; args: string };
@@ -74,7 +86,7 @@ export type CompactAction = (focus: string) => Promise<{ ok: boolean; message?: 
 
 export function ComposerForm({
   value, onChange, onSend, onAlternateSend, alternateSendOption, disabled, hasImages, sendLabel, sendTitle, inputLabel, placeholder,
-  focusKey = 0, onPasteImage, stopButton, slashCommands, status, onCompact, onPlan, canStartGoal = false,
+  focusKey = 0, onPasteImage, onDropFiles, stopButton, slashCommands, workspaceFiles, status, onCompact, onPlan, canStartGoal = false,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -90,8 +102,10 @@ export function ComposerForm({
   placeholder: string;
   focusKey?: number;
   onPasteImage?: (event: { clipboardData: DataTransfer | null }) => boolean;
+  onDropFiles?: (files: File[]) => string[];
   stopButton?: ReactNode;
   slashCommands?: SlashCommandLookup;
+  workspaceFiles?: WorkspaceFileLookup;
   status: string;
   onCompact?: CompactAction;
   onPlan?: PlanAction;
@@ -112,6 +126,12 @@ export function ComposerForm({
   const [copiedDir, setCopiedDir] = useState(false);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [splitOpen, setSplitOpen] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [mention, setMention] = useState<MentionMatch | null>(null);
+  const [mentionFiles, setMentionFiles] = useState<WorkspaceFileItem[]>([]);
+  const [mentionLoading, setMentionLoading] = useState(false);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const mentionReq = useRef(0);
   const splitRef = useRef<HTMLDivElement>(null);
   const caretRef = useRef<HTMLButtonElement>(null);
   const splitMenuItemRef = useRef<HTMLButtonElement>(null);
@@ -136,6 +156,51 @@ export function ComposerForm({
   const filter = paletteMode === 'typing' ? (slashPrefix(value) ?? '') : '';
   const paletteOpen = Boolean(slashCommands) && !disabled && paletteMode !== 'closed'
     && (paletteMode === 'button' || slashPrefix(value) !== null);
+  const mentionOpen = Boolean(workspaceFiles) && !disabled && !paletteOpen && !planning && mention !== null;
+  const safeMentionIndex = mentionFiles.length ? Math.min(mentionIndex, mentionFiles.length - 1) : 0;
+
+  useEffect(() => {
+    if (!mentionOpen || !workspaceFiles || !mention) return;
+    const seq = ++mentionReq.current;
+    setMentionLoading(true);
+    const timer = window.setTimeout(() => {
+      void workspaceFiles(mention.query).then(reply => {
+        if (mentionReq.current !== seq) return;
+        setMentionFiles(reply.ok ? reply.files : []);
+        setMentionIndex(0);
+      }).catch(() => {
+        if (mentionReq.current === seq) setMentionFiles([]);
+      }).finally(() => {
+        if (mentionReq.current === seq) setMentionLoading(false);
+      });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [mentionOpen, mention?.query, workspaceFiles]);
+
+  useEffect(() => {
+    if (!mentionOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (anchor.current && !anchor.current.contains(event.target as Node)) setMention(null);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [mentionOpen]);
+
+  const insertMention = (file: WorkspaceFileItem) => {
+    if (!mention) return;
+    const inserted = `@${file.path} `;
+    const next = value.slice(0, mention.start) + inserted + value.slice(mention.end);
+    const nextCaret = mention.start + inserted.length;
+    setMention(null);
+    onChange(next);
+    window.setTimeout(() => {
+      const el = input.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCaret, nextCaret);
+      }
+    }, 0);
+  };
 
   const items = useMemo<CommandItem[]>(() => {
     const builtins = [
@@ -406,12 +471,19 @@ export function ComposerForm({
   const templateItems = items.filter(item => item.group === 'template');
   const ordered = [...builtinItems, ...templateItems];
 
-  const handleInputChange = (next: string) => {
+  const handleInputChange = (next: string, caret?: number) => {
     onChange(next);
+    if (workspaceFiles && !planning) {
+      const match = detectAtMention(next, caret ?? next.length);
+      setMention(match);
+    } else if (mention) {
+      setMention(null);
+    }
     if (!slashCommands) return;
     const prefix = slashPrefix(next);
     if (prefix !== null) {
       setPaletteMode('typing');
+      setMention(null);
       void loadCatalog(false);
     } else if (paletteMode === 'typing') {
       setPaletteMode('closed');
@@ -484,6 +556,44 @@ export function ComposerForm({
         </button>}
       </div>
     </section>}
+    {mentionOpen && mention && <section className="slash-palette mention-palette" role="listbox" aria-label="引用工作区文件">
+      <div className="slash-palette-head">
+        <span className="slash-palette-title">
+          引用工作区文件{mention.query ? <small> · 匹配 “@{mention.query}”</small> : ''}
+        </span>
+        <button type="button" className="slash-palette-close" aria-label="关闭文件菜单"
+          onClick={() => setMention(null)}>Esc</button>
+      </div>
+      <div className="slash-palette-body">
+        {mentionFiles.length === 0 ? (
+          <div className="slash-palette-empty">
+            {mentionLoading ? '正在索引工作区文件…' : '当前工作区没有匹配的文件。'}
+          </div>
+        ) : (
+          mentionFiles.map((file, idx) => {
+            const active = idx === safeMentionIndex;
+            return (
+              <button
+                key={file.path}
+                type="button"
+                role="option"
+                aria-selected={active}
+                className={'slash-palette-item mention-item' + (active ? ' active' : '')}
+                onMouseEnter={() => setMentionIndex(idx)}
+                onMouseDown={event => event.preventDefault()}
+                onClick={() => insertMention(file)}
+              >
+                <code className="slash-palette-name">{file.name}</code>
+                <span className="slash-palette-desc">{file.path}</span>
+              </button>
+            );
+          })
+        )}
+      </div>
+      <div className="slash-palette-foot">
+        <span className="slash-palette-keys">↑↓ 选择 · Tab/Enter 插入引用 · Esc 关闭</span>
+      </div>
+    </section>}
     {feedback && <section className="slash-feedback" aria-label="命令反馈">
       <div className={feedback.kind === 'error' ? 'composer-error' : 'slash-feedback-text'}
         role={feedback.kind === 'error' ? 'alert' : 'status'}>
@@ -492,13 +602,67 @@ export function ComposerForm({
       <button type="button" className="tool-chip slash-close" aria-label="关闭命令反馈"
         onClick={() => setFeedback(null)}>关闭</button>
     </section>}
-    <form className={'composer-form' + (planning ? ' is-planning' : '')} aria-busy={reading || undefined} onSubmit={event => { event.preventDefault(); submit(); }}>
+    <form
+      className={'composer-form' + (planning ? ' is-planning' : '') + (dragging ? ' is-dragging' : '')}
+      aria-busy={reading || undefined}
+      onSubmit={event => { event.preventDefault(); submit(); }}
+      onDragOver={event => {
+        if (disabled) return;
+        if (Array.from(event.dataTransfer?.types || []).includes('Files')) {
+          event.preventDefault();
+          if (!dragging) setDragging(true);
+        }
+      }}
+      onDragLeave={event => {
+        if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+        setDragging(false);
+      }}
+      onDrop={event => {
+        const files = Array.from(event.dataTransfer?.files || []);
+        if (!files.length) return;
+        event.preventDefault();
+        setDragging(false);
+        if (disabled) return;
+        const others = onDropFiles ? onDropFiles(files) : files.map(f => f.name).filter(Boolean);
+        if (others.length > 0) {
+          const refs = others.map(name => `@${name}`).join(' ');
+          const sep = value && !/\s$/.test(value) ? ' ' : '';
+          onChange(`${value}${sep}${refs} `);
+          input.current?.focus();
+        }
+      }}
+    >
+      {dragging && <div className="composer-drop-banner" aria-hidden="true">松开以添加图片或引用文件</div>}
       <textarea ref={input} value={planning ? planDraft : value} aria-label={inputLabel}
         placeholder={planning ? '描述任务目标，先生成方案供你审阅…' : placeholder} disabled={disabled || (planning && reading)}
-        onChange={event => handleInputChange(planning ? '/plan ' + event.target.value : event.target.value)}
+        onChange={event => handleInputChange(planning ? '/plan ' + event.target.value : event.target.value, event.target.selectionStart ?? undefined)}
         onPaste={event => { if (onPasteImage?.(event)) event.preventDefault(); }}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (mentionOpen) {
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              setMention(null);
+              return;
+            }
+            if (mentionFiles.length > 0) {
+              if (event.key === 'ArrowDown') {
+                event.preventDefault();
+                setMentionIndex(prev => (prev + 1) % mentionFiles.length);
+                return;
+              }
+              if (event.key === 'ArrowUp') {
+                event.preventDefault();
+                setMentionIndex(prev => (prev - 1 + mentionFiles.length) % mentionFiles.length);
+                return;
+              }
+              if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey)) {
+                event.preventDefault();
+                insertMention(mentionFiles[safeMentionIndex]);
+                return;
+              }
+            }
+          }
           if (paletteOpen) {
             if (event.key === 'Escape') {
               event.preventDefault();

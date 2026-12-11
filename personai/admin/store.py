@@ -152,13 +152,19 @@ def chat_models_snapshot():
             p for p in settings.providers
             if p.get('enabled', True) and not is_non_chat_model(p.get('model', ''), p.get('name', ''))
         ]
-        choices = [{key: str(p.get(key) or '') for key in ('id', 'name', 'model')}
-                   for p in enabled if p.get('id') and p.get('baseUrl') and p.get('model')]
+        def _choice(item: dict) -> dict:
+            win = item.get('contextWindow') or item.get('detectedContextWindow')
+            out: dict = {key: str(item.get(key) or '') for key in ('id', 'name', 'model')}
+            if isinstance(win, int) and win > 0:
+                out['contextWindow'] = win
+            return out
+
+        choices = [_choice(p) for p in enabled if p.get('id') and p.get('baseUrl') and p.get('model')]
         active = next((p for p in enabled if p.get('id') == settings.selected_provider_id), None)
         active = active or next(iter(enabled), None)
         current = None
         if active and active.get('baseUrl') and active.get('model'):
-            current = {key: str(active.get(key) or '') for key in ('id', 'name', 'model')}
+            current = _choice(active)
         elif os.environ.get('AI_MODEL') and not is_non_chat_model(os.environ['AI_MODEL']):
             current = {'id': '', 'name': '环境变量', 'model': os.environ['AI_MODEL']}
         return {'revision': revision([settings.app_config, settings.providers]),

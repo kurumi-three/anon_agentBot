@@ -36,11 +36,25 @@ import type {
   SessionDeleteResult,
   SettingsReply,
   SlashCommandsReply,
+  WorkspaceFilesReply,
   TaskBridgeClient,
   UploadImageReply,
 } from './types';
 
 export const WEB_TOKEN_STORAGE_KEY = 'personai-admin-token';
+
+type ElectronDesktopBridge = {
+  isElectron?: boolean;
+  pickDirectory?: (options?: { title?: string; defaultPath?: string }) => Promise<string | null>;
+  openPath?: (targetPath: string) => Promise<{ ok: boolean; error?: string }>;
+  togglePet?: () => Promise<boolean>;
+};
+
+function electronDesktop(): ElectronDesktopBridge | null {
+  if (typeof window === 'undefined') return null;
+  const bridge = (window as Window & { personaiDesktop?: ElectronDesktopBridge }).personaiDesktop;
+  return bridge && bridge.isElectron ? bridge : null;
+}
 
 const STREAM_ONLY_EVENTS = new Set([
   'agent.tool.updated',
@@ -576,6 +590,8 @@ export function createHttpBridge(
     sendChat: text => client.startChat(text, '', 'read-only'),
     slashCommands: name =>
       rpc<SlashCommandsReply>('slashCommands', { name }, { kind: 'error', error: '无法读取命令模板。' }),
+    workspaceFiles: (root, query) =>
+      rpc<WorkspaceFilesReply>('workspaceFiles', { root, query, limit: 30 }, { ok: false, files: [] }),
     compactSession: (sessionId, focus = '') =>
       rpc<CompactSessionReply>('compactSession', { sessionId, focus }, { ok: false, error: '上下文压缩失败。' }),
     setDefaultPermissionPreset: preset =>
@@ -583,6 +599,15 @@ export function createHttpBridge(
     workspaceInfo: () => rpc<WorkspaceInfo>('workspaceInfo', {}, { ok: false, error: '读取工作区失败' }),
     chooseWorkspace: async () => {
       const info = await client.workspaceInfo();
+      const desktop = electronDesktop();
+      if (desktop?.pickDirectory) {
+        const picked = await desktop.pickDirectory({
+          title: '选择工作空间目录',
+          defaultPath: info.root || info.defaultParent || '',
+        });
+        if (!picked || !picked.trim()) return { ok: false, cancelled: true };
+        return client.selectWorkspace(picked.trim());
+      }
       const typed = typeof window !== 'undefined' && typeof window.prompt === 'function'
         ? window.prompt('输入服务器上的工作空间目录路径：', info.root || '')
         : null;
@@ -595,6 +620,15 @@ export function createHttpBridge(
       rpc<WorkspaceInfo>('createWorkspace', { name, parentDir }, { ok: false, error: '新建工作空间失败' }),
     pickWorkspaceParent: async () => {
       const info = await client.workspaceInfo();
+      const desktop = electronDesktop();
+      if (desktop?.pickDirectory) {
+        const picked = await desktop.pickDirectory({
+          title: '选择新建工作空间的父目录',
+          defaultPath: info.defaultParent || info.root || '',
+        });
+        if (!picked || !picked.trim()) return { ok: false, cancelled: true };
+        return { ok: true, path: picked.trim() };
+      }
       const typed = typeof window !== 'undefined' && typeof window.prompt === 'function'
         ? window.prompt('输入新建工作空间的存放父目录：', info.defaultParent || info.root || '')
         : null;
@@ -718,10 +752,19 @@ export function createHttpBridge(
       );
       return normalizeSnapshotEnvelope(raw);
     },
-    openWorkspaceFolder: async () => ({
-      ok: false,
-      error: '远程网页模式下无法直接拉起服务器文件管理器，已为你复制工作区路径',
-    }),
+    openWorkspaceFolder: async () => {
+      const desktop = electronDesktop();
+      if (desktop?.openPath) {
+        const info = await client.workspaceInfo();
+        const target = info.root || info.defaultParent || '';
+        if (!target) return { ok: false, error: '当前会话尚未绑定工作空间目录' };
+        return desktop.openPath(target);
+      }
+      return {
+        ok: false,
+        error: '远程网页模式下无法直接拉起服务器文件管理器，已为你复制工作区路径',
+      };
+    },
     attachHelperToTask: async (memberId, taskId) =>
       parseSnapshot(JSON.stringify((await rpc('attachHelperToTask', { memberId, taskId }, {})) ?? {})),
     addHelper: fetchSnapshot,

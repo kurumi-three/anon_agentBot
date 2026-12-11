@@ -50,7 +50,7 @@ export type UploadImageReply = {
 
 import type { ReasoningEffort, ReasoningReply } from '../lib/reasoning';
 
-export type ChatModelChoice = { id: string; name: string; model: string };
+export type ChatModelChoice = { id: string; name: string; model: string; contextWindow?: number };
 export type ChatModelSelection = {
   revision: string; selectedProviderId: string;
   current: ChatModelChoice | null; choices: ChatModelChoice[];
@@ -58,6 +58,9 @@ export type ChatModelSelection = {
 export type ChatModelsReply = { ok: boolean; selection?: ChatModelSelection; error?: string; conflict?: boolean };
 
 export type SettingsReply = { ok: boolean; url?: string; reason?: string };
+
+export type WorkspaceFileItem = { path: string; name: string };
+export type WorkspaceFilesReply = { ok: boolean; root?: string; files: WorkspaceFileItem[]; truncated?: boolean; error?: string };
 
 export type SlashCommandsReply =
   | { kind: 'catalog'; directory: string; names: string[] }
@@ -115,6 +118,7 @@ export type NativeBridge = {
   setSessionPermissions?(sessionId: string, preset: string, approval: string, revision: number, callback: NativeCallback): void;
   setSessionWorkspace?(sessionId: string, path: string, revision: number, callback: NativeCallback): void;
   slashCommands?(name: string, callback: NativeCallback): void;
+  workspaceFiles?(root: string, query: string, callback: NativeCallback): void;
   compactionFinished?: NativeSignal;
   compactSession?(sessionId: string, focus: string, requestId: string, callback: NativeCallback): void;
   setDefaultPermissionPreset?(preset: string, callback: NativeCallback): void;
@@ -311,6 +315,7 @@ export type TaskBridgeClient = {
   createTask(title: string, desc: string): Promise<Snapshot>;
   sendChat(text: string): Promise<ConfirmedTaskResponse>;
   slashCommands(name: string): Promise<SlashCommandsReply>;
+  workspaceFiles?(root: string, query: string): Promise<WorkspaceFilesReply>;
   compactSession(sessionId: string, focus?: string): Promise<CompactSessionReply>;
   setDefaultPermissionPreset(preset: string): Promise<WorkspaceInfo>;
   workspaceInfo(): Promise<WorkspaceInfo>;

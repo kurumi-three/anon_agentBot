@@ -1,6 +1,7 @@
 import type { AgentPendingInteraction, AgentSessionCard, AgentSessionCommand, BusySendMode, FilePolicy, QueueAction, WorkspaceItem } from '../types';
 import { sessionStatusLabel } from '../lib/derive';
-import { ComposerForm, type CompactAction, type PlanAction, type SlashCommandLookup } from './ComposerForm';
+import { ComposerForm, type CompactAction, type PlanAction, type SlashCommandLookup, type WorkspaceFileLookup } from './ComposerForm';
+import type { ContextMeterState } from '../lib/context-meter';
 import { PermissionPopover, WorkspacePopover } from './ComposerControls';
 import { QueueDock } from './QueueDock';
 import type { PendingImage } from '../lib/image-paste';
@@ -50,7 +51,10 @@ export function Composer(props: {
   images?: PendingImage[];
   imageError?: string;
   onPasteImage?: (event: { clipboardData: DataTransfer | null }) => boolean;
+  onDropFiles?: (files: File[]) => string[];
   onRemoveImage?: (attachmentId: string) => void;
+  workspaceFiles?: WorkspaceFileLookup;
+  contextMeter?: ContextMeterState | null;
 }) {
   const { mode, card, discussionDraft, onDiscussionDraft, onSendInstruction, onTogglePause,
     controlBusy, pendingControlCount, continueDraft, onContinueDraft, onContinue, continueBusy } = props;
@@ -176,7 +180,8 @@ export function Composer(props: {
       inputLabel={card.kind === 'chat' ? '消息' : live ? '补充任务要求' : '继续补充要求'}
       placeholder={placeholder}
       sendLabel={sendLabel} sendTitle={sendTitle} hasImages={images.length > 0}
-      onPasteImage={props.onPasteImage} slashCommands={props.slashCommands} status={status}
+      onPasteImage={props.onPasteImage} onDropFiles={props.onDropFiles}
+      slashCommands={props.slashCommands} workspaceFiles={props.workspaceFiles} status={status}
       onPlan={card.kind === 'chat' && !live ? props.onPlan : undefined}
       onCompact={card.kind === 'chat' && !live ? props.onCompact : undefined}
       stopButton={stopMode && <button className="toolbar-btn danger send-btn stop-btn" type="button" aria-label="停止本次回复" title="停止本次回复"
@@ -209,7 +214,28 @@ export function Composer(props: {
         />}
         {props.filePolicy.networkTools === 'blocked' && <span className="session-policy-badge" title="本会话联网工具已关闭">联网已关</span>}
       </div>}
-      <span className="composer-shortcut">{shortcutText}</span>
+      <div className="composer-meta-right">
+        {props.contextMeter && (
+          props.onCompact && !live && card.kind === 'chat' ? (
+            <button
+              type="button"
+              className={`context-meter-pill tone-${props.contextMeter.tone}`}
+              disabled={busy}
+              title="估算当前对话上下文占用；点击可手动执行 /compact 压缩较早对话"
+              onClick={() => void props.onCompact?.('')}
+            >
+              <span className="context-meter-dot" aria-hidden="true" />
+              <span>{props.contextMeter.label}</span>
+            </button>
+          ) : (
+            <span className={`context-meter-pill tone-${props.contextMeter.tone}`} title="估算当前对话上下文占用">
+              <span className="context-meter-dot" aria-hidden="true" />
+              <span>{props.contextMeter.label}</span>
+            </span>
+          )
+        )}
+        <span className="composer-shortcut">{shortcutText}</span>
+      </div>
     </div>
   </footer>;
 }

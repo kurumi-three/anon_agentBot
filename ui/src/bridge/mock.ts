@@ -1233,6 +1233,16 @@ export function createMockBridge(): NativeBridge {
         : name === 'review' ? { kind: 'template', body: '请审查当前工作区的改动。\n\n审查重点：$ARGUMENTS' }
           : { kind: 'unknown' }));
     },
+    workspaceFiles(_root, query, callback) {
+      const sample = [
+        { path: 'README.md', name: 'README.md' },
+        { path: 'personai/app.py', name: 'app.py' },
+        { path: 'ui/src/App.tsx', name: 'App.tsx' },
+      ];
+      const needle = (query || '').trim().toLowerCase();
+      const files = needle ? sample.filter(item => item.path.toLowerCase().includes(needle)) : sample;
+      callback(asJson({ ok: true, files }));
+    },
     compactionFinished: (() => {
       const listeners = new Set<NativeCallback>();
       (globalThis as Record<string, unknown>).__mockCompactionEmit = (payload: string) => {

@@ -4,7 +4,7 @@
 
 **本地优先的桌面 AI 助手与 Agent 桌宠平台**
 
-**用起来还行？**
+模块化单体核心 · Live2D 桌面伴侣与本地语音 · 可核验的工具审批与沙箱 · 官方插件与领域技能
 
 简体中文 | [English](README_EN.md)
 
@@ -12,11 +12,21 @@
 [![Python](https://img.shields.io/badge/python-3.10--3.14-3776ab.svg)](pyproject.toml)
 [![Frontend](https://img.shields.io/badge/UI-PySide6%20%2B%20React%2018-0ea5e9.svg)](ui/package.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%20First-0078d4.svg)](#windows-便携版)
+[![Platform](https://img.shields.io/badge/platform-Windows%20First-0078d4.svg)](#方式一windows-便携版推荐用户使用)
 
-[快速开始](#快速开始) · [核心能力](#核心能力) · [架构总览](#架构总览) · [开发文档](docs/index.md) · [安全说明](SECURITY.md) · [更新日志](CHANGELOG.md)
+[**⬇️ 下载 Windows 便携版**](../../releases/latest) · [快速开始](#快速开始) · [核心能力](#核心能力) · [架构总览](#架构总览) · [开发文档](docs/index.md) · [安全说明](SECURITY.md) · [更新日志](CHANGELOG.md)
 
 </div>
+
+<!-- 界面预览位：将实际运行截图或 GIF 放入 docs/public/ 后取消下方注释即可在首页展示
+<p align="center">
+  <img src="docs/public/preview-workbench.png" alt="桌宠空间工作台与工具审批" width="88%" />
+</p>
+<p align="center">
+  <img src="docs/public/preview-pet.gif" alt="Live2D 桌面伴侣与语音交互" width="43%" />
+  <img src="docs/public/preview-admin.png" alt="Web 管理后台与服务商预设" width="43%" />
+</p>
+-->
 
 ---
 
@@ -36,7 +46,7 @@ PersonAI Assistant 是一个以桌宠形态常驻桌面的**本地优先（Local
 
 - **统一桌宠身份与语音交互**
   - 始终只有一个持续存在的主桌宠与一套分层人设（`roles/`：`system / identity / soul / style`）；思考、执行、等待确认与交付均为任务状态，而非人格切换。
-  - 支持可选 Live2D 渲染（自适应 30/60 FPS、零拷贝 FBO 回读、口型同步），未配置模型或无 GPU 时自动回退为无图占位外观。
+  - 支持可选 Live2D 渲染（自适应 30/60 FPS、零拷贝 FBO 回读、口型同步），启动时仅在皮套成功加载后显示桌宠。还没装皮套时可直接使用工作台，也可在托盘选择“打开桌宠”使用几何占位外观。
   - 语音输入默认使用本地 `sherpa-onnx` 中文模型（支持可选唤醒词与停顿自动发送，也可切换 OpenAI 兼容转写接口）；语音输出支持 **Edge TTS**（零配置）与本地 **GPT-SoVITS**。
 - **面向真实任务的 Agent 运行时**
   - **Provider 无关与有序回退**：接入任意 OpenAI 兼容 `/v1` 接口，支持默认模型故障时按有序备用名单自动切换（[ADR 0018](docs/decisions/0018-model-fallback.md)）。
@@ -68,12 +78,29 @@ PersonAI Assistant 是一个以桌宠形态常驻桌面的**本地优先（Local
 
 ### 方式一：Windows 便携版（推荐用户使用）
 
-前往 [GitHub Releases](../../releases) 下载最新的 `PersonAI-*-windows-portable.zip`（如尚未发布，可按下方「[Windows 便携版](#windows-便携版)」自行构建）：
+前往 [GitHub Releases](../../releases/latest) 下载最新的 `PersonAI-*-windows-portable.zip`（如尚未发布，可按下方「[Windows 便携版](#windows-便携版)」自行构建）：
 
-1. 解压到任意可写目录（目录内自带 `portable.flag`，数据默认保存在同级 `.personai/`）。
-2. 双击 `PersonAI.exe` 启动；首次启动会自动打开本地 Web 管理后台，配置你的 OpenAI 兼容模型地址与 API Key 即可开始使用。
+1. 解压到任意可写目录（目录内自带 `portable.flag`，数据默认保存在同级 `.personai/`，卸载只需删除该目录）。
+2. 双击 `PersonAI.exe` 启动；首次启动会自动打开本地管理后台，内置 **DeepSeek / SiliconFlow / Kimi / 通义千问 / 智谱 GLM / OpenRouter / OpenAI / Anthropic / Ollama** 一键预设，填入 API Key（或直接启用本地 Ollama）并测试连通后即可开始对话。
+3. 在工作台支持拖拽图片与文件、输入 `@` 引用工作区文件、查看当前上下文窗口占用与一键 `/compact` 压缩。
 
-### 方式二：从源码运行（开发者）
+> **关于 Windows SmartScreen 与校验**：
+> - 本项目为个人开源软件，尚未购买商业 EV 代码签名证书。首次运行 `PersonAI.exe` 时若出现 Windows SmartScreen 拦截，可先对照 Release 附带的 `SHA256SUMS.txt` 校验压缩包哈希（PowerShell：`Get-FileHash PersonAI-*-windows-portable.zip -Algorithm SHA256`），核对一致后点击「更多信息 → 仍要运行」。
+
+### 方式二：Linux / 服务器无头部署（Docker Compose）
+
+适合在 2 核 2G 云服务器上 24 小时运行 Web 工作台、管理后台与 QQ 插件（日常内存约 100~160 MB）：
+
+```bash
+git clone https://github.com/kurumi-three/anon_agentBot.git && cd anon_agentBot
+docker compose up -d --build
+# 默认仅监听服务器 127.0.0.1:8765，推荐通过 SSH 隧道在本地浏览器访问：
+# ssh -L 8765:127.0.0.1:8765 <user>@<server-ip>
+```
+
+访问令牌位于 `./data/.personai/agent-api-token`，更多部署选项见 [`docker-compose.yml`](docker-compose.yml)。
+
+### 方式三：从源码运行（开发者）
 
 项目使用 [uv](https://docs.astral.sh/uv/getting-started/installation/) 管理 Python 依赖（`.python-version` 锁定 Python 3.13，`uv.lock` 锁定依赖版本），前端使用 Node.js 22+：
 
@@ -231,7 +258,7 @@ anon_harness/            [独立实验模块] Rust 原生动态库插件宿主�
 | `packs/` / `live2d-models/` | 领域 Pack 与用户导入的 Live2D 模型 |
 | `logs/personai.common.log` | 轮转调试日志（1 MB × 3） |
 
-Web 管理后台 → **系统 → 备份** 支持一键导出/上传 ZIP 备份，并在下次启动时执行预检与失败自动回退。详见 [备份与恢复](docs/backup-and-recovery.md)。
+Web 管理后台 → **高级与系统 → 数据备份** 支持一键导出/上传 ZIP 备份，并在下次启动时执行预检与失败自动回退（详见 [备份与恢复](docs/backup-and-recovery.md)）。遇到异常需要反馈 Issue 时，可在 **高级与系统 → 服务状态** 点击 **「导出脱敏诊断包」**，自动打包系统环境、脱敏配置与最近日志（自动剔除 API Key、令牌、聊天记录与记忆库）。
 
 ---
 

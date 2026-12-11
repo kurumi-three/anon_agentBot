@@ -362,12 +362,36 @@ function WatcherCard({ title, watcher }: { title: string; watcher: Watcher }) {
 }
 export function DiagnosticsPage({ client }: { client: AdminClient }) {
   const resource = useResource<Diagnostics>(client, '/resources/diagnostics');
+  const [exporting, setExporting] = useState(false);
+  const [exportMsg, setExportMsg] = useState('');
+  const [exportErr, setExportErr] = useState(false);
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (!document.hidden && document.documentElement.dataset.settingsVisible !== 'false') resource.reload();
     }, 5000);
     return () => window.clearInterval(timer);
   }, [resource.reload]);
+  const exportBundle = async () => {
+    if (exporting) return;
+    setExporting(true); setExportMsg(''); setExportErr(false);
+    try {
+      const blob = await client.download('/diagnostics/bundle');
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'personai-diagnostics.zip';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+      setExportMsg('脱敏诊断包已导出（不含 API 密钥、聊天记录与记忆库），可直接附在反馈或 Issue 中。');
+    } catch (error) {
+      setExportErr(true);
+      setExportMsg(error instanceof Error ? error.message : '导出诊断包失败');
+    } finally {
+      setExporting(false);
+    }
+  };
   const data = resource.data;
-  return <><Heading title="服务状态" description="查看后台服务是否正常，定位配置错误、连接问题和重试情况。"><button onClick={resource.reload}>刷新状态</button></Heading><ResourceStatus {...resource} loading={resource.loading && !data} />{data && <div data-resource="diagnostics"><HealthIncidents health={data.health} /><div className="two-columns"><section className="panel"><div className="panel-heading"><h2>本机管理服务</h2><ServiceBadge service={data.agentApi} /></div><ServiceError message={data.agentApi.error} /><dl className="resource-details"><Detail label="访问地址">{data.agentApi.host}:{data.agentApi.port}</Detail><Detail label="局域网访问">{data.agentApi.allowLan ? '允许' : '未开放'}</Detail></dl></section>{(data.pluginCards || []).map(card => <section key={card.owner} className="panel" data-plugin-card={card.owner}><div className="panel-heading"><h2>{card.title}</h2><ServiceBadge service={card.status} /></div><ServiceError message={card.status.error} own={card.statusText} /><p className="muted">详细活动可在“日志”中查看。</p><div className="row-actions"><button type="button" onClick={() => window.dispatchEvent(new CustomEvent('personai:admin-navigate', { detail: card.page }))}>打开设置</button></div></section>)}<section className="panel"><div className="panel-heading"><h2>记忆服务</h2><ServiceBadge service={data.memory} /></div><ServiceError message={data.memory.error} /><dl className="resource-details"><Detail label="接收新任务">{data.memory.accepting ? '是' : '否'}</Detail><Detail label="进行中的任务">{String(data.memory.activeJobs)}</Detail><Detail label="最近失败">{data.memory.recentFailures ? `${data.memory.recentFailures} 次（${data.memory.lastFailure}）` : '无'}</Detail></dl></section>{data.optionalPlugins && <section className="panel"><h2>可选插件</h2><dl className="resource-details">{data.optionalPlugins.map(plugin => <Detail key={plugin.id} label={plugin.name}>{!plugin.installed ? '未安装' : serviceStateText(plugin.lifecycle.state) || plugin.lifecycle.state}{plugin.lifecycle.error ? '（' + plugin.lifecycle.error + '）' : ''}</Detail>)}</dl><p className="muted">内置功能之外可单独安装、卸载的官方扩展，在“插件 → 插件与 MCP”管理；各自的开关在插件声明的设置位置。</p></section>}<WatcherCard title="项目文件监听" watcher={data.code_watcher} /><WatcherCard title="屏幕感知" watcher={data.vision_watcher} /></div><section className="panel"><h2>当前项目</h2>{data.active_workspace.configured ? <><h3>{data.active_workspace.name} <Badge tone={data.active_workspace.exists ? 'good' : 'bad'}>{data.active_workspace.exists ? '目录可用' : '目录不存在'}</Badge></h3><p className="resource-path">{data.active_workspace.path}</p></> : <p className="muted">尚未选择项目目录，可在聊天框左下角的工作空间浮层中添加或切换。</p>}<details className="resource-extra"><summary>数据保存位置</summary><p className="resource-path">{data.data_dir}</p></details></section></div>}</>;
+  return <><Heading title="服务状态" description="查看后台服务是否正常，定位配置错误、连接问题和重试情况。"><div className="row-actions"><button type="button" disabled={exporting} onClick={() => void exportBundle()}>{exporting ? '正在打包…' : '导出脱敏诊断包'}</button><button onClick={resource.reload}>刷新状态</button></div></Heading>{exportMsg && <Notice error={exportErr}>{exportMsg}</Notice>}<ResourceStatus {...resource} loading={resource.loading && !data} />{data && <div data-resource="diagnostics"><HealthIncidents health={data.health} /><div className="two-columns"><section className="panel"><div className="panel-heading"><h2>本机管理服务</h2><ServiceBadge service={data.agentApi} /></div><ServiceError message={data.agentApi.error} /><dl className="resource-details"><Detail label="访问地址">{data.agentApi.host}:{data.agentApi.port}</Detail><Detail label="局域网访问">{data.agentApi.allowLan ? '允许' : '未开放'}</Detail></dl></section>{(data.pluginCards || []).map(card => <section key={card.owner} className="panel" data-plugin-card={card.owner}><div className="panel-heading"><h2>{card.title}</h2><ServiceBadge service={card.status} /></div><ServiceError message={card.status.error} own={card.statusText} /><p className="muted">详细活动可在“日志”中查看。</p><div className="row-actions"><button type="button" onClick={() => window.dispatchEvent(new CustomEvent('personai:admin-navigate', { detail: card.page }))}>打开设置</button></div></section>)}<section className="panel"><div className="panel-heading"><h2>记忆服务</h2><ServiceBadge service={data.memory} /></div><ServiceError message={data.memory.error} /><dl className="resource-details"><Detail label="接收新任务">{data.memory.accepting ? '是' : '否'}</Detail><Detail label="进行中的任务">{String(data.memory.activeJobs)}</Detail><Detail label="最近失败">{data.memory.recentFailures ? `${data.memory.recentFailures} 次（${data.memory.lastFailure}）` : '无'}</Detail></dl></section>{data.optionalPlugins && <section className="panel"><h2>可选插件</h2><dl className="resource-details">{data.optionalPlugins.map(plugin => <Detail key={plugin.id} label={plugin.name}>{!plugin.installed ? '未安装' : serviceStateText(plugin.lifecycle.state) || plugin.lifecycle.state}{plugin.lifecycle.error ? '（' + plugin.lifecycle.error + '）' : ''}</Detail>)}</dl><p className="muted">内置功能之外可单独安装、卸载的官方扩展，在“插件 → 插件与 MCP”管理；各自的开关在插件声明的设置位置。</p></section>}<WatcherCard title="项目文件监听" watcher={data.code_watcher} /><WatcherCard title="屏幕感知" watcher={data.vision_watcher} /></div><section className="panel"><h2>当前项目</h2>{data.active_workspace.configured ? <><h3>{data.active_workspace.name} <Badge tone={data.active_workspace.exists ? 'good' : 'bad'}>{data.active_workspace.exists ? '目录可用' : '目录不存在'}</Badge></h3><p className="resource-path">{data.active_workspace.path}</p></> : <p className="muted">尚未选择项目目录，可在聊天框左下角的工作空间浮层中添加或切换。</p>}<details className="resource-extra"><summary>数据保存位置</summary><p className="resource-path">{data.data_dir}</p></details></section></div>}</>;
 }

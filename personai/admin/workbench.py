@@ -935,6 +935,14 @@ class WorkbenchService:
 
         return slash_commands(get_personai_dir(), name)
 
+    def workspace_files(self, root: str = "", query: str = "", limit: int = 30) -> dict[str, Any]:
+        from personai.workspace.file_index import list_workspace_files
+
+        target_root = str(root or "").strip()
+        if not target_root:
+            target_root = str(workspace_info_payload().get("root") or "")
+        return list_workspace_files(target_root, query, limit=limit)
+
     def compact_session(self, session_id: str, focus: str = "") -> dict[str, Any]:
         if not str(session_id or "").strip():
             return {"ok": False, "error": "当前没有可压缩的会话。"}

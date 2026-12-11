@@ -19,7 +19,7 @@ import type {
   CompanionStoryboardReply,
 } from '../types';
 
-import type {NativeBridge, NativeCallback, TaskBridgeClient, UploadImageReply, MessageImageReply, SettingsReply, ChatModelsReply, SlashCommandsReply} from './types';
+import type {NativeBridge, NativeCallback, TaskBridgeClient, UploadImageReply, MessageImageReply, SettingsReply, ChatModelsReply, SlashCommandsReply, WorkspaceFilesReply} from './types';
 import type { ReasoningReply } from '../lib/reasoning';
 import {parseSnapshot, parseJson, parseSessionDetail} from './parse';
 import type { TurnDiagnostics, DiagnosticsExport } from '../lib/diagnostics';
@@ -464,6 +464,20 @@ export function wrapBridge(nativeBridge: NativeBridge, native: boolean): TaskBri
       } catch {
         window.clearTimeout(timer);
         resolve({ kind: 'error', error: '无法读取命令模板。' });
+      }
+    }),
+    workspaceFiles: (root, query) => new Promise<WorkspaceFilesReply>(resolve => {
+      const fn = nativeBridge.workspaceFiles;
+      if (!fn) { resolve({ ok: false, files: [] }); return; }
+      const timer = window.setTimeout(() => resolve({ ok: false, files: [] }), 4000);
+      try {
+        fn(root, query, payload => {
+          window.clearTimeout(timer);
+          resolve(parseJson<WorkspaceFilesReply>(payload, { ok: false, files: [] }));
+        });
+      } catch {
+        window.clearTimeout(timer);
+        resolve({ ok: false, files: [] });
       }
     }),
     compactSession: (sessionId, focus = '') => new Promise<CompactSessionReply>(resolve => {

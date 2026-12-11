@@ -1046,6 +1046,15 @@ class _TaskCanvasBridge(QObject):
 
         return self._json(slash_commands(get_personai_dir(), name))
 
+    @Slot(str, str, result=str)
+    def workspaceFiles(self, root: str, query: str) -> str:
+        from personai.workspace.file_index import list_workspace_files
+
+        target_root = str(root or "").strip()
+        if not target_root:
+            target_root = str(workspace_info_payload().get("root") or "")
+        return self._json(list_workspace_files(target_root, query, limit=30))
+
     @Slot(str, str, str, result=str)
     def compactSession(self, session_id: str, focus: str, request_id: str) -> str:
         """在后台线程执行 /compact 手动上下文压缩，结果通过 compactionFinished 带 requestId 返回。"""
@@ -1483,6 +1492,7 @@ class TaskCanvasWindow(QDialog):
                 | Qt.WindowType.WindowTitleHint
                 | Qt.WindowType.WindowSystemMenuHint
                 | Qt.WindowType.WindowMinimizeButtonHint
+                | Qt.WindowType.WindowMaximizeButtonHint
                 | Qt.WindowType.WindowCloseButtonHint
             )
             flags &= ~Qt.WindowType.WindowStaysOnTopHint

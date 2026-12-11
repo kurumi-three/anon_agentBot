@@ -74,18 +74,16 @@ export function useImagePaste(bridge: TaskBridgeClient | null) {
     });
   }, []);
 
-  /** Returns true when the clipboard held an image, so callers can suppress default paste. */
-  const paste = useCallback((event: { clipboardData: DataTransfer | null }): boolean => {
-    const files = Array.from(event.clipboardData?.files || [])
-      .filter((file) => ACCEPTED.includes(file.type));
-    if (!files.length) return false;
+  const uploadFiles = useCallback((files: File[]): boolean => {
+    const imageFiles = files.filter((file) => ACCEPTED.includes(file.type));
+    if (!imageFiles.length) return false;
     if (!bridge) { setError('桌面端连接尚未就绪，暂时不能发送图片'); return true; }
     if (busy.current) return true;
     busy.current = true;
     void (async () => {
       const accepted: PendingImage[] = [];
       let failure = '';
-      for (const file of files) {
+      for (const file of imageFiles) {
         if (images.length + accepted.length >= MAX_IMAGES) {
           failure = `一条消息最多 ${MAX_IMAGES} 张图片`;
           break;
@@ -107,6 +105,21 @@ export function useImagePaste(bridge: TaskBridgeClient | null) {
     return true;
   }, [bridge, images.length]);
 
+  /** Returns true when the clipboard held an image, so callers can suppress default paste. */
+  const paste = useCallback((event: { clipboardData: DataTransfer | null }): boolean => {
+    const files = Array.from(event.clipboardData?.files || []);
+    return uploadFiles(files);
+  }, [uploadFiles]);
+
+  /** Handles dragged files: uploads supported images and returns non-image filenames for mention insertion. */
+  const dropFiles = useCallback((files: File[]): string[] => {
+    uploadFiles(files);
+    return files
+      .filter((file) => !ACCEPTED.includes(file.type))
+      .map((file) => file.name.trim())
+      .filter(Boolean);
+  }, [uploadFiles]);
+
   const refs = images.map(({ previewUrl: _preview, ...ref }) => ref);
-  return { images, refs, error, paste, remove, clear, setError };
+  return { images, refs, error, paste, dropFiles, remove, clear, setError };
 }

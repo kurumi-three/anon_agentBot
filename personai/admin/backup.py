@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 
 from fastapi import Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, StrictBool
 
 from personai.backups import restore
@@ -49,3 +49,16 @@ def register(router, success, operation):
         path = operation(restore.rollback_archive)
         return FileResponse(path, filename=path.name, media_type='application/zip',
                             headers={'Cache-Control': 'no-store'})
+
+    @router.get('/diagnostics/bundle')
+    def diagnostics_bundle():
+        from personai.admin.support_bundle import build_support_bundle
+        filename, data = operation(build_support_bundle)
+        return Response(
+            content=data,
+            media_type='application/zip',
+            headers={
+                'Content-Disposition': f'attachment; filename="{filename}"',
+                'Cache-Control': 'no-store',
+            },
+        )

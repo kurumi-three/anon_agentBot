@@ -191,6 +191,9 @@ _DISPATCH: dict[str, Callable[[WorkbenchService, dict[str, Any]], Any]] = {
         _str(p, "sessionId"), _str(p, "path"), _int(p, "revision", 0)
     ),
     "slashCommands": lambda svc, p: svc.slash_commands(_str(p, "name")),
+    "workspaceFiles": lambda svc, p: svc.workspace_files(
+        _str(p, "root"), _str(p, "query"), _int(p, "limit", 30)
+    ),
     "compactSession": lambda svc, p: svc.compact_session(
         _str(p, "sessionId"), _str(p, "focus")
     ),
