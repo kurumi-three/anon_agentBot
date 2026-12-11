@@ -150,17 +150,60 @@ legend { padding: 0 6px; }
   border-right: 1px solid var(--border);
   overflow: hidden;
 }
+.admin-shell.is-embedded {
+  background: var(--bg);
+}
 .admin-shell.is-embedded .admin-nav {
-  flex-basis: 196px; width: 196px;
+  flex-basis: 236px;
+  width: 236px;
+  background: var(--sidebar);
+  padding: 14px 12px 12px;
 }
 .admin-shell:not(.nav-open) .admin-nav { display: none; }
+
+.admin-back-wrap {
+  flex-shrink: 0;
+  padding: 0 2px 6px;
+}
+.admin-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 12px 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color .14s ease, border-color .14s ease;
+}
+.admin-back-btn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--input-border);
+}
+.admin-back-btn:active:not(:disabled) {
+  transform: none;
+}
+.admin-mobile-back {
+  margin-left: auto;
+  min-height: 30px;
+  padding: 3px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+}
 
 .brand {
   display: flex; align-items: center; gap: 10px; flex-shrink: 0;
   padding: 20px 10px 14px;
   font-size: var(--font-lg); font-weight: 600; letter-spacing: -.2px; line-height: 1.35;
 }
-.admin-shell.is-embedded .brand { padding: 22px 12px 12px; font-size: var(--font-lg); }
+.admin-shell.is-embedded .brand { padding: 10px 10px 12px; font-size: 17px; font-weight: 650; }
 .brand small { display: block; margin-top: 2px; font-size: var(--font-2xs); color: var(--muted); font-weight: 400; }
 .brand-mark { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 30px; height: 30px; border-radius: 9px; color: var(--primary-ink); background: var(--primary); }
 
@@ -224,7 +267,7 @@ legend { padding: 0 6px; }
 
 .admin-main { min-width: 0; min-height: 0; flex: 1; overflow: auto; scrollbar-gutter: stable; outline: none; }
 .admin-content { width: 100%; max-width: 860px; margin: 0 auto; padding: 32px clamp(24px, 4vw, 48px) 36px; }
-.admin-shell.is-embedded .admin-content { max-width: none; padding: 24px 52px 32px 32px; }
+.admin-shell.is-embedded .admin-content { max-width: 820px; margin: 0 auto; padding: 32px clamp(28px, 4vw, 48px) 48px; }
 
 /* Segmented Sub-Page Tabs */
 .section-tabs {

@@ -293,6 +293,18 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
   return <div className={'admin-shell' + (navOpen ? ' nav-open' : '') + (isEmbedded ? ' is-embedded' : '')}>
     <a className="skip-link" href="#admin-content">跳到页面内容</a>
     <aside ref={navRef} className="admin-nav" id="admin-navigation" aria-label="设置导航" role={narrow && navOpen ? 'dialog' : undefined} aria-modal={narrow && navOpen ? true : undefined}>
+      {isEmbedded && (
+        <div className="admin-back-wrap">
+          <button
+            type="button"
+            className="admin-back-btn"
+            onClick={() => window.parent.postMessage({ type: 'personai:close-settings' }, '*')}
+          >
+            <Icon name="arrowLeft" size={15} />
+            <span>返回工作台</span>
+          </button>
+        </div>
+      )}
       <div className="brand">
         {!isEmbedded && <BrandMark />}
         <div>{isEmbedded ? '设置' : <>PersonAI<small>偏好与服务设置</small></>}</div>
@@ -374,6 +386,16 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
       <header className="admin-mobile-bar">
         <button ref={toggleRef} className="icon-button" aria-label={navOpen ? '收起侧栏' : '展开侧栏'} aria-expanded={navOpen} aria-controls="admin-navigation" onClick={() => setNavOpen(value => !value)}><Icon name="sidebar" /></button>
         <strong>{currentPage?.label || section.label}</strong>
+        {isEmbedded && (
+          <button
+            type="button"
+            className="admin-mobile-back"
+            onClick={() => window.parent.postMessage({ type: 'personai:close-settings' }, '*')}
+          >
+            <Icon name="arrowLeft" size={14} />
+            <span>返回工作台</span>
+          </button>
+        )}
       </header>
       <main ref={mainRef} className="admin-main" id="admin-content" tabIndex={-1}>
         <div className="admin-content">

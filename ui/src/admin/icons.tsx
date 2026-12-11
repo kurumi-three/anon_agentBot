@@ -22,6 +22,7 @@ const paths = {
   logout: 'M9 4H4v16h5m0-8h12m-4-4 4 4-4 4',
   close: 'm6 6 12 12M6 18 18 6',
   arrow: 'M4 12h16m-6-6 6 6-6 6',
+  arrowLeft: 'M19 12H5m6 6-6-6 6-6',
 } as const;
 
 export type IconName = keyof typeof paths;

@@ -40,4 +40,25 @@ describe('workspace navigation hierarchy', () => {
     expect(workbenchIdx).toBeGreaterThan(searchIdx);
     expect(html).toContain('去记忆库全文检索「B站观察」');
   });
+
+  it('stacks plugins, memories, life, and tasks cleanly above session history', () => {
+    const html = renderToStaticMarkup(React.createElement(SpaceNav, {
+      page: 'workspace',
+      collapsed: false,
+      onNavigate: () => undefined,
+      onSettings: () => undefined,
+      onCreate: () => undefined,
+      assistantName: 'anon',
+      connected: true,
+      preview: false,
+      counts: { running: 0, tasks: 1, archived: 3 },
+    }, React.createElement('div', { 'data-testid': 'history-slot' }, '历史会话')));
+    const historyIdx = html.indexOf('data-testid="history-slot"');
+    expect(historyIdx).toBeGreaterThan(0);
+    for (const label of ['工作台', '观察日常', '定时委托', '插件与 MCP', '记忆与资料']) {
+      const idx = html.indexOf(`aria-label="${label}"`);
+      expect(idx).toBeGreaterThan(0);
+      expect(idx).toBeLessThan(historyIdx);
+    }
+  });
 });

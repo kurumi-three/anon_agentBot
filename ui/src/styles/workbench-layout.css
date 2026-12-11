@@ -26,13 +26,43 @@
   gap: 4px;
   display: flex;
   align-items: center;
+  justify-content: space-between;
+}
+
+.space-nav-head-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.space-nav-head-btn:hover,
+.space-nav-head-btn.active {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink);
+}
+
+[data-theme='dark'] .space-nav-head-btn:hover,
+[data-theme='dark'] .space-nav-head-btn.active {
+  background: rgba(255, 255, 255, 0.08);
 }
 
 .space-nav .space-brand {
-  height: 40px;
+  height: 36px;
   padding: 0 6px;
-  gap: 9px;
-  border-radius: 9px;
+  gap: 8px;
+  border-radius: 8px;
+  flex: 1;
+  min-width: 0;
 }
 
 .space-nav .space-brand:hover {
@@ -75,15 +105,15 @@
   align-items: center;
 }
 
-/* Flat WorkBuddy / Antigravity "+ 新对话" action row */
+/* Flat WorkBuddy / Claude Desktop "+ 新对话" soft pill row */
 .space-nav-create {
   justify-content: flex-start;
   min-height: 34px;
   padding: 0 10px;
   gap: 9px;
   border-radius: 9px;
-  border: 1px solid var(--line);
-  background: var(--panel);
+  border: 0;
+  background: color-mix(in srgb, var(--ink) 5.5%, transparent);
   color: var(--ink);
   font-size: var(--font-sm);
   font-weight: 550;
@@ -91,20 +121,20 @@
 }
 
 [data-theme='dark'] .space-nav-create {
-  background: color-mix(in srgb, #ffffff 5%, var(--bg));
-  border-color: var(--line);
+  background: rgba(255, 255, 255, 0.065);
+  border: 0;
 }
 
 .space-nav-create:hover:not(:disabled) {
-  background: var(--panel);
-  border-color: var(--line-strong);
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+  border-color: transparent;
   color: var(--ink);
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+  box-shadow: none;
 }
 
 [data-theme='dark'] .space-nav-create:hover:not(:disabled) {
-  background: color-mix(in srgb, #ffffff 8.5%, var(--bg));
-  border-color: var(--line-strong);
+  background: rgba(255, 255, 255, 0.11);
+  border-color: transparent;
   color: var(--ink);
   box-shadow: none;
 }
@@ -207,15 +237,34 @@
   font-size: 10.5px;
 }
 
-.space-nav-history {
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
+/* Unified top nav stack above session history (Claude Desktop + WorkBuddy order) */
+.space-nav-stack {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
 }
 
-.space-nav-secondary {
-  margin-top: 4px;
-  padding-top: 6px;
+.space-nav-stack .space-nav-more.open > .space-nav-more-toggle {
+  background: transparent;
+}
+
+.space-nav-stack .space-nav-submenu {
+  margin: 2px 2px 4px 18px;
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
+}
+
+.space-nav.collapsed .space-nav-submenu {
+  top: 0;
+  bottom: auto;
+}
+
+.space-nav-history {
+  flex: 1;
+  min-height: 0;
+  margin-top: 10px;
+  padding-top: 10px;
   border-top: 1px solid var(--line);
 }
 
@@ -1002,5 +1051,51 @@ button.context-ring-btn:hover:not(:disabled) {
   }
   .model-switcher.is-composer .p-select.compact .p-select-trigger {
     max-width: 148px;
+  }
+}
+
+/* ── 5. Full-Window Settings Surface (Cage / Claude Desktop style, zero modal overlay over workbench) ── */
+.space-settings-overlay {
+  padding: 0;
+  background: var(--bg);
+}
+
+.space-settings-mask {
+  background: transparent;
+}
+
+.space-settings-dialog.is-fullview {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  border-radius: 0;
+  border: 0;
+  box-shadow: none;
+  background: var(--bg);
+}
+
+/* Close button inside iframe is rendered as crisp "← 返回工作台" at top-left of .admin-nav;
+   keep host close button keyboard-focusable (for Esc/Tab focus isolation) without cluttering the corner. */
+.space-settings-dialog.is-fullview.is-ready > .space-settings-close {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.space-settings-dialog.is-fullview.is-ready > .space-settings-close:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+  background: var(--panel-soft);
+  color: var(--ink);
+}
+
+@media (max-width: 760px) {
+  .space-settings-overlay {
+    padding: 0;
+  }
+  .space-settings-dialog.is-fullview {
+    width: 100%;
+    height: 100%;
+    border-radius: 0;
   }
 }

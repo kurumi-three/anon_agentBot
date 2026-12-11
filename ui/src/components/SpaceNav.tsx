@@ -19,7 +19,10 @@ export type SpaceIconName =
   | 'search'
   | 'close'
   | 'filter'
-  | 'refresh';
+  | 'refresh'
+  | 'plugins'
+  | 'book'
+  | 'pet';
 
 /** 未显式传 pages 时的内置导航；与 `space/builtin.tsx` 的注册保持一致的精简形态。 */
 const fallbackEntries: SpaceNavEntry[] = [
@@ -51,6 +54,9 @@ export function SpaceIcon({ name, size = 20 }: { name: string; size?: number }) 
     close: <path d="M17 7 7 17M7 7l10 10" />,
     filter: <path d="M4 7h16M7 12h10M10 17h4" />,
     refresh: <><path d="M20 12a8 8 0 1 1-2.34-5.66" /><path d="M20 4v5h-5" /></>,
+    plugins: <path d="M4 4h5V3a3 3 0 0 1 6 0v1h5v5h-1a3 3 0 0 0 0 6h1v5h-5v-1a3 3 0 0 0-6 0v1H4v-5h1a3 3 0 0 0 0-6H4Z" />,
+    book: <><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v16H6.5A2.5 2.5 0 0 0 4 21V5.5Z" /><path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v16h5.5a2.5 2.5 0 0 1 2.5 2V5.5Z" /></>,
+    pet: <path d="M5 10 3 4l6 3m6 0 6-3-2 6M5 10c-2 7 1 10 7 10s9-3 7-10c-3-5-11-5-14 0Zm4 3v1m6-1v1m-5 3 2 1 2-1" />,
   };
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name] ?? paths.resources}</svg>;
 }
@@ -97,20 +103,28 @@ export function SpaceNav({
   const inGroup = (group: SpaceNavEntry['group']) => entries.filter((entry) => entry.group === group);
   const primary = inGroup('primary');
   const secondary = inGroup('secondary');
-  const more = inGroup('more');
+  const rawMore = inGroup('more');
+  const featuredLife = rawMore.filter((entry) => entry.id === 'life');
+  const more = rawMore.filter((entry) => entry.id !== 'life');
   const isMorePage = more.some((entry) => entry.id === page);
   const [moreOpen, setMoreOpen] = useState(!collapsed && isMorePage);
+  const [searchOpen, setSearchOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
   const moreButton = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [pendingFocusSearch, setPendingFocusSearch] = useState(false);
   const submenuId = useId();
+  const trimmedSearch = (searchQuery || '').trim();
+  const showSearchInput = !collapsed && Boolean(onSearchQuery) && (searchOpen || Boolean(trimmedSearch));
   useEffect(() => { setMoreOpen(!collapsed && isMorePage); }, [page, collapsed, isMorePage]);
   useEffect(() => {
     if (!collapsed && pendingFocusSearch) {
       setPendingFocusSearch(false);
-      searchInputRef.current?.focus();
-      searchInputRef.current?.select();
+      setSearchOpen(true);
+      window.requestAnimationFrame(() => {
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      });
     }
   }, [collapsed, pendingFocusSearch]);
   useEffect(() => {
@@ -122,8 +136,11 @@ export function SpaceNav({
           setPendingFocusSearch(true);
           onExpandNav?.();
         } else {
-          searchInputRef.current?.focus();
-          searchInputRef.current?.select();
+          setSearchOpen(true);
+          window.requestAnimationFrame(() => {
+            searchInputRef.current?.focus();
+            searchInputRef.current?.select();
+          });
         }
       }
     };
@@ -147,102 +164,179 @@ export function SpaceNav({
     return <button key={item.id} type="button" className={`space-nav-item${page === item.id ? ' active' : ''}`}
       aria-current={page === item.id ? 'page' : undefined} aria-label={item.title}
       title={item.title} onClick={() => { onNavigate(item.id); if (collapsed) setMoreOpen(false); }}>
-      <SpaceIcon name={item.icon} size={18} /><span className="space-nav-label">{item.title}</span>
+      <SpaceIcon name={item.icon} size={17} /><span className="space-nav-label">{item.title}</span>
       {count !== undefined && count > 0 && <span className="space-nav-count">{count > 99 ? '99+' : count}</span>}
     </button>;
   };
-  const trimmedSearch = (searchQuery || '').trim();
+  const openShortcut = (targetPage: string) => {
+    onSettings(targetPage);
+    if (collapsed) setMoreOpen(false);
+  };
   return <aside className={`space-nav${collapsed ? ' collapsed' : ''}`} aria-label="任务侧栏">
     <div className="space-nav-head">
       <button className="space-brand" onClick={() => onNavigate('workspace')} aria-label="PersonAI 工作台">
-        <span className="space-brand-mark"><SpaceIcon name="workspace" size={18} /></span>
+        <span className="space-brand-mark"><SpaceIcon name="workspace" size={17} /></span>
         <span className="space-brand-text"><strong>PersonAI</strong></span>
       </button>
+      {!collapsed && onSearchQuery && (
+        <button
+          type="button"
+          className={`space-nav-head-btn${showSearchInput ? ' active' : ''}`}
+          aria-label={showSearchInput ? '收起搜索' : '搜索任务或记录'}
+          aria-expanded={showSearchInput}
+          title="搜索对话与记录 (Ctrl+K)"
+          onClick={() => {
+            if (showSearchInput && !trimmedSearch) {
+              setSearchOpen(false);
+              return;
+            }
+            setSearchOpen(true);
+            window.requestAnimationFrame(() => {
+              searchInputRef.current?.focus();
+              searchInputRef.current?.select();
+            });
+          }}
+        >
+          <SpaceIcon name="search" size={15} />
+        </button>
+      )}
     </div>
     <div className="space-nav-top">
       <button type="button" className="space-nav-create" aria-label="新对话" title="新对话" onClick={onCreate} disabled={!connected && !preview}>
         <SpaceIcon name="plus" size={16} /><span className="space-nav-label">新对话</span>
       </button>
-      {onSearchQuery && (
-        collapsed ? (
-          <button
-            type="button"
-            className="space-nav-item space-nav-search-collapsed"
-            aria-label="搜索任务或记录"
-            title="搜索对话与记录 (Ctrl+K)"
-            onClick={() => {
-              setPendingFocusSearch(true);
-              onExpandNav?.();
-            }}
-          >
-            <SpaceIcon name="search" size={18} />
-          </button>
-        ) : (
-          <div className="space-nav-search-wrap">
-            <div className={`space-nav-search${trimmedSearch ? ' has-value' : ''}`}>
-              <span className="space-nav-search-icon" aria-hidden="true">
-                <SpaceIcon name="search" size={14} />
-              </span>
-              <input
-                ref={searchInputRef}
-                type="search"
-                value={searchQuery || ''}
-                onChange={(e) => onSearchQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') {
-                    if (searchQuery) onSearchQuery('');
-                    else e.currentTarget.blur();
+      {onSearchQuery && collapsed && (
+        <button
+          type="button"
+          className="space-nav-item space-nav-search-collapsed"
+          aria-label="搜索任务或记录"
+          title="搜索对话与记录 (Ctrl+K)"
+          onClick={() => {
+            setPendingFocusSearch(true);
+            onExpandNav?.();
+          }}
+        >
+          <SpaceIcon name="search" size={17} />
+        </button>
+      )}
+      {showSearchInput && onSearchQuery && (
+        <div className="space-nav-search-wrap">
+          <div className={`space-nav-search${trimmedSearch ? ' has-value' : ''}`}>
+            <span className="space-nav-search-icon" aria-hidden="true">
+              <SpaceIcon name="search" size={14} />
+            </span>
+            <input
+              ref={searchInputRef}
+              type="search"
+              value={searchQuery || ''}
+              onChange={(e) => onSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  if (searchQuery) onSearchQuery('');
+                  else {
+                    setSearchOpen(false);
+                    e.currentTarget.blur();
                   }
+                }
+              }}
+              placeholder="搜索对话与记录…"
+              aria-label="搜索任务或记录"
+            />
+            {searchQuery ? (
+              <button
+                type="button"
+                className="space-nav-search-clear"
+                aria-label="清空搜索"
+                title="清空"
+                onClick={() => {
+                  onSearchQuery('');
+                  searchInputRef.current?.focus();
                 }}
-                placeholder="搜索对话与记录…"
-                aria-label="搜索任务或记录"
-              />
-              {searchQuery ? (
-                <button
-                  type="button"
-                  className="space-nav-search-clear"
-                  aria-label="清空搜索"
-                  title="清空"
-                  onClick={() => {
-                    onSearchQuery('');
-                    searchInputRef.current?.focus();
-                  }}
-                >
-                  <SpaceIcon name="close" size={12} />
-                </button>
-              ) : (
-                <kbd className="space-nav-search-kbd" aria-hidden="true">⌃K</kbd>
-              )}
-            </div>
-            {trimmedSearch && onSearchMemory && (
-              <button type="button" className="space-nav-memory-jump" onClick={onSearchMemory}>
-                <SpaceIcon name="search" size={12} />
-                <span>去记忆库全文检索「{trimmedSearch.length > 10 ? `${trimmedSearch.slice(0, 10)}…` : trimmedSearch}」</span>
-                <SpaceIcon name="arrow" size={12} />
+              >
+                <SpaceIcon name="close" size={12} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="space-nav-search-clear"
+                aria-label="关闭搜索"
+                title="收起 (Esc)"
+                onClick={() => setSearchOpen(false)}
+              >
+                <SpaceIcon name="close" size={12} />
               </button>
             )}
           </div>
-        )
+          {trimmedSearch && onSearchMemory && (
+            <button type="button" className="space-nav-memory-jump" onClick={onSearchMemory}>
+              <SpaceIcon name="search" size={12} />
+              <span>去记忆库全文检索「{trimmedSearch.length > 10 ? `${trimmedSearch.slice(0, 10)}…` : trimmedSearch}」</span>
+              <SpaceIcon name="arrow" size={12} />
+            </button>
+          )}
+        </div>
       )}
     </div>
     <nav aria-label="工作台导航">
-      <div className="space-nav-primary">{primary.map(entry)}</div>
-      <div className="space-nav-history">{children}</div>
-      <div className="space-nav-secondary">{secondary.map(entry)}
-        {more.length > 0 && <div className={`space-nav-more${moreOpen ? ' open' : ''}`} ref={moreRef}
+      <div className="space-nav-stack">
+        {primary.map(entry)}
+        {featuredLife.map(entry)}
+        {secondary.map(entry)}
+        <button
+          type="button"
+          className="space-nav-item"
+          aria-label="插件与 MCP"
+          title="插件与 MCP、Skills 技能包"
+          onClick={() => openShortcut('plugins')}
+        >
+          <SpaceIcon name="plugins" size={17} />
+          <span className="space-nav-label">插件与 MCP</span>
+        </button>
+        <button
+          type="button"
+          className="space-nav-item"
+          aria-label="记忆与资料"
+          title="管理记住的内容、工作区规则与资料"
+          onClick={() => openShortcut('memories')}
+        >
+          <SpaceIcon name="book" size={17} />
+          <span className="space-nav-label">记忆与资料</span>
+        </button>
+        <div className={`space-nav-more${moreOpen ? ' open' : ''}`} ref={moreRef}
           onBlur={event => { if (collapsed && !event.currentTarget.contains(event.relatedTarget as Node | null)) setMoreOpen(false); }}>
           <button type="button" ref={moreButton} className={`space-nav-item space-nav-more-toggle${isMorePage && (!moreOpen || collapsed) ? ' active' : ''}`}
-            aria-label="更多" title="更多页面" aria-expanded={moreOpen} aria-controls={submenuId}
+            aria-label="更多" title="更多功能" aria-expanded={moreOpen} aria-controls={submenuId}
             onClick={() => setMoreOpen(open => !open)}>
-            <SpaceIcon name="more" /><span className="space-nav-label">更多</span>
+            <SpaceIcon name="more" size={17} /><span className="space-nav-label">更多</span>
             <span className="space-nav-chevron"><SpaceIcon name="chevron" size={14} /></span>
           </button>
-          <div id={submenuId} className="space-nav-submenu" role="group" aria-label="更多页面" hidden={!moreOpen}>
-            <span className="space-nav-submenu-title">更多页面</span>
+          <div id={submenuId} className="space-nav-submenu" role="group" aria-label="更多功能" hidden={!moreOpen}>
+            <span className="space-nav-submenu-title">更多功能</span>
             {more.map(entry)}
+            <button
+              type="button"
+              className="space-nav-item"
+              aria-label="桌宠形象"
+              title="管理 Live2D 形象与人格演化"
+              onClick={() => openShortcut('appearance')}
+            >
+              <SpaceIcon name="pet" size={16} />
+              <span className="space-nav-label">桌宠形象</span>
+            </button>
+            <button
+              type="button"
+              className="space-nav-item"
+              aria-label="用量与费用"
+              title="查看模型调用 Token 消耗与估算费用"
+              onClick={() => openShortcut('usage')}
+            >
+              <SpaceIcon name="usage" size={16} />
+              <span className="space-nav-label">用量与费用</span>
+            </button>
           </div>
-        </div>}
+        </div>
       </div>
+      <div className="space-nav-history">{children}</div>
     </nav>
     <div className="space-nav-footer">
       <div className="space-footer-identity">

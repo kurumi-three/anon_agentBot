@@ -290,14 +290,14 @@ export function SettingsOverlay({
       aria-label={isOpen ? '设置' : undefined}
     >
       <div className="space-settings-mask" aria-hidden="true" onClick={closeSettings} />
-      <div className="space-settings-dialog">
+      <div className={'space-settings-dialog is-fullview' + (activeReady ? ' is-ready' : '')}>
         <button
           ref={closeRef}
           className="space-settings-close"
           type="button"
           onClick={closeSettings}
           aria-label="关闭设置"
-          title="关闭设置 (Esc)"
+          title="返回工作台 (Esc)"
         >
           <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
             <path d="M4 4l8 8M12 4l-8 8" />
