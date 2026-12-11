@@ -17,6 +17,7 @@ import { BackendEndpoints, BackendSnapshot, PythonBackendSupervisor } from './ba
 import {
   clampRectToDisplays,
   clampScale,
+  computeGlobalGaze,
   computePetWindowSize,
   loadWindowState,
   PersistedWindowState,
@@ -43,10 +44,20 @@ let logStream: fs.WriteStream | null = null;
 let windowState: PersistedWindowState = {};
 let petScale = 1.0;
 let petChatExpanded = false;
+let petPassthrough = false;
+let petFullscreenHide = true;
+let hiddenByFullscreen = false;
 let workbenchBoundsTimer: NodeJS.Timeout | null = null;
+let cursorPollTimer: NodeJS.Timeout | null = null;
+let fullscreenPollTimer: NodeJS.Timeout | null = null;
+let fullscreenCheckInFlight = false;
 
 let dragOriginCursor: { x: number; y: number } | null = null;
 let dragOriginBounds: Rect | null = null;
+let lastDragCursor: { x: number; y: number } | null = null;
+let lastGlobalCursor: { x: number; y: number } | null = null;
+let lastCursorMovedAt = Date.now();
+let lastSentCursor: { nx: number; ny: number; insideSprite: boolean; passthrough: boolean; idleBucket: number } | null = null;
 
 function resolveDataDir(): string {
   const envDir = (process.env.PERSONAI_DATA_DIR || '').trim();
@@ -81,7 +92,9 @@ function savePetBounds(): void {
     x: compactRect.x,
     y: compactRect.y,
     scale: petScale,
-    visible: petWindow.isVisible(),
+    visible: petWindow.isVisible() || hiddenByFullscreen,
+    passthrough: petPassthrough,
+    fullscreenHide: petFullscreenHide,
   };
   persistState();
 }
@@ -385,6 +398,9 @@ function createPetWindow(endpoints: BackendEndpoints): BrowserWindow {
   }
 
   petScale = clampScale(windowState.pet?.scale ?? 1.0);
+  petPassthrough = Boolean(windowState.pet?.passthrough);
+  petFullscreenHide = windowState.pet?.fullscreenHide !== false;
+  hiddenByFullscreen = false;
   const size = computePetWindowSize(petScale);
   const areas = getAllWorkAreas();
   const primary = screen.getPrimaryDisplay().workArea;
@@ -426,13 +442,30 @@ function createPetWindow(endpoints: BackendEndpoints): BrowserWindow {
     const shouldShow = !SMOKE_TEST && (windowState.pet?.visible !== false);
     if (shouldShow) {
       win.showInactive();
+      win.webContents.send('personai:pet-render-paused', false);
+    } else {
+      win.webContents.send('personai:pet-render-paused', true);
     }
+    win.webContents.send('personai:pet-passthrough-changed', petPassthrough);
     pushPetStatus();
     refreshTrayMenu();
   });
 
+  win.on('show', () => {
+    if (!win.isDestroyed()) {
+      win.webContents.send('personai:pet-render-paused', false);
+    }
+  });
+
+  win.on('hide', () => {
+    if (!win.isDestroyed()) {
+      win.webContents.send('personai:pet-render-paused', true);
+    }
+  });
+
   win.on('closed', () => {
     if (petWindow === win) petWindow = null;
+    hiddenByFullscreen = false;
     refreshTrayMenu();
   });
 
@@ -474,6 +507,155 @@ function applyPetChatExpanded(expanded: boolean): void {
   savePetBounds();
 }
 
+function applyPetPassthrough(enabled: boolean): void {
+  const next = Boolean(enabled);
+  petPassthrough = next;
+  if (petWindow && !petWindow.isDestroyed()) {
+    if (next) {
+      petWindow.setIgnoreMouseEvents(true, { forward: true });
+    }
+    petWindow.webContents.send('personai:pet-passthrough-changed', next);
+    pushPetStatus(next ? '已开启鼠标穿透（靠近自动半透明）' : '已关闭鼠标穿透');
+  }
+  lastSentCursor = null;
+  savePetBounds();
+  refreshTrayMenu();
+}
+
+function applyPetFullscreenHide(enabled: boolean): void {
+  petFullscreenHide = Boolean(enabled);
+  if (!petFullscreenHide && hiddenByFullscreen && petWindow && !petWindow.isDestroyed()) {
+    hiddenByFullscreen = false;
+    petWindow.showInactive();
+  }
+  savePetBounds();
+  refreshTrayMenu();
+}
+
+function triggerPetQuickAsk(): void {
+  const endpoints = supervisor?.getEndpoints();
+  if (!endpoints) return;
+  if (!petWindow || petWindow.isDestroyed()) {
+    windowState.pet = {
+      x: windowState.pet?.x ?? 0,
+      y: windowState.pet?.y ?? 0,
+      scale: petScale,
+      visible: true,
+      passthrough: false,
+      fullscreenHide: petFullscreenHide,
+    };
+    const win = createPetWindow(endpoints);
+    win.once('ready-to-show', () => {
+      win.show();
+      win.focus();
+      win.webContents.send('personai:pet-quick-ask');
+    });
+    return;
+  }
+  hiddenByFullscreen = false;
+  if (petPassthrough) {
+    applyPetPassthrough(false);
+  }
+  petWindow.setIgnoreMouseEvents(false);
+  petWindow.show();
+  petWindow.focus();
+  petWindow.webContents.send('personai:pet-quick-ask');
+  savePetBounds();
+  refreshTrayMenu();
+}
+
+function startPetBackgroundMonitors(): void {
+  if (SMOKE_TEST) return;
+  stopPetBackgroundMonitors();
+
+  cursorPollTimer = setInterval(() => {
+    if (!petWindow || petWindow.isDestroyed() || !petWindow.isVisible()) return;
+    let cursor: { x: number; y: number };
+    try {
+      cursor = screen.getCursorScreenPoint();
+    } catch {
+      return;
+    }
+    const now = Date.now();
+    if (!lastGlobalCursor || Math.abs(cursor.x - lastGlobalCursor.x) >= 2 || Math.abs(cursor.y - lastGlobalCursor.y) >= 2) {
+      lastGlobalCursor = cursor;
+      lastCursorMovedAt = now;
+    }
+    const idleMs = Math.max(0, now - lastCursorMovedAt);
+    const idleBucket = idleMs >= 25_000 ? 2 : idleMs >= 4_500 ? 1 : 0;
+    const gaze = computeGlobalGaze(cursor, petWindow.getBounds(), petScale, petChatExpanded);
+
+    const prev = lastSentCursor;
+    const changed =
+      !prev ||
+      Math.abs(gaze.nx - prev.nx) >= 0.015 ||
+      Math.abs(gaze.ny - prev.ny) >= 0.015 ||
+      gaze.insideSprite !== prev.insideSprite ||
+      petPassthrough !== prev.passthrough ||
+      idleBucket !== prev.idleBucket;
+
+    if (!changed) return;
+    lastSentCursor = {
+      nx: gaze.nx,
+      ny: gaze.ny,
+      insideSprite: gaze.insideSprite,
+      passthrough: petPassthrough,
+      idleBucket,
+    };
+    petWindow.webContents.send('personai:pet-cursor-state', {
+      nx: gaze.nx,
+      ny: gaze.ny,
+      insideSprite: gaze.insideSprite,
+      passthrough: petPassthrough,
+      idleMs,
+    });
+  }, 40);
+
+  fullscreenPollTimer = setInterval(() => {
+    if (!petFullscreenHide || fullscreenCheckInFlight) return;
+    if (!petWindow || petWindow.isDestroyed()) return;
+    if (!petWindow.isVisible() && !hiddenByFullscreen) return;
+    const endpoints = supervisor?.getEndpoints();
+    if (!endpoints) return;
+    fullscreenCheckInFlight = true;
+    const headers: Record<string, string> = {};
+    if (endpoints.token) headers.Authorization = `Bearer ${endpoints.token}`;
+    void fetch(`${endpoints.baseUrl}/api/v1/admin/appearance/live2d/desktop-state?ignore_pid=${process.pid}`, {
+      headers,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body: { ok?: boolean; data?: { fullscreen?: boolean } } | null) => {
+        if (!petWindow || petWindow.isDestroyed() || !petFullscreenHide) return;
+        const isFs = Boolean(body?.ok && body.data?.fullscreen);
+        if (isFs && petWindow.isVisible() && !petWindow.isFocused() && !dragOriginCursor) {
+          hiddenByFullscreen = true;
+          petWindow.hide();
+          refreshTrayMenu();
+        } else if (!isFs && hiddenByFullscreen) {
+          hiddenByFullscreen = false;
+          petWindow.showInactive();
+          refreshTrayMenu();
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        fullscreenCheckInFlight = false;
+      });
+  }, 1800);
+}
+
+function stopPetBackgroundMonitors(): void {
+  if (cursorPollTimer) {
+    clearInterval(cursorPollTimer);
+    cursorPollTimer = null;
+  }
+  if (fullscreenPollTimer) {
+    clearInterval(fullscreenPollTimer);
+    fullscreenPollTimer = null;
+  }
+  lastSentCursor = null;
+}
+
 function togglePetWindow(): boolean {
   const endpoints = supervisor?.getEndpoints();
   if (!petWindow || petWindow.isDestroyed()) {
@@ -483,17 +665,21 @@ function togglePetWindow(): boolean {
       y: windowState.pet?.y ?? 0,
       scale: petScale,
       visible: true,
+      passthrough: petPassthrough,
+      fullscreenHide: petFullscreenHide,
     };
     createPetWindow(endpoints);
     refreshTrayMenu();
     return true;
   }
   if (petWindow.isVisible()) {
+    hiddenByFullscreen = false;
     petWindow.hide();
     savePetBounds();
     refreshTrayMenu();
     return false;
   }
+  hiddenByFullscreen = false;
   petWindow.showInactive();
   pushPetStatus();
   savePetBounds();
@@ -504,19 +690,33 @@ function togglePetWindow(): boolean {
 function buildPetContextMenu(): Menu {
   return Menu.buildFromTemplate([
     {
-      label: petChatExpanded ? '收起对话' : '展开对话',
+      label: petChatExpanded ? '收起对话' : '展开对话（Alt+Shift+Space）',
       click: () => {
         if (petWindow && !petWindow.isDestroyed()) {
+          if (petPassthrough) applyPetPassthrough(false);
           petWindow.webContents.send('personai:pet-toggle-chat');
         }
       },
     },
     { label: '打开工作台', click: () => showWorkbench() },
     { type: 'separator' },
+    {
+      label: '鼠标穿透（靠近半透明防挡屏）',
+      type: 'checkbox',
+      checked: petPassthrough,
+      click: (item) => applyPetPassthrough(item.checked),
+    },
+    {
+      label: '全屏 / 游戏时自动隐藏',
+      type: 'checkbox',
+      checked: petFullscreenHide,
+      click: (item) => applyPetFullscreenHide(item.checked),
+    },
+    { type: 'separator' },
     { label: '桌宠形象…', click: () => showAdminWindow('appearance') },
     { label: '设置…', click: () => showAdminWindow() },
     { type: 'separator' },
-    { label: '隐藏桌宠', click: () => { petWindow?.hide(); savePetBounds(); refreshTrayMenu(); } },
+    { label: '隐藏桌宠（Alt+Shift+H）', click: () => { hiddenByFullscreen = false; petWindow?.hide(); savePetBounds(); refreshTrayMenu(); } },
     { label: '重启 Python 后端', click: () => { void restartBackendWithUi(); } },
     { type: 'separator' },
     { label: '退出', click: () => { void quitCleanly(); } },
@@ -537,7 +737,20 @@ function refreshTrayMenu(): void {
     { label: `PersonAI · ${statusLabel}`, enabled: false },
     { type: 'separator' },
     { label: '打开桌宠空间（工作台）', click: () => showWorkbench() },
-    { label: petVisible ? '隐藏悬浮桌宠' : '显示悬浮桌宠', click: () => { togglePetWindow(); } },
+    { label: '一键闪聊（Alt+Shift+Space）', click: () => triggerPetQuickAsk() },
+    { label: petVisible ? '隐藏悬浮桌宠（Alt+Shift+H）' : '显示悬浮桌宠（Alt+Shift+H）', click: () => { togglePetWindow(); } },
+    {
+      label: '鼠标穿透（靠近半透明防挡屏）',
+      type: 'checkbox',
+      checked: petPassthrough,
+      click: (item) => applyPetPassthrough(item.checked),
+    },
+    {
+      label: '全屏 / 游戏时自动隐藏',
+      type: 'checkbox',
+      checked: petFullscreenHide,
+      click: (item) => applyPetFullscreenHide(item.checked),
+    },
     { label: '打开管理后台（设置）', click: () => showAdminWindow() },
     { type: 'separator' },
     { label: '重启 Python 后端', click: () => { void restartBackendWithUi(); } },
@@ -622,18 +835,27 @@ function registerIpcHandlers(): void {
 
   ipcMain.on('personai:pet-ignore-mouse', (_event, ignore: boolean) => {
     if (!petWindow || petWindow.isDestroyed()) return;
-    petWindow.setIgnoreMouseEvents(Boolean(ignore), { forward: true });
+    const effectiveIgnore = petPassthrough ? true : Boolean(ignore);
+    petWindow.setIgnoreMouseEvents(effectiveIgnore, { forward: true });
+  });
+
+  ipcMain.on('personai:pet-set-passthrough', (_event, enabled: boolean) => {
+    applyPetPassthrough(enabled);
   });
 
   ipcMain.on('personai:pet-drag-start', () => {
     if (!petWindow || petWindow.isDestroyed()) return;
     dragOriginCursor = screen.getCursorScreenPoint();
+    lastDragCursor = dragOriginCursor;
     dragOriginBounds = petWindow.getBounds();
   });
 
   ipcMain.on('personai:pet-drag-move', () => {
     if (!petWindow || petWindow.isDestroyed() || !dragOriginCursor || !dragOriginBounds) return;
     const current = screen.getCursorScreenPoint();
+    const dx = lastDragCursor ? current.x - lastDragCursor.x : 0;
+    const dy = lastDragCursor ? current.y - lastDragCursor.y : 0;
+    lastDragCursor = current;
     const nextX = Math.round(dragOriginBounds.x + (current.x - dragOriginCursor.x));
     const nextY = Math.round(dragOriginBounds.y + (current.y - dragOriginCursor.y));
     // setBounds with fixed size avoids Windows HiDPI scale drift across 100% <-> 150% displays.
@@ -643,11 +865,15 @@ function registerIpcHandlers(): void {
       width: dragOriginBounds.width,
       height: dragOriginBounds.height,
     });
+    if (dx !== 0 || dy !== 0) {
+      petWindow.webContents.send('personai:pet-drag-delta', { dx, dy });
+    }
   });
 
   ipcMain.on('personai:pet-drag-end', () => {
     dragOriginCursor = null;
     dragOriginBounds = null;
+    lastDragCursor = null;
     if (petWindow && !petWindow.isDestroyed()) {
       const clamped = clampRectToDisplays(petWindow.getBounds(), getAllWorkAreas());
       petWindow.setBounds(clamped);
@@ -666,6 +892,7 @@ function registerIpcHandlers(): void {
   ipcMain.on('personai:open-workbench', (_event, sessionId?: string) => showWorkbench(sessionId));
   ipcMain.on('personai:open-settings', (_event, page?: string) => showAdminWindow(page));
   ipcMain.on('personai:hide-pet', () => {
+    hiddenByFullscreen = false;
     petWindow?.hide();
     savePetBounds();
     refreshTrayMenu();
@@ -682,6 +909,8 @@ function registerIpcHandlers(): void {
       backendState: snap?.state ?? 'stopped',
       port: snap?.port ?? null,
       scale: petScale,
+      passthrough: petPassthrough,
+      fullscreenHide: petFullscreenHide,
     };
   });
 }
@@ -694,6 +923,7 @@ async function quitCleanly(exitCode = 0): Promise<void> {
     clearTimeout(workbenchBoundsTimer);
     workbenchBoundsTimer = null;
   }
+  stopPetBackgroundMonitors();
   try {
     savePetBounds();
     if (workbenchWindow && !workbenchWindow.isDestroyed() && !workbenchWindow.isMaximized() && !workbenchWindow.isMinimized()) {
@@ -778,10 +1008,17 @@ async function bootstrap(): Promise<void> {
     const petWin = createPetWindow(endpoints);
 
     if (!SMOKE_TEST) {
-      try {
-        globalShortcut.register('CommandOrControl+Shift+Space', () => showWorkbench());
-      } catch {
-        // Shortcut may already be registered by another app.
+      startPetBackgroundMonitors();
+      for (const [accelerator, handler] of [
+        ['CommandOrControl+Shift+Space', () => showWorkbench()],
+        ['Alt+Shift+Space', () => triggerPetQuickAsk()],
+        ['Alt+Shift+H', () => { togglePetWindow(); }],
+      ] as const) {
+        try {
+          globalShortcut.register(accelerator, handler);
+        } catch {
+          // Shortcut may already be registered by another app.
+        }
       }
     } else {
       const waitLoad = (win: BrowserWindow, label: string) =>

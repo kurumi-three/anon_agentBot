@@ -36,6 +36,10 @@ export class LipSyncAudioPlayer {
     this.onLevel = onLevel;
   }
 
+  isPlaying(): boolean {
+    return Boolean(this.audioEl && !this.audioEl.paused && !this.audioEl.ended);
+  }
+
   private releaseMouth(): void {
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);

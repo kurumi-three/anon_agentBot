@@ -72,8 +72,25 @@ export type PetBubble = {
   sticky?: boolean;
 };
 
+export type PetCursorState = {
+  nx: number;
+  ny: number;
+  insideSprite: boolean;
+  passthrough: boolean;
+  idleMs: number;
+};
+
+export type PetUploadedAttachment = {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  previewUrl?: string;
+};
+
 export type PetHostBridge = {
   setIgnoreMouse?: (ignore: boolean) => void;
+  setPassthrough?: (enabled: boolean) => void;
   dragStart?: () => void;
   dragMove?: () => void;
   dragEnd?: () => void;
@@ -83,9 +100,22 @@ export type PetHostBridge = {
   openSettings?: (page?: string) => void;
   hidePet?: () => void;
   showContextMenu?: () => void;
-  getPetInfo?: () => Promise<{ avatarDataUrl?: string; backendState?: string; port?: number | null; scale?: number }>;
+  getPathForFile?: (file: File) => string;
+  getPetInfo?: () => Promise<{
+    avatarDataUrl?: string;
+    backendState?: string;
+    port?: number | null;
+    scale?: number;
+    passthrough?: boolean;
+    fullscreenHide?: boolean;
+  }>;
   onStatus?: (cb: (payload: { backendState?: string; port?: number | null; bubble?: string }) => void) => () => void;
   onToggleChat?: (cb: () => void) => () => void;
+  onQuickAsk?: (cb: () => void) => () => void;
+  onCursorState?: (cb: (payload: PetCursorState) => void) => () => void;
+  onDragDelta?: (cb: (payload: { dx: number; dy: number }) => void) => () => void;
+  onRenderPaused?: (cb: (paused: boolean) => void) => () => void;
+  onPassthroughChanged?: (cb: (enabled: boolean) => void) => () => void;
 };
 
 export function petHostBridge(): PetHostBridge | null {

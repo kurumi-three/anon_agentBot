@@ -9,9 +9,55 @@ export type PersistedWindowState = {
     y: number;
     scale: number;
     visible: boolean;
+    passthrough?: boolean;
+    fullscreenHide?: boolean;
   };
   workbench?: Rect;
 };
+
+export type GlobalGazeSample = {
+  nx: number;
+  ny: number;
+  insideSprite: boolean;
+};
+
+/**
+ * Map global screen cursor coordinates into normalized [-1, 1] gaze direction
+ * relative to the pet's head, plus whether the cursor is hovering over the sprite
+ * silhouette area (used for proximity auto-ghosting in click-through mode).
+ */
+export function computeGlobalGaze(
+  cursor: { x: number; y: number },
+  winBounds: Rect,
+  scale: number,
+  chatExpanded = false,
+): GlobalGazeSample {
+  const s = clampScale(scale);
+  const spriteW = Math.round(220 * s);
+  const spriteH = Math.round(320 * s);
+  const spriteRight = winBounds.x + winBounds.width - 12;
+  const spriteLeft = Math.max(winBounds.x, spriteRight - spriteW);
+  const footerReserve = chatExpanded ? 96 : 6;
+  const spriteBottom = winBounds.y + winBounds.height - footerReserve;
+  const visibleH = Math.min(spriteH, Math.max(108, spriteBottom - winBounds.y));
+  const spriteTop = Math.max(winBounds.y, spriteBottom - visibleH);
+
+  const insideSprite =
+    cursor.x >= spriteLeft - 14 &&
+    cursor.x <= spriteRight + 14 &&
+    cursor.y >= spriteTop - 10 &&
+    cursor.y <= spriteBottom + 10;
+
+  const headX = (spriteLeft + spriteRight) / 2;
+  const headY = spriteTop + visibleH * 0.28;
+  const nx = Math.max(-1, Math.min(1, (cursor.x - headX) / 520));
+  const ny = Math.max(-1, Math.min(1, (cursor.y - headY) / 360));
+  return {
+    nx: Math.round(nx * 1000) / 1000,
+    ny: Math.round(ny * 1000) / 1000,
+    insideSprite,
+  };
+}
 
 export const PET_BASE_WIDTH = 280;
 export const PET_BASE_HEIGHT = 380;

@@ -89,6 +89,14 @@ class Live2DPetAssetBoundaryTests(unittest.TestCase):
                 with self.assertRaises(FileNotFoundError):
                     live2d_library.resolve_selected_model_file(asset_key, "miao.model3.json")
 
+    def test_fullscreen_probe_returns_bool_and_handles_non_win32(self) -> None:
+        from personai.platform_adapter import desktop as desktop_adapter
+
+        result = desktop_adapter.is_foreground_fullscreen(ignore_pids={os.getpid()})
+        self.assertIsInstance(result, bool)
+        with patch("sys.platform", "linux"):
+            self.assertFalse(desktop_adapter.is_foreground_fullscreen())
+
 
 if __name__ == "__main__":
     unittest.main()

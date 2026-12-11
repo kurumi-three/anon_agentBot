@@ -11,6 +11,7 @@ import {
 } from './backend';
 import {
   clampRectToDisplays,
+  computeGlobalGaze,
   computePetWindowSize,
   loadWindowState,
   resizeAnchoredBottomRight,
@@ -94,10 +95,32 @@ test('window state persists and restores pet position and scale cleanly', () => 
     const closed = resizeAnchoredBottomRight(opened, compact);
     assert.deepEqual(closed, base);
 
-    saveWindowState(stateFile, { pet: { x: 420, y: 180, scale: 1.25, visible: true } });
+    saveWindowState(stateFile, {
+      pet: { x: 420, y: 180, scale: 1.25, visible: true, passthrough: true, fullscreenHide: false },
+    });
     const loaded = loadWindowState(stateFile);
-    assert.deepEqual(loaded.pet, { x: 420, y: 180, scale: 1.25, visible: true });
+    assert.deepEqual(loaded.pet, {
+      x: 420,
+      y: 180,
+      scale: 1.25,
+      visible: true,
+      passthrough: true,
+      fullscreenHide: false,
+    });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('computeGlobalGaze tracks cursor direction and detects sprite proximity', () => {
+  const win = { x: 1600, y: 600, width: 280, height: 380 };
+  // Directly over the sprite body
+  const inside = computeGlobalGaze({ x: 1760, y: 760 }, win, 1.0, false);
+  assert.equal(inside.insideSprite, true);
+  assert.ok(Math.abs(inside.nx) < 0.2);
+
+  // Far left (e.g. user typing in an editor on the left side of screen)
+  const farLeft = computeGlobalGaze({ x: 200, y: 700 }, win, 1.0, false);
+  assert.equal(farLeft.insideSprite, false);
+  assert.equal(farLeft.nx, -1);
 });

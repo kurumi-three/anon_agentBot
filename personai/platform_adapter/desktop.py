@@ -272,3 +272,92 @@ def open_with_default_app(path) -> None:
         os.startfile(resolved)
     else:
         raise OSError("当前系统不支持默认应用打开")
+
+
+_SHELL_WINDOW_CLASSES = frozenset({
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "TaskListThumbnailWnd",
+    "NotifyIconOverflowWindow",
+})
+
+
+def is_foreground_fullscreen(*, ignore_pids: Optional[set[int]] = None) -> bool:
+    """Return True when another Windows foreground app occupies a full monitor.
+
+    Combines ``SHQueryUserNotificationState`` (Direct3D games, presentations)
+    with a foreground-rect check against its monitor bounds (borderless games
+    and fullscreen browser video), while ignoring desktop shells and ``ignore_pids``.
+    Always returns False on non-Windows platforms.
+    """
+    import sys
+
+    if sys.platform != "win32":
+        return False
+
+    try:
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        hwnd = int(user32.GetForegroundWindow() or 0)
+        ignored = ignore_pids or set()
+        if hwnd:
+            pid = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value and int(pid.value) in ignored:
+                return False
+
+            cls_buf = ctypes.create_unicode_buffer(128)
+            user32.GetClassNameW(hwnd, cls_buf, 128)
+            if cls_buf.value in _SHELL_WINDOW_CLASSES:
+                return False
+
+        try:
+            state = ctypes.c_int(0)
+            if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) == 0:
+                if state.value in (2, 3, 4):  # QUNS_BUSY / D3D_FULL_SCREEN / PRESENTATION_MODE
+                    return True
+        except (AttributeError, OSError):
+            pass
+
+        if not hwnd or user32.IsIconic(hwnd):
+            return False
+
+        class _MonitorInfo(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.DWORD),
+                ("rcMonitor", wintypes.RECT),
+                ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD),
+            ]
+
+        rect = wintypes.RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return False
+        monitor = user32.MonitorFromWindow(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+        if not monitor:
+            return False
+        info = _MonitorInfo()
+        info.cbSize = ctypes.sizeof(_MonitorInfo)
+        if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            return False
+
+        m = info.rcMonitor
+        mon_w = m.right - m.left
+        mon_h = m.bottom - m.top
+        win_w = rect.right - rect.left
+        win_h = rect.bottom - rect.top
+        if mon_w <= 0 or mon_h <= 0:
+            return False
+        return (
+            rect.left <= m.left + 2
+            and rect.top <= m.top + 2
+            and rect.right >= m.right - 2
+            and rect.bottom >= m.bottom - 2
+            and win_w >= mon_w - 4
+            and win_h >= mon_h - 4
+        )
+    except Exception:  # noqa: BLE001 - best-effort desktop state probe
+        return False

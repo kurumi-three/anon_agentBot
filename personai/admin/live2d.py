@@ -102,6 +102,17 @@ def register(router, success, operation):
     def active_model(request: Request):
         return success(request, operation(live2d_library.active_model_descriptor))
 
+    @router.get('/appearance/live2d/desktop-state')
+    def desktop_state(request: Request, ignore_pid: Optional[int] = None):
+        import os
+
+        from personai.platform_adapter import desktop as desktop_adapter
+
+        ignore = {os.getpid()}
+        if isinstance(ignore_pid, int) and ignore_pid > 0:
+            ignore.add(ignore_pid)
+        return success(request, {'fullscreen': desktop_adapter.is_foreground_fullscreen(ignore_pids=ignore)})
+
     @router.post('/appearance/live2d/capabilities')
     def report_capabilities(body: CompanionCapabilitiesBody, request: Request):
         if not body.available:

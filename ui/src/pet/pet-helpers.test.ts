@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { sampleAlphaHit } from './hit-mask';
 import { computeRmsLevel } from './lip-sync';
-import { resolveEffectiveBottomCrop } from './PetApp';
+import {
+  applyBubbleUnpauseGrace,
+  BUBBLE_UNPAUSE_GRACE_MS,
+  computeBubbleDwellMs,
+  detectSpriteZone,
+  resolveEffectiveBottomCrop,
+  shouldShowWorkbenchJump,
+  tickBubbleMessages,
+} from './PetApp';
 
 describe('sampleAlphaHit', () => {
   it('hits opaque silhouette pixels while letting transparent interior gaps pass through', () => {
@@ -63,5 +71,38 @@ describe('resolveEffectiveBottomCrop', () => {
     expect(resolveEffectiveBottomCrop(false, 0.08, 0.62, false)).toBe(0.08);
     // halfBodyDock keeps at least 0.42 in rest state
     expect(resolveEffectiveBottomCrop(false, 0.08, 0.62, true)).toBe(0.42);
+  });
+});
+
+describe('adaptive bubble dwell, hover pause, and sprite zones', () => {
+  it('scales bubble dwell duration with text length within [4.2s, 18s]', () => {
+    expect(computeBubbleDwellMs('好呀')).toBe(4200);
+    expect(computeBubbleDwellMs('这是一句中等长度的回复内容，需要多一点阅读时间。')).toBeGreaterThan(5500);
+    expect(computeBubbleDwellMs('很长的回复'.repeat(80))).toBe(18_000);
+  });
+
+  it('pauses countdown when hovered/focused and grants reading grace on unpause', () => {
+    const start = [
+      { id: 1, role: 'assistant' as const, text: '短句', createdAt: 0, remainingMs: 900 },
+      { id: 2, role: 'user' as const, text: '已过期历史', createdAt: 0, remainingMs: 0 },
+    ];
+    // Frozen while paused
+    expect(tickBubbleMessages(start, 500, true, false)).toBe(start);
+    // Ticks down smoothly when unpaused while preserving expired history entries
+    const ticked = tickBubbleMessages(start, 400, false, false);
+    expect(ticked[0].remainingMs).toBe(500);
+    expect(ticked[1].remainingMs).toBe(0);
+    // Unpause grace bumps still-visible near-expiring bubbles without reviving expired ones
+    const graced = applyBubbleUnpauseGrace(ticked);
+    expect(graced[0].remainingMs).toBe(BUBBLE_UNPAUSE_GRACE_MS);
+    expect(graced[1].remainingMs).toBe(0);
+  });
+
+  it('detects head vs body petting zones and long/code workbench jump replies', () => {
+    expect(detectSpriteZone(0.18)).toBe('head');
+    expect(detectSpriteZone(0.55)).toBe('body');
+    expect(shouldShowWorkbenchJump('收到～')).toBe(false);
+    expect(shouldShowWorkbenchJump('```ts\nconsole.log(1)\n```')).toBe(true);
+    expect(shouldShowWorkbenchJump('a'.repeat(260))).toBe(true);
   });
 });

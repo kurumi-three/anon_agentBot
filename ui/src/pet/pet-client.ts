@@ -1,5 +1,5 @@
 import { consumeInitialWebToken } from '../bridge/http';
-import type { ActiveLive2DModel } from './types';
+import type { ActiveLive2DModel, PetUploadedAttachment } from './types';
 
 export type PetWsEvent = {
   type: string;
@@ -101,23 +101,70 @@ export class PetApiClient {
     }
   }
 
-  async sendQuickMessage(text: string, sessionId: string | null): Promise<QuickChatReply> {
+  async uploadImage(dataUrl: string, fallbackName = 'image.png'): Promise<{ ok: boolean; attachment?: PetUploadedAttachment; error?: string }> {
+    try {
+      const res = await fetch('/api/v1/workbench/upload-image', {
+        method: 'POST',
+        cache: 'no-store',
+        credentials: 'omit',
+        headers: this.headers(true),
+        body: JSON.stringify({ dataUrl }),
+      });
+      const body = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        data?: { ok?: boolean; id?: string; mimeType?: string; size?: number; error?: string };
+        error?: { message?: string };
+      } | null;
+      if (!res.ok || !body?.ok) {
+        return { ok: false, error: body?.error?.message || `图片上传失败 (${res.status})` };
+      }
+      const data = body.data;
+      if (!data?.ok || !data.id) {
+        return { ok: false, error: data?.error || '图片上传失败' };
+      }
+      return {
+        ok: true,
+        attachment: {
+          id: data.id,
+          name: fallbackName,
+          mimeType: data.mimeType || 'image/png',
+          size: Number(data.size || 0),
+          previewUrl: dataUrl,
+        },
+      };
+    } catch {
+      return { ok: false, error: '无法连接本地后端服务' };
+    }
+  }
+
+  async sendQuickMessage(
+    text: string,
+    sessionId: string | null,
+    attachments: Array<{ id: string; kind?: string; name?: string; mimeType?: string }> = [],
+  ): Promise<QuickChatReply> {
     const cleaned = text.trim();
-    if (!cleaned) return { ok: false, error: '请输入内容' };
+    const wireAttachments = attachments.map(item => ({
+      id: item.id,
+      kind: item.kind || 'image',
+      name: item.name || 'image.png',
+      mimeType: item.mimeType || 'image/png',
+    }));
+    if (!cleaned && wireAttachments.length === 0) return { ok: false, error: '请输入内容' };
+    const effectiveText = cleaned || '请帮我看看这张图';
     const method = sessionId ? 'continueSession' : 'startChat';
     const params = sessionId
       ? {
           sessionId,
-          content: cleaned,
+          content: effectiveText,
           clientSubmitId: `pet-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          attachments: [],
+          attachments: wireAttachments,
           delivery: 'queue',
         }
       : {
-          text: cleaned,
+          text: effectiveText,
           root: '',
           preset: 'read-only',
-          attachments: [],
+          attachments: wireAttachments,
           reasoningEffort: 'default',
         };
     try {

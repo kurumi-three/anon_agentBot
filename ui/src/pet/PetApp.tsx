@@ -9,6 +9,7 @@ import {
   type CompanionCommand,
   type PetBubble,
   type PetThemeSnapshot,
+  type PetUploadedAttachment,
 } from './types';
 
 const DRAG_THRESHOLD_PX = 6;
@@ -18,17 +19,82 @@ const MIN_SCALE = 0.65;
 const MAX_SCALE = 1.60;
 const SPRITE_BASE_W = 220;
 const SPRITE_BASE_FULL_H = 320;
-const BUBBLE_FADE_MS = 10_000;
 const CHAT_DEFAULT_H = 170;
 const CHAT_MIN_H = 110;
 const CHAT_MAX_H = 380;
 
-type QuickChatMsg = {
+export const BUBBLE_FADE_WINDOW_MS = 700;
+export const BUBBLE_UNPAUSE_GRACE_MS = 2200;
+const BUBBLE_TICK_MS = 200;
+const PET_HEAD_RUB_WINDOW_MS = 1100;
+const PET_HEAD_RUB_DISTANCE_PX = 85;
+const PET_HEAD_COOLDOWN_MS = 3800;
+const RAPID_POKE_WINDOW_MS = 3200;
+const RAPID_POKE_COUNT = 5;
+const RAPID_POKE_COOLDOWN_MS = 4500;
+const MAX_DROP_IMAGE_BYTES = 10 * 1024 * 1024;
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp)$/i;
+
+export type QuickChatMsg = {
   id: number;
   role: 'user' | 'assistant';
   text: string;
   createdAt: number;
+  remainingMs: number;
 };
+
+/** Adaptive bubble dwell time: short replies fade quickly, longer ones stay readable. */
+export function computeBubbleDwellMs(text: string): number {
+  const len = text.trim().length;
+  return Math.max(4200, Math.min(18_000, 3500 + len * 130));
+}
+
+/** Advance recent-bubble countdown; pauses cleanly while hovering/typing and preserves history. */
+export function tickBubbleMessages(
+  messages: QuickChatMsg[],
+  deltaMs: number,
+  paused: boolean,
+  showAll: boolean,
+): QuickChatMsg[] {
+  if (paused || showAll || deltaMs <= 0 || messages.length === 0) return messages;
+  let changed = false;
+  const next = messages.map((msg) => {
+    if (msg.remainingMs <= 0) return msg;
+    changed = true;
+    return { ...msg, remainingMs: Math.max(0, msg.remainingMs - deltaMs) };
+  });
+  return changed ? next : messages;
+}
+
+/** Give still-visible bubbles a short reading grace period after hover/focus pause ends. */
+export function applyBubbleUnpauseGrace(messages: QuickChatMsg[]): QuickChatMsg[] {
+  let changed = false;
+  const next = messages.map((msg) => {
+    if (msg.remainingMs > 0 && msg.remainingMs < BUBBLE_UNPAUSE_GRACE_MS) {
+      changed = true;
+      return { ...msg, remainingMs: BUBBLE_UNPAUSE_GRACE_MS };
+    }
+    return msg;
+  });
+  return changed ? next : messages;
+}
+
+export function detectSpriteZone(relY: number): 'head' | 'body' {
+  return relY < 0.36 ? 'head' : 'body';
+}
+
+export function shouldShowWorkbenchJump(text: string): boolean {
+  return text.length > 240 || text.includes('```');
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(new Error('读取图片失败'));
+    reader.readAsDataURL(file);
+  });
+}
 
 function trimNotice(text: string, max = 160): string {
   const cleaned = text.replace(/\s+/g, ' ').trim();
@@ -91,25 +157,35 @@ export function PetApp() {
   const [working, setWorking] = useState(false);
   const [lastFailedText, setLastFailedText] = useState<string | null>(null);
   const [hoverSprite, setHoverSprite] = useState(false);
+  const [passthroughMode, setPassthroughMode] = useState(false);
+  const [ghosted, setGhosted] = useState(false);
+  const [dropActive, setDropActive] = useState(false);
   const [badgeToast, setBadgeToast] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [chatHeight, setChatHeight] = useState(CHAT_DEFAULT_H);
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [draft, setDraft] = useState('');
+  const [pendingAttachments, setPendingAttachments] = useState<PetUploadedAttachment[]>([]);
   const [sending, setSending] = useState(false);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<QuickChatMsg[]>([]);
   const [streamingReply, setStreamingReply] = useState('');
-  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [streamHover, setStreamHover] = useState(false);
+  const [inputFocused, setInputFocused] = useState(false);
   const [notice, setNotice] = useState<PetBubble | null>(null);
+  const [noticeHover, setNoticeHover] = useState(false);
+  const [noticeRemainingMs, setNoticeRemainingMs] = useState<number | null>(null);
 
   const activeSessionRef = useRef<string | null>(null);
   activeSessionRef.current = activeSessionId;
   const chatOpenRef = useRef(false);
   chatOpenRef.current = chatOpen;
+  const workingRef = useRef(false);
+  workingRef.current = working;
+  const passthroughRef = useRef(false);
+  passthroughRef.current = passthroughMode;
   const streamTextRef = useRef('');
-  const noticeTimerRef = useRef<number | null>(null);
   const badgeTimerRef = useRef<number | null>(null);
   const clickTimerRef = useRef<number | null>(null);
   const noticeSeqRef = useRef(0);
@@ -118,12 +194,25 @@ export function PetApp() {
   const draggingRef = useRef(false);
   const pointerDownRef = useRef<{ x: number; y: number; active: boolean }>({ x: 0, y: 0, active: false });
   const dragMovedRef = useRef(false);
+  const dragDepthRef = useRef(0);
   const resizeDragRef = useRef<{ active: boolean; startY: number; startH: number }>({
     active: false,
     startY: 0,
     startH: CHAT_DEFAULT_H,
   });
   const modelKeyRef = useRef<string>('');
+  const headRubRef = useRef<{
+    lastX: number;
+    lastDir: number;
+    reversals: number;
+    distance: number;
+    windowStart: number;
+    cooldownUntil: number;
+  }>({ lastX: 0, lastDir: 0, reversals: 0, distance: 0, windowStart: 0, cooldownUntil: 0 });
+  const pokeStreakRef = useRef<{ timestamps: number[]; cooldownUntil: number }>({
+    timestamps: [],
+    cooldownUntil: 0,
+  });
 
   const effectiveCrop = useMemo(
     () => resolveEffectiveBottomCrop(chatOpen, model?.bottomCrop ?? 0, model?.chatBottomCrop ?? null, halfBodyDock),
@@ -143,21 +232,27 @@ export function PetApp() {
     }, durationMs);
   }, []);
 
-  const pushNotice = useCallback((next: Omit<PetBubble, 'id'>, durationMs = 7000) => {
+  const pushNotice = useCallback((next: Omit<PetBubble, 'id'>, durationMs?: number) => {
     const id = ++noticeSeqRef.current;
     setNotice({ ...next, id });
-    if (noticeTimerRef.current !== null) {
-      window.clearTimeout(noticeTimerRef.current);
-      noticeTimerRef.current = null;
-    }
-    if (!next.sticky && durationMs > 0) {
-      noticeTimerRef.current = window.setTimeout(() => {
-        setNotice(current => (current && current.id === id ? null : current));
-      }, durationMs);
+    if (next.sticky) {
+      setNoticeRemainingMs(null);
+    } else {
+      const effectiveMs = typeof durationMs === 'number' && durationMs > 0
+        ? durationMs
+        : computeBubbleDwellMs(next.text);
+      setNoticeRemainingMs(effectiveMs);
     }
   }, []);
 
   const setIgnoreMouse = useCallback((next: boolean) => {
+    if (passthroughRef.current) {
+      if (!ignoreMouseRef.current) {
+        ignoreMouseRef.current = true;
+        host?.setIgnoreMouse?.(true);
+      }
+      return;
+    }
     const effective = draggingRef.current || resizeDragRef.current.active ? false : next;
     if (ignoreMouseRef.current === effective) return;
     ignoreMouseRef.current = effective;
@@ -204,17 +299,53 @@ export function PetApp() {
     }
   }, []);
 
-  // Refresh bubble fade timer while recent messages exist (matches CHAT_BUBBLE_TIMEOUT_MS = 10s).
+  const bubblePaused = streamHover || inputFocused || Boolean(streamingReply) || draft.trim().length > 0;
+  const prevBubblePausedRef = useRef(bubblePaused);
+
   useEffect(() => {
-    if (!chatOpen || showAllHistory || messages.length === 0) return;
-    const timer = window.setInterval(() => setNowTick(Date.now()), 1000);
+    if (prevBubblePausedRef.current && !bubblePaused) {
+      setMessages(prev => applyBubbleUnpauseGrace(prev));
+    }
+    prevBubblePausedRef.current = bubblePaused;
+  }, [bubblePaused]);
+
+  // Adaptive bubble countdown with hover/typing pause and smooth fade-out window.
+  useEffect(() => {
+    if (!chatOpen || showAllHistory || bubblePaused || messages.length === 0) return;
+    const hasActive = messages.some(m => m.remainingMs > 0);
+    if (!hasActive) return;
+    const timer = window.setInterval(() => {
+      setMessages(prev => tickBubbleMessages(prev, BUBBLE_TICK_MS, false, false));
+    }, BUBBLE_TICK_MS);
     return () => window.clearInterval(timer);
-  }, [chatOpen, showAllHistory, messages.length]);
+  }, [chatOpen, showAllHistory, bubblePaused, messages]);
+
+  // Notice countdown with hover freeze and smooth fade-out.
+  const prevNoticeHoverRef = useRef(noticeHover);
+  useEffect(() => {
+    if (prevNoticeHoverRef.current && !noticeHover && noticeRemainingMs !== null && noticeRemainingMs < BUBBLE_UNPAUSE_GRACE_MS) {
+      setNoticeRemainingMs(BUBBLE_UNPAUSE_GRACE_MS);
+    }
+    prevNoticeHoverRef.current = noticeHover;
+  }, [noticeHover, noticeRemainingMs]);
+
+  useEffect(() => {
+    if (!notice || notice.sticky || noticeHover || noticeRemainingMs === null) return;
+    if (noticeRemainingMs <= 0) {
+      setNotice(null);
+      setNoticeRemainingMs(null);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setNoticeRemainingMs(cur => (cur === null ? null : Math.max(0, cur - BUBBLE_TICK_MS)));
+    }, BUBBLE_TICK_MS);
+    return () => window.clearInterval(timer);
+  }, [notice, noticeHover, noticeRemainingMs]);
 
   const visibleMessages = useMemo(() => {
     if (showAllHistory) return messages;
-    return messages.filter(m => nowTick - m.createdAt < BUBBLE_FADE_MS);
-  }, [messages, nowTick, showAllHistory]);
+    return messages.filter(m => m.remainingMs > 0);
+  }, [messages, showAllHistory]);
 
   // Sync half-body crop and Electron window geometry whenever chatOpen / crop / scale changes.
   useEffect(() => {
@@ -352,6 +483,9 @@ export function PetApp() {
               : '';
           if (delta) {
             streamTextRef.current += delta;
+            if (!lipSync.isPlaying()) {
+              stage.pulseTextMouth(delta);
+            }
             if (chatOpenRef.current) {
               setStreamingReply(streamTextRef.current);
             }
@@ -380,6 +514,7 @@ export function PetApp() {
       if (evt.type === 'agent.runtime.error') {
         setWorking(false);
         stage.setWorking(false);
+        stage.stopTextMouth();
         setStreamingReply('');
         const message = typeof payload.error === 'string' && payload.error
           ? payload.error
@@ -413,6 +548,7 @@ export function PetApp() {
       if (evt.type === 'agent.runtime.finished' || evt.type === 'agent.turn.finished') {
         setWorking(false);
         stage.setWorking(false);
+        stage.stopTextMouth();
         if (eventSessionId && eventSessionId === activeSessionRef.current) {
           const finalReply = (typeof payload.reply === 'string'
             ? payload.reply
@@ -423,13 +559,18 @@ export function PetApp() {
           setStreamingReply('');
           if (finalReply) {
             stage.playIntentMotion('happy');
-            setNowTick(Date.now());
             setMessages(prev => [
               ...prev.slice(-19),
-              { id: ++msgSeqRef.current, role: 'assistant', text: finalReply, createdAt: Date.now() },
+              {
+                id: ++msgSeqRef.current,
+                role: 'assistant',
+                text: finalReply,
+                createdAt: Date.now(),
+                remainingMs: computeBubbleDwellMs(finalReply),
+              },
             ]);
             if (!chatOpenRef.current) {
-              showBadgeToast(trimNotice(finalReply, 42), 3600);
+              showBadgeToast(trimNotice(finalReply, 42), Math.min(6000, computeBubbleDwellMs(finalReply)));
             }
           }
         }
@@ -446,17 +587,52 @@ export function PetApp() {
       setChatOpen(open => !open);
     });
 
+    const unsubQuickAsk = host?.onQuickAsk?.(() => {
+      setChatOpen(true);
+      window.requestAnimationFrame(() => inputRef.current?.focus());
+    });
+
+    const unsubCursorState = host?.onCursorState?.((state) => {
+      stage.setGlobalGaze(state.nx, state.ny, state.idleMs);
+      stage.setIdleFps(state.idleMs >= 25_000 && !workingRef.current && !chatOpenRef.current);
+      setPassthroughMode(state.passthrough);
+      setGhosted(state.passthrough && state.insideSprite);
+    });
+
+    const unsubDragDelta = host?.onDragDelta?.((delta) => {
+      stage.applyDragImpulse(delta.dx, delta.dy);
+    });
+
+    const unsubRenderPaused = host?.onRenderPaused?.((paused) => {
+      stage.setPaused(paused);
+    });
+
+    const unsubPassthrough = host?.onPassthroughChanged?.((enabled) => {
+      setPassthroughMode(enabled);
+      if (!enabled) setGhosted(false);
+    });
+
+    void host?.getPetInfo?.().then((info) => {
+      if (typeof info?.passthrough === 'boolean') {
+        setPassthroughMode(info.passthrough);
+      }
+    }).catch(() => undefined);
+
     client.startEvents();
     void reloadActiveModel(true);
 
     return () => {
       window.clearInterval(maskTimer);
-      if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
       if (badgeTimerRef.current !== null) window.clearTimeout(badgeTimerRef.current);
       if (clickTimerRef.current !== null) window.clearTimeout(clickTimerRef.current);
       unsubWs();
       unsubHostStatus?.();
       unsubToggleChat?.();
+      unsubQuickAsk?.();
+      unsubCursorState?.();
+      unsubDragDelta?.();
+      unsubRenderPaused?.();
+      unsubPassthrough?.();
       client.stopEvents();
       lipSync.destroy();
       stage.destroy();
@@ -502,6 +678,42 @@ export function PetApp() {
         const hitPixels = hitMaskRef.current.hitTest(event.clientX, event.clientY, rect);
         setHoverSprite(hitPixels);
         setIgnoreMouse(!hitPixels);
+
+        // Head-petting gesture: gentle horizontal rubbing over the head zone
+        if (hitPixels && !passthroughRef.current && rect.height > 0) {
+          const relY = (event.clientY - rect.top) / rect.height;
+          if (detectSpriteZone(relY) === 'head') {
+            const now = Date.now();
+            const rub = headRubRef.current;
+            if (now >= rub.cooldownUntil) {
+              if (now - rub.windowStart > PET_HEAD_RUB_WINDOW_MS) {
+                rub.windowStart = now;
+                rub.distance = 0;
+                rub.reversals = 0;
+                rub.lastDir = 0;
+                rub.lastX = event.clientX;
+              } else {
+                const dx = event.clientX - rub.lastX;
+                if (Math.abs(dx) >= 3) {
+                  const dir = dx > 0 ? 1 : -1;
+                  if (rub.lastDir !== 0 && dir !== rub.lastDir) {
+                    rub.reversals += 1;
+                  }
+                  rub.lastDir = dir;
+                  rub.distance += Math.abs(dx);
+                  rub.lastX = event.clientX;
+                  if (rub.distance >= PET_HEAD_RUB_DISTANCE_PX && rub.reversals >= 1) {
+                    rub.cooldownUntil = now + PET_HEAD_COOLDOWN_MS;
+                    rub.distance = 0;
+                    rub.reversals = 0;
+                    stageRef.current?.reactPetHead();
+                    showBadgeToast('蹭蹭～', 1600);
+                  }
+                }
+              }
+            }
+          }
+        }
         return;
       }
 
@@ -587,6 +799,17 @@ export function PetApp() {
     }
     clickTimerRef.current = window.setTimeout(() => {
       clickTimerRef.current = null;
+      const now = Date.now();
+      const streak = pokeStreakRef.current;
+      streak.timestamps = streak.timestamps.filter(ts => now - ts <= RAPID_POKE_WINDOW_MS);
+      streak.timestamps.push(now);
+      if (streak.timestamps.length >= RAPID_POKE_COUNT && now >= streak.cooldownUntil) {
+        streak.timestamps = [];
+        streak.cooldownUntil = now + RAPID_POKE_COOLDOWN_MS;
+        stageRef.current?.reactRapidPoke();
+        showBadgeToast('别戳啦～', 1800);
+        return;
+      }
       stageRef.current?.playIntentMotion('tap');
       if (!chatOpenRef.current) {
         showBadgeToast(`● ${assistantName} 在这里`, 1400);
@@ -602,23 +825,76 @@ export function PetApp() {
     setChatOpen(open => !open);
   };
 
+  const ingestDroppedOrPastedFiles = useCallback(async (files: File[]) => {
+    const client = clientRef.current;
+    if (!files.length || !client) return;
+    setChatOpen(true);
+    const nonImageRefs: string[] = [];
+
+    for (const file of files.slice(0, 6)) {
+      const isImage = file.type.startsWith('image/') || IMAGE_EXT_RE.test(file.name);
+      if (isImage) {
+        if (file.size > MAX_DROP_IMAGE_BYTES) {
+          pushNotice({ text: `图片「${file.name}」超过 10MB，无法附带`, tone: 'error' }, 5000);
+          continue;
+        }
+        try {
+          const dataUrl = await readFileAsDataUrl(file);
+          if (!dataUrl) continue;
+          const uploaded = await client.uploadImage(dataUrl, file.name || 'image.png');
+          if (uploaded.ok && uploaded.attachment) {
+            setPendingAttachments(prev => [...prev.slice(-3), uploaded.attachment!]);
+            stageRef.current?.playIntentMotion('tap');
+          } else {
+            pushNotice({ text: uploaded.error || '图片上传失败', tone: 'error' }, 5000);
+          }
+        } catch {
+          pushNotice({ text: `无法读取图片「${file.name}」`, tone: 'error' }, 5000);
+        }
+      } else {
+        const nativePath = host?.getPathForFile?.(file) || '';
+        const label = nativePath.trim() || file.name;
+        if (label) nonImageRefs.push(label);
+      }
+    }
+
+    if (nonImageRefs.length > 0) {
+      const snippet = nonImageRefs.map(p => (/\s/.test(p) ? `"${p}"` : p)).join(' ');
+      setDraft(prev => (prev.trim() ? `${prev.trim()} ${snippet}` : `请帮我看看这个文件：${snippet}`));
+      stageRef.current?.playIntentMotion('tap');
+    }
+    window.requestAnimationFrame(() => inputRef.current?.focus());
+  }, [host, pushNotice]);
+
   const submitMessage = async (rawText: string) => {
     const text = rawText.trim();
-    if (!text || sending || !clientRef.current) return;
+    const attached = pendingAttachments;
+    if ((!text && attached.length === 0) || sending || !clientRef.current) return;
+    const displayText = text || `（发送了 ${attached.length} 张图片）`;
     setSending(true);
     setDraft('');
+    setPendingAttachments([]);
     setLastFailedText(null);
     setWorking(true);
     stageRef.current?.setWorking(true);
-    setNowTick(Date.now());
-    setMessages(prev => [...prev.slice(-19), { id: ++msgSeqRef.current, role: 'user', text, createdAt: Date.now() }]);
+    setMessages(prev => [
+      ...prev.slice(-19),
+      {
+        id: ++msgSeqRef.current,
+        role: 'user',
+        text: displayText,
+        createdAt: Date.now(),
+        remainingMs: computeBubbleDwellMs(displayText),
+      },
+    ]);
 
-    const res = await clientRef.current.sendQuickMessage(text, activeSessionRef.current);
+    const res = await clientRef.current.sendQuickMessage(text, activeSessionRef.current, attached);
     setSending(false);
     if (!res.ok) {
       setWorking(false);
       stageRef.current?.setWorking(false);
       setLastFailedText(text);
+      if (attached.length > 0) setPendingAttachments(attached);
       pushNotice({ text: res.error || '发送失败', tone: 'error', actionLabel: '打开模型设置', settingsPage: 'settings' }, 7000);
       return;
     }
@@ -645,12 +921,50 @@ export function PetApp() {
 
   const showTopBadge = !chatOpen && (Boolean(badgeToast) || hoverSprite);
 
+  const noticeFading = Boolean(
+    notice && !notice.sticky && !noticeHover && noticeRemainingMs !== null && noticeRemainingMs <= BUBBLE_FADE_WINDOW_MS,
+  );
+
   return (
-    <div className={'pet-shell' + (chatOpen ? ' is-chat-open' : '')}>
+    <div
+      className={'pet-shell' + (chatOpen ? ' is-chat-open' : '') + (dropActive ? ' is-drop-active' : '')}
+      onDragEnter={(e) => {
+        if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
+        e.preventDefault();
+        dragDepthRef.current += 1;
+        setDropActive(true);
+        setIgnoreMouse(false);
+      }}
+      onDragOver={(e) => {
+        if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+      }}
+      onDragLeave={(e) => {
+        if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
+        e.preventDefault();
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) setDropActive(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        dragDepthRef.current = 0;
+        setDropActive(false);
+        const files = Array.from(e.dataTransfer?.files || []);
+        if (files.length > 0) {
+          void ingestDroppedOrPastedFiles(files);
+        }
+      }}
+    >
       {/* 1. 消息滚动区（完全透明无框，沉底贴在立绘头顶上方，对齐 chat_panel.py） */}
       <div className="pet-top-area" style={chatOpen ? { height: `${chatHeight}px` } : undefined}>
         {notice && (
-          <div className={`pet-notice tone-${notice.tone}`} data-pet-ui="1">
+          <div
+            className={`pet-notice tone-${notice.tone}${noticeFading ? ' is-fading' : ''}`}
+            data-pet-ui="1"
+            onMouseEnter={() => setNoticeHover(true)}
+            onMouseLeave={() => setNoticeHover(false)}
+          >
             <button type="button" className="pet-notice-close" aria-label="关闭提醒" onClick={() => setNotice(null)}>×</button>
             <div className="pet-notice-text">{notice.text}</div>
             {notice.actionLabel && (
@@ -662,13 +976,34 @@ export function PetApp() {
         )}
 
         {chatOpen && (visibleMessages.length > 0 || streamingReply) && (
-          <div className="pet-msg-stream" data-pet-ui="1" aria-label="桌宠对话消息">
+          <div
+            className="pet-msg-stream"
+            data-pet-ui="1"
+            aria-label="桌宠对话消息"
+            onMouseEnter={() => setStreamHover(true)}
+            onMouseLeave={() => setStreamHover(false)}
+          >
             <div className="pet-msg-spacer" />
-            {visibleMessages.map(msg => (
-              <div key={msg.id} className={`pet-msg-row role-${msg.role}`}>
-                <div className="pet-msg-bubble">{msg.text}</div>
-              </div>
-            ))}
+            {visibleMessages.map((msg) => {
+              const fading = !showAllHistory && !bubblePaused && msg.remainingMs > 0 && msg.remainingMs <= BUBBLE_FADE_WINDOW_MS;
+              const longAssistant = msg.role === 'assistant' && shouldShowWorkbenchJump(msg.text);
+              return (
+                <div key={msg.id} className={`pet-msg-row role-${msg.role}${fading ? ' is-fading' : ''}`}>
+                  <div className="pet-msg-bubble">
+                    <div>{msg.text}</div>
+                    {longAssistant && (
+                      <button
+                        type="button"
+                        className="pet-msg-workbench-link"
+                        onClick={() => host?.openWorkbench?.(activeSessionRef.current || undefined)}
+                      >
+                        在工作台看全文 →
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
             {streamingReply && (
               <div className="pet-msg-row role-assistant">
                 <div className="pet-msg-bubble">{streamingReply}</div>
@@ -682,7 +1017,12 @@ export function PetApp() {
       {/* 2. 立绘区（右对齐锚定右下角；展开聊天按 companionChatBottomCrop 裁切，未配则维持原样） */}
       <div className="pet-sprite-row">
         <div
-          className="pet-stage-wrap"
+          className={
+            'pet-stage-wrap'
+            + (passthroughMode ? ' is-passthrough' : '')
+            + (ghosted ? ' is-ghosted' : '')
+            + (dropActive ? ' is-drop-target' : '')
+          }
           style={{ width: `${stageWidth}px`, height: `${stageVisibleHeight}px` }}
           onMouseDown={handleCharacterMouseDown}
           onClick={handleCharacterClick}
@@ -692,6 +1032,10 @@ export function PetApp() {
             <div className="pet-hover-badge">
               {badgeToast || `● ${assistantName}`}
             </div>
+          )}
+
+          {dropActive && (
+            <div className="pet-drop-hint">松开文件或图片直接发给 {assistantName}</div>
           )}
 
           <canvas
@@ -781,6 +1125,16 @@ export function PetApp() {
                   >
                     {halfBodyDock ? '✓ 半身贴底' : '半身贴底'}
                   </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      host?.setPassthrough?.(!passthroughMode);
+                    }}
+                  >
+                    {passthroughMode ? '✓ 鼠标穿透（靠近半透明）' : '鼠标穿透（靠近半透明）'}
+                  </button>
                   <div className="pet-more-sep" />
                   <button
                     type="button"
@@ -805,6 +1159,25 @@ export function PetApp() {
             </button>
           </div>
 
+          {pendingAttachments.length > 0 && (
+            <div className="pet-attachment-row">
+              {pendingAttachments.map(att => (
+                <span key={att.id} className="pet-attachment-pill" title={att.name}>
+                  {att.previewUrl && <img src={att.previewUrl} alt={att.name} className="pet-attachment-thumb" />}
+                  <span className="pet-attachment-name">{att.name}</span>
+                  <button
+                    type="button"
+                    className="pet-attachment-remove"
+                    aria-label={`移除 ${att.name}`}
+                    onClick={() => setPendingAttachments(prev => prev.filter(item => item.id !== att.id))}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
           <form
             className="pet-input-bar"
             onSubmit={(e) => {
@@ -816,7 +1189,20 @@ export function PetApp() {
               ref={inputRef}
               rows={1}
               value={draft}
+              onFocus={() => setInputFocused(true)}
+              onBlur={() => setInputFocused(false)}
               onChange={e => setDraft(e.target.value)}
+              onPaste={(e) => {
+                const items = Array.from(e.clipboardData?.items || []);
+                const imageFiles = items
+                  .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
+                  .map(item => item.getAsFile())
+                  .filter((f): f is File => Boolean(f));
+                if (imageFiles.length > 0) {
+                  e.preventDefault();
+                  void ingestDroppedOrPastedFiles(imageFiles);
+                }
+              }}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Escape') {
@@ -845,7 +1231,7 @@ export function PetApp() {
               type="submit"
               className="pet-arrow-send"
               title="发送（Enter）"
-              disabled={sending || !draft.trim()}
+              disabled={sending || (!draft.trim() && pendingAttachments.length === 0)}
               aria-label="发送"
             >
               ↑
