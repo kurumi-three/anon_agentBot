@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { spacePages, type SpacePage } from '../space/pages';
 import type { SpaceCountSource, SpaceNavEntry } from '../space/registry';
 
@@ -105,18 +105,12 @@ export function SpaceNav({
   const secondary = inGroup('secondary');
   const rawMore = inGroup('more');
   const featuredLife = rawMore.filter((entry) => entry.id === 'life');
-  const more = rawMore.filter((entry) => entry.id !== 'life');
-  const isMorePage = more.some((entry) => entry.id === page);
-  const [moreOpen, setMoreOpen] = useState(!collapsed && isMorePage);
+  const remainingPages = rawMore.filter((entry) => entry.id !== 'life');
   const [searchOpen, setSearchOpen] = useState(false);
-  const moreRef = useRef<HTMLDivElement>(null);
-  const moreButton = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [pendingFocusSearch, setPendingFocusSearch] = useState(false);
-  const submenuId = useId();
   const trimmedSearch = (searchQuery || '').trim();
   const showSearchInput = !collapsed && Boolean(onSearchQuery) && (searchOpen || Boolean(trimmedSearch));
-  useEffect(() => { setMoreOpen(!collapsed && isMorePage); }, [page, collapsed, isMorePage]);
   useEffect(() => {
     if (!collapsed && pendingFocusSearch) {
       setPendingFocusSearch(false);
@@ -147,30 +141,14 @@ export function SpaceNav({
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [collapsed, onExpandNav, onSearchQuery]);
-  useEffect(() => {
-    if (!moreOpen) return;
-    const close = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && moreRef.current?.contains(document.activeElement)) { setMoreOpen(false); moreButton.current?.focus(); }
-    };
-    const outside = (event: PointerEvent) => {
-      if (collapsed && !moreRef.current?.contains(event.target as Node)) setMoreOpen(false);
-    };
-    document.addEventListener('keydown', close);
-    document.addEventListener('pointerdown', outside);
-    return () => { document.removeEventListener('keydown', close); document.removeEventListener('pointerdown', outside); };
-  }, [collapsed, moreOpen]);
   const entry = (item: SpaceNavEntry) => {
     const count = item.badge ? counts[item.badge] : undefined;
     return <button key={item.id} type="button" className={`space-nav-item${page === item.id ? ' active' : ''}`}
       aria-current={page === item.id ? 'page' : undefined} aria-label={item.title}
-      title={item.title} onClick={() => { onNavigate(item.id); if (collapsed) setMoreOpen(false); }}>
+      title={item.title} onClick={() => onNavigate(item.id)}>
       <SpaceIcon name={item.icon} size={17} /><span className="space-nav-label">{item.title}</span>
       {count !== undefined && count > 0 && <span className="space-nav-count">{count > 99 ? '99+' : count}</span>}
     </button>;
-  };
-  const openShortcut = (targetPage: string) => {
-    onSettings(targetPage);
-    if (collapsed) setMoreOpen(false);
   };
   return <aside className={`space-nav${collapsed ? ' collapsed' : ''}`} aria-label="任务侧栏">
     <div className="space-nav-head">
@@ -287,54 +265,12 @@ export function SpaceNav({
           className="space-nav-item"
           aria-label="插件与 MCP"
           title="插件与 MCP、Skills 技能包"
-          onClick={() => openShortcut('plugins')}
+          onClick={() => onSettings('plugins')}
         >
           <SpaceIcon name="plugins" size={17} />
           <span className="space-nav-label">插件与 MCP</span>
         </button>
-        <button
-          type="button"
-          className="space-nav-item"
-          aria-label="记忆与资料"
-          title="管理记住的内容、工作区规则与资料"
-          onClick={() => openShortcut('memories')}
-        >
-          <SpaceIcon name="book" size={17} />
-          <span className="space-nav-label">记忆与资料</span>
-        </button>
-        <div className={`space-nav-more${moreOpen ? ' open' : ''}`} ref={moreRef}
-          onBlur={event => { if (collapsed && !event.currentTarget.contains(event.relatedTarget as Node | null)) setMoreOpen(false); }}>
-          <button type="button" ref={moreButton} className={`space-nav-item space-nav-more-toggle${isMorePage && (!moreOpen || collapsed) ? ' active' : ''}`}
-            aria-label="更多" title="更多功能" aria-expanded={moreOpen} aria-controls={submenuId}
-            onClick={() => setMoreOpen(open => !open)}>
-            <SpaceIcon name="more" size={17} /><span className="space-nav-label">更多</span>
-            <span className="space-nav-chevron"><SpaceIcon name="chevron" size={14} /></span>
-          </button>
-          <div id={submenuId} className="space-nav-submenu" role="group" aria-label="更多功能" hidden={!moreOpen}>
-            <span className="space-nav-submenu-title">更多功能</span>
-            {more.map(entry)}
-            <button
-              type="button"
-              className="space-nav-item"
-              aria-label="桌宠形象"
-              title="管理 Live2D 形象与人格演化"
-              onClick={() => openShortcut('appearance')}
-            >
-              <SpaceIcon name="pet" size={16} />
-              <span className="space-nav-label">桌宠形象</span>
-            </button>
-            <button
-              type="button"
-              className="space-nav-item"
-              aria-label="用量与费用"
-              title="查看模型调用 Token 消耗与估算费用"
-              onClick={() => openShortcut('usage')}
-            >
-              <SpaceIcon name="usage" size={16} />
-              <span className="space-nav-label">用量与费用</span>
-            </button>
-          </div>
-        </div>
+        {remainingPages.map(entry)}
       </div>
       <div className="space-nav-history">{children}</div>
     </nav>
