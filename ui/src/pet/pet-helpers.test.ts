@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { sampleAlphaHit } from './hit-mask';
 import { computeRmsLevel } from './lip-sync';
 import {
+  advanceDragShake,
   applyBubbleUnpauseGrace,
   BUBBLE_UNPAUSE_GRACE_MS,
   computeBubbleDwellMs,
@@ -98,9 +99,22 @@ describe('adaptive bubble dwell, hover pause, and sprite zones', () => {
     expect(graced[1].remainingMs).toBe(0);
   });
 
-  it('detects head vs body petting zones and long/code workbench jump replies', () => {
-    expect(detectSpriteZone(0.18)).toBe('head');
-    expect(detectSpriteZone(0.55)).toBe('body');
+  it('detects crop-aware head vs body petting zones, drag-shake, and workbench jump replies', () => {
+    // Full body: head is top 36%
+    expect(detectSpriteZone(0.18, 0)).toBe('head');
+    expect(detectSpriteZone(0.55, 0)).toBe('body');
+    // Head-peek crop (0.72): almost all visible height is the head
+    expect(detectSpriteZone(0.60, 0.72)).toBe('head');
+
+    // Drag-shake requires 3+ direction reversals and >= 180px travel inside window
+    const shake = { lastDir: 0, reversals: 0, distance: 0, windowStart: 0, cooldownUntil: 0 };
+    expect(advanceDragShake(shake, 60, 1000)).toBe(false);
+    expect(advanceDragShake(shake, -60, 1100)).toBe(false);
+    expect(advanceDragShake(shake, 60, 1200)).toBe(false);
+    expect(advanceDragShake(shake, -60, 1300)).toBe(true);
+    // Cooldown prevents spamming right after firing
+    expect(advanceDragShake(shake, 90, 1400)).toBe(false);
+
     expect(shouldShowWorkbenchJump('收到～')).toBe(false);
     expect(shouldShowWorkbenchJump('```ts\nconsole.log(1)\n```')).toBe(true);
     expect(shouldShowWorkbenchJump('a'.repeat(260))).toBe(true);

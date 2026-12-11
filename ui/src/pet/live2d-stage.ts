@@ -423,10 +423,19 @@ export class Live2DStageController {
     this.playIntentMotion('happy');
   }
 
-  reactRapidPoke(): void {
-    // Playful quick head shake + shy/surprised expression if model provides one
-    this.tiltVelZ = this.tiltAngleZ >= 0 ? -19 : 19;
-    this.tryEmotionFromCandidates(['shy', 'pout', 'surprised', 'angry', 'annoyed'], 2600);
+  reactCheekPinch(): void {
+    // Press-and-hold pinch/poke reaction: shy head tilt + shy/blush/pout expression
+    this.tiltVelZ = this.tiltAngleZ >= 0 ? -15 : 15;
+    this.tiltVelY = Math.max(-12, this.tiltVelY - 6);
+    this.tryEmotionFromCandidates(['shy', 'blush', 'pout', 'surprised'], 2600);
+    this.playIntentMotion('tap');
+  }
+
+  reactDragShake(): void {
+    // Playful dizzy wobble after being shaken side-to-side during drag
+    this.tiltVelZ = this.tiltAngleZ >= 0 ? -22 : 22;
+    this.tiltVelY = Math.min(12, this.tiltVelY + 6);
+    this.tryEmotionFromCandidates(['dizzy', 'surprised', 'shy', 'pout', 'annoyed'], 2800);
     this.playIntentMotion('tap');
   }
 

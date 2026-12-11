@@ -29,9 +29,12 @@ const BUBBLE_TICK_MS = 200;
 const PET_HEAD_RUB_WINDOW_MS = 1100;
 const PET_HEAD_RUB_DISTANCE_PX = 85;
 const PET_HEAD_COOLDOWN_MS = 3800;
-const RAPID_POKE_WINDOW_MS = 3200;
-const RAPID_POKE_COUNT = 5;
-const RAPID_POKE_COOLDOWN_MS = 4500;
+const LONG_PRESS_MS = 550;
+const LONG_PRESS_COOLDOWN_MS = 2200;
+const DRAG_SHAKE_WINDOW_MS = 1100;
+const DRAG_SHAKE_REVERSALS = 3;
+const DRAG_SHAKE_DISTANCE_PX = 180;
+const DRAG_SHAKE_COOLDOWN_MS = 4500;
 const MAX_DROP_IMAGE_BYTES = 10 * 1024 * 1024;
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp)$/i;
 
@@ -79,8 +82,52 @@ export function applyBubbleUnpauseGrace(messages: QuickChatMsg[]): QuickChatMsg[
   return changed ? next : messages;
 }
 
-export function detectSpriteZone(relY: number): 'head' | 'body' {
-  return relY < 0.36 ? 'head' : 'body';
+export type DragShakeTracker = {
+  lastDir: number;
+  reversals: number;
+  distance: number;
+  windowStart: number;
+  cooldownUntil: number;
+};
+
+/**
+ * Detect playful rapid side-to-side shaking while dragging the pet window.
+ * Completely orthogonal to double-click (toggle chat/half-body).
+ */
+export function advanceDragShake(
+  tracker: DragShakeTracker,
+  dx: number,
+  now: number,
+): boolean {
+  if (now < tracker.cooldownUntil || Math.abs(dx) < 4) return false;
+  if (tracker.windowStart === 0 || now - tracker.windowStart > DRAG_SHAKE_WINDOW_MS) {
+    tracker.windowStart = now;
+    tracker.distance = Math.abs(dx);
+    tracker.reversals = 0;
+    tracker.lastDir = dx > 0 ? 1 : -1;
+    return false;
+  }
+  const dir = dx > 0 ? 1 : -1;
+  if (tracker.lastDir !== 0 && dir !== tracker.lastDir) {
+    tracker.reversals += 1;
+  }
+  tracker.lastDir = dir;
+  tracker.distance += Math.abs(dx);
+  if (tracker.reversals >= DRAG_SHAKE_REVERSALS && tracker.distance >= DRAG_SHAKE_DISTANCE_PX) {
+    tracker.cooldownUntil = now + DRAG_SHAKE_COOLDOWN_MS;
+    tracker.windowStart = 0;
+    tracker.distance = 0;
+    tracker.reversals = 0;
+    tracker.lastDir = 0;
+    return true;
+  }
+  return false;
+}
+
+export function detectSpriteZone(relY: number, effectiveCrop = 0): 'head' | 'body' {
+  const clampedCrop = Math.max(0, Math.min(0.82, Number.isFinite(effectiveCrop) ? effectiveCrop : 0));
+  const headThreshold = Math.min(0.75, 0.36 / Math.max(0.25, 1 - clampedCrop));
+  return relY < headThreshold ? 'head' : 'body';
 }
 
 export function shouldShowWorkbenchJump(text: string): boolean {
@@ -188,6 +235,9 @@ export function PetApp() {
   const streamTextRef = useRef('');
   const badgeTimerRef = useRef<number | null>(null);
   const clickTimerRef = useRef<number | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressFiredRef = useRef(false);
+  const longPressCooldownUntilRef = useRef(0);
   const noticeSeqRef = useRef(0);
   const msgSeqRef = useRef(0);
   const ignoreMouseRef = useRef(true);
@@ -209,15 +259,20 @@ export function PetApp() {
     windowStart: number;
     cooldownUntil: number;
   }>({ lastX: 0, lastDir: 0, reversals: 0, distance: 0, windowStart: 0, cooldownUntil: 0 });
-  const pokeStreakRef = useRef<{ timestamps: number[]; cooldownUntil: number }>({
-    timestamps: [],
+  const dragShakeRef = useRef<DragShakeTracker>({
+    lastDir: 0,
+    reversals: 0,
+    distance: 0,
+    windowStart: 0,
     cooldownUntil: 0,
   });
+  const effectiveCropRef = useRef(0);
 
   const effectiveCrop = useMemo(
     () => resolveEffectiveBottomCrop(chatOpen, model?.bottomCrop ?? 0, model?.chatBottomCrop ?? null, halfBodyDock),
     [chatOpen, halfBodyDock, model?.bottomCrop, model?.chatBottomCrop],
   );
+  effectiveCropRef.current = effectiveCrop;
 
   const stageWidth = Math.round(SPRITE_BASE_W * scale);
   const stageFullHeight = Math.round(SPRITE_BASE_FULL_H * scale);
@@ -601,6 +656,10 @@ export function PetApp() {
 
     const unsubDragDelta = host?.onDragDelta?.((delta) => {
       stage.applyDragImpulse(delta.dx, delta.dy);
+      if (advanceDragShake(dragShakeRef.current, delta.dx, Date.now())) {
+        stage.reactDragShake();
+        showBadgeToast('别晃啦～', 1900);
+      }
     });
 
     const unsubRenderPaused = host?.onRenderPaused?.((paused) => {
@@ -625,6 +684,7 @@ export function PetApp() {
       window.clearInterval(maskTimer);
       if (badgeTimerRef.current !== null) window.clearTimeout(badgeTimerRef.current);
       if (clickTimerRef.current !== null) window.clearTimeout(clickTimerRef.current);
+      if (longPressTimerRef.current !== null) window.clearTimeout(longPressTimerRef.current);
       unsubWs();
       unsubHostStatus?.();
       unsubToggleChat?.();
@@ -653,6 +713,10 @@ export function PetApp() {
         const dx = event.clientX - pointerDownRef.current.x;
         const dy = event.clientY - pointerDownRef.current.y;
         if (!draggingRef.current && Math.hypot(dx, dy) >= DRAG_THRESHOLD_PX) {
+          if (longPressTimerRef.current !== null) {
+            window.clearTimeout(longPressTimerRef.current);
+            longPressTimerRef.current = null;
+          }
           draggingRef.current = true;
           dragMovedRef.current = true;
           setIgnoreMouse(false);
@@ -679,10 +743,10 @@ export function PetApp() {
         setHoverSprite(hitPixels);
         setIgnoreMouse(!hitPixels);
 
-        // Head-petting gesture: gentle horizontal rubbing over the head zone
+        // Head-petting gesture: gentle horizontal rubbing over the head zone (scales with bottom crop)
         if (hitPixels && !passthroughRef.current && rect.height > 0) {
           const relY = (event.clientY - rect.top) / rect.height;
-          if (detectSpriteZone(relY) === 'head') {
+          if (detectSpriteZone(relY, effectiveCropRef.current) === 'head') {
             const now = Date.now();
             const rub = headRubRef.current;
             if (now >= rub.cooldownUntil) {
@@ -723,6 +787,10 @@ export function PetApp() {
     };
 
     const onMouseUp = () => {
+      if (longPressTimerRef.current !== null) {
+        window.clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
       if (resizeDragRef.current.active) {
         resizeDragRef.current.active = false;
       }
@@ -730,11 +798,19 @@ export function PetApp() {
       pointerDownRef.current.active = false;
       if (draggingRef.current) {
         draggingRef.current = false;
+        dragShakeRef.current.windowStart = 0;
+        dragShakeRef.current.distance = 0;
+        dragShakeRef.current.reversals = 0;
+        dragShakeRef.current.lastDir = 0;
         host?.dragEnd?.();
       }
     };
 
     const onMouseLeave = () => {
+      if (longPressTimerRef.current !== null) {
+        window.clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
       if (!draggingRef.current && !resizeDragRef.current.active) {
         setHoverSprite(false);
         setIgnoreMouse(true);
@@ -786,10 +862,31 @@ export function PetApp() {
     if (event.button !== 0) return;
     pointerDownRef.current = { x: event.clientX, y: event.clientY, active: true };
     dragMovedRef.current = false;
+    longPressFiredRef.current = false;
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+    }
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null;
+      if (!pointerDownRef.current.active || draggingRef.current) return;
+      pointerDownRef.current.active = false;
+      longPressFiredRef.current = true;
+      const now = Date.now();
+      if (now >= longPressCooldownUntilRef.current) {
+        longPressCooldownUntilRef.current = now + LONG_PRESS_COOLDOWN_MS;
+        stageRef.current?.reactCheekPinch();
+        showBadgeToast('别戳啦～', 1800);
+      }
+    }, LONG_PRESS_MS);
   };
 
-  // Exact gesture split from pet_window.py: single-click = pat/react, double-click = toggle chat.
+  // Exact gesture split from pet_window.py: single-click = pat/react, double-click = toggle chat/half-body.
+  // Press-and-hold (550ms) triggers cheek-pinch; rapid drag-shake triggers dizzy reaction (zero conflict with dblclick).
   const handleCharacterClick = () => {
+    if (longPressFiredRef.current) {
+      longPressFiredRef.current = false;
+      return;
+    }
     if (dragMovedRef.current) {
       dragMovedRef.current = false;
       return;
@@ -799,17 +896,6 @@ export function PetApp() {
     }
     clickTimerRef.current = window.setTimeout(() => {
       clickTimerRef.current = null;
-      const now = Date.now();
-      const streak = pokeStreakRef.current;
-      streak.timestamps = streak.timestamps.filter(ts => now - ts <= RAPID_POKE_WINDOW_MS);
-      streak.timestamps.push(now);
-      if (streak.timestamps.length >= RAPID_POKE_COUNT && now >= streak.cooldownUntil) {
-        streak.timestamps = [];
-        streak.cooldownUntil = now + RAPID_POKE_COOLDOWN_MS;
-        stageRef.current?.reactRapidPoke();
-        showBadgeToast('别戳啦～', 1800);
-        return;
-      }
       stageRef.current?.playIntentMotion('tap');
       if (!chatOpenRef.current) {
         showBadgeToast(`● ${assistantName} 在这里`, 1400);
@@ -818,6 +904,10 @@ export function PetApp() {
   };
 
   const handleCharacterDoubleClick = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
     if (clickTimerRef.current !== null) {
       window.clearTimeout(clickTimerRef.current);
       clickTimerRef.current = null;
