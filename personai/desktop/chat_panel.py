@@ -480,32 +480,57 @@ class ChatPanel(QWidget):
         self.messages_area = self.scroll
         layout.addWidget(self.messages_area, 1)
 
-        # —— 页脚：状态行 + 胶囊输入条，横跨整宽 ——
+        # —— 页脚：二次元对话框 / Galgame 铭牌风（骑边铭牌 + 圆形微钮 + 一体化对话底板）——
         self.footer = QWidget()
         self.footer.setStyleSheet("background:transparent;")
         footer_layout = QVBoxLayout(self.footer)
         footer_layout.setContentsMargins(0, 0, 0, 0)
-        footer_layout.setSpacing(4)
+        footer_layout.setSpacing(0)
 
-        # —— 状态与精简胶囊控制栏（低频项收纳进「•••」菜单，告别一排拥挤按钮）——
         pal = current_palette()
-        pill_qss = (
+        circle_btn_qss = (
             f"QPushButton{{background:{pal['bg']}; color:{pal['muted']};"
-            f"border:1px solid {pal['border']}; border-radius:11px; padding:2px 9px; font-size:11px;}}"
-            f"QPushButton:hover{{background:{pal['hover']}; color:{pal['ink']}; border-color:{pal['brand_line']};}}"
+            f"border:1px solid {pal['border']}; border-radius:12px; padding:0px;"
+            "font-size:11px; font-weight:600;}"
+            f"QPushButton:hover{{background:{pal['brand_fill']}; color:{pal['brand_ink']};"
+            f"border-color:{pal['brand_line']};}}"
             "QPushButton::menu-indicator{image:none; width:0;}"
         )
         status_row = QHBoxLayout()
-        status_row.setContentsMargins(2, 0, 2, 0)
+        status_row.setContentsMargins(0, 0, 2, 0)
         status_row.setSpacing(5)
+
+        self.nameplate = QWidget()
+        self.nameplate.setObjectName("vnNameplate")
+        self.nameplate.setStyleSheet(
+            f"QWidget#vnNameplate{{background:{pal['brand_fill']};"
+            f"border-top:1.5px solid {pal['brand_line']};"
+            f"border-left:1.5px solid {pal['brand_line']};"
+            f"border-right:1.5px solid {pal['brand_line']};"
+            "border-bottom:none;"
+            "border-top-left-radius:11px; border-top-right-radius:11px;"
+            "border-bottom-left-radius:0px; border-bottom-right-radius:0px;}}"
+        )
+        self.nameplate.setMaximumWidth(246)
+        plate_row = QHBoxLayout(self.nameplate)
+        plate_row.setContentsMargins(9, 4, 10, 3)
+        plate_row.setSpacing(5)
+
+        self.name_tag = QLabel(f"● {self._assistant_display_name()}")
+        self.name_tag.setStyleSheet(
+            f"QLabel{{color:{pal['brand_ink']}; font-size:11px; font-weight:700; background:transparent; border:none;}}"
+        )
+        self.name_tag.setWordWrap(False)
+        plate_row.addWidget(self.name_tag, 0)
+
         self.status_label = QLabel("")
         self.status_label.setStyleSheet(
-            f"QLabel{{color:{pal['muted']}; font-size:10.5px;"
-            f"background:{pal['bg']}; border:1px solid {pal['border']};"
-            "border-radius:10px; padding:2px 9px;}}"
+            f"QLabel{{color:{pal['muted']}; font-size:10.5px; background:transparent; border:none;}}"
         )
-        self.status_label.setWordWrap(True)
-        status_row.addWidget(self.status_label)
+        self.status_label.setWordWrap(False)
+        self.status_label.setMaximumWidth(175)
+        plate_row.addWidget(self.status_label, 1)
+        status_row.addWidget(self.nameplate, 0, Qt.AlignmentFlag.AlignBottom)
         status_row.addStretch(1)
 
         # 保留原有属性契约供单测/外部访问，统一挂载于隐藏宿主避免挤占可视栏宽
@@ -526,27 +551,36 @@ class ChatPanel(QWidget):
         self.settings_btn.setToolTip("打开设置")
         self.settings_btn.clicked.connect(self.settings_requested.emit)
 
+        action_wrap = QWidget()
+        action_wrap.setStyleSheet("background:transparent;")
+        action_row = QHBoxLayout(action_wrap)
+        action_row.setContentsMargins(0, 0, 0, 4)
+        action_row.setSpacing(5)
+
         self.retry_btn = QPushButton("重试")
+        self.retry_btn.setFixedHeight(24)
         self.retry_btn.clicked.connect(self._retry_last)
         self.retry_btn.setVisible(False)
         self.retry_btn.setStyleSheet(
             f"QPushButton{{background:{pal['bg']}; color:#d99b26;"
-            f"border:1px solid {pal['border']}; border-radius:11px; padding:2px 10px; font-size:11px; font-weight:600;}}"
+            "border:1px solid #d99b26; border-radius:12px; padding:0px 9px; font-size:11px; font-weight:600;}"
             f"QPushButton:hover{{background:{pal['hover']};}}"
         )
-        status_row.addWidget(self.retry_btn)
+        action_row.addWidget(self.retry_btn)
 
-        self.expand_btn = QPushButton("↑ 展开")
+        self.expand_btn = QPushButton("↑")
+        self.expand_btn.setFixedSize(24, 24)
         self.expand_btn.setToolTip("显示较早的消息，之后可以在消息区滚动查看")
         self.expand_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.expand_btn.clicked.connect(self._begin_history_browsing)
-        self.expand_btn.setStyleSheet(pill_qss)
-        status_row.addWidget(self.expand_btn)
+        self.expand_btn.setStyleSheet(circle_btn_qss)
+        action_row.addWidget(self.expand_btn)
 
         self.more_btn = QPushButton("•••")
+        self.more_btn.setFixedSize(24, 24)
         self.more_btn.setToolTip("模型切换、闲聊记录与设置")
         self.more_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.more_btn.setStyleSheet(pill_qss)
+        self.more_btn.setStyleSheet(circle_btn_qss)
         self.more_menu = create_styled_menu(self.more_btn)
         self.more_menu.addMenu(self.model_menu)
         act_hist = self.more_menu.addAction("闲聊历史记录…")
@@ -560,25 +594,29 @@ class ChatPanel(QWidget):
             lambda: self._more_clear_action.setEnabled(bool(self._messages) and not self._busy)
         )
         self.more_btn.setMenu(self.more_menu)
-        status_row.addWidget(self.more_btn)
+        action_row.addWidget(self.more_btn)
 
-        self.collapse_btn = QPushButton("收起")
+        self.collapse_btn = QPushButton("×")
+        self.collapse_btn.setFixedSize(24, 24)
         self.collapse_btn.setToolTip("收起聊天框，回到全身立绘（双击立绘可再打开）")
         self.collapse_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.collapse_btn.clicked.connect(self.collapse_requested.emit)
-        self.collapse_btn.setStyleSheet(pill_qss)
-        status_row.addWidget(self.collapse_btn)
+        self.collapse_btn.setStyleSheet(circle_btn_qss)
+        action_row.addWidget(self.collapse_btn)
+        status_row.addWidget(action_wrap, 0, Qt.AlignmentFlag.AlignBottom)
         footer_layout.addLayout(status_row)
 
-        # —— 输入栏：圆润现代胶囊条 ——
+        # —— 二次元对话框底板：左上直角承接铭牌，其余三角柔滑圆角 ——
         self.input_bar = QWidget()
         self.input_bar.setObjectName("inputBar")
         self.input_bar.setStyleSheet(
             f"QWidget#inputBar{{background:{pal['bg']};"
-            f"border:1px solid {pal['border']}; border-radius:19px;}}"
+            f"border:1.5px solid {pal['brand_line']};"
+            "border-top-left-radius:0px; border-top-right-radius:16px;"
+            "border-bottom-left-radius:16px; border-bottom-right-radius:16px;}}"
         )
         bar = QHBoxLayout(self.input_bar)
-        bar.setContentsMargins(14, 4, 6, 4)
+        bar.setContentsMargins(13, 5, 6, 5)
         bar.setSpacing(4)
         self.input = _Composer()
         self.input.send_requested.connect(self._send)
@@ -1559,16 +1597,30 @@ class ChatPanel(QWidget):
         if not getattr(self, "_shutting_down", False):
             self._set_status(self._status_text)
 
+    def _assistant_display_name(self) -> str:
+        try:
+            from personai.prompts.assistant_identity import assistant_identity
+
+            name = str(assistant_identity().get("name") or "").strip()
+            return name or "桌宠"
+        except Exception:  # noqa: BLE001
+            return "桌宠"
+
     def _set_status(self, text: str) -> None:
         self._status_text = text
         default_model_label = self._model_status_label()
         model_label = self._active_model_label or default_model_label
-        body = f"{text} · {model_label}" if text else ""
+        name = self._assistant_display_name()
+        if hasattr(self, "name_tag"):
+            self.name_tag.setText(f"● {name}")
+        body = f"· {text} · {model_label}" if text else ""
         self.status_label.setText(body)
-        self.status_label.setToolTip(model_label)
+        tooltip = f"{name} · {text or '就绪'}\n当前模型：{model_label}"
+        self.status_label.setToolTip(tooltip)
+        if hasattr(self, "nameplate"):
+            self.nameplate.setToolTip(tooltip)
         if hasattr(self, 'model_btn'):
             self.model_btn.setToolTip(f"默认聊天模型：{default_model_label}\n切换后新一轮对话生效；正在生成的回复继续使用原模型")
-        # 空文本时整个藏起来:否则浮动形态下会在桌面上留一个空的小黑条
         self.status_label.setVisible(bool(body))
 
     def _model_status_label(self) -> str:

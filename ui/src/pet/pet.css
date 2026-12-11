@@ -1,11 +1,14 @@
 :root {
   --pet-bg: #ffffff;
+  --pet-dialog-bg: rgba(255, 255, 255, 0.95);
   --pet-bg-soft: #f4f6fa;
   --pet-hover: #f1f4f9;
   --pet-border: #d8dee8;
   --pet-ink: #181b22;
   --pet-muted: #727a8a;
   --pet-brand: #3b82f6;
+  --pet-brand-ink: #2563eb;
+  --pet-brand-fill: #edf3ff;
   --pet-brand-line: #bfd6fb;
   --pet-badge-bg: rgba(255, 255, 255, 0.93);
 }
@@ -312,51 +315,128 @@ body,
   50% { transform: translateY(-6px) rotate(1.5deg); }
 }
 
-/* 页脚：宽 360px，与立绘间距 6px，两行原版样式（chat_panel.py:484-618） */
+/* 页脚：二次元对话框 / Galgame 铭牌风（骑边铭牌 + 圆形微钮 + 一体化对话底板） */
 .pet-footer {
   pointer-events: auto;
   width: 360px;
   max-width: 100%;
-  padding: 6px 2px 0;
+  padding: 0 2px 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 0;
   z-index: 5;
 }
 
-.pet-status-row {
+.pet-vn-header {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 5px;
-  padding: 0 2px;
+  padding: 0 4px 0 0;
 }
 
-.pet-status-pill {
-  max-width: 182px;
-  color: var(--pet-muted);
-  font-size: 10.5px;
-  line-height: 1.35;
-  background: var(--pet-bg);
-  border: 1px solid var(--pet-border);
-  border-radius: 10px;
-  padding: 2px 9px;
+.pet-nameplate {
+  position: relative;
+  z-index: 2;
+  margin-bottom: -1.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 214px;
+  height: 25px;
+  padding: 0 11px 0 9px;
+  background: var(--pet-brand-fill);
+  border: 1.5px solid var(--pet-brand-line);
+  border-bottom: none;
+  border-radius: 11px 11px 0 0;
+  font-size: 11.5px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.pet-nameplate-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--pet-brand);
+  flex-shrink: 0;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.16);
+}
+
+.pet-nameplate.is-working .pet-nameplate-dot {
+  animation: pet-dot-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes pet-dot-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.3); opacity: 0.55; }
+}
+
+.pet-nameplate-name {
+  color: var(--pet-brand-ink);
+  font-weight: 700;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.pet-nameplate-sep {
+  color: var(--pet-brand-line);
+  font-weight: 700;
+}
+
+.pet-nameplate-state {
+  color: var(--pet-muted);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .pet-status-spacer {
   flex: 1;
 }
 
-.pet-pill-btn {
-  background: var(--pet-bg);
+.pet-vn-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-bottom: 4px;
+}
+
+.pet-icon-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--pet-dialog-bg);
   color: var(--pet-muted);
   border: 1px solid var(--pet-border);
-  border-radius: 11px;
-  padding: 2px 9px;
   font-size: 11px;
-  line-height: 1.45;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.pet-icon-btn:hover,
+.pet-icon-btn.is-active {
+  background: var(--pet-brand-fill);
+  color: var(--pet-brand-ink);
+  border-color: var(--pet-brand-line);
+}
+
+.pet-pill-btn {
+  height: 24px;
+  background: var(--pet-dialog-bg);
+  color: var(--pet-muted);
+  border: 1px solid var(--pet-border);
+  border-radius: 12px;
+  padding: 0 9px;
+  font-size: 11px;
+  line-height: 22px;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -369,7 +449,32 @@ body,
 
 .pet-pill-btn.is-retry {
   color: #d99b26;
+  border-color: rgba(217, 155, 38, 0.45);
   font-weight: 600;
+}
+
+.pet-more-model {
+  padding: 4px 10px 3px;
+  font-size: 10.5px;
+  color: var(--pet-muted);
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pet-dialog-box {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  background: var(--pet-dialog-bg);
+  border: 1.5px solid var(--pet-brand-line);
+  border-radius: 0 16px 16px 16px;
+  padding: 5px 6px 5px 13px;
+  backdrop-filter: blur(14px);
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14);
 }
 
 .pet-more-wrap {
@@ -424,7 +529,7 @@ body,
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
-  padding: 0 4px;
+  padding: 1px 4px 0 0;
 }
 
 .pet-attachment-pill {
@@ -468,15 +573,14 @@ body,
   color: var(--pet-ink);
 }
 
-/* 圆润胶囊输入条（chat_panel.py:574-616） */
+/* 对话底板内部输入行 */
 .pet-input-bar {
   display: flex;
   align-items: center;
   gap: 4px;
-  background: var(--pet-bg);
-  border: 1px solid var(--pet-border);
-  border-radius: 19px;
-  padding: 4px 6px 4px 14px;
+  background: transparent;
+  border: none;
+  padding: 0;
 }
 
 .pet-input-bar textarea {

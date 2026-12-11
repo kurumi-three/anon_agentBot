@@ -174,14 +174,19 @@ function applyThemeVars(theme?: PetThemeSnapshot): void {
   const root = document.documentElement;
   const dark = Boolean(theme?.dark);
   const brand = theme?.brand || (dark ? '#60a5fa' : '#3b82f6');
+  const brandInk = theme?.brandInk || brand;
+  const brandFill = theme?.brandFill || (dark ? '#1f2d46' : '#edf3ff');
   const brandLine = theme?.brandLine || (dark ? '#2e4772' : '#bfd6fb');
   root.style.setProperty('--pet-bg', dark ? '#181b22' : '#ffffff');
+  root.style.setProperty('--pet-dialog-bg', dark ? 'rgba(24, 27, 34, 0.92)' : 'rgba(255, 255, 255, 0.95)');
   root.style.setProperty('--pet-bg-soft', dark ? '#20242e' : '#f4f6fa');
   root.style.setProperty('--pet-hover', dark ? '#252a36' : '#f1f4f9');
   root.style.setProperty('--pet-border', dark ? '#2e3442' : '#d8dee8');
   root.style.setProperty('--pet-ink', dark ? '#eceef4' : '#181b22');
   root.style.setProperty('--pet-muted', dark ? '#868e9f' : '#727a8a');
   root.style.setProperty('--pet-brand', brand);
+  root.style.setProperty('--pet-brand-ink', brandInk);
+  root.style.setProperty('--pet-brand-fill', brandFill);
   root.style.setProperty('--pet-brand-line', brandLine);
   root.style.setProperty('--pet-badge-bg', dark ? 'rgba(23, 25, 31, 0.88)' : 'rgba(255, 255, 255, 0.93)');
 }
@@ -1003,11 +1008,10 @@ export function PetApp() {
     setNotice(null);
   };
 
-  const statusText = working
-    ? '思考中…'
-    : modelLabel
-      ? `就绪 · ${modelLabel}`
-      : '就绪';
+  const shortStatus = working ? '思考中…' : '就绪';
+  const statusTooltip = modelLabel
+    ? `${assistantName} · ${shortStatus}（当前模型：${modelLabel}）`
+    : `${assistantName} · ${shortStatus}`;
 
   const showTopBadge = !chatOpen && (Boolean(badgeToast) || hoverSprite);
 
@@ -1147,186 +1151,204 @@ export function PetApp() {
         </div>
       </div>
 
-      {/* 3. 页脚（完全 1:1 复刻 chat_panel.py：状态胶囊行 + 圆润胶囊输入条 + 拖拽手柄） */}
+      {/* 3. 页脚：二次元对话框 / Galgame 铭牌风（骑边铭牌 + 圆形微钮 + 一体化对话底板） */}
       {chatOpen && (
         <div className="pet-footer" data-pet-ui="1">
-          <div className="pet-status-row">
-            <span className="pet-status-pill" title={statusText}>{statusText}</span>
-            <span className="pet-status-spacer" />
-            {lastFailedText && (
-              <button
-                type="button"
-                className="pet-pill-btn is-retry"
-                onClick={() => void submitMessage(lastFailedText)}
-              >
-                重试
-              </button>
-            )}
-            <button
-              type="button"
-              className="pet-pill-btn"
-              title="显示较早的消息，之后可以在消息区滚动查看"
-              onClick={() => setShowAllHistory(v => !v)}
-            >
-              {showAllHistory ? '↓ 仅最近' : '↑ 展开'}
-            </button>
-            <div className="pet-more-wrap">
-              <button
-                type="button"
-                className="pet-pill-btn"
-                title="工作台续聊、清空与设置"
-                onClick={() => setMoreMenuOpen(v => !v)}
-              >
-                •••
-              </button>
-              {moreMenuOpen && (
-                <div className="pet-more-menu" role="menu">
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      host?.openWorkbench?.(activeSessionRef.current || undefined);
-                    }}
-                  >
-                    在工作台继续对话
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={messages.length === 0 || working}
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      setMessages([]);
-                      setActiveSessionId(null);
-                    }}
-                  >
-                    清空当前对话
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      const next = !halfBodyDock;
-                      setHalfBodyDock(next);
-                      void clientRef.current?.dispatchControl({ half_body_dock: next });
-                    }}
-                  >
-                    {halfBodyDock ? '✓ 半身贴底' : '半身贴底'}
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      host?.setPassthrough?.(!passthroughMode);
-                    }}
-                  >
-                    {passthroughMode ? '✓ 鼠标穿透（靠近半透明）' : '鼠标穿透（靠近半透明）'}
-                  </button>
-                  <div className="pet-more-sep" />
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      host?.openSettings?.('general');
-                    }}
-                  >
-                    设置…
-                  </button>
-                </div>
-              )}
+          <div className="pet-vn-header">
+            <div className={'pet-nameplate' + (working ? ' is-working' : '')} title={statusTooltip}>
+              <span className="pet-nameplate-dot" aria-hidden="true" />
+              <span className="pet-nameplate-name">{assistantName}</span>
+              <span className="pet-nameplate-sep" aria-hidden="true">·</span>
+              <span className="pet-nameplate-state">{shortStatus}</span>
             </div>
-            <button
-              type="button"
-              className="pet-pill-btn"
-              title="收起聊天框，回到全身立绘（双击立绘可再打开）"
-              onClick={() => setChatOpen(false)}
-            >
-              收起
-            </button>
+            <span className="pet-status-spacer" />
+            <div className="pet-vn-actions">
+              {lastFailedText && (
+                <button
+                  type="button"
+                  className="pet-pill-btn is-retry"
+                  onClick={() => void submitMessage(lastFailedText)}
+                >
+                  重试
+                </button>
+              )}
+              <button
+                type="button"
+                className={'pet-icon-btn' + (showAllHistory ? ' is-active' : '')}
+                title={showAllHistory ? '仅显示最近消息' : '展开较早的消息，之后可在消息区滚动查看'}
+                aria-label={showAllHistory ? '仅显示最近消息' : '展开历史消息'}
+                onClick={() => setShowAllHistory(v => !v)}
+              >
+                {showAllHistory ? '↓' : '↑'}
+              </button>
+              <div className="pet-more-wrap">
+                <button
+                  type="button"
+                  className="pet-icon-btn"
+                  title="工作台续聊、模型、穿透与设置"
+                  aria-label="更多操作"
+                  onClick={() => setMoreMenuOpen(v => !v)}
+                >
+                  •••
+                </button>
+                {moreMenuOpen && (
+                  <div className="pet-more-menu" role="menu">
+                    {modelLabel && (
+                      <>
+                        <div className="pet-more-model" title={modelLabel}>当前模型：{modelLabel}</div>
+                        <div className="pet-more-sep" />
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        host?.openWorkbench?.(activeSessionRef.current || undefined);
+                      }}
+                    >
+                      在工作台继续对话
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={messages.length === 0 || working}
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        setMessages([]);
+                        setActiveSessionId(null);
+                      }}
+                    >
+                      清空当前对话
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        const next = !halfBodyDock;
+                        setHalfBodyDock(next);
+                        void clientRef.current?.dispatchControl({ half_body_dock: next });
+                      }}
+                    >
+                      {halfBodyDock ? '✓ 半身贴底' : '半身贴底'}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        host?.setPassthrough?.(!passthroughMode);
+                      }}
+                    >
+                      {passthroughMode ? '✓ 鼠标穿透（靠近半透明）' : '鼠标穿透（靠近半透明）'}
+                    </button>
+                    <div className="pet-more-sep" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        host?.openSettings?.('general');
+                      }}
+                    >
+                      设置…
+                    </button>
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                className="pet-icon-btn"
+                title="收起聊天框，回到全身立绘（双击立绘可再打开）"
+                aria-label="收起对话"
+                onClick={() => setChatOpen(false)}
+              >
+                ×
+              </button>
+            </div>
           </div>
 
-          {pendingAttachments.length > 0 && (
-            <div className="pet-attachment-row">
-              {pendingAttachments.map(att => (
-                <span key={att.id} className="pet-attachment-pill" title={att.name}>
-                  {att.previewUrl && <img src={att.previewUrl} alt={att.name} className="pet-attachment-thumb" />}
-                  <span className="pet-attachment-name">{att.name}</span>
-                  <button
-                    type="button"
-                    className="pet-attachment-remove"
-                    aria-label={`移除 ${att.name}`}
-                    onClick={() => setPendingAttachments(prev => prev.filter(item => item.id !== att.id))}
-                  >
-                    ×
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
+          <div className="pet-dialog-box">
+            {pendingAttachments.length > 0 && (
+              <div className="pet-attachment-row">
+                {pendingAttachments.map(att => (
+                  <span key={att.id} className="pet-attachment-pill" title={att.name}>
+                    {att.previewUrl && <img src={att.previewUrl} alt={att.name} className="pet-attachment-thumb" />}
+                    <span className="pet-attachment-name">{att.name}</span>
+                    <button
+                      type="button"
+                      className="pet-attachment-remove"
+                      aria-label={`移除 ${att.name}`}
+                      onClick={() => setPendingAttachments(prev => prev.filter(item => item.id !== att.id))}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
 
-          <form
-            className="pet-input-bar"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void submitMessage(draft);
-            }}
-          >
-            <textarea
-              ref={inputRef}
-              rows={1}
-              value={draft}
-              onFocus={() => setInputFocused(true)}
-              onBlur={() => setInputFocused(false)}
-              onChange={e => setDraft(e.target.value)}
-              onPaste={(e) => {
-                const items = Array.from(e.clipboardData?.items || []);
-                const imageFiles = items
-                  .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
-                  .map(item => item.getAsFile())
-                  .filter((f): f is File => Boolean(f));
-                if (imageFiles.length > 0) {
-                  e.preventDefault();
-                  void ingestDroppedOrPastedFiles(imageFiles);
-                }
+            <form
+              className="pet-input-bar"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void submitMessage(draft);
               }}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === 'Escape') {
-                  e.preventDefault();
-                  setChatOpen(false);
-                  return;
-                }
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  void submitMessage(draft);
-                }
-              }}
-              placeholder="和你的 AI 搭档说点什么…"
-              disabled={sending}
-            />
-            <button
-              type="button"
-              className="pet-mic-btn"
-              title="语音输入请先在设置中配置语音"
-              onClick={() => host?.openSettings?.('speech')}
-              aria-label="语音输入设置"
             >
-              🎙
-            </button>
-            <button
-              type="submit"
-              className="pet-arrow-send"
-              title="发送（Enter）"
-              disabled={sending || (!draft.trim() && pendingAttachments.length === 0)}
-              aria-label="发送"
-            >
-              ↑
-            </button>
-          </form>
+              <textarea
+                ref={inputRef}
+                rows={1}
+                value={draft}
+                onFocus={() => setInputFocused(true)}
+                onBlur={() => setInputFocused(false)}
+                onChange={e => setDraft(e.target.value)}
+                onPaste={(e) => {
+                  const items = Array.from(e.clipboardData?.items || []);
+                  const imageFiles = items
+                    .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
+                    .map(item => item.getAsFile())
+                    .filter((f): f is File => Boolean(f));
+                  if (imageFiles.length > 0) {
+                    e.preventDefault();
+                    void ingestDroppedOrPastedFiles(imageFiles);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setChatOpen(false);
+                    return;
+                  }
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void submitMessage(draft);
+                  }
+                }}
+                placeholder="和你的 AI 搭档说点什么…"
+                disabled={sending}
+              />
+              <button
+                type="button"
+                className="pet-mic-btn"
+                title="语音输入请先在设置中配置语音"
+                onClick={() => host?.openSettings?.('speech')}
+                aria-label="语音输入设置"
+              >
+                🎙
+              </button>
+              <button
+                type="submit"
+                className="pet-arrow-send"
+                title="发送（Enter）"
+                disabled={sending || (!draft.trim() && pendingAttachments.length === 0)}
+                aria-label="发送"
+              >
+                ↑
+              </button>
+            </form>
+          </div>
 
           <div
             className="pet-resize-handle"
