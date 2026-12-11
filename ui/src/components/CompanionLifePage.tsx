@@ -652,7 +652,7 @@ export function CompanionLifePage({
   const needsCookieHint = vitals && (!vitals.hasSessdata || !vitals.hasBiliJct);
 
   return (
-    <main className="page-scroll companion-life-page" aria-label="日常观察">
+    <main className="page-scroll companion-life-page theme-companion" aria-label="日常观察">
       <div className="life-journal-shell">
         {/* ── Calm Editorial Masthead ── */}
         <header className="life-masthead" aria-label="生命状态抬头卡">

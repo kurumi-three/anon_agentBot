@@ -605,6 +605,41 @@ class ToolFinalizationTest(unittest.TestCase):
             "call-" + str(len(self.requests)), "web_search", {"query": "学习"},
         )])
 
+    def test_deadline_after_tool_progress(self):
+        from personai.providers.provider_transport import RequestDeadlineExceeded
+
+        for outcome in ("resume", "cancel", "twice", "finalize"):
+            with self.subTest(outcome=outcome):
+                self.executed.clear()
+                self.requests.clear()
+                calls = []
+                stopped = False
+
+                def resume(messages, **kwargs):
+                    nonlocal stopped
+                    if not self.executed:
+                        return self.tool_reply(messages, **kwargs)
+                    calls.append([dict(m) for m in messages])
+                    if len(calls) == 1 or outcome == "twice":
+                        stopped = outcome == "cancel"
+                        raise RequestDeadlineExceeded("test timeout")
+                    return ChatCompletionResult(content="finished")
+
+                def run():
+                    return run_tool_loop([{"role": "user", "content": "study"}],
+                        registry=self.registry, complete_fn=resume,
+                        max_rounds=1 if outcome == "finalize" else 3, should_stop=lambda: stopped)
+
+                if outcome in ("resume", "finalize"):
+                    self.assertEqual(run(), "finished")
+                else:
+                    with self.assertRaises(RequestDeadlineExceeded):
+                        run()
+                self.assertEqual(len(self.executed), 1)
+                self.assertEqual(len(calls), 1 if outcome == "cancel" else 2)
+                self.assertEqual(calls[0], calls[-1])
+                self.assertTrue(any(m.get("role") == "tool" for m in calls[-1]))
+
     def test_every_budgeted_round_executes_then_summarizes_once(self):
         for budget in (1, 4):
             with self.subTest(budget=budget):

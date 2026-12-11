@@ -7,8 +7,8 @@ param(
     [switch]$NoZip,
     [switch]$Console,
     # Leave the official plugin packages out of the portable build (core only).
-    # The catalog still ships, so a user can install a separately distributed
-    # personai-plugin-*.zip from the admin page.
+    # The catalog still ships, so the admin page can download matching official
+    # packages on demand or install a local personai-plugin-*.zip.
     [switch]$NoOfficialPlugins
 )
 

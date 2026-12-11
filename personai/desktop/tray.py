@@ -32,6 +32,7 @@ _TOPLEVEL_WINDOW_CHECK_MASK = (
     | Qt.WindowType.WindowTitleHint
     | Qt.WindowType.WindowSystemMenuHint
     | Qt.WindowType.WindowMinimizeButtonHint
+    | Qt.WindowType.WindowMaximizeButtonHint
     | Qt.WindowType.WindowCloseButtonHint
     | Qt.WindowType.WindowStaysOnTopHint
 )
@@ -40,6 +41,7 @@ _TOPLEVEL_WINDOW_DESIRED_FLAGS = (
     | Qt.WindowType.WindowTitleHint
     | Qt.WindowType.WindowSystemMenuHint
     | Qt.WindowType.WindowMinimizeButtonHint
+    | Qt.WindowType.WindowMaximizeButtonHint
     | Qt.WindowType.WindowCloseButtonHint
 )
 
@@ -395,7 +397,9 @@ class TrayController(QObject):
             QSystemTrayIcon.ActivationReason.DoubleClick,
         ):
             from personai.config import is_companion_live2d_enabled
-            if not getattr(self._pet, "click_passthrough", False) and not is_companion_live2d_enabled():
+            if not getattr(self._pet, "click_passthrough", False) and (
+                not is_companion_live2d_enabled() or (self._pet.isHidden() and not self._pet.has_loaded_model)
+            ):
                 self._open_task_canvas()
                 return
             self._open_chat()

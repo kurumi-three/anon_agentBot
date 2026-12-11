@@ -659,10 +659,26 @@ def tool_web_search(
     return result if result is not None else _ok(f"搜到结果但都被域名门控挡掉了（query={query!r}）。")
 
 
+def _search_subject(query: str) -> str:
+    """Honor a quoted subject or the subject of a simple Chinese news query."""
+    quoted = re.search(r'["“]([^"”]+)["”]', query)
+    if quoted:
+        return quoted.group(1).strip()
+    match = re.fullmatch(
+        r"([\u3400-\u9fff]{2,12})(?:\s+(?:\d{4}年?|最新消息|最新动态|近况|新作|动态|新闻|消息))+",
+        query.strip(),
+    )
+    return match.group(1) if match else ""
+
+
 def _format_search_results(
     raw_results: list[dict], query: str, cfg: WebAccessConfig, limit: int, allow_fetch: bool, *, source: str = "",
 ) -> Optional[ToolResult]:
     lines = [f"{source} 搜索 {query!r} 的结果：" if source else f"搜索 {query!r} 的结果："]
+    subject = "" if source == "GitHub" else _search_subject(query)
+    # Some names have spaces between characters in titles and snippets.
+    needle = re.sub(r"\s+", "", subject.casefold())
+    off_topic = False
     shown = 0
     for item in raw_results:
         if shown >= limit:
@@ -680,16 +696,21 @@ def _format_search_results(
         body = str(item.get("body") or item.get("snippet") or "").strip()
         if len(body) > 300:
             body = body[:300] + "…"
+        if needle and not any(needle in re.sub(r"\s+", "", field.casefold()) for field in (title, body)):
+            off_topic = True
+            continue
         shown += 1
         lines.append(f"\n[{shown}] {title}\n    {href}")
         if body:
             lines.append(f"    {body}")
 
     if shown == 0:
+        if off_topic:
+            return _ok(f"没有找到标题或摘要提到「{subject}」的可用来源。可换用原名、别名或官方公告检索。")
         return None
 
     if allow_fetch:
-        lines.append("\n提示：需要细节时用 web_fetch 读上面某个链接的正文。")
+        lines.append("\n以上仅为搜索摘要。需要细节时用 web_fetch 读原文；涉及人物死讯、病因等说法时，逐项核对本人、所属机构或可靠媒体的报道。")
     else:
         lines.append("\n以上仅为搜索摘要，未读取网页全文。资料足够时直接汇总并附来源链接；"
                      "确有缺口再针对缺失信息搜索，不将摘要说成已核实全文。")
@@ -712,7 +733,7 @@ def web_search_spec() -> ToolSpec:
         parameters={
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "搜索关键词。查开源项目时填项目名称"},
+                "query": {"type": "string", "description": "搜索关键词。查人物消息时可用双引号标出全名，检索别名时另查。查开源项目时填项目名称"},
                 "source": {
                     "type": "string",
                     "enum": ["web", "github"],

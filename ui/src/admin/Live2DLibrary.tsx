@@ -389,7 +389,7 @@ export function Live2DLibrary({
         apply(
           value,
           enabled
-            ? '已开启 Live2D 动态立绘渲染，桌面桌宠已恢复显示。'
+            ? '已开启 Live2D 渲染，桌面会在皮套加载成功后显示桌宠。'
             : '已关闭 Live2D 渲染并隐藏桌面桌宠（工作台与托盘照常运行，已选模型已保留，随时可重新开启）。',
         );
       }
@@ -550,7 +550,7 @@ export function Live2DLibrary({
               <strong>默认几何桌宠</strong>
               <span className="live2d-active-pill">使用中</span>
             </div>
-            <small className="muted">轻量内置占位形象；导入或启用下方任一 Live2D 模型即可切换为动态立绘。</small>
+            <small className="muted">启动时桌宠保持隐藏。可在托盘选择“打开桌宠”显示几何形象，或在此选择 Live2D 模型。</small>
           </div>
           <StageControlDrawer
             companion={data?.companion}

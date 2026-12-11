@@ -129,7 +129,7 @@ describe('plugin config modal and schema UI', () => {
       data={{
         core: [{ id: 'builtin.memory', name: '记忆与对话召回', description: '管理 Markdown 长期记忆与过往对话检索。', state: 'running', running: true, error: '' }],
         official: [{
-          id: 'builtin.gal', title: '游戏陪玩', version: '0.3.0', installed: false, onDisk: false, bundled: true,
+          id: 'builtin.gal', title: '游戏陪玩', version: '0.3.0', installed: false, onDisk: false, bundled: true, installable: true,
           archive: 'personai-plugin-gal-0.3.0.zip', load: 'not-installed', reason: '', source: '', restartPending: false,
           lifecycle: { state: 'disabled', error: '' }, warnings: [], data: [],
         }],

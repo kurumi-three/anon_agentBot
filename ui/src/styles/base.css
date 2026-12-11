@@ -149,6 +149,8 @@ body,
 
 body {
   overflow: hidden;
+  /* 只给底色。环境光画在 .app-shell 上（见 shell.css 的说明），这里不能再叠一层渐变，
+     否则会出现两层背景互相覆盖、并且让外壳透明化——那会让合成层排到 iframe 浮层之上。 */
   background: var(--bg);
   color: var(--ink);
   font-family: 'Segoe UI Variable Text', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI', sans-serif;

@@ -347,10 +347,10 @@ class ApplicationPluginService:
                 self._removed.discard(plugin_id)  # still installed: it may run again
             raise
 
-    def install_official(self, plugin_id: str) -> dict:
-        """Install the package shipped with the app; effective after a restart."""
+    def install_official(self, plugin_id: str, *, should_stop=lambda: False) -> dict:
+        """Install from the bundle or official release; effective after a restart."""
         from personai.plugins import official_install
-        return self._installed(official_install.install_bundled(plugin_id))
+        return self._installed(official_install.install_available(plugin_id, should_stop=should_stop))
 
     def install_official_file(self, path) -> dict:
         """Install an official package zip the user picked."""
@@ -416,7 +416,15 @@ class ApplicationPluginService:
                 # Removed in this run: the startup verdict was about files
                 # that are no longer there.
                 status = {**status, 'load': 'not-installed', 'reason': ''}
+            lacking = official.missing_requirement(entry) if entry else ''
+            installable = entry is not None and not lacking and status['load'] != 'unavailable'
+            if not installable:
+                reason = (f'当前程序构建缺少 {lacking}，请使用包含该功能的程序包' if lacking
+                          else status['reason'] or '当前程序构建不包含此扩展，请使用包含该功能的程序包')
+                status = {**status, 'load': 'unavailable', 'reason': reason}
+                pending = False
             rows.append({**status,
+                         'installable': bool(installable),
                          'title': entry.title if entry else status['name'],
                          'version': entry.version if entry else '',
                          'onDisk': bool(disk),

@@ -102,7 +102,7 @@ def run() -> int:
     from .agent.harness import HarnessRuntime
     from .config import is_companion_live2d_enabled
     pet = PetWindow(harness=HarnessRuntime())
-    if is_companion_live2d_enabled():
+    if pet.has_loaded_model:
         pet.show()
 
     # GUI 线程卡死看门狗:桌宠是置顶窗口,主线程一卡,它盖住的那片屏幕
@@ -288,6 +288,8 @@ def run() -> int:
     QTimer.singleShot(400, _start_services)
     if first_run_pending:
         QTimer.singleShot(900, tray._open_web_admin)
+    elif not pet.has_loaded_model and is_companion_live2d_enabled():
+        QTimer.singleShot(0, tray._open_task_canvas)
     QTimer.singleShot(1400, _warm_interactive_surfaces)
     QTimer.singleShot(2800, _start_vision_watcher)
 

@@ -467,6 +467,10 @@ class PetWindow(QWidget):
                 _log.warning(f"立绘构建失败，使用占位外观：{e}")
         return PetPlaceholder(*args)
 
+    @property
+    def has_loaded_model(self) -> bool:
+        return bool(getattr(self.sprite, "loaded", False))
+
     def _wire_sprite_signals(self, sprite: QWidget) -> None:
         touch_sig = getattr(sprite, "touch_reacted", None)
         if touch_sig is not None:
@@ -511,6 +515,7 @@ class PetWindow(QWidget):
         right = geo.right()
         bottom = geo.bottom()
 
+        had_model = self.has_loaded_model
         old = self.sprite
         old_timer = getattr(old, "_timer", None)
         if old_timer is not None:
@@ -550,7 +555,7 @@ class PetWindow(QWidget):
             if self._chat_visible:
                 self.set_chat_visible(False)
             self.hide()
-        elif not was_enabled:
+        elif self.has_loaded_model and (not was_enabled or (not had_model and self._visibility_revision == 0)):
             self.show()
             self.raise_()
 

@@ -1,6 +1,29 @@
-import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { Writable } from 'node:stream';
+import { createElement, type ReactElement } from 'react';
+import { renderToPipeableStream } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+
+function renderWithSuspense(element: ReactElement): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    const writable = new Writable({
+      write(chunk, _encoding, callback) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        callback();
+      },
+    });
+    const { pipe } = renderToPipeableStream(element, {
+      onAllReady() {
+        pipe(writable);
+      },
+      onError(err) {
+        reject(err);
+      },
+    });
+    writable.on('finish', () => resolve(Buffer.concat(chunks).toString('utf-8')));
+    writable.on('error', reject);
+  });
+}
 import { createSpaceRegistry } from './registry';
 import { registerBuiltinPages, type SpacePagesContext } from './builtin';
 import { emptySnapshot } from '../lib/snapshot';
@@ -72,7 +95,7 @@ describe('space registry', () => {
     expect(value.settingsSections().map(section => section.adminPage)).toEqual(['general', 'models', 'speech', 'vision']);
   });
 
-  it('renders registered page bodies through the registry, not id conditionals', () => {
+  it('renders registered page bodies through the registry, not id conditionals', async () => {
     const value = registry();
     for (const id of ['workspace', 'archive']) {
       expect(value.page(id)?.layout).toBe('conversation');
@@ -80,15 +103,15 @@ describe('space registry', () => {
     }
 
     const tasks = value.page('tasks')?.render?.(context());
-    expect(renderToStaticMarkup(createElement('div', null, tasks)))
+    expect(await renderWithSuspense(createElement('div', null, tasks)))
       .toContain('aria-label="定时委托"');
   });
 
-  it('passes shell actions and readiness into pages without pages knowing the shell', () => {
+  it('passes shell actions and readiness into pages without pages knowing the shell', async () => {
     const value = registry();
-    const offline = renderToStaticMarkup(createElement('div', null,
+    const offline = await renderWithSuspense(createElement('div', null,
       value.page('tasks')?.render?.(context({ bridge: null }))));
-    const online = renderToStaticMarkup(createElement('div', null,
+    const online = await renderWithSuspense(createElement('div', null,
       value.page('tasks')?.render?.(context({ bridge: {} as never }))));
     // 页面只拿到布尔式就绪语义，不自己判断连接对象
     expect(offline).toContain('disabled');

@@ -632,15 +632,13 @@ def resources(kind):
     return {'items': rows, 'revision': admin_store.revision(rows)}
 
 
-def _official_action(action, body):
-    """Official plugin packages (decision 0014). Changes take effect after a
-    restart; packages come only from the app or a zip the user picks, and are
-    accepted only when they match the catalog."""
+def _official_action(action, body, should_stop):
+    """Install catalog-verified official packages; changes need a restart."""
     from personai.plugins.official import OfficialPackageError
     from personai.services.plugin_host_service import get_application_plugins
     try:
         if action == 'official.install':
-            result = get_application_plugins().install_official(body.id)
+            result = get_application_plugins().install_official(body.id, should_stop=should_stop)
         elif action == 'official.install_file':
             result = get_application_plugins().install_official_file(Path(body.path))
         elif action == 'official.uninstall':
@@ -649,6 +647,8 @@ def _official_action(action, body):
             removed = get_application_plugins().delete_official_data(body.id)['removed']
             return {'message': '已删除插件数据：' + ('、'.join(removed) if removed else '没有可删除的文件'),
                     'removed': removed}
+    except InterruptedError as exc:
+        raise JobCancelled(str(exc)) from None
     except OfficialPackageError as exc:
         raise ValueError(str(exc)) from None
     verb = '已卸载' if action == 'official.uninstall' else '已安装'
@@ -661,7 +661,7 @@ def perform(body, should_stop=lambda: False):
                   'official.uninstall', 'official.delete_data'} and not body.confirmed:
         raise ValueError('请先确认该操作。')
     if action.startswith('official.'):
-        return _official_action(action, body)
+        return _official_action(action, body, should_stop)
     if action == 'pack.toggle':
         from personai.plugins import pack_loader
         with settings_store._settings_lock:
@@ -980,7 +980,7 @@ def register(router, success, operation, sanitizer):
         if body.action in {'plugin.disable', 'plugin.trust', 'speech.cancel', 'skill.toggle', 'skill.save', 'skill.delete'}:
             return success(request, {'state': 'completed', 'result': sanitizer(operation(perform, body))})
         return success(request, operation(jobs.start, lambda stop: perform(body, stop), sanitizer,
-                                          cancel_on_return=body.action != 'plugin.upgrade_local'))
+                                          cancel_on_return=body.action not in {'plugin.upgrade_local', 'official.install'}))
 
     @router.get('/jobs/{job_id}')
     def job(job_id: str, request: Request):

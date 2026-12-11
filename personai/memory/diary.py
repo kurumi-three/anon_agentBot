@@ -174,7 +174,7 @@ def collect_material(day: str) -> dict[str, list[str]]:
             src = str(obs.get("source") or "").strip()
             react = str(obs.get("reaction") or "").strip()
             if src or react:
-                material["reflections"].append(f"冲浪随感（{src}）：{react}"[:220])
+                material["reflections"].append(f"观看感受（来源叙述待核实，{src}）：{react}"[:220])
     except Exception:  # noqa: BLE001
         _log.warning("日记取冲浪观察素材失败", exc_info=True)
 

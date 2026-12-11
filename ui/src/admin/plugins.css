@@ -738,4 +738,331 @@
   .dsh-inv-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+  .dsh-mod-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
+
+/* ══ Module cards: the card navigates, the detail page holds the controls ══ */
+.dsh-mod-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.dsh-mod-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  overflow: hidden;
+  transition: border-color .16s ease, background-color .16s ease;
+}
+
+.dsh-mod-card:hover {
+  border-color: var(--input-border);
+}
+
+.dsh-mod-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  padding: 14px 16px 10px;
+  border: 0;
+  /* 必须显式归零：后台全局 button 带 --radius-pill（999px），不覆盖的话
+     hover 的底色会变成一个药丸形，和卡片的 14px 圆角对不上。卡片 overflow:hidden 会裁边角。 */
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dsh-mod-main:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+  border-color: transparent;
+}
+
+.dsh-mod-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dsh-mod-name {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.dsh-mod-desc {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.dsh-mod-glyph {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--subtle);
+  color: var(--muted);
+  opacity: .7;
+  transition: color .16s ease, transform .16s ease;
+}
+
+.dsh-mod-glyph.lg {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+}
+
+.dsh-mod-card:hover .dsh-mod-glyph {
+  color: var(--accent);
+  transform: scale(1.08);
+}
+
+.dsh-mod-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px 12px;
+  flex-wrap: wrap;
+}
+
+.dsh-mod-state {
+  font-size: 12px;
+  color: var(--secondary);
+}
+
+.dsh-mod-action {
+  margin-left: auto;
+}
+
+/* ══ Needs attention: one row, or a summary that opens the list ══ */
+.dsh-attention {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--subtle);
+  overflow: hidden;
+}
+
+.dsh-attention-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  flex-wrap: wrap;
+}
+
+.dsh-attention-row + .dsh-attention-row {
+  border-top: 1px solid var(--border);
+}
+
+.dsh-attention-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dsh-attention-title {
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.dsh-attention-detail {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.dsh-attention-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.dsh-attention-summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dsh-attention-faces {
+  display: flex;
+  flex: none;
+}
+
+.dsh-attention-face {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--secondary);
+}
+
+.dsh-attention-face + .dsh-attention-face {
+  margin-left: -8px;
+}
+
+.dsh-attention-chevron {
+  flex: none;
+  display: inline-flex;
+  color: var(--muted);
+  transition: transform .16s ease;
+}
+
+.dsh-attention-chevron.open {
+  transform: rotate(180deg);
+}
+
+.dsh-attention-list {
+  border-top: 1px solid var(--border);
+}
+
+/* ══ Module detail page ══ */
+.dsh-mod-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding-top: 4px;
+}
+
+.dsh-mod-head-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dsh-mod-head-copy h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.dsh-mod-head-copy p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.dsh-mod-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.dsh-mod-tabs {
+  display: flex;
+  gap: 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.dsh-mod-tabs button {
+  padding: 8px 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.dsh-mod-tabs button.active {
+  color: var(--ink);
+  border-bottom-color: var(--accent);
+}
+
+.dsh-mod-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.dsh-mod-diag {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dsh-mod-facts {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.dsh-mod-facts > div {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+}
+
+.dsh-mod-facts dt {
+  flex: none;
+  width: 110px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.dsh-mod-facts dd {
+  margin: 0;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.dsh-mod-danger {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--danger-bg);
+  border-radius: 14px;
+  background: var(--danger-bg);
+  flex-wrap: wrap;
+}
+
+.dsh-mod-danger-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12.5px;
+}
+
+.dsh-mod-danger-copy strong {
+  font-weight: 500;
+  color: var(--danger);
+}
+

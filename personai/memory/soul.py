@@ -401,11 +401,12 @@ def evolve_soul(
         if len(_strip_empty_shell(assembled)) > MAX_SOUL_PROMPT_CHARS:
             raise ValueError(f"人格正文超出 {MAX_SOUL_PROMPT_CHARS} 字，请精简后再更新。")
         if assembled == doc["content"]:
-            return read_soul_document()
+            return {**read_soul_document(), "changed": False}
         if not has_citation:
             raise ValueError("本次修订请至少引用一条现存手记作为依据；只沿用现有人格时无需更新。")
         note = scrub_pii(str(reason or "基于观察手记自主演化"))[:140]
-        return write_soul_document(assembled, reason=note, _verified_citations=True)
+        saved = write_soul_document(assembled, reason=note, _verified_citations=True)
+        return {**saved, "changed": True}
 
 
 def reset_soul(*, clear_observations: bool = False) -> dict[str, Any]:
@@ -578,10 +579,11 @@ def format_journal_for_agent(*, limit: int = 15) -> str:
     if not obs:
         parts.append("- 暂无观察手记。观看视频、阅读弹幕与评论后，可调用 `record_observation` 记下你的真实感受。")
     else:
+        parts.append("手记保存的是观看体验。复盘时提取表达与偏好；涉及现实人物的遭遇及动机须另查原始出处。")
         for idx, item in enumerate(obs, 1):
             block = (
                 f"{idx}. **[{item['createdAt']}] {item['source']}**（手记编号 {item['id']}）\n"
-                f"   - 观察：{item['summary']}\n"
+                f"   - 来源内容（手记转述）：{item['summary']}\n"
                 f"   - 我的好恶与共鸣：{item['reaction']}"
             )
             if item["expressionNote"]:

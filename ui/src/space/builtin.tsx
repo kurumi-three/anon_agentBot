@@ -6,13 +6,19 @@
  *
  * 工作台与全部记录复用外壳组装的会话主体，并声明会话同步生命周期。
  */
-import type { ReactNode } from 'react';
+import { lazy, Suspense, type ReactNode } from 'react';
 import type { AgentSessionCard, Snapshot } from '../types';
 import type { TaskBridgeClient } from '../bridge';
-import { CompanionLifePage } from '../components/CompanionLifePage';
-import { TasksPage } from '../components/TasksPage';
 import { spacePages } from './pages';
 import { createSpaceRegistry, type SpaceRegistry } from './registry';
+
+// 二级页面按需加载，不进工作台首包。
+const CompanionLifePage = lazy(() =>
+  import('../components/CompanionLifePage').then(m => ({ default: m.CompanionLifePage })));
+const TasksPage = lazy(() =>
+  import('../components/TasksPage').then(m => ({ default: m.TasksPage })));
+
+const pageFallback = <div className="page-loading" aria-busy="true">加载中…</div>;
 
 /** 外壳交给页面的上下文：只含页面需要的读模型与动作，不含内部状态。 */
 export interface SpacePagesContext {
@@ -60,6 +66,7 @@ export function registerBuiltinPages(registry: SpaceRegistry<SpacePagesContext>)
     order: 10,
     badge: 'tasks',
     render: (context) => context.taskComposer || (
+      <Suspense fallback={pageFallback}>
       <TasksPage
         bridge={context.bridge}
         tasks={context.snapshot.tasks}
@@ -72,6 +79,7 @@ export function registerBuiltinPages(registry: SpaceRegistry<SpacePagesContext>)
         onApplySnapshot={context.applySnapshot}
         onNotice={context.setMessage}
       />
+      </Suspense>
     ),
   });
 
@@ -83,6 +91,7 @@ export function registerBuiltinPages(registry: SpaceRegistry<SpacePagesContext>)
     group: 'more',
     order: 10,
     render: (context) => (
+      <Suspense fallback={pageFallback}>
       <CompanionLifePage
         bridge={context.bridge}
         assistantName={context.snapshot.assistant?.name || 'anon'}
@@ -92,6 +101,7 @@ export function registerBuiltinPages(registry: SpaceRegistry<SpacePagesContext>)
         onApplySnapshot={context.applySnapshot}
         onNotice={context.setMessage}
       />
+      </Suspense>
     ),
   });
 

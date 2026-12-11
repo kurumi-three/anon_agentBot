@@ -1,11 +1,9 @@
 """Installing, updating and removing official plugin packages (decision 0014).
 
-Packages come from the app only, never from a download: the zips that ship
-with it (``packages/official/`` next to the program; ``build/official-plugins/``
-in a source checkout, made by ``tools/official_plugins.py --package``) or a zip
-the user picks in the admin page. Either way a zip is accepted only when its
-SHA-256 equals the catalog's for that plugin; anything else is refused, so a
-non-official package cannot be installed this way.
+Packages use a bundled zip when available. An explicit install may download
+from this project's versioned GitHub Release when the bundle is absent.
+Local zip imports are also supported. Every source must match the catalog's
+SHA-256 and file list before installation.
 
 What is installed is recorded in ``plugins/official/state.json`` under the
 data directory. A version directory counts only once the state names it, so a
@@ -24,10 +22,15 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import zipfile
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
+import httpx
+
+from personai.common.http_tls import verified_ssl_context
 from personai.common.log import get_logger
 from personai.common.storage import atomic_write_json, read_json
 from personai.config import get_app_root, get_personai_dir
@@ -36,12 +39,14 @@ from personai.plugins.official import (
     OfficialPackageError,
     is_link,
     load_catalog,
+    missing_requirement,
     normalized,
 )
 
 _log = get_logger("plugins.official_install")
 
 MAX_ZIP_BYTES = 8_000_000
+RELEASE_DOWNLOADS = "https://github.com/kurumi-three/anon_agentBot/releases/download"
 STATE_FILE = "state.json"
 _lock = threading.RLock()
 
@@ -142,7 +147,7 @@ def _extract(data: bytes, entry: CatalogEntry, target: Path) -> None:
             destination.write_bytes(content)
 
 
-def install_bytes(data: bytes, *, expected_id: str = "") -> dict:
+def install_bytes(data: bytes, *, expected_id: str = "", should_stop=lambda: False) -> dict:
     """Install (or update to) the official package in ``data``. Returns
     {"id", "version", "restart": True}. On any failure nothing changes: the
     new version is written to a staging directory and becomes current only by
@@ -152,6 +157,8 @@ def install_bytes(data: bytes, *, expected_id: str = "") -> dict:
     if expected_id and entry.plugin_id != expected_id:
         raise OfficialPackageError("所选插件包不是要安装的插件")
     with _lock:
+        if should_stop():
+            raise InterruptedError("已取消扩展安装")
         base = base_dir()
         if is_link(base) or (base.exists() and not base.is_dir()):
             raise OfficialPackageError("插件安装目录无效")
@@ -163,6 +170,8 @@ def install_bytes(data: bytes, *, expected_id: str = "") -> dict:
         staging = Path(tempfile.mkdtemp(prefix=".install-", dir=plugin_dir))
         try:
             _extract(data, entry, staging / "package")
+            if should_stop():
+                raise InterruptedError("已取消扩展安装")
             if target.exists() or is_link(target):
                 # Same version present (an earlier, possibly damaged install):
                 # move it aside first so the rename below cannot fail half way.
@@ -195,6 +204,49 @@ def install_bundled(plugin_id: str) -> dict:
     if path is None:
         raise OfficialPackageError("本程序没有随附这个插件包；可在管理页选择单独下载的插件包安装")
     return install_bytes(_read_zip(path), expected_id=plugin_id)
+
+
+def _download_zip(entry: CatalogEntry, should_stop) -> bytes:
+    url = f"{RELEASE_DOWNLOADS}/v{quote(entry.version, safe='')}/{quote(entry.archive, safe='')}"
+    deadline = time.monotonic() + 60
+    data = bytearray()
+    try:
+        with httpx.Client(verify=verified_ssl_context(), follow_redirects=True,
+                          timeout=httpx.Timeout(15, connect=10)) as client:
+            with client.stream("GET", url) as response:
+                if response.status_code == 404:
+                    raise OfficialPackageError("当前版本的扩展包尚未发布，请稍后重试或从本地文件安装")
+                response.raise_for_status()
+                for chunk in response.iter_bytes():
+                    if should_stop():
+                        raise InterruptedError("已取消扩展下载")
+                    if time.monotonic() >= deadline:
+                        raise OfficialPackageError("扩展下载超时，请检查网络后重试")
+                    if len(data) + len(chunk) > MAX_ZIP_BYTES:
+                        raise OfficialPackageError("下载的插件包过大，已停止安装")
+                    data.extend(chunk)
+    except httpx.HTTPError as exc:
+        if should_stop():
+            raise InterruptedError("已取消扩展下载") from exc
+        raise OfficialPackageError("扩展下载失败，请检查网络后重试，也可从本地文件安装") from exc
+    return bytes(data)
+
+
+def install_available(plugin_id: str, *, should_stop=lambda: False) -> dict:
+    """User-requested install from the bundle or the matching official release."""
+    entry = load_catalog().get(plugin_id)
+    if entry is None:
+        raise OfficialPackageError("当前程序构建不支持这个扩展，请使用包含该功能的程序包")
+    lacking = missing_requirement(entry)
+    if lacking:
+        raise OfficialPackageError(f"当前程序构建缺少 {lacking}，请使用包含该功能的程序包")
+    if should_stop():
+        raise InterruptedError("已取消扩展安装")
+    path = bundled_zip(entry)
+    data = _read_zip(path) if path is not None else _download_zip(entry, should_stop)
+    if should_stop():
+        raise InterruptedError("已取消扩展安装")
+    return install_bytes(data, expected_id=plugin_id, should_stop=should_stop)
 
 
 def install_file(path: Path) -> dict:

@@ -1,3 +1,6 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AdminClient } from './api';
@@ -11,10 +14,25 @@ vi.mock('./common', async importOriginal => ({
 const client = new AdminClient('test-only');
 
 const base: OfficialPlugin = {
-  id: 'builtin.gal', title: '游戏陪玩', version: '0.3.0', installed: true, onDisk: true, bundled: true,
+  id: 'builtin.gal', title: '游戏陪玩', version: '0.3.0', installed: true, onDisk: true, bundled: true, installable: true,
   archive: 'personai-plugin-gal-0.3.0.zip', load: 'loaded', reason: '', source: 'installed', restartPending: false,
   lifecycle: { state: 'running', error: '' }, warnings: [], data: [],
 };
+
+const mount = async (node: React.ReactNode) => {
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  await act(async () => root.render(node));
+  return { host, root };
+};
+const click = async (host: HTMLElement, find: (b: HTMLButtonElement) => boolean) => {
+  const button = Array.from(host.querySelectorAll('button')).find(find);
+  if (!button) throw new Error('button not found');
+  await act(async () => button.click());
+};
+const openDetail = (host: HTMLElement, title: string) =>
+  click(host, b => b.getAttribute('aria-label') === `${title} 详情`);
+const openTab = (host: HTMLElement, label: string) => click(host, b => b.getAttribute('role') === 'tab' && b.textContent === label);
 
 describe('official plugin cards', () => {
   beforeEach(() => { fixture.values = {}; });
@@ -29,11 +47,19 @@ describe('official plugin cards', () => {
     expect(html).toContain('运行中');
   });
 
-  it('has no warning badge when the self-check is clean', () => {
+  it('keeps uninstall out of the card and puts it on the detail page', async () => {
     fixture.values['/resources/official-plugins'] = { items: [base] };
     const html = renderToStaticMarkup(<OfficialPlugins client={client} />);
     expect(html).not.toContain('环境提示');
-    expect(html).toContain('>卸载</button>');
+    expect(html).not.toContain('>卸载</button>');
+    const { host, root } = await mount(<OfficialPlugins client={client} />);
+    try {
+      await openDetail(host, '游戏陪玩');
+      expect(host.textContent).toContain('卸载这个扩展');
+      expect(Array.from(host.querySelectorAll('button')).some(b => b.textContent === '卸载')).toBe(true);
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 
   it('collapses uninstalled extensions under available details with install and local-file options', () => {
@@ -45,33 +71,112 @@ describe('official plugin cards', () => {
     expect(html).toContain('可安装的功能扩展（2 个）');
     expect(html).toContain('>安装</button>');
     expect(html).toContain('从本地文件安装');
-    expect(html).toContain('本程序没有随附这个扩展包');
+    expect(html).toContain('>下载安装</button>');
   });
 
-  it('offers deleting kept data only after uninstall', () => {
+  it('explains a download install on the detail page, not on the card', async () => {
+    fixture.values['/resources/official-plugins'] = { items: [
+      { ...base, installed: false, onDisk: false, bundled: false, load: 'not-installed' }] };
+    expect(renderToStaticMarkup(<OfficialPlugins client={client} />)).not.toContain('自动下载与当前版本匹配');
+    const { host, root } = await mount(<OfficialPlugins client={client} />);
+    try {
+      await openDetail(host, '游戏陪玩');
+      await openTab(host, '诊断');
+      expect(host.textContent).toContain('自动下载与当前版本匹配的官方扩展包');
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('disables installation when this build cannot run the extension', async () => {
+    fixture.values['/resources/official-plugins'] = { items: [
+      { ...base, installed: false, onDisk: false, bundled: false, installable: false,
+        load: 'unavailable', reason: '当前程序构建缺少扩展依赖' }] };
+    const html = renderToStaticMarkup(<OfficialPlugins client={client} />);
+    expect(html).toContain('disabled="">下载安装</button>');
+    expect(html).not.toContain('自动下载与当前版本匹配');
+    const { host, root } = await mount(<OfficialPlugins client={client} />);
+    try {
+      await openDetail(host, '游戏陪玩');
+      await openTab(host, '诊断');
+      expect(host.textContent).toContain('当前程序构建缺少扩展依赖');
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('downloads from the install button, reports failure and allows retry', async () => {
+    fixture.values['/resources/official-plugins'] = { items: [
+      { ...base, installed: false, onDisk: false, bundled: false, load: 'not-installed' }] };
+    const request = vi.spyOn(client, 'request')
+      .mockResolvedValueOnce({ state: 'failed', error: '网络暂时不可用' })
+      .mockResolvedValueOnce({ state: 'completed', result: { message: '已安装，重启 PersonAI 后生效。' } });
+    const { host, root } = await mount(<OfficialPlugins client={client} />);
+    try {
+      const installButton = () => Array.from(host.querySelectorAll('button')).find(b => b.textContent === '下载安装')!;
+      await act(async () => installButton().click());
+      expect(request).toHaveBeenCalledWith('/actions', 'POST', { action: 'official.install', id: base.id });
+      expect(host.textContent).toContain('网络暂时不可用');
+      expect(installButton().disabled).toBe(false);
+      await act(async () => installButton().click());
+      expect(host.textContent).toContain('已安装，重启 PersonAI 后生效。');
+      expect(host.textContent).not.toContain('网络暂时不可用');
+    } finally {
+      await act(async () => root.unmount());
+      request.mockRestore();
+    }
+  });
+
+  it('offers deleting kept data only after uninstall, on the detail page', async () => {
     fixture.values['/resources/official-plugins'] = { items: [
       { ...base, id: 'builtin.qq', title: 'QQ 连接', installed: false, onDisk: false, load: 'not-installed',
         lifecycle: { state: 'disabled', error: '' }, data: ['qq-channel.json', 'qq-channel.db'] }] };
-    const html = renderToStaticMarkup(<OfficialPlugins client={client} />);
-    expect(html).toContain('删除插件数据'); expect(html).toContain('qq-channel.json');
+    expect(renderToStaticMarkup(<OfficialPlugins client={client} />)).not.toContain('删除插件数据');
+    const { host, root } = await mount(<OfficialPlugins client={client} />);
+    try {
+      await openDetail(host, 'QQ 连接');
+      expect(host.textContent).toContain('删除插件数据');
+      expect(host.textContent).toContain('qq-channel.json');
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 
-  it('shows why a rejected install is invalid, without a restart hint', () => {
+  it('puts a rejected install in the attention bar with its reason and a repair', () => {
     fixture.values['/resources/official-plugins'] = { items: [
       { ...base, id: 'builtin.qq', title: 'QQ 连接', load: 'rejected', reason: '文件与官方目录不符：plugin.py',
         lifecycle: { state: 'disabled', error: '' } }] };
     const html = renderToStaticMarkup(<OfficialPlugins client={client} />);
+    expect(html).toContain('dsh-attention');
     expect(html).toContain('安装内容无效'); expect(html).toContain('文件与官方目录不符');
     expect(html).not.toContain('重启后生效');
     // Repair in place from the shipped package (same version, files replaced).
-    expect(html).toContain('>重新安装</button>'); expect(html).toContain('>卸载</button>');
+    expect(html).toContain('>重新安装</button>');
+    expect(html).not.toContain('>卸载</button>');
   });
 
-  it('offers no repair without a shipped package or once a reinstall is pending', () => {
+  it('collapses several broken extensions into one summary that opens the list', async () => {
+    fixture.values['/resources/official-plugins'] = { items: [
+      { ...base, id: 'builtin.qq', title: 'QQ 连接', load: 'rejected', reason: '缺少文件：bursts.py' },
+      { ...base, id: 'builtin.bilibili', title: 'B站深度互动', load: 'rejected', reason: '文件与官方目录不符：package.py' }] };
+    const { host, root } = await mount(<OfficialPlugins client={client} />);
+    try {
+      expect(host.textContent).toContain('2 项需要处理');
+      expect(host.textContent).toContain('影响：QQ 连接、B站深度互动');
+      expect(host.textContent).not.toContain('缺少文件：bursts.py');
+      await click(host, b => b.className === 'dsh-attention-summary');
+      expect(host.textContent).toContain('缺少文件：bursts.py');
+      expect(host.textContent).toContain('文件与官方目录不符：package.py');
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('allows downloading a repair and hides repair once a reinstall is pending', () => {
     const rejected = { ...base, id: 'builtin.qq', title: 'QQ 连接', load: 'rejected', reason: 'x',
       lifecycle: { state: 'disabled', error: '' } };
     fixture.values['/resources/official-plugins'] = { items: [{ ...rejected, bundled: false }] };
-    expect(renderToStaticMarkup(<OfficialPlugins client={client} />)).not.toContain('>重新安装</button>');
+    expect(renderToStaticMarkup(<OfficialPlugins client={client} />)).toContain('>重新安装</button>');
     fixture.values['/resources/official-plugins'] = { items: [{ ...rejected, restartPending: true }] };
     expect(renderToStaticMarkup(<OfficialPlugins client={client} />)).not.toContain('>重新安装</button>');
   });
@@ -92,16 +197,27 @@ describe('official plugin cards', () => {
     expect(officialState({ ...base, lifecycle: { state: 'disabled', error: '' } }).label).toBe('已安装，未启用');
   });
 
-  it('shows a direct configure button when a loaded official plugin declares a page', () => {
+  it('opens the declared page only from the detail view of a loaded plugin', async () => {
     fixture.values['/resources/official-plugins'] = { items: [
       base,
       { ...base, id: 'builtin.qq', title: 'QQ 连接', restartPending: true },
     ] };
-    const html = renderToStaticMarkup(<OfficialPlugins client={client} pluginPages={[
+    const pages = [
       { id: 'gal', owner: 'builtin.gal', group: 'system', label: '游戏陪玩', title: '游戏陪玩', description: '', settings: 'gal', panels: [], statusText: {} },
       { id: 'qq', owner: 'builtin.qq', group: 'system', label: '外部连接', title: '外部连接 · QQ', description: '', settings: 'qq', panels: [], statusText: {} },
-    ]} />);
-    expect(html.match(/>配置<\/button>/g)).toHaveLength(1);
-    expect(html).not.toContain('data-plugin-config');
+    ];
+    const listHtml = renderToStaticMarkup(<OfficialPlugins client={client} pluginPages={pages} />);
+    expect(listHtml).not.toContain('data-plugin-config');
+    const { host, root } = await mount(<OfficialPlugins client={client} pluginPages={pages} />);
+    try {
+      await openDetail(host, '游戏陪玩');
+      expect(host.querySelector('[data-plugin-config="gal"]')).not.toBeNull();
+      await click(host, b => b.textContent === '返回');
+      await openDetail(host, 'QQ 连接');
+      expect(host.querySelector('[data-plugin-config]')).toBeNull();
+      expect(host.textContent).toContain('重启桌宠后即可展开配置');
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 });

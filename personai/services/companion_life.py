@@ -16,7 +16,7 @@ from personai.common.log import get_logger
 from personai.learning import bilibili_surf
 from personai.memory import diary, soul
 from personai.prompts.assistant_identity import assistant_identity
-from personai.workspace import scheduled_tasks, task_service
+from personai.workspace import task_service
 
 _log = get_logger("services.companion_life")
 
@@ -88,31 +88,6 @@ def _active_surf_session() -> tuple[bool, str, str]:
     return False, (any_active[0] if any_active else ""), (any_active[1] if any_active else "")
 
 
-def _find_surf_schedule() -> Optional[dict[str, Any]]:
-    try:
-        jobs = scheduled_tasks.list_enriched_jobs(seed_if_missing=False)
-    except Exception:  # noqa: BLE001
-        return None
-    for job in jobs:
-        action = job.get("action") if isinstance(job.get("action"), dict) else {}
-        if _matches_surf_text(job.get("name"), action.get("title"), action.get("desc")):
-            return job
-    return None
-
-
-def _migrate_legacy_surf_job() -> None:
-    """Retire any legacy rigid `interval` Bilibili surf job into the organic Bio-Clock engine."""
-    legacy = _find_surf_schedule()
-    if not legacy or not legacy.get("id"):
-        return
-    was_on = bool(legacy.get("enabled"))
-    scheduled_tasks.remove_job(str(legacy["id"]))
-    if was_on:
-        cur = bilibili_surf.get_bio_clock_state()
-        if not cur["enabled"]:
-            bilibili_surf.save_bio_clock_settings(enabled=True)
-
-
 def _is_busy_with_user(*, now: Optional[datetime] = None) -> bool:
     """Return True if any session is actively running or the user chatted within the last 6 min."""
     current = now or datetime.now().astimezone()
@@ -167,7 +142,6 @@ def _launch_background_surf_session() -> str:
 
 def maybe_tick_bio_surf(*, coordinator: Any = None, now: Optional[datetime] = None) -> bool:
     """30-second bio-clock heartbeat: respects active hours, daily cap, random jitter & user-busy deferral."""
-    _migrate_legacy_surf_job()
     current = now or datetime.now().astimezone()
     bio = bilibili_surf.get_bio_clock_state(now=current)
     if not bio["enabled"]:
@@ -409,7 +383,6 @@ def companion_life_snapshot() -> dict[str, Any]:
 
     mood, share_urge = _display_vitals(raw_vitals, today_obs, len(draft_comments))
 
-    _migrate_legacy_surf_job()
     is_surfing, active_sid, active_title = _active_surf_session()
     bio = bilibili_surf.get_bio_clock_state()
     if bio["enabled"] and not bio["nextSurfAt"]:
@@ -492,7 +465,6 @@ def trigger_bili_surf_now(*, coordinator: Any = None) -> dict[str, Any]:
 
 def enable_auto_bili_surf(*, every_minutes: int = 180) -> dict[str, Any]:
     """Enable the organic Bio-Clock autonomous surf schedule."""
-    _migrate_legacy_surf_job()
     min_m = max(30, min(int(every_minutes * 0.65) if every_minutes else 90, 360))
     max_m = max(min_m + 30, min(int(every_minutes * 1.15) if every_minutes else 200, 480))
     bio = bilibili_surf.save_bio_clock_settings(

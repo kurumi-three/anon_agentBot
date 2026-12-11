@@ -142,7 +142,7 @@
 
 /* Branded sidebar header, unified top search & compact navigation */
 .space-nav {
-  background: var(--fill-soft);
+  background: color-mix(in srgb, var(--fill-soft) 84%, transparent);
   border-right: 1px solid var(--line);
 }
 .space-nav .space-brand {
@@ -348,20 +348,20 @@
 }
 .space-nav-item {
   position: relative;
-  min-height: 34px;
+  min-height: 36px;
   padding: 6px 10px;
   margin: 1px 0;
   gap: 9px;
   font-size: var(--font-sm);
-  border-radius: var(--radius-sm);
+  border-radius: 8px;
   border: 1px solid transparent;
 }
 .space-nav-item.active {
   background: var(--panel);
-  border-color: var(--line);
+  border-color: transparent;
   color: var(--ink);
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  font-weight: 500;
+  box-shadow: none;
 }
 .space-nav-item.active svg {
   color: var(--brand-ink);
@@ -369,7 +369,7 @@
 }
 [data-theme='dark'] .space-nav-item.active {
   background: var(--panel-soft);
-  border-color: var(--line-strong);
+  border-color: transparent;
   box-shadow: none;
 }
 .space-nav-history {
@@ -533,19 +533,17 @@
 }
 
 /* Single light topbar & transient floating status toast */
+/* 顶栏不用 backdrop-filter：全宽元素加模糊会提升合成层，Qt WebEngine 重绘时
+   可能排到 iframe 浮层（设置面板）之上，把浮层盖掉一块。半透明纯色已经够用。 */
 .space-main .topbar.space-topbar {
   min-height: 50px;
   padding: 8px 20px;
   gap: 10px;
   background: var(--panel-translucent-strong);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--line);
 }
 .space-main .topbar.space-topbar.is-minimal {
   background: transparent;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
   border-bottom-color: transparent;
 }
 .space-toast {
@@ -597,8 +595,6 @@
 /* Elevated chat header (standalone fallback) & floating jump-to-latest pill */
 .space-conversation .chat-head {
   background: var(--panel-translucent-strong);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--line);
 }
 .new-message-jump {
@@ -631,27 +627,33 @@
 
 /* Centered welcome stage for new conversations */
 .space-conversation .new-conversation {
-  background: var(--panel);
+  background: transparent;
 }
 .space-conversation .new-conversation .chat-pane,
 .space-conversation .new-conversation .composer {
   background: transparent;
 }
+.welcome-head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
 .welcome-badge {
-  width: 48px;
-  height: 48px;
-  border-radius: 14px;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
   display: grid;
   place-items: center;
-  margin-bottom: 4px;
+  flex: none;
   background: var(--brand-fill);
   color: var(--brand-ink);
   border: 1px solid var(--brand-line);
 }
 .space-conversation .welcome-title {
-  font-size: 25px;
-  font-weight: 650;
-  letter-spacing: -0.02em;
+  font-size: 26px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
 }
 .space-conversation .welcome-copy {
   font-size: var(--font-sm);
@@ -662,7 +664,7 @@
   flex-wrap: wrap;
   justify-content: center;
   gap: 8px;
-  margin-top: 8px;
+  margin-top: 12px;
 }
 .welcome-starter {
   border: 1px solid var(--line);

@@ -34,6 +34,11 @@
   --brand-soft: #dce8fe;
   --brand-line: #bfd6fb;
   --brand-ink: #1d4ed8;
+
+  /* —— 环境光：背景上很淡的品牌色光晕，两个入口共用，不引入图片 —— */
+  --ambient-brand: color-mix(in srgb, var(--brand) 13%, transparent);
+  --ambient-accent: color-mix(in srgb, var(--brand-accent) 10%, transparent);
+  --ambient-blur: 14px;
 }
 
 [data-theme='dark'],

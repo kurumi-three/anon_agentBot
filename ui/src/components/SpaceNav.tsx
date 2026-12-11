@@ -156,7 +156,7 @@ export function SpaceNav({
     <div className="space-nav-head">
       <button className="space-brand" onClick={() => onNavigate('workspace')} aria-label="PersonAI 工作台">
         <span className="space-brand-mark"><SpaceIcon name="workspace" size={20} /></span>
-        <span className="space-brand-text"><strong>PersonAI</strong><small>个人工作助手</small></span>
+        <span className="space-brand-text"><strong>PersonAI</strong></span>
       </button>
       <button type="button" className="space-icon-button space-nav-settings-top" title="设置" aria-label="设置"
         onClick={() => onSettings(settingsPage || 'general')}>

@@ -391,6 +391,8 @@ class _ReplyPreview:
         if self._shown:
             self._reset()
             self._shown = 0
+        self._whitespace = ""
+        self._hold_markup = False
 
     def finish(self, reply: str) -> None:
         if self._emit and len(reply) > self._shown:
@@ -476,7 +478,7 @@ def run_tool_loop_with_fallback(
     """工具环 + 统一兜底:chat_panel 与 chat_api runtime 共用的编排入口。
 
     工具协议失败时至多一次无工具收尾，保留已执行结果与追加要求。
-    网络/超时、鉴权、限流和服务端 HTTP 故障直接上报，不另发同线路兜底。
+    有工具成功后，模型请求达到总时限可带原回执续试一次；网络错误不触发无工具兜底。
     plain_stream 必须只返回完整文本，不直接向 UI 发 delta；统一校验后发布。
     收尾失败、证据写入失败与取消均不触发再次请求或工具重放。
     """
@@ -1079,6 +1081,24 @@ def run_tool_loop(
     failed_rounds = 0
     web_search_rounds = 0
     web_search_calls = 0
+    has_tool_result = False
+    retried_deadline = False
+
+    def request_with_receipts(send, *, reset_stream=None):
+        nonlocal retried_deadline
+        try:
+            return send()
+        except RequestDeadlineExceeded:
+            if not has_tool_result or retried_deadline or stopped():
+                raise
+            retried_deadline = True
+            if reset_stream:
+                reset_stream()
+            if stopped():
+                raise
+            _log.warning("工具结果已保留，本次模型请求超时，自动续试一次")
+        return send()
+
     round_indices = itertools.count() if max_rounds is None else range(max_rounds + int(can_ask))
     for round_idx in round_indices:
         _current_round.set(round_idx)
@@ -1120,7 +1140,15 @@ def run_tool_loop(
                     request_messages[0]["content"] = str(request_messages[0].get("content") or "") + "\n\n" + _SYNTAX_RETRY
                 else:
                     request_messages.insert(0, {"role": "system", "content": _SYNTAX_RETRY})
-            result = invoke(request_messages, **options)
+            def reset_stream(_preview=preview, _round_idx=round_idx):
+                _preview.clear()
+                if on_reasoning is not None:
+                    on_reasoning(_round_idx, "", True)
+
+            result = request_with_receipts(
+                lambda _invoke=invoke, _msgs=request_messages, _opts=options: _invoke(_msgs, **_opts),
+                reset_stream=reset_stream,
+            )
         except (ToolEvidenceError, ToolBudgetReached):
             preview.clear()
             if on_reasoning is not None:
@@ -1271,6 +1299,7 @@ def run_tool_loop(
                 web_search_calls = 0
                 working = _without_legacy_advice(working)
                 working.extend(deferred)
+            has_tool_result = has_tool_result or any_success
             failed_rounds = 0 if any_success or deferred else failed_rounds + 1
             if max_failed_rounds and failed_rounds >= max_failed_rounds:
                 raise ToolNoProgress(f"tool_no_progress: 连续 {failed_rounds} 轮工具调用全部失败，已暂停。"
@@ -1313,12 +1342,12 @@ def run_tool_loop(
     if pause_on_budget and max_rounds is not None and reason == "已达到本次工具请求轮数上限，但已经拿到的工具结果仍然有效。":
         raise ToolBudgetReached(max_rounds, working)
 
-    def invoke(final_messages):
+    def invoke_final(final_messages):
         if stream_fn is not None:
             return _buffered_stream(stream_fn, final_messages, should_stop=should_stop, **skw)
         return complete_fn(final_messages, **ckw)
 
     return _final_answer(
-        working, registry=registry, invoke=invoke, reason=reason,
+        working, registry=registry, invoke=lambda msgs: request_with_receipts(lambda: invoke_final(msgs)), reason=reason,
         on_delta=on_delta, should_stop=should_stop, syntax_review=syntax_review,
     )
