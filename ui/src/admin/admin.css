@@ -242,9 +242,12 @@ legend { padding: 0 6px; }
 .section-tab:hover:not(:disabled) { color: var(--ink); background: transparent; }
 .section-tab.active { color: var(--ink); background: var(--surface); font-weight: 600; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06); }
 
-.subpage-back { margin: 0 0 14px; }
+.subpage-back { margin: 0 0 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .subpage-back-btn { min-height: 29px; padding: 4px 12px; border: 1px solid var(--border); border-radius: var(--radius-pill); background: transparent; color: var(--secondary); font-size: 12.5px; }
 .subpage-back-btn:hover:not(:disabled) { color: var(--ink); background: var(--subtle); }
+.subpage-plugin-switcher { display: inline-flex; align-items: center; gap: 8px; margin: 0; font-size: var(--font-xs); }
+.subpage-plugin-select { width: auto; min-width: 150px; max-width: 240px; min-height: 29px; padding: 4px 10px; border: 1px solid var(--border); border-radius: var(--radius-pill); background: var(--subtle); color: var(--ink); font-size: 12.5px; cursor: pointer; }
+.subpage-plugin-select:hover { border-color: var(--input-border); background: var(--hover); }
 .subpage-inline-entry { margin-top: 12px; }
 
 .settings-feedback { margin-bottom: 16px; display: flex; align-items: center; }

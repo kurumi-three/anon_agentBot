@@ -55,7 +55,7 @@ describe('management navigation', () => {
     expect(petTopTabs.map(page => page.id)).toEqual(['appearance', 'speech', 'vision']);
   });
 
-  it('routes system-group plugin pages into plugins as top tabs right after skills', () => {
+  it('routes plugin pages as subpages under plugins so top tabs stay bounded', () => {
     expect(resolvePage('qq')).toBe('general');
     const qq: PluginPage = { id: 'qq', owner: 'builtin.qq', group: 'system', label: '外部连接', title: '外部连接 · QQ',
       description: '', settings: 'qq', panels: ['qq-emoji'], statusText: {} };
@@ -65,9 +65,9 @@ describe('management navigation', () => {
     expect(sectionFor('addon-memory', nav).id).toBe('plugins');
     const plugins = nav.find(section => section.id === 'plugins')!.pages;
     const system = nav.find(section => section.id === 'system')!.pages;
-    expect(plugins).toContainEqual({ id: 'qq', label: '外部连接', keywords: '外部连接 · QQ' });
-    // Installed official plugin pages appear directly to the right of Skills in top tabs
-    expect(plugins.filter(page => !page.parent).map(page => page.id)).toEqual(['plugins', 'skills', 'qq', 'bilibili', 'addon-memory']);
+    expect(plugins).toContainEqual({ id: 'qq', label: '外部连接', parent: 'plugins', keywords: '外部连接 · QQ' });
+    // Top pill bar stays permanently bounded to core tabs no matter how many plugins are installed
+    expect(plugins.filter(page => !page.parent).map(page => page.id)).toEqual(['plugins', 'skills']);
     expect(system.some(page => page.id === 'qq')).toBe(false);
     expect(resolvePage('qq', nav)).toBe('qq');
     expect(resolvePage('bilibili', nav)).toBe('bilibili');

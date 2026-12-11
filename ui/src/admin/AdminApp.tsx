@@ -385,6 +385,21 @@ export function AdminApp({ token, logout }: { token: string; logout: () => void 
           </div>}
           {parentPage && <div className="subpage-back">
             <button type="button" className="subpage-back-btn" onClick={() => navigate(parentPage.id)}>← 返回{parentPage.label}</button>
+            {pluginPage && pluginPages.length > 1 && (
+              <label className="subpage-plugin-switcher">
+                <span className="muted">切换插件</span>
+                <select
+                  aria-label="切换插件配置页"
+                  className="subpage-plugin-select"
+                  value={pluginPage.id}
+                  onChange={event => navigate(event.target.value)}
+                >
+                  {pluginPages.map(item => (
+                    <option key={item.id} value={item.id}>{item.title || item.label}</option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>}
           <div key={page} id={'panel-' + page} data-admin-page={page}>{body}</div>
         </div>
