@@ -32,7 +32,6 @@ const click = async (host: HTMLElement, find: (b: HTMLButtonElement) => boolean)
 };
 const openDetail = (host: HTMLElement, title: string) =>
   click(host, b => b.getAttribute('aria-label') === `${title} 详情`);
-const openTab = (host: HTMLElement, label: string) => click(host, b => b.getAttribute('role') === 'tab' && b.textContent === label);
 
 describe('official plugin cards', () => {
   beforeEach(() => { fixture.values = {}; });
@@ -74,14 +73,13 @@ describe('official plugin cards', () => {
     expect(html).toContain('>下载安装</button>');
   });
 
-  it('explains a download install on the detail page, not on the card', async () => {
+  it('explains a download install inside the expanded card, not when collapsed', async () => {
     fixture.values['/resources/official-plugins'] = { items: [
       { ...base, installed: false, onDisk: false, bundled: false, load: 'not-installed' }] };
     expect(renderToStaticMarkup(<OfficialPlugins client={client} />)).not.toContain('自动下载与当前版本匹配');
     const { host, root } = await mount(<OfficialPlugins client={client} />);
     try {
       await openDetail(host, '游戏陪玩');
-      await openTab(host, '诊断');
       expect(host.textContent).toContain('自动下载与当前版本匹配的官方扩展包');
     } finally {
       await act(async () => root.unmount());
@@ -98,7 +96,6 @@ describe('official plugin cards', () => {
     const { host, root } = await mount(<OfficialPlugins client={client} />);
     try {
       await openDetail(host, '游戏陪玩');
-      await openTab(host, '诊断');
       expect(host.textContent).toContain('当前程序构建缺少扩展依赖');
     } finally {
       await act(async () => root.unmount());
@@ -197,7 +194,7 @@ describe('official plugin cards', () => {
     expect(officialState({ ...base, lifecycle: { state: 'disabled', error: '' } }).label).toBe('已安装，未启用');
   });
 
-  it('opens the declared page only from the detail view of a loaded plugin', async () => {
+  it('expands the declared config in place inside a loaded PluginCard without leaving the list', async () => {
     fixture.values['/resources/official-plugins'] = { items: [
       base,
       { ...base, id: 'builtin.qq', title: 'QQ 连接', restartPending: true },
@@ -212,7 +209,8 @@ describe('official plugin cards', () => {
     try {
       await openDetail(host, '游戏陪玩');
       expect(host.querySelector('[data-plugin-config="gal"]')).not.toBeNull();
-      await click(host, b => b.textContent === '返回');
+      // Sibling cards remain visible right below in the same accordion list (no back button needed).
+      expect(host.querySelector('[data-plugin="builtin.qq"]')).not.toBeNull();
       await openDetail(host, 'QQ 连接');
       expect(host.querySelector('[data-plugin-config]')).toBeNull();
       expect(host.textContent).toContain('重启桌宠后即可展开配置');

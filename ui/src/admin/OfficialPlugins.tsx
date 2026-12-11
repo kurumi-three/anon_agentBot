@@ -46,7 +46,7 @@ export function OfficialPlugins({ client, pluginPages = [], query = '', onNaviga
   const [fileOpen, setFileOpen] = useState(false);
   const [path, setPath] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
-  const [tab, setTab] = useState<'config' | 'diagnostics'>('config');
+  const [diagOpenId, setDiagOpenId] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<string[]>([]);
   const [attentionOpen, setAttentionOpen] = useState(false);
 
@@ -79,12 +79,24 @@ export function OfficialPlugins({ client, pluginPages = [], query = '', onNaviga
   const attentionRows = rows.filter(row => ATTENTION_TONES.has(officialState(row).tone) && !dismissed.includes(row.id));
   const activeRows = rows.filter(row => row.onDisk || row.restartPending);
   const availableRows = rows.filter(row => !row.onDisk && !row.restartPending);
-  const openRow = openId ? rows.find(row => row.id === openId) : undefined;
 
   const installLabel = (row: OfficialPlugin) => (row.load === 'outdated' ? '更新' : row.bundled ? '安装' : '下载安装');
   const canRepair = (row: OfficialPlugin) => row.installable && !row.restartPending && (row.load === 'rejected' || row.load === 'outdated');
   const repairLabel = (row: OfficialPlugin) => (row.load === 'outdated' ? '更新' : '重新安装');
   const detailOf = (row: OfficialPlugin) => (!row.restartPending && row.reason ? row.reason : officialState(row).label);
+
+  const toggleCard = (id: string) => {
+    setOpenId(prev => {
+      const next = prev === id ? null : id;
+      if (next !== diagOpenId) setDiagOpenId(null);
+      return next;
+    });
+  };
+
+  const openDiagnostics = (id: string) => {
+    setOpenId(id);
+    setDiagOpenId(id);
+  };
 
   const uninstall = async (row: OfficialPlugin) => {
     const ok = await confirmAction({
@@ -119,7 +131,7 @@ export function OfficialPlugins({ client, pluginPages = [], query = '', onNaviga
             onClick={() => void run({ action: 'official.install', id: row.id })}>{repairLabel(row)}</button>
         ) : (
           <button type="button" className="dsh-ghost-btn"
-            onClick={() => { setOpenId(row.id); setTab('diagnostics'); }}>查看</button>
+            onClick={() => openDiagnostics(row.id)}>查看</button>
         )}
         <button type="button" className="dsh-ghost-btn subtle-danger"
           onClick={() => setDismissed(prev => (prev.includes(row.id) ? prev : [...prev, row.id]))}>忽略</button>
@@ -149,32 +161,6 @@ export function OfficialPlugins({ client, pluginPages = [], query = '', onNaviga
     </section>;
   };
 
-  const renderCard = (row: OfficialPlugin) => {
-    const state = officialState(row);
-    const installable = !row.onDisk && !row.restartPending;
-    return <article className="dsh-mod-card" key={row.id} data-plugin={row.id}>
-      <button type="button" className="dsh-mod-main" aria-label={`${row.title} 详情`}
-        onClick={() => { setOpenId(row.id); setTab('config'); }}>
-        <span className="dsh-mod-copy">
-          <span className="dsh-mod-name">{row.title}</span>
-          <span className="dsh-mod-desc">{descriptionOf(row) || `${row.id} · v${row.version}`}</span>
-        </span>
-        <span className="dsh-mod-glyph" aria-hidden="true"><Icon name="plugins" size={22} /></span>
-      </button>
-      <div className="dsh-mod-foot">
-        <span className={'plugin-status-dot ' + state.tone} aria-hidden="true" />
-        <span className="dsh-mod-state">{state.label}</span>
-        {row.warnings.map(warning => (
-          <span key={warning.code} className="status-badge warn" title={warning.message} data-warning={warning.code}>环境提示</span>
-        ))}
-        {installable && (
-          <button type="button" className="dsh-ghost-btn primary dsh-mod-action" disabled={busy || !row.installable}
-            onClick={() => void run({ action: 'official.install', id: row.id })}>{installLabel(row)}</button>
-        )}
-      </div>
-    </article>;
-  };
-
   const renderDiagnostics = (row: OfficialPlugin) => <div className="dsh-mod-diag">
     <dl className="dsh-mod-facts">
       <div><dt>模块标识</dt><dd><code>{row.id}</code></dd></div>
@@ -189,140 +175,162 @@ export function OfficialPlugins({ client, pluginPages = [], query = '', onNaviga
     {!row.installable && !row.reason && <p className="muted">当前程序构建不包含此扩展，请使用包含该功能的程序包。</p>}
   </div>;
 
-  const renderDetail = (row: OfficialPlugin) => {
+  const renderDangerRow = (row: OfficialPlugin) => {
+    if (!row.onDisk && !row.data.length) return null;
+    return <div className="dsh-pcard-manage-row">
+      <div className="dsh-pcard-manage-copy">
+        <strong>{row.onDisk ? '卸载这个扩展' : '删除扩展数据'}</strong>
+        <span className="muted">
+          {row.onDisk
+            ? '会立即停止并收起配置面板，文件将移除，重启后彻底退出进程。聊天记录与记忆不受影响。'
+            : `将删除：${row.data.join('、')}。聊天记录与记忆不会删除，此操作不能撤销。`}
+        </span>
+      </div>
+      {row.onDisk ? (
+        <button type="button" className="dsh-ghost-btn subtle-danger" disabled={busy} onClick={() => void uninstall(row)}>卸载</button>
+      ) : (
+        <button type="button" className="dsh-ghost-btn subtle-danger" disabled={busy || row.installed || !row.data.length}
+          onClick={() => void deleteData(row)}>删除插件数据</button>
+      )}
+    </div>;
+  };
+
+  /** DSH-style single-column PluginCard: expands in place without leaving the page. */
+  const renderCard = (row: OfficialPlugin) => {
     const state = officialState(row);
+    const isOpen = openId === row.id;
+    const installable = !row.onDisk && !row.restartPending;
     const configPage = row.load === 'loaded' && !row.restartPending
       ? pluginPages.find(page => page.owner === row.id)
       : undefined;
-    const needsAttention = ATTENTION_TONES.has(state.tone) && !dismissed.includes(row.id);
-    return <section className="dsh-plugin-group" aria-label={row.title}>
-      <div className="dsh-group-bar">
-        <div className="dsh-group-bar-title">
-          <button type="button" className="dsh-ghost-btn" onClick={() => setOpenId(null)}>返回</button>
-        </div>
-        <div className="dsh-group-bar-actions">
-          <button type="button" className="dsh-ghost-btn" disabled={busy} onClick={resource.reload}>刷新</button>
-        </div>
-      </div>
-      <ResourceStatus {...resource} />
-      {message && <Notice error={failed}>{message}</Notice>}
-      {needsAttention && <section className="dsh-attention" aria-label="需要处理">{attentionRow(row)}</section>}
+    const hasInlineConfig = Boolean(configPage);
+    const diagExpanded = diagOpenId === row.id || !hasInlineConfig || row.warnings.length > 0;
+    const toggleLabel = isOpen ? '收起' : hasInlineConfig ? '配置' : '详情';
 
-      <header className="dsh-mod-head">
-        <span className="dsh-mod-glyph lg" aria-hidden="true"><Icon name="plugins" size={26} /></span>
-        <div className="dsh-mod-head-copy">
-          <h3>{row.title}</h3>
-          <p className="muted">{descriptionOf(row) || '官方功能扩展'}</p>
-          <p className="dsh-mod-meta">
-            <span className={'plugin-status-dot ' + state.tone} aria-hidden="true" />
-            {row.id} · v{row.version} · {state.label}
-          </p>
-        </div>
-      </header>
+    return (
+      <article className={'dsh-pcard' + (isOpen ? ' is-open' : '')} key={row.id} data-plugin={row.id}>
+        <div className="dsh-pcard-header-row">
+          <button
+            type="button"
+            className="dsh-pcard-head-trigger"
+            aria-expanded={isOpen}
+            onClick={() => toggleCard(row.id)}
+          >
+            <div className="dsh-pcard-head-main">
+              <div className="dsh-pcard-title-row">
+                <span className="dsh-pcard-name">{row.title}</span>
+                <span className={'status-badge ' + state.tone}>
+                  {state.tone === 'good' && <i className="plugin-live-dot" aria-hidden="true" />}
+                  {state.label}
+                </span>
+                {row.warnings.map(warning => (
+                  <span key={warning.code} className="status-badge warn" title={warning.message} data-warning={warning.code}>环境提示</span>
+                ))}
+              </div>
+              <span className="dsh-pcard-desc">{descriptionOf(row) || `${row.id} · v${row.version}`}</span>
+            </div>
+          </button>
 
-      <div className="dsh-mod-tabs" role="tablist" aria-label="扩展详情">
-        <button type="button" role="tab" aria-selected={tab === 'config'} className={tab === 'config' ? 'active' : ''}
-          onClick={() => setTab('config')}>配置</button>
-        <button type="button" role="tab" aria-selected={tab === 'diagnostics'} className={tab === 'diagnostics' ? 'active' : ''}
-          onClick={() => setTab('diagnostics')}>诊断</button>
-      </div>
-
-      {tab === 'config' ? (
-        configPage ? (
-          <div className="dsh-pcard-body" data-plugin-config={configPage.id}>
-            <ConfigPage
-              key={configPage.id}
-              client={client}
-              section={configPage.settings}
-              title={configPage.title}
-              description={configPage.description}
-              panels={configPage.panels}
-              statusText={configPage.statusText}
-              embedded
-              compactHeader
-              onOpenStandalone={onNavigate ? () => onNavigate(configPage.id) : undefined}
-              onChanged={() => {
-                resource.reload();
-                onChanged?.();
-              }}
-            />
-          </div>
-        ) : (
-          <div className="dsh-mod-empty">
-            {row.restartPending ? (
-              <Notice>扩展刚完成安装，重启桌宠后即可展开配置。</Notice>
-            ) : row.load === 'loaded' ? (
-              <p className="muted">这个扩展没有可配置的选项。</p>
-            ) : (
-              <>
-                <Notice error={row.load === 'rejected'}>插件未加载，配置已停用。修复后重启即可恢复。</Notice>
-                {canRepair(row) && (
-                  <button type="button" className="dsh-ghost-btn primary" disabled={busy}
-                    onClick={() => void run({ action: 'official.install', id: row.id })}>{repairLabel(row)}</button>
-                )}
-                {!row.onDisk && !row.restartPending && (
-                  <button type="button" className="dsh-ghost-btn primary" disabled={busy || !row.installable}
-                    onClick={() => void run({ action: 'official.install', id: row.id })}>{installLabel(row)}</button>
-                )}
-              </>
+          <div className="dsh-pcard-trailing">
+            {installable && (
+              <button type="button" className="dsh-ghost-btn primary" disabled={busy || !row.installable}
+                onClick={() => void run({ action: 'official.install', id: row.id })}>{installLabel(row)}</button>
             )}
+            {canRepair(row) && (
+              <button type="button" className="dsh-ghost-btn primary" disabled={busy}
+                onClick={() => void run({ action: 'official.install', id: row.id })}>{repairLabel(row)}</button>
+            )}
+            <button
+              type="button"
+              className={'dsh-pcard-disclosure' + (isOpen ? ' is-open' : '')}
+              aria-label={`${row.title} 详情`}
+              aria-expanded={isOpen}
+              onClick={() => toggleCard(row.id)}
+            >
+              <span>{toggleLabel}</span>
+              <Icon name="chevronDown" size={13} />
+            </button>
           </div>
-        )
-      ) : renderDiagnostics(row)}
-
-      <div className="dsh-mod-danger">
-        <div className="dsh-mod-danger-copy">
-          <strong>{row.onDisk ? '卸载这个扩展' : '删除扩展数据'}</strong>
-          <span className="muted">
-            {row.onDisk
-              ? '会立即停止并收起配置面板，文件将移除，重启后彻底退出进程。聊天记录与记忆不受影响。'
-              : `将删除：${row.data.join('、')}。聊天记录与记忆不会删除，此操作不能撤销。`}
-          </span>
         </div>
-        {row.onDisk ? (
-          <button type="button" className="dsh-ghost-btn subtle-danger" disabled={busy} onClick={() => void uninstall(row)}>卸载</button>
-        ) : (
-          <button type="button" className="dsh-ghost-btn subtle-danger" disabled={busy || row.installed || !row.data.length}
-            onClick={() => void deleteData(row)}>删除插件数据</button>
+
+        {isOpen && (
+          <div className="dsh-pcard-body">
+            {configPage ? (
+              <div data-plugin-config={configPage.id}>
+                <ConfigPage
+                  key={configPage.id}
+                  client={client}
+                  section={configPage.settings}
+                  title={configPage.title}
+                  description={configPage.description}
+                  panels={configPage.panels}
+                  statusText={configPage.statusText}
+                  embedded
+                  compactHeader
+                  onOpenStandalone={onNavigate ? () => onNavigate(configPage.id) : undefined}
+                  onChanged={() => {
+                    resource.reload();
+                    onChanged?.();
+                  }}
+                />
+              </div>
+            ) : (
+              <div className="dsh-mod-empty">
+                {row.restartPending ? (
+                  <Notice>扩展刚完成安装，重启桌宠后即可展开配置。</Notice>
+                ) : row.load === 'loaded' ? (
+                  <p className="muted">这个扩展没有可配置的选项。</p>
+                ) : (
+                  <Notice error={row.load === 'rejected'}>
+                    {row.onDisk ? '插件未加载，配置已停用。修复后重启即可恢复。' : '扩展尚未安装，点击右上角按钮安装后即可配置。'}
+                  </Notice>
+                )}
+              </div>
+            )}
+
+            <details className="dsh-card-fold dsh-pcard-diag-fold" open={diagExpanded}>
+              <summary>运行信息与管理 · {row.id} · v{row.version}</summary>
+              <div className="dsh-card-fold-body dsh-pcard-diag-body">
+                {renderDiagnostics(row)}
+                {renderDangerRow(row)}
+              </div>
+            </details>
+          </div>
         )}
-      </div>
-    </section>;
+      </article>
+    );
   };
 
   return (
     <section className="dsh-plugin-group" aria-label="功能扩展">
-      {openRow ? renderDetail(openRow) : (
-        <>
-          <div className="dsh-group-bar">
-            <div className="dsh-group-bar-title">
-              <h3>功能扩展</h3>
-              <span>已启用或可原位展开配置的官方模块</span>
-            </div>
-            <div className="dsh-group-bar-actions">
-              <button type="button" className="dsh-ghost-btn" disabled={busy} onClick={() => setFileOpen(true)}>从本地文件安装</button>
-              <button type="button" className="dsh-ghost-btn" disabled={busy} onClick={resource.reload}>刷新</button>
-            </div>
-          </div>
+      <div className="dsh-group-bar">
+        <div className="dsh-group-bar-title">
+          <h3>功能扩展</h3>
+          <span>点击卡片即可原地展开配置，无需跳转页面</span>
+        </div>
+        <div className="dsh-group-bar-actions">
+          <button type="button" className="dsh-ghost-btn" disabled={busy} onClick={() => setFileOpen(true)}>从本地文件安装</button>
+          <button type="button" className="dsh-ghost-btn" disabled={busy} onClick={resource.reload}>刷新</button>
+        </div>
+      </div>
 
-          <ResourceStatus {...resource} />
-          {message && <Notice error={failed}>{message}</Notice>}
-          {renderAttention()}
+      <ResourceStatus {...resource} />
+      {message && <Notice error={failed}>{message}</Notice>}
+      {renderAttention()}
 
-          {activeRows.length > 0 ? (
-            <div className="dsh-mod-grid">{activeRows.map(renderCard)}</div>
-          ) : (
-            !resource.loading && (
-              <Empty>{needle ? '没有匹配的已安装功能扩展。' : '当前没有已安装的功能扩展；可在下方按需展开安装。'}</Empty>
-            )
-          )}
+      {activeRows.length > 0 ? (
+        <div className="dsh-pcard-list">{activeRows.map(renderCard)}</div>
+      ) : (
+        !resource.loading && (
+          <Empty>{needle ? '没有匹配的已安装功能扩展。' : '当前没有已安装的功能扩展；可在下方按需展开安装。'}</Empty>
+        )
+      )}
 
-          {availableRows.length > 0 && (
-            <details className="dsh-available-drawer" open={activeRows.length === 0}>
-              <summary>可安装的功能扩展（{availableRows.length} 个）</summary>
-              <div className="dsh-mod-grid">{availableRows.map(renderCard)}</div>
-            </details>
-          )}
-        </>
+      {availableRows.length > 0 && (
+        <details className="dsh-available-drawer" open={activeRows.length === 0}>
+          <summary>可安装的功能扩展（{availableRows.length} 个）</summary>
+          <div className="dsh-pcard-list">{availableRows.map(renderCard)}</div>
+        </details>
       )}
 
       {fileOpen && (

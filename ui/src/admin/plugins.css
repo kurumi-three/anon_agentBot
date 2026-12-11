@@ -182,9 +182,10 @@
 
 .dsh-pcard {
   border: 1px solid var(--border);
-  border-radius: 16px;
+  border-radius: 14px;
   background: var(--surface);
-  transition: border-color .16s ease, background-color .16s ease, box-shadow .16s ease;
+  overflow: hidden;
+  transition: border-color .15s ease, background-color .15s ease;
 }
 
 .dsh-pcard:hover {
@@ -193,7 +194,7 @@
 
 .dsh-pcard.is-open {
   border-color: var(--input-border);
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+  box-shadow: none;
 }
 
 .dsh-pcard-header-row {
@@ -201,7 +202,30 @@
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  padding: 14px 16px;
+  padding: 13px 16px;
+}
+
+.dsh-pcard-head-trigger {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  justify-content: flex-start;
+  cursor: pointer;
+}
+
+.dsh-pcard-head-trigger:hover:not(:disabled) {
+  background: transparent;
+  border-color: transparent;
+}
+
+.dsh-pcard-head-trigger:active:not(:disabled) {
+  transform: none;
 }
 
 .dsh-pcard-head-main {
@@ -209,7 +233,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 
 .dsh-pcard-head-main.is-clickable {
@@ -288,8 +312,61 @@
 
 .dsh-pcard-body {
   margin: 0 16px;
-  padding: 4px 0 12px;
+  padding: 6px 0 14px;
   border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dsh-pcard-body .config-embedded-section {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.dsh-pcard-diag-fold > summary {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.dsh-pcard-diag-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 8px;
+}
+
+.dsh-pcard-manage-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--subtle);
+}
+
+.dsh-pcard-manage-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dsh-pcard-manage-copy strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.dsh-pcard-manage-copy span {
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 /* ══ Inside DSH Card Form (`fields.module.css` + `PluginCard.module.css`) ══ */
