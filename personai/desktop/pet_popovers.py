@@ -31,10 +31,10 @@ from personai.desktop.menu_style import current_palette
 class _PopoverCard(QFrame):
     """Frameless translucent popup card matching the Galgame nameplate theme."""
 
-    _SHADOW_MARGIN = 7
-    _RADIUS = 13
+    _SHADOW_MARGIN = 6
+    _RADIUS = 11
 
-    def __init__(self, parent: Optional[QWidget] = None, *, width: int = 232) -> None:
+    def __init__(self, parent: Optional[QWidget] = None, *, width: int = 192) -> None:
         super().__init__(parent)
         self.setWindowFlags(
             Qt.WindowType.Popup
@@ -59,8 +59,8 @@ class _PopoverCard(QFrame):
         outer.addWidget(self._body)
 
         self.content = QVBoxLayout(self._body)
-        self.content.setContentsMargins(8, 8, 8, 8)
-        self.content.setSpacing(5)
+        self.content.setContentsMargins(6, 6, 6, 6)
+        self.content.setSpacing(3)
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         painter = QPainter(self)
@@ -142,24 +142,24 @@ class _PopoverCard(QFrame):
         btn = QPushButton()
         btn.setEnabled(enabled)
         btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        btn.setFixedHeight(27)
+        btn.setFixedHeight(23)
         btn.setCursor(Qt.CursorShape.PointingHandCursor if enabled else Qt.CursorShape.ArrowCursor)
         hover_bg = "rgba(220, 38, 38, 0.09)" if danger else str(pal["hover"])
         text_color = "#dc2626" if (danger and not pal["dark"]) else ("#f87171" if danger else str(pal["ink"]))
         btn.setStyleSheet(
-            "QPushButton{background:transparent; border:none; border-radius:7px;}"
+            "QPushButton{background:transparent; border:none; border-radius:6px;}"
             f"QPushButton:hover{{background:{hover_bg};}}"
             "QPushButton:disabled{opacity:0.45;}"
         )
         row = QHBoxLayout(btn)
-        row.setContentsMargins(8, 0, 8, 0)
+        row.setContentsMargins(6, 0, 6, 0)
         row.setSpacing(4)
         txt = QLabel(label)
         if centered:
             txt.setAlignment(Qt.AlignmentFlag.AlignCenter)
         txt.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         txt.setStyleSheet(
-            f"QLabel{{color:{text_color if enabled else pal['muted']}; font-size:11.5px; background:transparent;}}"
+            f"QLabel{{color:{text_color if enabled else pal['muted']}; font-size:11px; background:transparent;}}"
         )
         row.addWidget(txt, 1)
         if right_text:
@@ -187,29 +187,29 @@ class _PopoverCard(QFrame):
         pal = self._pal
         btn = QPushButton()
         btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        btn.setFixedHeight(29)
+        btn.setFixedHeight(25)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         if selected:
             btn.setStyleSheet(
-                f"QPushButton{{background:{pal['brand_fill']}; border:1px solid {pal['brand_line']}; border-radius:8px;}}"
+                f"QPushButton{{background:{pal['brand_fill']}; border:1px solid {pal['brand_line']}; border-radius:7px;}}"
                 f"QPushButton:hover{{background:{pal['brand_fill']};}}"
             )
         else:
             btn.setStyleSheet(
-                "QPushButton{background:transparent; border:1px solid transparent; border-radius:8px;}"
+                "QPushButton{background:transparent; border:1px solid transparent; border-radius:7px;}"
                 f"QPushButton:hover{{background:{pal['hover']};}}"
             )
 
         row = QHBoxLayout(btn)
-        row.setContentsMargins(7, 0, 7, 0)
-        row.setSpacing(5)
+        row.setContentsMargins(6, 0, 6, 0)
+        row.setSpacing(4)
 
         check = QLabel("✓" if selected else "")
-        check.setFixedWidth(12)
+        check.setFixedWidth(11)
         check.setAlignment(Qt.AlignmentFlag.AlignCenter)
         check.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         check.setStyleSheet(
-            f"QLabel{{color:{pal['brand_ink']}; font-size:11.5px; font-weight:700; background:transparent;}}"
+            f"QLabel{{color:{pal['brand_ink']}; font-size:11px; font-weight:700; background:transparent;}}"
         )
         row.addWidget(check)
 
@@ -217,7 +217,7 @@ class _PopoverCard(QFrame):
         name_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         name_lbl.setStyleSheet(
             f"QLabel{{color:{pal['brand_ink'] if selected else pal['ink']};"
-            f"font-size:11.5px; font-weight:{'600' if selected else '500'}; background:transparent;}}"
+            f"font-size:11px; font-weight:{'600' if selected else '500'}; background:transparent;}}"
         )
         name_lbl.setMinimumWidth(0)
         row.addWidget(name_lbl, 1)
@@ -253,21 +253,21 @@ class _PopoverCard(QFrame):
         btn.setCheckable(checkable)
         if checkable:
             btn.setChecked(active)
-        btn.setFixedHeight(24)
+        btn.setFixedHeight(21)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
         def _style(is_on: bool) -> str:
             if is_on:
                 return (
                     f"QPushButton{{background:{pal['brand_fill']}; color:{pal['brand_ink']};"
-                    f"border:1px solid {pal['brand_line']}; border-radius:12px;"
-                    "padding:0 7px; font-size:10.5px; font-weight:600;}"
+                    f"border:1px solid {pal['brand_line']}; border-radius:10px;"
+                    "padding:0 6px; font-size:10px; font-weight:600;}"
                     f"QPushButton:hover{{border-color:{pal['brand']};}}"
                 )
             return (
                 f"QPushButton{{background:{pal['bg_soft']}; color:{pal['ink']};"
-                f"border:1px solid {pal['border']}; border-radius:12px;"
-                "padding:0 7px; font-size:10.5px;}"
+                f"border:1px solid {pal['border']}; border-radius:10px;"
+                "padding:0 6px; font-size:10px;}"
                 f"QPushButton:hover{{background:{pal['hover']}; border-color:{pal['brand_line']};}}"
             )
 
@@ -341,7 +341,7 @@ class ModelPickerPopover(_PopoverCard):
         on_open_settings: Callable[[], None],
         error_text: str = "",
     ) -> None:
-        super().__init__(parent, width=258)
+        super().__init__(parent, width=222)
         self.content.addWidget(self._section_label("切换模型"))
         if error_text:
             err = QLabel(error_text)
@@ -369,7 +369,7 @@ class ChatMorePopover(_PopoverCard):
         on_open_settings: Callable[[], None],
         error_text: str = "",
     ) -> None:
-        super().__init__(parent, width=258)
+        super().__init__(parent, width=222)
         self.content.addWidget(self._section_label("切换模型"))
         if error_text:
             err = QLabel(error_text)
@@ -417,35 +417,35 @@ class PetContextPopover(_PopoverCard):
         on_hide_pet: Callable[[], None],
         on_quit: Callable[[], None],
     ) -> None:
-        super().__init__(parent, width=228)
+        super().__init__(parent, width=190)
         pal = self._pal
         _ = assistant_name
 
         # 1. Compact 3-tile quick bar (clean monochrome, no noisy emojis)
         tile_row = QHBoxLayout()
         tile_row.setContentsMargins(0, 0, 0, 0)
-        tile_row.setSpacing(4)
+        tile_row.setSpacing(3)
 
         def _quick_tile(text: str, active: bool, cb: Callable[[], None]) -> QPushButton:
             btn = QPushButton(text)
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            btn.setFixedHeight(28)
+            btn.setFixedHeight(24)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             if active:
                 btn.setStyleSheet(
                     f"QPushButton{{background:{pal['brand_fill']}; color:{pal['brand_ink']};"
-                    f"border:1px solid {pal['brand_line']}; border-radius:9px; font-size:11px; font-weight:600;}}"
+                    f"border:1px solid {pal['brand_line']}; border-radius:7px; font-size:10.5px; font-weight:600;}}"
                 )
             else:
                 btn.setStyleSheet(
                     f"QPushButton{{background:{pal['bg_soft']}; color:{pal['ink']};"
-                    f"border:1px solid {pal['border']}; border-radius:9px; font-size:11px; font-weight:500;}}"
+                    f"border:1px solid {pal['border']}; border-radius:7px; font-size:10.5px; font-weight:500;}}"
                     f"QPushButton:hover{{background:{pal['hover']}; border-color:{pal['brand_line']};}}"
                 )
             btn.clicked.connect(lambda: (self.close(), cb()))
             return btn
 
-        tile_row.addWidget(_quick_tile("收起对话" if chat_visible else "展开对话", chat_visible, on_toggle_chat), 1)
+        tile_row.addWidget(_quick_tile("收起" if chat_visible else "对话", chat_visible, on_toggle_chat), 1)
         tile_row.addWidget(_quick_tile("工作台", False, on_open_workbench), 1)
         tile_row.addWidget(
             _quick_tile("穿透中" if passthrough else "穿透", passthrough, lambda: on_toggle_passthrough(not passthrough)),
@@ -461,27 +461,27 @@ class PetContextPopover(_PopoverCard):
             body.setVisible(False)
             header = QPushButton()
             header.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            header.setFixedHeight(27)
+            header.setFixedHeight(23)
             header.setCursor(Qt.CursorShape.PointingHandCursor)
             header.setStyleSheet(
-                "QPushButton{background:transparent; border:none; border-radius:7px;}"
+                "QPushButton{background:transparent; border:none; border-radius:6px;}"
                 f"QPushButton:hover{{background:{pal['hover']};}}"
             )
             h_row = QHBoxLayout(header)
-            h_row.setContentsMargins(8, 0, 8, 0)
+            h_row.setContentsMargins(6, 0, 6, 0)
             h_row.setSpacing(4)
             lbl = QLabel(title)
             lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-            lbl.setStyleSheet(f"QLabel{{color:{pal['ink']}; font-size:11.5px; background:transparent;}}")
+            lbl.setStyleSheet(f"QLabel{{color:{pal['ink']}; font-size:11px; background:transparent;}}")
             h_row.addWidget(lbl, 1)
             if badge:
                 b_lbl = QLabel(badge)
                 b_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-                b_lbl.setStyleSheet(f"QLabel{{color:{pal['muted']}; font-size:10px; background:transparent;}}")
+                b_lbl.setStyleSheet(f"QLabel{{color:{pal['muted']}; font-size:9.5px; background:transparent;}}")
                 h_row.addWidget(b_lbl)
             arrow = QLabel("▸")
             arrow.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-            arrow.setStyleSheet(f"QLabel{{color:{pal['muted']}; font-size:10.5px; background:transparent;}}")
+            arrow.setStyleSheet(f"QLabel{{color:{pal['muted']}; font-size:10px; background:transparent;}}")
             h_row.addWidget(arrow)
             drawers.append((arrow, body))
 
@@ -605,7 +605,7 @@ class PetContextPopover(_PopoverCard):
         for label, preset in (("75%", 0.75), ("100%", 1.00), ("125%", 1.25), ("150%", 1.50)):
             s_btn = QPushButton(label)
             s_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            s_btn.setFixedHeight(22)
+            s_btn.setFixedHeight(20)
             s_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             s_btn.setStyleSheet(_scale_style(abs(current_scale - preset) < 0.04))
             s_btn.clicked.connect(lambda _c=False, p=preset: _choose_scale(p))
@@ -618,14 +618,14 @@ class PetContextPopover(_PopoverCard):
         self.content.addWidget(self._separator())
         row1 = QHBoxLayout()
         row1.setContentsMargins(0, 0, 0, 0)
-        row1.setSpacing(4)
-        row1.addWidget(self._text_row("服务器桌宠…", on_open_server_pet, centered=True), 1)
+        row1.setSpacing(3)
+        row1.addWidget(self._text_row("服务器…", on_open_server_pet, centered=True), 1)
         row1.addWidget(self._text_row("设置…", on_open_settings, centered=True), 1)
         self.content.addLayout(row1)
 
         row2 = QHBoxLayout()
         row2.setContentsMargins(0, 0, 0, 0)
-        row2.setSpacing(4)
-        row2.addWidget(self._text_row("关闭桌宠", on_hide_pet, centered=True), 1)
+        row2.setSpacing(3)
+        row2.addWidget(self._text_row("隐藏", on_hide_pet, centered=True), 1)
         row2.addWidget(self._text_row("退出", on_quit, danger=True, centered=True), 1)
         self.content.addLayout(row2)

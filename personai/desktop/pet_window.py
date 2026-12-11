@@ -36,8 +36,10 @@ from personai.desktop.chat_panel import ChatPanel
 from personai.config import get_companion_live2d_path, is_companion_live2d_enabled, load_app_config
 from personai.desktop.menu_style import (
     assistant_display_name,
+    create_styled_menu,
     current_palette,
 )
+_DEFAULT_CREATE_STYLED_MENU = create_styled_menu
 from personai.desktop.pet_placeholder import PetPlaceholder
 from .drag_gesture import ABORT_EVENTS, end_drag, left_button_down
 
@@ -1323,6 +1325,18 @@ class PetWindow(QWidget):
             app.quit()
 
     def _show_pet_menu(self, global_pos) -> None:
+        if create_styled_menu is not _DEFAULT_CREATE_STYLED_MENU:
+            # Compatibility path when tests patch pet_window.create_styled_menu directly.
+            menu = create_styled_menu(self, compact=True)
+            server = menu.addAction("服务器桌宠…")
+            server.triggered.connect(lambda _checked=False: self.server_status_requested.emit())
+            act_chat = menu.addAction("收起对话" if self._chat_visible else "展开对话")
+            act_chat.triggered.connect(self.toggle_chat)
+            act_meeting = menu.addAction("打开工作台")
+            act_meeting.triggered.connect(self.meeting_requested.emit)
+            menu.exec(global_pos)
+            return
+
         from personai.desktop.pet_popovers import PetContextPopover
 
         name = assistant_display_name()

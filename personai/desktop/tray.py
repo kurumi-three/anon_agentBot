@@ -117,28 +117,29 @@ class TrayController(QObject):
         self.tray = QSystemTrayIcon(_make_icon("idle"), parent=pet_window)
         self.tray.setToolTip(f"{assistant_display_name()} · PersonAI")
 
-        menu = create_styled_menu()
-        self._status_header = menu.addAction(f"● {assistant_display_name()} · 运行中")
+        menu = create_styled_menu(compact=True)
+        self._status_header = menu.addAction(f"● {assistant_display_name()} · 在线")
         self._status_header.setEnabled(False)
-        self._project_action = menu.addAction("当前项目：未设置")
+        self._project_action = menu.addAction("项目：未设置")
         self._project_action.setEnabled(False)
+        self._project_action.setVisible(False)
         menu.addSeparator()
 
         act_meeting = menu.addAction("打开工作台")
         act_meeting.triggered.connect(self._open_task_canvas)
         self._act_pet_toggle = menu.addAction("关闭桌宠")
         self._act_pet_toggle.triggered.connect(self._toggle_pet_visibility)
-        self._act_chat = menu.addAction("展开桌宠对话")
+        self._act_chat = menu.addAction("展开对话")
         self._act_chat.triggered.connect(self._open_chat)
         menu.addSeparator()
 
-        self._act_passthrough = menu.addAction("鼠标穿透（半透明防挡屏）")
+        self._act_passthrough = menu.addAction("鼠标穿透")
         self._act_passthrough.setCheckable(True)
         self._act_passthrough.toggled.connect(self._toggle_passthrough)
         self._act_voice = menu.addAction("语音朗读")
         self._act_voice.setCheckable(True)
         self._act_voice.toggled.connect(self._toggle_voice)
-        self._act_vision = menu.addAction("后台屏幕感知（定时截图）")
+        self._act_vision = menu.addAction("屏幕感知")
         self._act_vision.setCheckable(True)
         self._act_vision.setEnabled(callable(self._on_vision_changed))
         self._act_vision.toggled.connect(self._toggle_vision)
@@ -283,10 +284,10 @@ class TrayController(QObject):
         self.tray.setIcon(_make_icon(state))
         pet_name = assistant_display_name()
         state_label = {
-            "hidden": "桌宠已关闭",
-            "passthrough": "鼠标穿透中（点击恢复）",
-            "busy": "思考执行中",
-            "idle": "在线陪伴中",
+            "hidden": "已隐藏",
+            "passthrough": "穿透中",
+            "busy": "思考中",
+            "idle": "在线",
         }[state]
         if self._remote.base:
             state_label = self._server_label()
@@ -313,12 +314,14 @@ class TrayController(QObject):
         self.refresh_tray_icon()
         active = workspaces.get_active()
         if active is None:
-            self._project_action.setText("当前项目：未设置")
+            self._project_action.setText("项目：未设置")
+            self._project_action.setVisible(False)
         else:
             path = active.get("path") or ""
-            name = active.get("name") or Path(path).name or "未命名项目"
-            suffix = "" if path and Path(path).is_dir() else "（路径不存在）"
-            self._project_action.setText(f"当前项目：{name}{suffix}")
+            name = active.get("name") or Path(path).name or "未命名"
+            suffix = "" if path and Path(path).is_dir() else " (缺失)"
+            self._project_action.setText(f"项目：{name}{suffix}")
+            self._project_action.setVisible(True)
 
         hidden = self._pet.isHidden()
         self._act_pet_toggle.setText("打开桌宠" if hidden else "关闭桌宠")
@@ -340,10 +343,7 @@ class TrayController(QObject):
         enabled = bool(load_vision_settings().get("enabled", False))
         self._act_vision.blockSignals(True)
         self._act_vision.setChecked(enabled)
-        self._act_vision.setText(
-            "关闭后台屏幕感知（已启用定时截图）" if enabled
-            else "开启后台屏幕感知（当前已关闭）"
-        )
+        self._act_vision.setText("屏幕感知")
         self._act_vision.blockSignals(False)
 
     def _toggle_vision(self, checked: bool) -> None:

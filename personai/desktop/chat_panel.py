@@ -1612,7 +1612,7 @@ class ChatPanel(QWidget):
             error_text=err,
         )
         self._active_popover = popover
-        anchor = self.more_btn.mapToGlobal(QPoint(self.more_btn.width() - 258, -6))
+        anchor = self.more_btn.mapToGlobal(QPoint(self.more_btn.width() - 222, -6))
         popover.popup_at(anchor, anchor_above=True)
 
     def _populate_model_menu(self) -> None:
