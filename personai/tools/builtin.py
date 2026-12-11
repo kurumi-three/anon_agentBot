@@ -461,9 +461,9 @@ def tool_update_soul(args: dict[str, Any]) -> ToolResult:
         return _err(str(exc))
     except Exception as exc:  # noqa: BLE001
         return _err(f"更新 SOUL.md 失败：{exc}")
-    return _ok(
-        f"已完成人格内化更新（当前阶段：{doc['stage']}，正文 {doc['chars']} 字；旧版本已自动存为历史快照，下一轮对话立即生效）。"
-    )
+    if not doc["changed"]:
+        return _ok("已完成人格复盘，提交内容与当前人格相同，本次维持原样。")
+    return _ok(f"已保存 SOUL.md（当前阶段：{doc['stage']}，正文 {doc['chars']} 字；下一轮对话生效）。")
 
 
 def register_builtin_tools(
@@ -688,7 +688,7 @@ def register_builtin_tools(
                 "type": "object",
                 "properties": {
                     "source": {"type": "string", "description": "本次随笔关联的代表视频或主题，如「B站冲浪：BV1xx《标题》等」"},
-                    "summary": {"type": "string", "description": "简述令你印象最深的内容细节与评论区众生相"},
+                    "summary": {"type": "string", "description": "注明哪些内容来自视频、哪些来自评论。现实人物的死讯、病因、个人决定等，逐项以读过的公告或可靠报道核实并在 source 附出处。缺少依据时只记作品、表达或个人感受，省略未经证实的细节。"},
                     "reaction": {"type": "string", "description": "你自己的真实好恶、共鸣、吐槽或独立思考（勿盲从附和）"},
                     "expression_note": {"type": "string", "description": "可选：觉得生动好听、想吸收借鉴的比喻或句式节奏（禁烂梗堆砌）"},
                     "touch_score": {"type": "integer", "description": "内心触动度打分（1-10）；低于 7 分的内容请勿记录，默认 8"},

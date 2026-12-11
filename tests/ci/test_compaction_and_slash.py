@@ -5,7 +5,11 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from unittest.mock import patch
+
 from personai.agent.compaction import _old_prefix_ends
+from personai.agent import conversation, history_window
+from personai.agent.runtime import AgentRuntimeError, RuntimeRequest
 from personai.workspace.slash_commands import slash_commands
 
 
@@ -52,6 +56,43 @@ class CompactionAndSlashTests(unittest.TestCase):
             custom = slash_commands(data_dir, "summarize-diff")
             self.assertEqual(custom, {"kind": "template", "body": "Summarize changes: $ARGUMENTS"})
             self.assertEqual(slash_commands(data_dir, "empty")["kind"], "error")
+
+    def test_runtime_request_requires_explicit_context_builder(self) -> None:
+        request = RuntimeRequest(
+            session_id="s-ci",
+            turn_id="t-ci",
+            target={},
+            messages=[{"role": "user", "content": "hi"}],
+        )
+        with self.assertRaises(AgentRuntimeError):
+            request.prepare_context()
+
+        called = []
+        built = request.__class__(
+            session_id="s-ci",
+            turn_id="t-ci",
+            target={},
+            messages=[{"role": "user", "content": "hi"}],
+            context_builder=lambda req, msgs, **kw: called.append((req.session_id, msgs)) or "prepared",
+        )
+        self.assertEqual(built.prepare_context(), "prepared")
+        self.assertEqual(called, [("s-ci", None)])
+
+    def test_history_window_and_conversation_reexports_stay_consistent(self) -> None:
+        msgs = [
+            {"role": "user", "content": "u0"},
+            {"role": "assistant", "content": "a0"},
+            {"role": "user", "content": "u1"},
+            {"role": "assistant", "content": "a1"},
+            {"role": "user", "content": "u2"},
+        ]
+        with patch("personai.config.load_app_config", return_value={"chatHistoryMaxMessages": 2}):
+            self.assertEqual(history_window.history_limit(), 2)
+            self.assertEqual(history_window.tail_history(msgs), [{"role": "user", "content": "u2"}])
+        with patch.object(conversation, "load_app_config", return_value={"chatHistoryMaxMessages": 3}):
+            self.assertEqual(conversation.tail_history(msgs), msgs[-3:])
+        self.assertTrue(history_window.is_group_profile({"channel": "qq", "groupId": "123"}))
+        self.assertIs(conversation.is_group_profile, history_window.is_group_profile)
 
 
 if __name__ == "__main__":

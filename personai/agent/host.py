@@ -653,7 +653,7 @@ class AgentHost:
         profile = conversation if conversation is not None else spec.get("conversation")
         recent_reader = getattr(self._store, "list_conversation_messages", None)
         if (profile or exclude_failed) and callable(recent_reader):
-            from personai.agent.conversation import history_limit
+            from personai.agent.history_window import history_limit
             rows = recent_reader(session_id, limit=history_limit() if profile else 500)
         else:
             rows = self._store.list_messages(session_id, limit=500)

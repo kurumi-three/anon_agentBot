@@ -147,8 +147,6 @@ ignore_imports = [
     "personai.tools.file_sandbox -> personai.agent.file_permissions",
     "personai.tools.file_sandbox -> personai.agent.sessions",
     "personai.tools.file_sandbox -> personai.agent.tool_context",
-    "personai.tools.learn_skill -> personai.agent.artifacts",
     "personai.tools.policy_engine -> personai.agent.tool_context",
     "personai.tools.registry -> personai.agent.tool_context",
-    "personai.tools.schedule -> personai.agent.artifacts",
 ]

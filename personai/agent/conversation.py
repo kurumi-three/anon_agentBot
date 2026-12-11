@@ -12,30 +12,19 @@ from personai.agent.runtime import RuntimeEvents
 from personai.config import load_app_config
 from personai.channels.route_manager import ConversationPresentation, RouteManager, RouteRequest
 
-DEFAULT_HISTORY_MAX_MESSAGES = 60
+from personai.agent import history_window as _history_window
+from personai.agent.history_window import (  # noqa: F401
+    DEFAULT_HISTORY_MAX_MESSAGES,
+    is_group_profile,
+)
 
 
 def history_limit() -> int:
-    try:
-        return int(load_app_config().get('chatHistoryMaxMessages', DEFAULT_HISTORY_MAX_MESSAGES))
-    except (TypeError, ValueError, OverflowError):
-        return DEFAULT_HISTORY_MAX_MESSAGES
+    return _history_window.history_limit(load_app_config())
 
 
 def tail_history(messages: list[dict]) -> list[dict]:
-    limit = history_limit()
-    tail = list(messages[-limit:] if limit > 0 else messages)
-    while tail and tail[0].get('role') == 'assistant':
-        tail.pop(0)
-    return tail
-
-
-def is_group_profile(profile: dict | None) -> bool:
-    data = profile or {}
-    return (
-        data.get("channel") == "qq"
-        and bool(data.get("groupId") or str(data.get("senderId") or "").startswith("group:"))
-    )
+    return _history_window.tail_history(messages, limit=history_limit())
 
 
 class ConversationService:

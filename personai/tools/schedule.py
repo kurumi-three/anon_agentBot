@@ -309,7 +309,7 @@ def tool_study_trending_project(args: dict[str, Any]) -> ToolResult:
     if path is not None:
         summary += f"\n\n（笔记已存进知识库：{getattr(path, 'name', path)}）"
         # 收据由回读刚写入的笔记得到；笔记不在当前工具工作区内就不登记。
-        from personai.agent.artifacts import receipt_for_written_file
+        from .file_sandbox import receipt_for_written_file
 
         receipt = receipt_for_written_file(path)
         receipts = [receipt] if receipt else []

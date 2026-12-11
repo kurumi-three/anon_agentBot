@@ -306,7 +306,7 @@ def tool_learn_skill(args: dict[str, Any]) -> ToolResult:
     except (OSError, ValueError) as exc:
         return _err(f"写入失败：{exc}")
 
-    from personai.agent.artifacts import receipt_for_written_file
+    from .file_sandbox import receipt_for_written_file
 
     target = Path(summary.path)
     _log.info("已学会标准技能 %r (%s) → %s", name, summary.id, target)

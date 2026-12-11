@@ -90,7 +90,7 @@ def recovery_refusal(call, spec) -> str:
                     recovered = recovered or str(previous.get('client_submit_id') or '').startswith('startup-continuation:')
                     source = previous.get('retry_of_turn_id')
         state['fingerprints'] = fingerprints if recovered else set()
-    from personai.tools.file_sandbox import fingerprint
+    from personai.tools.call_fingerprint import fingerprint
     if fingerprint(call) in state['fingerprints']:
         return '此操作在恢复前已经执行。请使用已有回执核对当前状态，并继续剩余工作；本次重复操作未执行。'
     return ''

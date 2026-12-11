@@ -48,8 +48,8 @@ def initial_policy(spec=None, parent_session_id=''):
                 raise ValueError('部署已关闭完全访问，不能把该策略继承到新会话')
             return {key: parent[key] for key in ('root', 'mode', 'approval', 'network_blocked')}
         raise ValueError('父会话没有固定工作区，不能为子会话推断目录')
-    from personai.tools.policy import load_tools_config, validate_workspace_root
-    config = load_tools_config()
+    from personai.tools.tool_config import load_raw_tools_config, validate_workspace_root
+    config = load_raw_tools_config()
     data = (spec or {}).get('filePolicy') or {}
     if not isinstance(data, dict):
         raise ValueError('Invalid filePolicy')
@@ -91,7 +91,7 @@ def ensure(session_id):
     if saved:
         if saved['mode'] == 'danger-full-access' and not saved['fullAccessAvailable']:
             raise ValueError('部署已关闭完全访问，请切换到只读或工作区可写；文件工具已关闭')
-        from personai.tools.policy import validate_workspace_root
+        from personai.tools.tool_config import validate_workspace_root
         root, error = validate_workspace_root(saved['root'])
         if root is None or str(root) != saved['root']:
             raise ValueError(error or '会话工作区已被重定向')
@@ -137,7 +137,7 @@ def set_workspace(session_id, root, *, revision):
     current = get(session_id)
     if current is None:
         raise ValueError('此会话没有固定工作区，请新建会话')
-    from personai.tools.policy import validate_workspace_root
+    from personai.tools.tool_config import validate_workspace_root
     resolved, reason = validate_workspace_root(str(root or ''))
     if resolved is None:
         raise ValueError(reason or '工作区路径无效')
@@ -271,12 +271,12 @@ def edit_approval_rule(rule_id, revision, effect):
 def tools_config(session_id: str, config=None):
     """Resolve file checks by durable session identity, including background jobs."""
     from dataclasses import replace
-    from personai.tools.policy import load_tools_config
+    from personai.tools.tool_config import load_raw_tools_config
     policy = ensure(session_id)
     root = Path(policy['root'])
     if not root.is_dir() or root.resolve(strict=True) != root:
         raise ValueError('会话工作区不存在或路径已被重定向')
-    base = config if config is not None else load_tools_config()
+    base = config if config is not None else load_raw_tools_config()
     return replace(base, workspace_root=root,
         allowed_paths=base.allowed_paths if base.workspace_root.resolve() == root else [], extra_roots=(),
         read_scope=policy['readScope'],

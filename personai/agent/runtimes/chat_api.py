@@ -800,15 +800,14 @@ class ChatApiRuntimeHandle:
                 registry = registry.copy()
                 registry.register(control_live2d_spec(), replace=True)
 
-        def complete_fn(messages, *, tools=None, tool_choice=None, on_delta=None, on_reasoning=None):
-            self._messages = without_tool_loop_prompts(messages, registry)
-            # 工具那一跳单独放宽超时:推理模型要先想清楚该不该调工具再回,
-            # 沿用请求超时会把它掐断,退化成无工具请求后模型就编造工具调用
-            timeout = self.request.timeout
-            if tools:
-                timeout = max(float(timeout or 0), tools_cfg.tool_timeout_seconds)
+        def model_timeout():
+            timeout = max(float(self.request.timeout or 0), tools_cfg.tool_timeout_seconds)
             if grant is not None:
                 timeout = min(timeout, max(0.01, grant.deadline - time.monotonic()))
+            return timeout
+
+        def complete_fn(messages, *, tools=None, tool_choice=None, on_delta=None, on_reasoning=None):
+            self._messages = without_tool_loop_prompts(messages, registry)
             request_fn = self._stream_result_fn if on_delta is not None else self._complete_fn
             stream_options: dict[str, Any] = {"on_delta": on_delta} if on_delta is not None else {}
             if on_delta is not None and on_reasoning is not None and _accepts_kwarg(request_fn, "on_reasoning"):
@@ -818,7 +817,7 @@ class ChatApiRuntimeHandle:
                 mode=self.request.mode,
                 config=call_config,
                 max_tokens=self.request.max_tokens,
-                timeout=timeout,
+                timeout=model_timeout(),
                 should_stop=self._stop.is_set,
                 tools=tools,
                 tool_choice=tool_choice,
@@ -834,7 +833,7 @@ class ChatApiRuntimeHandle:
                 on_delta=kwargs.get("on_delta"),
                 should_stop=kwargs.get("should_stop") or self._stop.is_set,
                 max_tokens=self.request.max_tokens,
-                timeout=self.request.timeout,
+                timeout=model_timeout(),
             ))
 
         def on_tool_event(event: dict) -> None:

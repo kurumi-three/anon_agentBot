@@ -10,7 +10,8 @@ import json
 from pathlib import Path
 
 _override = ContextVar('file_policy_override', default=None)
-RESERVED = {'sandbox_permissions', 'justification'}
+# Moved to call_fingerprint (decision 0031); re-exported for callers.
+from personai.tools.call_fingerprint import RESERVED, fingerprint  # noqa: F401
 RANK = {'read-only': 0, 'workspace-write': 1, 'danger-full-access': 2}
 
 
@@ -92,11 +93,6 @@ def for_writing(config):
 SESSION_READ_SCOPE = 'anywhere'
 
 
-def fingerprint(call):
-    payload = {'name': call.name, 'arguments': {key: value for key, value in call.arguments.items() if key not in RESERVED}}
-    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
-
-
 def record_denial(call, required):
     from personai.agent.tool_context import current
     from personai.agent import sessions
@@ -147,11 +143,12 @@ def import_paths(args, cfg):
     relative = '/'.join(('study',
         study_ingest._safe_dir_name(args.get('collection') or study_ingest.DEFAULT_COLLECTION),
         study_ingest._safe_dir_name(args.get('subject'))))
-    destination = safe_local_path(cfg.workspace_root, relative, cfg)
+    destination = safe_local_path(cfg.workspace_root, relative, cfg, resolve_fn=resolve_in_workspace)
     # Re-imports may replace notes; never follow existing output aliases.
     if destination.exists():
         for existing in destination.rglob('*'):
-            safe_local_path(cfg.workspace_root, existing.relative_to(cfg.workspace_root).as_posix(), cfg)
+            safe_local_path(cfg.workspace_root, existing.relative_to(cfg.workspace_root).as_posix(), cfg,
+                            resolve_fn=resolve_in_workspace)
             info = existing.lstat()
             if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
                 raise PathSandboxError('导入目标含硬链接，操作未执行')

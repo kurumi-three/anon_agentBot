@@ -239,7 +239,7 @@ class ExecutionBackend(Protocol):
 class ApplicationBackend:
     """Trusted Python handlers and host-managed MCP/command subprocesses."""
     def resolve_path(self, world, path, config, *, must_exist=False):
-        from personai.tools.policy import _locate_workspace_path
+        from personai.tools.tool_config import _locate_workspace_path
         from personai.tools.file_sandbox import apply
         return _locate_workspace_path(path, apply(config), must_exist=must_exist)
 
@@ -304,8 +304,9 @@ def resolve_path(path, config, *, must_exist=False):
 
 
 def require_network():
-    from personai.tools.policy import load_tools_config
-    backend().check_network(current_world(load_tools_config()))
+    from personai.tools.tool_config import load_raw_tools_config
+    from personai.tools.file_sandbox import apply
+    backend().check_network(current_world(apply(load_raw_tools_config())))
 
 
 def prepare_process(argv, cwd) -> ProcessLaunch:

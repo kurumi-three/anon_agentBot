@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from typing import Callable
 
 from personai.agent.runtime import RuntimeRequest
-from personai.agent.conversation import tail_history
+from personai.agent.history_window import tail_history
 from personai.prompts.service import PromptService
 from personai.prompts.prompt_builder import MAX_DYNAMIC_CONTEXT_CHARS
 from personai.common.log import get_logger

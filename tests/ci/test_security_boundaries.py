@@ -53,6 +53,47 @@ class SecurityBoundaryTests(unittest.TestCase):
         finally:
             injection.reset_taint()
 
+    def test_tool_config_and_fingerprint_reexports_and_session_receipt_binding(self) -> None:
+        from personai.agent import artifacts, sessions, tool_context
+        from personai.tools import call_fingerprint, file_sandbox, policy, tool_config
+
+        self.assertIs(policy.ToolsConfig, tool_config.ToolsConfig)
+        self.assertIs(policy.PathSandboxError, tool_config.PathSandboxError)
+        self.assertIs(policy.validate_workspace_root, tool_config.validate_workspace_root)
+        self.assertIs(policy._locate_workspace_path, tool_config._locate_workspace_path)
+        self.assertIs(file_sandbox.RESERVED, call_fingerprint.RESERVED)
+        self.assertIs(file_sandbox.fingerprint, call_fingerprint.fingerprint)
+
+        with tempfile.TemporaryDirectory(prefix="personai-ci-receipt-") as tmp:
+            base = Path(tmp).resolve()
+            data_dir = base / "data"
+            global_ws = base / "global_ws"
+            session_ws = base / "session_ws"
+            data_dir.mkdir()
+            global_ws.mkdir()
+            session_ws.mkdir()
+            written = session_ws / "deliverables" / "out.md"
+            written.parent.mkdir()
+            written.write_text("hello", encoding="utf-8")
+
+            with patch.dict(os.environ, {"PERSONAI_DATA_DIR": str(data_dir)}), patch(
+                "personai.config.load_app_config",
+                return_value={"tools": {"enabled": True, "workspaceRoot": str(global_ws)}},
+            ):
+                session = sessions.create_session(
+                    kind="task",
+                    harness_spec={"filePolicy": {"root": str(session_ws), "preset": "workspace-write"}},
+                )
+                turn = sessions.start_turn(session["id"])
+                # Outside tool_context, file lies outside global_ws so no receipt is produced.
+                self.assertIsNone(artifacts.receipt_for_written_file(written))
+                # Inside tool_context, receipt binds to session_ws even without explicit config.
+                with tool_context.runtime_context(session["id"], turn["id"]):
+                    receipt = file_sandbox.receipt_for_written_file(written)
+                self.assertIsNotNone(receipt)
+                self.assertEqual(receipt["workspaceRoot"], str(session_ws))
+                self.assertEqual(receipt["path"], "deliverables/out.md")
+
 
 if __name__ == "__main__":
     unittest.main()

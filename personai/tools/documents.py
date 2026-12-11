@@ -27,6 +27,7 @@ def document_argument_error(args: dict) -> str:
 def save_document(args: dict, *, config=None) -> ToolResult:
     from personai.agent.artifacts import MAX_CHECK_BYTES, safe_local_path
     from .file_sandbox import apply
+    from .policy import resolve_in_workspace
     cfg = apply(config if config is not None else load_tools_config())
     name, content = args.get('filename'), args.get('content')
     if not cfg.enabled:
@@ -39,9 +40,9 @@ def save_document(args: dict, *, config=None) -> ToolResult:
     data = content.encode('utf-8')
     relative = 'deliverables/' + name
     try:
-        target = safe_local_path(cfg.workspace_root, relative, cfg)
+        target = safe_local_path(cfg.workspace_root, relative, cfg, resolve_fn=resolve_in_workspace)
         fsio.make_parents(target)
-        target = safe_local_path(cfg.workspace_root, relative, cfg)
+        target = safe_local_path(cfg.workspace_root, relative, cfg, resolve_fn=resolve_in_workspace)
         # Exclusive creation prevents overwriting existing data, including symlinks.
         info = fsio.create_exclusive(target, data)
         receipt = dict(workspaceRoot=str(cfg.workspace_root.resolve()), path=relative,

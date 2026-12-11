@@ -88,8 +88,7 @@ class RuntimeRequest:
     def prepare_context(self, messages=None, *, config=None, should_stop=lambda: False):
         builder = self.context_builder
         if builder is None:
-            from personai.agent.context_service import ContextService
-            builder = ContextService().prepare
+            raise AgentRuntimeError("RuntimeRequest.context_builder is required to prepare context")
         return builder(self, messages, config=config, should_stop=should_stop)
 
 

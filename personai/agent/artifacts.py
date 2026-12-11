@@ -17,7 +17,7 @@ from pathlib import Path, PurePosixPath
 from personai.agent import sessions as agent_sessions
 from personai.common import event_bus
 from personai.common.redaction import redact_text
-from personai.tools.policy import PathSandboxError, load_tools_config, resolve_in_workspace
+from personai.tools.tool_config import PathSandboxError, load_raw_tools_config as load_tools_config
 
 MAX_CHECK_BYTES = 2_000_000
 MAX_OUTPUTS = 20
@@ -75,6 +75,17 @@ def normalize_outputs(value, *, secrets=()) -> list[dict]:
     return outputs
 
 
+def _receipt_config(config=None):
+    if config is not None:
+        return config
+    from personai.agent.tool_context import optional_current
+    scope = optional_current()
+    if scope is not None:
+        from personai.agent.file_permissions import tools_config
+        return tools_config(scope[0], load_tools_config())
+    return load_tools_config()
+
+
 def receipt_for_written_file(path, *, config=None):
     """Receipt for a file a local tool has just written, read back from disk.
 
@@ -82,7 +93,7 @@ def receipt_for_written_file(path, *, config=None):
     regular local file, exceeds MAX_CHECK_BYTES or changes while being read. A
     missing receipt never fails the tool; the file is simply not registered.
     """
-    cfg = config or load_tools_config()
+    cfg = _receipt_config(config)
     try:
         root = cfg.workspace_root.resolve()
         relative = Path(path).resolve().relative_to(root).as_posix()
@@ -109,7 +120,7 @@ def receipt_for_written_file(path, *, config=None):
 
 def receipts_for_written_files(paths, *, config=None, limit=MAX_OUTPUTS) -> list[dict]:
     """Receipts for the first `limit` distinct files, in write order; unreadable ones are skipped."""
-    cfg = config or load_tools_config()
+    cfg = _receipt_config(config)
     receipts, seen = [], set()
     for path in list(paths)[:max(0, int(limit))]:
         receipt = receipt_for_written_file(path, config=cfg)
@@ -119,8 +130,15 @@ def receipts_for_written_files(paths, *, config=None, limit=MAX_OUTPUTS) -> list
     return receipts
 
 
-def safe_local_path(root: Path, relative: str, config) -> Path:
-    """Reject remote roots, traversal, symlinks/reparse points and sensitive files."""
+def safe_local_path(root: Path, relative: str, config, *, resolve_fn=None) -> Path:
+    """Reject remote roots, traversal, symlinks/reparse points and sensitive files.
+
+    ``resolve_fn(path, config) -> Path`` does the final workspace resolution.
+    Tool-turn callers pass ``resolve_in_workspace`` (session policy applies).
+    The default is the host-side equivalent: outside a tool context
+    ``file_sandbox.apply`` returns the config unchanged, so
+    ``execution.resolve_path`` reduces to ``_locate_workspace_path`` (0031).
+    """
     root = Path(os.path.abspath(root))
     if str(root).startswith(('\\\\', '//')):
         raise PathSandboxError('不核实网络路径')
@@ -147,7 +165,11 @@ def safe_local_path(root: Path, relative: str, config) -> Path:
             raise PathSandboxError('不跟随符号链接或重解析点')
     if root.resolve() != config.workspace_root.resolve():
         raise PathSandboxError('工作区已变化，不能在新工作区核实旧路径')
-    resolved = resolve_in_workspace(str(target), config)
+    if resolve_fn is None:
+        from personai.tools.tool_config import _locate_workspace_path
+        resolved = _locate_workspace_path(str(target), config)[2]
+    else:
+        resolved = resolve_fn(str(target), config)
     if resolved != root.resolve().joinpath(*parts):
         raise PathSandboxError('文件路径已被重定向')
     return resolved

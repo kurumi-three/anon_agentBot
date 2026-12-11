@@ -165,7 +165,7 @@ def prepare_desktop_context(request, messages, *, config, complete, stopped, sel
     if stopped():
         return request.prepare_context(messages, config=config, should_stop=stopped)
     try:
-        from personai.agent.conversation import history_limit
+        from personai.agent.history_window import history_limit
 
         legacy_limit = history_limit() if getattr(config, "context_window", None) else None
         snapshot = compaction_store.snapshot(request.session_id, request.turn_id, limit=_MAX_ROWS,
